@@ -17,6 +17,7 @@ with patch("common.storage.StorageS3", MagicMock()):
     import file_enrichment.activities.enrichment_modules as enrichment_modules
     import file_enrichment.global_vars as global_vars
     import file_enrichment.workflow as workflow
+    from file_enrichment.module_runner import ModuleRunner
 
 OBJECT_ID = "00000000-0000-0000-0000-000000000001"
 
@@ -96,8 +97,10 @@ def modules(monkeypatch, tmp_path):
     temp_file.name = str(path)
     monkeypatch.setattr(global_vars, "storage", SimpleNamespace(download_async=AsyncMock(return_value=temp_file)))
 
-    tracking = SimpleNamespace(update_enrichment_results=AsyncMock())
-    monkeypatch.setattr(global_vars, "tracking_service", tracking)
+    tracking = SimpleNamespace(record_module_outcome=AsyncMock(), mark_module_started=AsyncMock())
+    monkeypatch.setattr(enrichment_modules, "record_module_outcome", tracking.record_module_outcome)
+    monkeypatch.setattr(enrichment_modules, "mark_module_started", tracking.mark_module_started)
+    monkeypatch.setattr(global_vars, "asyncpg_pool", None)
     stored = []
     monkeypatch.setattr(
         enrichment_modules, "store_enrichment_results", AsyncMock(side_effect=lambda o, m, r: stored.append(m))
@@ -109,7 +112,12 @@ def modules(monkeypatch, tmp_path):
 async def _run_activity(monkeypatch, activity_input):
     monkeypatch.setattr(wf_setup, "workflow_loop", asyncio.get_running_loop())
     ctx = SimpleNamespace(workflow_id="file_enrichment.bulk-test")
-    return await enrichment_modules.run_enrichment_modules()(ctx, activity_input)
+    runner = ModuleRunner()
+    monkeypatch.setattr(global_vars, "module_runner", runner)
+    try:
+        return await enrichment_modules.run_enrichment_modules()(ctx, activity_input)
+    finally:
+        await runner.aclose()
 
 
 @pytest.mark.asyncio
@@ -118,9 +126,8 @@ async def test_selected_module_is_the_only_one_run(modules, monkeypatch):
     assert results == [("pe", {"status": "success", "module": "pe"})]
     assert modules.stored == ["pe"]
     assert modules.loaded["yara"].processed == 0
-    modules.tracking.update_enrichment_results.assert_awaited_once_with(
-        instance_id="file_enrichment.bulk-test", success_list=["pe"]
-    )
+    modules.tracking.mark_module_started.assert_awaited_once_with("file_enrichment.bulk-test", "pe")
+    modules.tracking.record_module_outcome.assert_awaited_once_with("file_enrichment.bulk-test", "pe", success=["pe"])
     modules.temp_file.__exit__.assert_called_once()  # the download is cleaned up
 
 

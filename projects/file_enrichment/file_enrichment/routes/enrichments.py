@@ -9,6 +9,7 @@ import file_enrichment.global_vars as global_vars
 from common.logger import get_logger
 from common.models2.enrichments import EnrichmentRequest, EnrichmentResponse, ModulesListResponse
 from fastapi import APIRouter, Body, HTTPException, Path
+from file_enrichment.activities.enrichment_modules import run_process, run_should_process
 
 if TYPE_CHECKING:
     pass
@@ -65,11 +66,8 @@ async def run_enrichment(
         if enrichment_name not in global_vars.global_module_map:
             raise HTTPException(status_code=404, detail=f"Enrichment module '{enrichment_name}' not found")
 
-        # Get the module
-        module = global_vars.global_module_map[enrichment_name]
-
-        # Check if we should process this file
-        should_process = await module.should_process(enrichment_request.object_id)
+        # Check if we should process this file (modules run off the service loop, with a timeout)
+        should_process = await run_should_process(enrichment_name, enrichment_request.object_id)
         if not should_process:
             return EnrichmentResponse(
                 status="skipped",
@@ -79,7 +77,7 @@ async def run_enrichment(
             )
 
         # Process the file
-        result = await module.process(enrichment_request.object_id)
+        result = await run_process(enrichment_name, enrichment_request.object_id)
 
         assert global_vars.asyncpg_pool is not None
         if result:

@@ -11,6 +11,7 @@ from dapr.ext.workflow.logger.options import LoggerOptions
 from file_enrichment_modules.module_loader import EnrichmentModule
 from file_linking import FileLinkingEngine
 
+from .module_runner import ModuleRunner
 from .workflow_manager import WorkflowManager
 
 workflow_client = wf.DaprWorkflowClient(
@@ -47,6 +48,7 @@ asyncpg_pool: asyncpg.Pool | None = None  # Connection pool for database operati
 file_linking_engine: FileLinkingEngine | None = None
 
 module_execution_order: list[str] = []
+module_runner: ModuleRunner | None = None  # Runs enrichment module calls off the service loop (set in the lifespan)
 workflow_manager: WorkflowManager | None = None
 tracking_service: WorkflowTrackingService | None = None  # Workflow tracking service for monitoring workflow state
 

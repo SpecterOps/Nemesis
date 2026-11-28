@@ -30,6 +30,7 @@ from nemesis_dpapi import DpapiManager as NemesisDpapiManager
 from nemesis_dpapi.eventing import DaprDpapiEventPublisher
 
 from .debug_utils import setup_debug_signals
+from .module_runner import ModuleRunner
 from .routes.dpapi import dpapi_background_monitor, dpapi_router
 from .routes.enrichments import router as enrichments_router
 from .routes.health import router as health_router
@@ -116,6 +117,10 @@ async def lifespan(app: FastAPI):
         global_vars.file_linking_engine = FileLinkingEngine(global_vars.asyncpg_pool)
 
         stack.push_async_callback(global_vars.asyncpg_pool.close)
+
+        # Enrichment modules run on worker threads, off this loop (set before the modules are initialized)
+        global_vars.module_runner = ModuleRunner(global_vars.asyncpg_pool)
+        stack.push_async_callback(global_vars.module_runner.aclose)
 
         dpapi_manager = await stack.enter_async_context(
             NemesisDpapiManager(

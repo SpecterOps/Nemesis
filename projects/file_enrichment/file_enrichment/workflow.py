@@ -317,14 +317,20 @@ async def initialize_enrichment_modules(dpapi_manager: DpapiManager) -> list[str
         if workflow_name in getattr(module, "workflows", [])
     }
 
+    # Module calls run on worker event loops (see module_runner), so modules get loop-safe stand-ins: a pool that
+    # resolves to the running loop's pool, and a DPAPI manager whose coroutines run on the service loop.
+    runner = global_vars.module_runner
+    module_pool = runner.pool_proxy if runner else global_vars.asyncpg_pool
+    module_dpapi_manager = runner.main_loop_proxy(dpapi_manager) if runner else dpapi_manager
+
     # janky pass-through for any modules that have a 'dpapi_manager' property
     for module in module_loader.modules.values():
         if hasattr(module, "dpapi_manager"):
-            module.dpapi_manager = dpapi_manager  # type: ignore
+            module.dpapi_manager = module_dpapi_manager  # type: ignore
 
         if hasattr(module, "asyncpg_pool"):
             logger.debug(f"Setting 'asyncpg_pool' for '{module}'")
-            module.asyncpg_pool = global_vars.asyncpg_pool  # type: ignore
+            module.asyncpg_pool = module_pool  # type: ignore
 
     # Initialize YaraRuleManager if present
     if "yara" in module_loader.modules:
@@ -332,7 +338,7 @@ async def initialize_enrichment_modules(dpapi_manager: DpapiManager) -> list[str
         if hasattr(yara_module, "rule_manager"):
             # Pass asyncpg_pool to rule_manager before initializing
             if hasattr(yara_module.rule_manager, "asyncpg_pool"):  # pyright: ignore[reportAttributeAccessIssue]
-                yara_module.rule_manager.asyncpg_pool = global_vars.asyncpg_pool  # pyright: ignore[reportAttributeAccessIssue]
+                yara_module.rule_manager.asyncpg_pool = module_pool  # pyright: ignore[reportAttributeAccessIssue]
             if hasattr(yara_module.rule_manager, "initialize"):  # pyright: ignore[reportAttributeAccessIssue]
                 await yara_module.rule_manager.initialize()  # pyright: ignore[reportAttributeAccessIssue]
 

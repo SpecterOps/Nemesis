@@ -1,7 +1,7 @@
 import file_enrichment.global_vars as global_vars
 from common.db import get_pool_stats, update_pool_gauges
 from fastapi import APIRouter
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from prometheus_client import generate_latest
 
 router = APIRouter()
@@ -10,6 +10,16 @@ router = APIRouter()
 @router.api_route("/healthz", methods=["GET", "HEAD"])
 async def healthcheck():
     """Health check endpoint for Docker healthcheck."""
+    runner = global_vars.module_runner
+    if runner is not None and runner.saturated:
+        # Timed-out module threads can't be killed: a restart is the way to get the workers back
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "unhealthy",
+                "reason": f"{runner.stuck} timed-out enrichment module calls still running",
+            },
+        )
     return {"status": "healthy"}
 
 

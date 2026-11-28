@@ -10,10 +10,19 @@ from common.models import EnrichmentResult
 from common.tracing import get_tracer, set_object_id_attribute
 from common.workflows.setup import workflow_activity
 from dapr.ext.workflow.workflow_activity_context import WorkflowActivityContext
+from file_enrichment.module_runner import (
+    PROCESS_TIMEOUT_SECONDS,
+    SHOULD_PROCESS_TIMEOUT_SECONDS,
+    ModuleRunner,
+    ModuleTimeoutError,
+)
 
 logger = get_logger(__name__)
 
-# Global module map - will be set during initialization
+# Put at the front of workflows.enrichments_failure while a module runs, and removed with its outcome. If the service
+# dies mid-module (OOM, crash), Dapr replays the activity: the marker is still there, so the replay skips that
+# module, and the modules that already finished, instead of running the poison file through them again.
+INTERRUPTED_MARKER = "started, did not finish"
 
 
 @workflow_activity
@@ -43,6 +52,15 @@ async def run_enrichment_modules(ctx: WorkflowActivityContext, activity_input: d
         success_list = []
         failure_list = []
 
+        if finished := await load_modules_finished_in_earlier_attempt(ctx.workflow_id):
+            skipped = [name for name in execution_order if name in finished]
+            execution_order = [name for name in execution_order if name not in finished]
+            logger.warning(
+                "Activity is being replayed: skipping the modules an earlier attempt started",
+                object_id=object_id,
+                skipped_modules=skipped,
+            )
+
         try:
             # Download file as a separate span
             with tracer.start_as_current_span("download_file") as download_span:
@@ -65,7 +83,13 @@ async def run_enrichment_modules(ctx: WorkflowActivityContext, activity_input: d
                     set_object_id_attribute(determine_span, object_id)
                     determine_span.set_attribute("total_modules", len(execution_order))
 
-                    modules_to_process = await determine_modules_to_process(object_id, temp_file.name, execution_order)
+                    should_process_failures: list[str] = []
+                    modules_to_process = await determine_modules_to_process(
+                        object_id, temp_file.name, execution_order, failures=should_process_failures
+                    )
+                    if should_process_failures:
+                        await record_module_outcome(ctx.workflow_id, failure=should_process_failures)
+                        failure_list.extend(should_process_failures)
 
                     determine_span.set_attribute("modules_to_process_count", len(modules_to_process))
 
@@ -83,6 +107,7 @@ async def run_enrichment_modules(ctx: WorkflowActivityContext, activity_input: d
                         module_span.set_attribute("module.name", module_name)
                         set_object_id_attribute(module_span, object_id)
 
+                        await mark_module_started(ctx.workflow_id, module_name)
                         try:
                             result = await execute_enrichment_module(object_id, temp_file.name, module_name)
 
@@ -100,32 +125,33 @@ async def run_enrichment_modules(ctx: WorkflowActivityContext, activity_input: d
 
                             # Track success immediately after module completes
                             # This ensures tracking is updated even if a later module fails
-                            assert global_vars.tracking_service is not None
-                            await global_vars.tracking_service.update_enrichment_results(
-                                instance_id=ctx.workflow_id,
-                                success_list=[module_name],
-                            )
+                            await record_module_outcome(ctx.workflow_id, module_name, success=[module_name])
                             success_list.append(module_name)  # Keep for logging
 
                         except Exception as e:
-                            logger.exception(
-                                "Error in enrichment module",
-                                module_name=module_name,
-                                object_id=object_id,
-                                error=str(e),
-                            )
+                            if isinstance(e, ModuleTimeoutError):
+                                logger.error(
+                                    "Enrichment module timed out",
+                                    module_name=module_name,
+                                    object_id=object_id,
+                                    timeout_seconds=e.timeout,
+                                )
+                                module_span.set_attribute("module.status", "timeout")
+                            else:
+                                logger.exception(
+                                    "Error in enrichment module",
+                                    module_name=module_name,
+                                    object_id=object_id,
+                                    error=str(e),
+                                )
+                                module_span.set_attribute("module.status", "error")
 
                             # Track failure immediately
                             failure_msg = f"{module_name}:{str(e)[:100]}"
-                            assert global_vars.tracking_service is not None
-                            await global_vars.tracking_service.update_enrichment_results(
-                                instance_id=ctx.workflow_id,
-                                failure_list=[failure_msg],
-                            )
+                            await record_module_outcome(ctx.workflow_id, module_name, failure=[failure_msg])
                             failure_list.append(failure_msg)  # Keep for logging
 
                             results.append((module_name, None))
-                            module_span.set_attribute("module.status", "error")
                             module_span.set_attribute("module.error", str(e)[:200])
                             # Continue with other modules instead of raising
             finally:
@@ -150,8 +176,39 @@ async def run_enrichment_modules(ctx: WorkflowActivityContext, activity_input: d
         return results
 
 
-async def determine_modules_to_process(object_id: UUID, temp_file_path: str, execution_order: list[str]) -> list[str]:
-    """First pass: determine which modules should process this file."""
+def get_module_runner() -> ModuleRunner:
+    if global_vars.module_runner is None:
+        raise RuntimeError("Module runner is not initialized (set in the controller lifespan)")
+    return global_vars.module_runner
+
+
+async def run_should_process(module_name: str, object_id: UUID, temp_file_path: str | None = None) -> bool:
+    """Run a module's should_process off the service loop, with a timeout (raises ModuleTimeoutError)."""
+    module = global_vars.global_module_map[module_name]
+    return await get_module_runner().run(
+        f"{module_name}.should_process",
+        lambda: module.should_process(object_id, temp_file_path),
+        SHOULD_PROCESS_TIMEOUT_SECONDS,
+    )
+
+
+async def run_process(module_name: str, object_id: UUID, temp_file_path: str | None = None) -> EnrichmentResult | None:
+    """Run a module's process off the service loop, with a timeout (raises ModuleTimeoutError)."""
+    module = global_vars.global_module_map[module_name]
+    return await get_module_runner().run(
+        f"{module_name}.process",
+        lambda: module.process(object_id, temp_file_path),
+        PROCESS_TIMEOUT_SECONDS,
+    )
+
+
+async def determine_modules_to_process(
+    object_id: UUID, temp_file_path: str, execution_order: list[str], failures: list[str] | None = None
+) -> list[str]:
+    """First pass: determine which modules should process this file.
+
+    A should_process that times out is skipped and listed in `failures`; other errors are only logged.
+    """
     modules_to_process = []
 
     for module_name in execution_order:
@@ -159,12 +216,15 @@ async def determine_modules_to_process(object_id: UUID, temp_file_path: str, exe
             logger.warning("Module not found", module_name=module_name)
             continue
 
-        module = global_vars.global_module_map[module_name]
         try:
-            should_process = await module.should_process(object_id, temp_file_path)
+            should_process = await run_should_process(module_name, object_id, temp_file_path)
 
             if should_process:
                 modules_to_process.append(module_name)
+        except ModuleTimeoutError as e:
+            logger.error("should_process timed out", module_name=module_name, object_id=object_id)
+            if failures is not None:
+                failures.append(f"{module_name}:{e}"[:150])
         except Exception as e:
             logger.exception("Error in should_process", module_name=module_name, error=str(e))
 
@@ -176,10 +236,71 @@ async def execute_enrichment_module(object_id: UUID, temp_file_path: str, module
 
     logger.debug("Starting module processing", module_name=module_name)
 
-    module = global_vars.global_module_map[module_name]
-    result = await module.process(object_id, temp_file_path)
+    return await run_process(module_name, object_id, temp_file_path)
 
-    return result
+
+async def load_modules_finished_in_earlier_attempt(workflow_id: str) -> set[str]:
+    """Modules an earlier attempt of this activity started, or none if this is the first attempt.
+
+    Only a module that was still running when the attempt died leaves INTERRUPTED_MARKER behind, so without one this
+    is the first attempt (or the earlier one died between modules) and every module runs.
+    """
+    if global_vars.asyncpg_pool is None:
+        return set()
+    try:
+        row = await global_vars.asyncpg_pool.fetchrow(
+            "SELECT enrichments_success, enrichments_failure FROM workflows WHERE wf_id = $1", workflow_id
+        )
+    except Exception:
+        logger.warning("Could not read the workflow's earlier module results", instance_id=workflow_id)
+        return set()
+    if row is None:
+        return set()
+    failures = row["enrichments_failure"] or []
+    if not any(entry.endswith(f":{INTERRUPTED_MARKER}") for entry in failures):
+        return set()
+    return set(row["enrichments_success"] or []) | {entry.split(":", 1)[0] for entry in failures}
+
+
+async def mark_module_started(workflow_id: str, module_name: str) -> None:
+    """Best-effort: record that the module is running (see INTERRUPTED_MARKER)."""
+    if global_vars.asyncpg_pool is None:
+        return
+    try:
+        await global_vars.asyncpg_pool.execute(
+            "UPDATE workflows SET enrichments_failure = array_prepend($2::text, enrichments_failure) WHERE wf_id = $1",
+            workflow_id,
+            f"{module_name}:{INTERRUPTED_MARKER}",
+        )
+    except Exception:
+        logger.warning("Could not mark module as started", module_name=module_name, instance_id=workflow_id)
+
+
+async def record_module_outcome(
+    workflow_id: str,
+    module_name: str | None = None,
+    *,
+    success: list[str] | None = None,
+    failure: list[str] | None = None,
+) -> None:
+    """Best-effort: append to the workflow's success/failure lists and clear the module's started marker."""
+    if global_vars.asyncpg_pool is None:
+        return
+    try:
+        await global_vars.asyncpg_pool.execute(
+            """
+            UPDATE workflows
+            SET enrichments_success = enrichments_success || $2::text[],
+                enrichments_failure = array_remove(enrichments_failure, $3::text) || $4::text[]
+            WHERE wf_id = $1
+            """,
+            workflow_id,
+            success or [],
+            f"{module_name}:{INTERRUPTED_MARKER}" if module_name else None,
+            failure or [],
+        )
+    except Exception:
+        logger.warning("Could not record module outcome", module_name=module_name, instance_id=workflow_id)
 
 
 async def store_enrichment_results(object_id: UUID, module_name: str, result: EnrichmentResult):
