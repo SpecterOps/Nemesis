@@ -1,4 +1,6 @@
 # enrichment_modules/certificate/analyzer.py
+import asyncio
+import os
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,9 +15,18 @@ from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.serialization import pkcs12
+from file_enrichment_modules.certificate.kdf_limits import check_kdf_limits
 from file_enrichment_modules.module_loader import EnrichmentModule
 
 logger = get_logger(__name__)
+
+# Certificates, keys and PFX files are a few KB; anything much larger is not worth reading into memory.
+CERTIFICATE_MAX_FILE_SIZE = int(os.getenv("CERTIFICATE_MAX_FILE_SIZE", str(5 * 1024 * 1024)))
+# Password attempts are skipped when a file asks for more KDF work than this. Typical values:
+# OpenSSL 2048, Windows 2000-10000, cryptography's PKCS12 builder 20000-ish, OWASP PBKDF2-SHA256 600000.
+CERTIFICATE_MAX_KDF_ITERATIONS = int(os.getenv("CERTIFICATE_MAX_KDF_ITERATIONS", "1000000"))
+# scrypt N*r*p (OpenSSL's PKCS#8 default is N=16384, r=8, p=1 -> 131072)
+CERTIFICATE_MAX_SCRYPT_WORK = int(os.getenv("CERTIFICATE_MAX_SCRYPT_WORK", str(2**20)))
 
 
 class CertificateAnalyzer(EnrichmentModule):
@@ -53,6 +64,15 @@ class CertificateAnalyzer(EnrichmentModule):
         # Check if it's a certificate-related file by extension or magic type
         file_extension = Path(file_enriched.file_name).suffix.lower()
         magic_type = file_enriched.magic_type.lower()
+
+        if file_enriched.size > CERTIFICATE_MAX_FILE_SIZE:
+            logger.debug(
+                "Skipping certificate analysis of oversized file",
+                object_id=object_id,
+                size=file_enriched.size,
+                max_size=CERTIFICATE_MAX_FILE_SIZE,
+            )
+            return False
 
         return (
             file_extension in self.valid_extensions
@@ -194,9 +214,28 @@ class CertificateAnalyzer(EnrichmentModule):
         """Parse certificate data and extract metadata."""
         result = {"certificates": [], "private_keys": [], "public_keys": [], "errors": [], "encryption_info": {}}
 
-        # Try password decryption first
-        decrypt_info = self._try_decrypt_with_passwords(data, file_extension)
-        result["encryption_info"] = decrypt_info
+        is_pkcs12 = file_extension in {".pfx", ".p12"}
+
+        # The KDF parameters come from the file: refuse to derive keys when they ask for too much work
+        kdf_check = check_kdf_limits(data, is_pkcs12, CERTIFICATE_MAX_KDF_ITERATIONS, CERTIFICATE_MAX_SCRYPT_WORK)
+        if not kdf_check.allowed:
+            logger.warning("Skipping certificate decryption", reason=kdf_check.reason)
+            result["encryption_info"] = {
+                "is_encrypted": True,
+                "password_found": None,
+                "decryption_successful": False,
+                "unsupported_algorithm": False,
+                "kdf_limit_exceeded": True,
+                "error_details": kdf_check.reason,
+            }
+            result["errors"].append(f"Skipped decryption: {kdf_check.reason}")
+            if is_pkcs12:
+                return result
+            decrypt_info = result["encryption_info"]
+        else:
+            # Try password decryption first
+            decrypt_info = self._try_decrypt_with_passwords(data, file_extension)
+            result["encryption_info"] = decrypt_info
 
         # Parse different certificate formats
         try:
@@ -245,8 +284,9 @@ class CertificateAnalyzer(EnrichmentModule):
                     password = decrypt_info["password_found"].encode("utf-8")
 
                 try:
-                    private_key = serialization.load_pem_private_key(data, password)
-                    result["private_keys"].append(self._extract_private_key_info(private_key))
+                    if kdf_check.allowed:
+                        private_key = serialization.load_pem_private_key(data, password)
+                        result["private_keys"].append(self._extract_private_key_info(private_key))
                 except Exception:
                     pass
 
@@ -382,7 +422,12 @@ class CertificateAnalyzer(EnrichmentModule):
                     password = encryption_info["password_found"]
                     report_lines.append(f"  - Password found: '{password}'")
                 else:
-                    if encryption_info.get("unsupported_algorithm"):
+                    if encryption_info.get("kdf_limit_exceeded"):
+                        report_lines.append(
+                            "  - Password cracking: SKIPPED (key derivation too expensive or unparseable)"
+                        )
+                        report_lines.append(f"  - Details: {encryption_info.get('error_details')}")
+                    elif encryption_info.get("unsupported_algorithm"):
                         report_lines.append("  - Password cracking: FAILED")
                         report_lines.append("  - Reason: File uses legacy/unsupported encryption algorithm")
                         if encryption_info.get("error_details"):
@@ -482,7 +527,7 @@ class CertificateAnalyzer(EnrichmentModule):
 
         return "\n".join(report_lines)
 
-    def analyze_certificate_file(self, file_path: str, file_extension: str | None = None) -> dict:
+    def analyze_certificate_file(self, file_path: str, file_extension: str | None = None) -> dict | None:
         """
         Analyze a certificate file and return parsed data.
 
@@ -496,10 +541,17 @@ class CertificateAnalyzer(EnrichmentModule):
                            temp file that doesn't preserve the original extension.
 
         Returns:
-            Dictionary containing parsed certificate data
+            Dictionary containing parsed certificate data, or None if the file is too large
         """
         with open(file_path, "rb") as f:
-            data = f.read()
+            data = f.read(CERTIFICATE_MAX_FILE_SIZE + 1)
+        if len(data) > CERTIFICATE_MAX_FILE_SIZE:
+            logger.warning(
+                "Skipping certificate analysis of oversized file",
+                file_path=file_path,
+                max_size=CERTIFICATE_MAX_FILE_SIZE,
+            )
+            return None
 
         if file_extension is None:
             file_extension = Path(file_path).suffix.lower()
@@ -515,6 +567,8 @@ class CertificateAnalyzer(EnrichmentModule):
             # This is important because temp files from storage don't preserve extensions
             file_extension = Path(file_enriched.file_name).suffix.lower()
             analysis_result = self.analyze_certificate_file(file_path, file_extension)
+            if analysis_result is None:
+                return None
 
             enrichment_result.results = analysis_result
 
@@ -549,11 +603,12 @@ class CertificateAnalyzer(EnrichmentModule):
         try:
             file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
 
+            # Parsing and password attempts are CPU-bound and blocking: keep them off the event loop
             if file_path:
-                return self._analyze_certificate(file_path, file_enriched)
+                return await asyncio.to_thread(self._analyze_certificate, file_path, file_enriched)
             else:
                 with self.storage.download(file_enriched.object_id) as temp_file:
-                    return self._analyze_certificate(temp_file.name, file_enriched)
+                    return await asyncio.to_thread(self._analyze_certificate, temp_file.name, file_enriched)
 
         except Exception:
             logger.exception(message="Error processing certificate file", file_object_id=object_id)
