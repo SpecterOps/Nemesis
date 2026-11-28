@@ -1,6 +1,7 @@
 """Tests for common.untrusted_sqlite: collected SQLite files must not stall file enrichment."""
 
 import asyncio
+import resource
 import sqlite3
 import time
 
@@ -8,9 +9,12 @@ import pytest
 from common.untrusted_sqlite import (
     SqliteTimeBudgetExceeded,
     UnexpectedSqliteSchema,
+    generated_columns,
+    read_schema_objects_async,
     read_untrusted_sqlite,
     read_untrusted_sqlite_async,
     require_tables,
+    schema_objects,
 )
 
 # A recursive query that returns no row and never terminates, as in the crafted Cookies file
@@ -175,3 +179,101 @@ def test_missing_file_is_not_created(tmp_path):
     with pytest.raises(sqlite3.OperationalError):
         read_untrusted_sqlite(path, read_cookies)
     assert not path.exists()
+
+
+# --- value size limit and generated columns ---
+
+
+def generated_cookies(path, expression="zeroblob(100000000)", rows=5):
+    """The memory bomb from the report: a few KB on disk, 100 MB per row read."""
+    return make_db(
+        path,
+        f"CREATE TABLE cookies (host_key TEXT, name TEXT AS ({expression}) VIRTUAL)",
+        *[f"INSERT INTO cookies (host_key) VALUES ('h{i}')" for i in range(rows)],
+    )
+
+
+def max_rss_mb():
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
+
+
+def test_generated_column_is_refused_by_require_tables(tmp_path):
+    path = generated_cookies(tmp_path / "Cookies")
+    with pytest.raises(UnexpectedSqliteSchema, match="'cookies' has generated columns: name"):
+        read_untrusted_sqlite(path, read_cookies)
+
+
+def test_stored_generated_column_is_refused(tmp_path):
+    path = make_db(tmp_path / "Cookies", "CREATE TABLE cookies (host_key TEXT, name TEXT AS (host_key) STORED)")
+    with pytest.raises(UnexpectedSqliteSchema, match="generated columns"):
+        read_untrusted_sqlite(path, read_cookies)
+
+
+def test_generated_column_is_refused_with_bytes_text_factory(tmp_path):
+    path = generated_cookies(tmp_path / "Cookies")
+    with pytest.raises(UnexpectedSqliteSchema, match="generated columns"):
+        read_untrusted_sqlite(path, read_as_bytes)
+
+
+def test_virtual_table_is_refused(tmp_path):
+    path = make_db(tmp_path / "Cookies", "CREATE VIRTUAL TABLE cookies USING fts5(host_key, name)")
+    with pytest.raises(UnexpectedSqliteSchema, match="found virtual table"):
+        read_untrusted_sqlite(path, read_cookies)
+
+
+@pytest.mark.parametrize("expression", ["zeroblob(100000000)", "printf('%.*c', 100000000, 'x')"])
+def test_generated_column_read_directly_stays_bounded(tmp_path, expression):
+    """Even a reader that skips require_tables can't make SQLite build a value over the size limit."""
+    path = generated_cookies(tmp_path / "Cookies", expression)
+    before = max_rss_mb()
+    try:
+        rows = read_untrusted_sqlite(path, lambda c: c.execute("SELECT name FROM cookies").fetchall())
+    except sqlite3.DataError as e:
+        assert "too big" in str(e)
+    else:
+        assert all(value is None for (value,) in rows)  # printf returns NULL past the limit
+    # Unbounded, five 100 MB rows take about 500 MB
+    assert max_rss_mb() - before < 100
+
+
+def test_stored_value_over_the_limit_raises(tmp_path):
+    path = make_db(tmp_path / "data.db", "CREATE TABLE t (x)", "INSERT INTO t VALUES (zeroblob(2000000))")
+    with pytest.raises(sqlite3.DataError, match="too big"):
+        read_untrusted_sqlite(path, lambda c: c.execute("SELECT x FROM t").fetchall(), max_value_bytes=1_000_000)
+    # The same value is fine under the default limit
+    assert len(read_untrusted_sqlite(path, lambda c: c.execute("SELECT x FROM t").fetchone()[0])) == 2_000_000
+
+
+def test_generated_columns_lists_only_generated(tmp_path):
+    path = make_db(
+        tmp_path / "data.db",
+        'CREATE TABLE "odd ""t""" (a, b AS (a + 1) VIRTUAL, c AS (a * 2) STORED, d)',
+    )
+    assert read_untrusted_sqlite(path, lambda c: generated_columns(c, 'odd "t"')) == ["b", "c"]
+
+
+def test_schema_objects(tmp_path):
+    path = make_db(
+        tmp_path / "Cookies",
+        "CREATE TABLE Cookies (host_key, name)",
+        "CREATE UNIQUE INDEX cookies_unique_index ON Cookies (host_key, name)",
+        "CREATE VIEW v AS SELECT 1",
+    )
+    assert read_untrusted_sqlite(path, schema_objects) == {
+        "cookies": "table",
+        "cookies_unique_index": "index",
+        "v": "view",
+    }
+
+
+@pytest.mark.asyncio
+async def test_read_schema_objects_async(cookies_table):
+    assert await read_schema_objects_async(cookies_table) == {"cookies": "table"}
+
+
+@pytest.mark.asyncio
+async def test_read_schema_objects_async_of_a_non_database_is_empty(tmp_path):
+    path = tmp_path / "Cookies"
+    path.write_bytes(b"SQLite format 3\x00" + b"\xff" * 4096)
+    assert await read_schema_objects_async(path) == {}
+    assert await read_schema_objects_async(tmp_path / "missing") == {}
