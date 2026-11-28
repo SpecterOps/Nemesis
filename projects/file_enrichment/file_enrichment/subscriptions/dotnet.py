@@ -5,7 +5,7 @@ import uuid
 from typing import Any
 
 import file_enrichment.global_vars as global_vars
-from common.helpers import jsonb_dumps
+from common.helpers import jsonb_dumps, nesting_limit_reached
 from common.logger import get_logger
 from common.models import (
     CloudEvent,
@@ -150,30 +150,37 @@ async def store_dotnet_results(
                 enrichment_result.transforms = [decompilation]
 
                 # Publish the decompiled file as a new file message
-                file_message = File(
-                    object_id=decompilation_object_id,
-                    agent_id=file_enriched.agent_id,
-                    source=file_enriched.source,
-                    project=file_enriched.project,
-                    timestamp=file_enriched.timestamp,
-                    expiration=file_enriched.expiration,
-                    path=f"{file_enriched.path}/decompiled.zip",
-                    originating_object_id=file_enriched.object_id,
-                    nesting_level=(file_enriched.nesting_level or 0) + 1,
-                )
+                if nesting_limit_reached(file_enriched.nesting_level):
+                    logger.warning(
+                        "Assembly is nested too deeply, not publishing its decompiled source",
+                        object_id=object_id,
+                        nesting_level=file_enriched.nesting_level,
+                    )
+                else:
+                    file_message = File(
+                        object_id=decompilation_object_id,
+                        agent_id=file_enriched.agent_id,
+                        source=file_enriched.source,
+                        project=file_enriched.project,
+                        timestamp=file_enriched.timestamp,
+                        expiration=file_enriched.expiration,
+                        path=f"{file_enriched.path}/decompiled.zip",
+                        originating_object_id=file_enriched.object_id,
+                        nesting_level=(file_enriched.nesting_level or 0) + 1,
+                    )
 
-                await global_vars.get_dapr_client().publish_event(
-                    pubsub_name=FILES_PUBSUB,
-                    topic_name=FILES_NEW_FILE_TOPIC,
-                    data=json.dumps(file_message.model_dump(exclude_unset=True, mode="json")),
-                    data_content_type="application/json",
-                )
+                    await global_vars.get_dapr_client().publish_event(
+                        pubsub_name=FILES_PUBSUB,
+                        topic_name=FILES_NEW_FILE_TOPIC,
+                        data=json.dumps(file_message.model_dump(exclude_unset=True, mode="json")),
+                        data_content_type="application/json",
+                    )
 
-                logger.info(
-                    "Submitted decompiled source ZIP to Nemesis",
-                    decompiled_object_id=decompilation_object_id,
-                    originating_object_id=object_id,
-                )
+                    logger.info(
+                        "Submitted decompiled source ZIP to Nemesis",
+                        decompiled_object_id=decompilation_object_id,
+                        originating_object_id=object_id,
+                    )
 
         # Handle analysis results
         findings_list = []

@@ -14,6 +14,7 @@ from uuid import UUID
 
 import lief
 import yara_x
+from common.helpers import nesting_limit_reached
 from common.logger import get_logger
 from common.models import EnrichmentResult
 from common.state_helpers import get_file_enriched_async
@@ -609,6 +610,14 @@ rule python_packed_executable
                 },
             )
             enrichment_result.transforms.append(transform)
+
+            if nesting_limit_reached(file_enriched.nesting_level):
+                logger.warning(
+                    "PE is nested too deeply, not publishing its unpacked Python",
+                    object_id=file_enriched.object_id,
+                    nesting_level=file_enriched.nesting_level,
+                )
+                return enrichment_result
 
             # Publish the unpacked file as a new file message so it gets tracked in the database
             file_message = File(

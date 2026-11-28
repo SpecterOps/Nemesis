@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import posixpath
 import re
 from dataclasses import asdict, dataclass
@@ -70,6 +71,16 @@ def is_container(mime_type: str) -> bool:
     }
 
     return mime_type in supported_mime_types
+
+
+# Files extracted from containers, or carved out of other files, are republished with nesting_level + 1.
+# Stop producing children past this depth, so a self-reproducing archive cannot recurse forever.
+MAX_EXTRACTION_NESTING_LEVEL = int(os.getenv("MAX_EXTRACTION_NESTING_LEVEL", "8"))
+
+
+def nesting_limit_reached(nesting_level: int | None) -> bool:
+    """Return whether a file is nested too deeply for its children to be extracted and republished."""
+    return (nesting_level or 0) >= MAX_EXTRACTION_NESTING_LEVEL
 
 
 def is_text_file(file_path: str, sample_size: int = 1024):

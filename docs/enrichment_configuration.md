@@ -24,6 +24,15 @@ A higher score will return fewer false positives at the risk of increased false 
 Currently the PII module detects the following entity types: `CREDIT_CARD`, `US_SSN`, `UK_NINO`. To add or remove PII entity types (defined at https://microsoft.github.io/presidio/supported_entities/), modify the `PII_ENTITY_CONFIG` at the top of the [PII file enrichment module](https://github.com/SpecterOps/Nemesis/blob/main/libs/file_enrichment_modules/file_enrichment_modules/pii/analyzer.py).
 
 
+## Nested Archives
+
+Files extracted from an archive (or carved out of another file, such as unpacked Python from a PE) are submitted back into Nemesis with their nesting level increased by one. Files at or past `MAX_EXTRACTION_NESTING_LEVEL` (default `8`) are still enriched, but nothing more is extracted from them, so an archive that contains itself cannot be extracted forever. Set it in your `.env` or in [compose.yaml](https://github.com/SpecterOps/Nemesis/blob/main/compose.yaml):
+
+```bash
+export MAX_EXTRACTION_NESTING_LEVEL=5
+```
+
+
 ## Document Conversion
 
 ### ENV Variables

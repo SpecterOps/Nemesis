@@ -251,6 +251,7 @@ services:
     environment: &file-enrichment-environment
       ENABLE_PII_DETECTION: ${ENABLE_PII_DETECTION:-false}
       PII_DETECTION_THRESHOLD: ${PII_DETECTION_THRESHOLD:-0.7}
+      MAX_EXTRACTION_NESTING_LEVEL: ${MAX_EXTRACTION_NESTING_LEVEL:-8}
       APP_ID: file-enrichment
       DAPR_GRPC_PORT: 50003
       DAPR_HTTP_PORT: 3503

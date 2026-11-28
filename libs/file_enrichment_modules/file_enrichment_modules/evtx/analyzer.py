@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from uuid import UUID
 
 import evtx as evtx_lib
+from common.helpers import nesting_limit_reached
 from common.logger import get_logger
 from common.models import EnrichmentResult, FileObject, Finding, FindingCategory, FindingOrigin, Transform
 from common.state_helpers import get_file_enriched_async
@@ -1117,7 +1118,13 @@ class EVTXAnalyzer(EnrichmentModule):
         # Each reassembled script block is uploaded and published as a new file
         # so the full enrichment pipeline (Titus, YARA, etc.) runs on it.
         resubmitted_count = 0
-        if script_block_data:
+        if script_block_data and nesting_limit_reached(file_enriched.nesting_level):
+            logger.warning(
+                "EVTX is nested too deeply, not resubmitting its script blocks",
+                object_id=file_enriched.object_id,
+                nesting_level=file_enriched.nesting_level,
+            )
+        elif script_block_data:
             from common.models import File
             from common.queues import FILES_NEW_FILE_TOPIC, FILES_PUBSUB
             from dapr.aio.clients import DaprClient

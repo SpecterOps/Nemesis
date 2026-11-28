@@ -471,6 +471,7 @@ fileEnrichment:
   env:
     enablePiiDetection: "false"
     piiDetectionThreshold: "0.7"
+    maxExtractionNestingLevel: "8"
     maxParallelWorkflows: "5"
     maxWorkflowExecutionTime: "300"
   resources:
