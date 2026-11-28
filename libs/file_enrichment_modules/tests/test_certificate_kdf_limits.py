@@ -22,6 +22,7 @@ from file_enrichment_modules.certificate.kdf_limits import (
     pem_kdf_cost,
     pkcs12_kdf_cost,
 )
+from file_enrichment_modules.isolation import IsolatedCallError
 
 FIXTURES_DIR = os.path.join(os.path.dirname(__file__), "fixtures", "test_files")
 HUGE = 2**31 - 1
@@ -349,7 +350,7 @@ class TestCertificateAnalyzerLimits:
         path = write(tmp_path, "big.pem", b"A" * 1025)
         assert get_analyzer().analyze_certificate_file(path) is None
         file_enriched = SimpleNamespace(file_name="big.pem")
-        assert get_analyzer()._analyze_certificate(path, file_enriched) is None
+        assert asyncio.run(get_analyzer()._analyze_certificate(path, file_enriched)) is None
 
     def test_file_at_size_limit_processed(self, tmp_path, monkeypatch):
         with open(os.path.join(FIXTURES_DIR, "cert_with_san.pem"), "rb") as f:
@@ -367,26 +368,29 @@ class TestCertificateAnalyzerLimits:
         with patch.object(analyzer_module, "get_file_enriched_async", AsyncMock(return_value=file_enriched)):
             assert asyncio.run(get_analyzer().should_process(uuid4())) is expected
 
-    def test_process_runs_analysis_off_the_event_loop(self, tmp_path):
+    def test_process_parses_in_a_child_process(self, tmp_path):
         file_enriched = SimpleNamespace(file_name="cert_with_san.pem", magic_type="PEM certificate", size=100)
         analyzer = get_analyzer()
-        loop_threads = {}
+        analyzer.storage.upload_file.return_value = uuid4()
+        with patch.object(analyzer_module, "get_file_enriched_async", AsyncMock(return_value=file_enriched)):
+            result = asyncio.run(analyzer.process(uuid4(), os.path.join(FIXTURES_DIR, "cert_with_san.pem")))
+        assert result is not None
+        assert len(result.results["certificates"]) == 1
+        assert result.transforms[0].type == "displayable_parsed"
 
-        def fake_analyze(file_path, fe):
-            import threading
+    def test_child_entry_point_needs_no_storage(self):
+        with patch.object(analyzer_module, "StorageMinio", side_effect=AssertionError("storage used")):
+            result = analyzer_module.analyze_certificate_path(os.path.join(FIXTURES_DIR, "cert_with_san.pem"), ".pem")
+        assert len(result["certificates"]) == 1
 
-            loop_threads["worker"] = threading.get_ident()
-            return "result"
+    def test_parse_timeout_returns_none(self, monkeypatch):
+        monkeypatch.setattr(analyzer_module, "run_isolated", AsyncMock(side_effect=TimeoutError("timed out")))
+        file_enriched = SimpleNamespace(file_name="cert_with_san.pem")
+        path = os.path.join(FIXTURES_DIR, "cert_with_san.pem")
+        assert asyncio.run(get_analyzer()._analyze_certificate(path, file_enriched)) is None
 
-        async def run():
-            import threading
-
-            loop_threads["loop"] = threading.get_ident()
-            with (
-                patch.object(analyzer_module, "get_file_enriched_async", AsyncMock(return_value=file_enriched)),
-                patch.object(analyzer, "_analyze_certificate", side_effect=fake_analyze),
-            ):
-                return await analyzer.process(uuid4(), os.path.join(FIXTURES_DIR, "cert_with_san.pem"))
-
-        assert asyncio.run(run()) == "result"
-        assert loop_threads["worker"] != loop_threads["loop"]
+    def test_parse_error_returns_none(self, monkeypatch):
+        monkeypatch.setattr(analyzer_module, "run_isolated", AsyncMock(side_effect=IsolatedCallError("MemoryError")))
+        file_enriched = SimpleNamespace(file_name="cert_with_san.pem")
+        path = os.path.join(FIXTURES_DIR, "cert_with_san.pem")
+        assert asyncio.run(get_analyzer()._analyze_certificate(path, file_enriched)) is None

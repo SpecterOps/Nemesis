@@ -16,6 +16,7 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.serialization import pkcs12
 from file_enrichment_modules.certificate.kdf_limits import check_kdf_limits
+from file_enrichment_modules.isolation import IsolatedCallError, run_isolated
 from file_enrichment_modules.module_loader import EnrichmentModule
 
 logger = get_logger(__name__)
@@ -27,35 +28,39 @@ CERTIFICATE_MAX_FILE_SIZE = int(os.getenv("CERTIFICATE_MAX_FILE_SIZE", str(5 * 1
 CERTIFICATE_MAX_KDF_ITERATIONS = int(os.getenv("CERTIFICATE_MAX_KDF_ITERATIONS", "1000000"))
 # scrypt N*r*p (OpenSSL's PKCS#8 default is N=16384, r=8, p=1 -> 131072)
 CERTIFICATE_MAX_SCRYPT_WORK = int(os.getenv("CERTIFICATE_MAX_SCRYPT_WORK", str(2**20)))
+# Parsing and password attempts run in a child process that is killed after this long. The KDF limits are checked
+# before any attempt, but a key bag inside an encrypted part of a PFX can only be checked after that part is
+# decrypted, so its iteration count is bounded by this timeout instead.
+CERTIFICATE_PARSE_TIMEOUT_SECONDS = float(os.getenv("CERTIFICATE_PARSE_TIMEOUT_SECONDS", "60"))
 
 
 class CertificateAnalyzer(EnrichmentModule):
     name: str = "certificate_analyzer"
     dependencies: list[str] = []
 
+    # Valid certificate file extensions
+    valid_extensions = frozenset({".pem", ".crt", ".cer", ".der", ".p7b", ".p7c", ".pfx", ".p12"})
+
+    # Common passwords to try for encrypted certificates/keys
+    common_passwords = (
+        "",
+        "12345",
+        "123456",
+        "12345678",
+        "123456789",
+        "password",
+        "password123",
+        "qwerty123",
+        "qwerty1",
+        "secret",
+        "123123",
+    )
+
     def __init__(self):
         self.storage = StorageMinio()
         self.workflows = ["default"]
 
         self.asyncpg_pool = None  # type: ignore
-
-        # Valid certificate file extensions
-        self.valid_extensions = {".pem", ".crt", ".cer", ".der", ".p7b", ".p7c", ".pfx", ".p12"}
-
-        # Common passwords to try for encrypted certificates/keys
-        self.common_passwords = [
-            "",
-            "12345",
-            "123456",
-            "12345678",
-            "123456789",
-            "password",
-            "password123",
-            "qwerty123",
-            "qwerty1",
-            "secret",
-            "123123",
-        ]
 
     async def should_process(self, object_id: UUID, file_path: str | None = None) -> bool:
         """Determine if this module should run."""
@@ -558,18 +563,36 @@ class CertificateAnalyzer(EnrichmentModule):
 
         return self._parse_certificate_data(data, file_extension)
 
-    def _analyze_certificate(self, file_path: str, file_enriched) -> EnrichmentResult | None:
+    async def _analyze_certificate(self, file_path: str, file_enriched) -> EnrichmentResult | None:
         """Analyze certificate file and generate enrichment result."""
-        enrichment_result = EnrichmentResult(module_name=self.name, dependencies=self.dependencies)
+        if os.path.getsize(file_path) > CERTIFICATE_MAX_FILE_SIZE:
+            logger.warning("Skipping certificate analysis of oversized file", file_name=file_enriched.file_name)
+            return None
 
+        # Get file extension from the original filename, not the temp file path
+        # This is important because temp files from storage don't preserve extensions
+        file_extension = Path(file_enriched.file_name).suffix.lower()
         try:
-            # Get file extension from the original filename, not the temp file path
-            # This is important because temp files from storage don't preserve extensions
-            file_extension = Path(file_enriched.file_name).suffix.lower()
-            analysis_result = self.analyze_certificate_file(file_path, file_extension)
-            if analysis_result is None:
-                return None
+            analysis_result = await run_isolated(
+                __name__,
+                analyze_certificate_path.__name__,
+                file_path,
+                file_extension,
+                timeout=CERTIFICATE_PARSE_TIMEOUT_SECONDS,
+            )
+        except (TimeoutError, IsolatedCallError) as e:
+            logger.warning(
+                "Certificate parsing failed or timed out", file_name=file_enriched.file_name, error=str(e)[:300]
+            )
+            return None
+        if analysis_result is None:
+            return None
 
+        return await asyncio.to_thread(self._build_result, analysis_result, file_enriched)
+
+    def _build_result(self, analysis_result: dict, file_enriched) -> EnrichmentResult | None:
+        enrichment_result = EnrichmentResult(module_name=self.name, dependencies=self.dependencies)
+        try:
             enrichment_result.results = analysis_result
 
             # Generate human-readable report
@@ -603,16 +626,21 @@ class CertificateAnalyzer(EnrichmentModule):
         try:
             file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
 
-            # Parsing and password attempts are CPU-bound and blocking: keep them off the event loop
             if file_path:
-                return await asyncio.to_thread(self._analyze_certificate, file_path, file_enriched)
+                return await self._analyze_certificate(file_path, file_enriched)
             else:
                 with self.storage.download(file_enriched.object_id) as temp_file:
-                    return await asyncio.to_thread(self._analyze_certificate, temp_file.name, file_enriched)
+                    return await self._analyze_certificate(temp_file.name, file_enriched)
 
         except Exception:
             logger.exception(message="Error processing certificate file", file_object_id=object_id)
             return None
+
+
+def analyze_certificate_path(file_path: str, file_extension: str) -> dict | None:
+    """Parse a certificate file without storage or database access: the entry point of the child process."""
+    analyzer = CertificateAnalyzer.__new__(CertificateAnalyzer)  # skip __init__, which connects to storage
+    return analyzer.analyze_certificate_file(file_path, file_extension)
 
 
 def create_enrichment_module() -> EnrichmentModule:
