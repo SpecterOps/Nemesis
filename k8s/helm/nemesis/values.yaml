@@ -472,6 +472,10 @@ fileEnrichment:
     enablePiiDetection: "false"
     piiDetectionThreshold: "0.7"
     maxExtractionNestingLevel: "8"
+    # Seconds one enrichment module may run on a file before it is abandoned
+    moduleTimeoutSeconds: "180"
+    # Enrichment module calls that run at the same time (one worker thread each)
+    moduleWorkers: "8"
     maxParallelWorkflows: "5"
     maxWorkflowExecutionTime: "300"
   resources:

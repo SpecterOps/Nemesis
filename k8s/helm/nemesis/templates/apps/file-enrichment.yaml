@@ -51,6 +51,10 @@ spec:
               value: {{ .Values.fileEnrichment.env.piiDetectionThreshold | quote }}
             - name: MAX_EXTRACTION_NESTING_LEVEL
               value: {{ .Values.fileEnrichment.env.maxExtractionNestingLevel | quote }}
+            - name: ENRICHMENT_MODULE_TIMEOUT_SECONDS
+              value: {{ .Values.fileEnrichment.env.moduleTimeoutSeconds | quote }}
+            - name: ENRICHMENT_MODULE_WORKERS
+              value: {{ .Values.fileEnrichment.env.moduleWorkers | quote }}
             - name: MAX_PARALLEL_WORKFLOWS
               value: {{ .Values.fileEnrichment.env.maxParallelWorkflows | quote }}
             - name: MAX_WORKFLOW_EXECUTION_TIME
