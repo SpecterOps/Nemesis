@@ -1,0 +1,318 @@
+"""Parsing of untrusted Office documents.
+
+Everything here runs in a resource-limited child process (see OfficeAnalyzer.process), so this module
+must stay importable without the storage/database stack.
+"""
+
+import datetime
+import io
+import xml.dom.minidom
+import zipfile
+from typing import Any
+
+import msoffcrypto
+import olefile
+from common.logger import get_logger
+from file_enrichment_modules.office_doc.office2john import extract_file_encryption_hash
+from file_enrichment_modules.office_doc.ole_guard import (
+    MAX_XML_MEMBER_SIZE,
+    OLE_MAGIC,
+    is_ole_file,
+    ole_file_problem,
+    ole_header_problem,
+    ole_member_problem,
+)
+from oletools.olevba import VBA_Parser
+
+logger = get_logger(__name__)
+
+
+def check_encryption(file_path: str) -> tuple[bool, str | None]:
+    """Check if an Office file is encrypted and return its hash if present."""
+
+    is_encrypted = False
+    enc_hash = None
+
+    # Only OLE containers can be encrypted (an encrypted OOXML file is an OLE wrapper); skip zips so
+    # msoffcrypto does not read their members, and skip OLE files with a malformed header.
+    if not is_ole_file(file_path) or ole_file_problem(file_path):
+        return False, None
+
+    with open(file_path, "rb") as f:
+        try:
+            office_file = msoffcrypto.OfficeFile(f)
+            is_encrypted = office_file.is_encrypted()
+        except Exception:
+            pass
+
+    if is_encrypted:
+        enc_hash = extract_file_encryption_hash(file_path)
+        is_encrypted = bool(enc_hash and enc_hash.startswith("$o"))
+
+    return is_encrypted, enc_hash if is_encrypted else None
+
+
+def check_rms_protected(file_path):
+    """Check if a file is RMS protected by looking for the DRMEncryptedTransform folder"""
+    try:
+        with zipfile.ZipFile(file_path, "r") as zip_ref:
+            file_list = zip_ref.namelist()
+
+            # Check for the specific folder path that indicates RMS protection
+            for file in file_list:
+                if "DRMEncryptedTransform" in file:
+                    return True
+
+    except Exception:
+        pass
+
+    # Try OLE approach if ZIP check failed or returned False
+    try:
+        if olefile.isOleFile(file_path) and not ole_file_problem(file_path):
+            with olefile.OleFileIO(file_path) as ole:
+                if ole.exists("\x06DataSpaces/TransformInfo/DRMEncryptedTransform"):
+                    return True
+    except Exception:
+        pass
+
+    return False
+
+
+def _collect_macros(vba_parser: VBA_Parser) -> list[dict[str, Any]]:
+    macros = []
+    try:
+        if vba_parser.detect_vba_macros():
+            for filename, stream_path, vba_filename, vba_code in vba_parser.extract_macros():
+                if vba_code:
+                    macros.append(
+                        {
+                            "filename": filename,
+                            "stream_path": stream_path,
+                            "vba_filename": vba_filename,
+                            "vba_code": vba_code,
+                        }
+                    )
+    finally:
+        vba_parser.close()
+    return macros
+
+
+def _extract_zip_macros(file_path: str) -> list[dict[str, Any]]:
+    """Extract macros from the OLE members (e.g. vbaProject.bin) of a zip-based Office file.
+
+    Does what VBA_Parser does for OpenXML files, but skips members that are too large, compress
+    suspiciously well, or have a malformed OLE header instead of reading them whole.
+    """
+    macros = []
+    with zipfile.ZipFile(file_path) as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            try:
+                with zf.open(info) as fh:
+                    if fh.read(len(OLE_MAGIC)) != OLE_MAGIC:
+                        continue
+                if problem := ole_member_problem(info):
+                    logger.warning("Skipping zip member", member=info.filename, reason=problem, file_path=file_path)
+                    continue
+                with zf.open(info) as fh:
+                    data = fh.read()
+                if problem := ole_header_problem(io.BytesIO(data)):
+                    logger.warning("Skipping zip member", member=info.filename, reason=problem, file_path=file_path)
+                    continue
+                macros.extend(_collect_macros(VBA_Parser(info.filename, data=data, container=file_path)))
+            except Exception as e:
+                logger.warning("Error extracting macros", member=info.filename, error=str(e), file_path=file_path)
+    return macros
+
+
+def extract_macros(file_path: str) -> list[dict[str, Any]]:
+    """Extract macro code from Office documents."""
+    try:
+        if zipfile.is_zipfile(file_path):
+            return _extract_zip_macros(file_path)
+        if is_ole_file(file_path) and (problem := ole_file_problem(file_path)):
+            logger.warning("Skipping macro extraction", reason=problem, file_path=file_path)
+            return []
+        return _collect_macros(VBA_Parser(file_path))
+    except Exception as e:
+        logger.warning("Error extracting macros", error=str(e), file_path=file_path)
+        return []
+
+
+def parse_office_ole_file(file_path: str) -> dict[str, Any]:
+    """
+    Parse an OLE Office file (doc, xls, ppt) and return its metadata.
+    """
+    parsed_data = {
+        "is_encrypted": False,
+        "encryption_hash": None,
+        "is_rms_protected": False,
+        "title": None,
+        "creator": None,
+        "created": None,
+        "modified": None,
+        "keywords": None,
+        "comments": None,
+        "last_modified_by": None,
+        "subject": None,
+        "creating_application": None,
+        "total_edit_time": None,
+        "num_pages": None,
+        "num_slides": None,
+        "num_chars": None,
+        "has_macros": False,
+        "macros": [],
+    }
+
+    try:
+        if is_ole_file(file_path) and (problem := ole_file_problem(file_path)):
+            parsed_data["error"] = f"Malformed OLE file: {problem}"
+            return parsed_data
+
+        # Check encryption first
+        is_encrypted, enc_hash = check_encryption(file_path)
+
+        if is_encrypted:
+            parsed_data["is_encrypted"] = True
+            parsed_data["encryption_hash"] = enc_hash
+            return parsed_data
+
+        if check_rms_protected(file_path):
+            parsed_data["is_rms_protected"] = True
+            # return parsed_data
+
+        if not olefile.isOleFile(file_path):
+            parsed_data["error"] = "Not a valid OLE format file"
+            return parsed_data
+
+        with olefile.OleFileIO(file_path) as ole:
+            meta = ole.get_metadata()
+
+            # Map metadata fields with proper decoding
+            metadata_fields = {
+                "title": ("title", str),
+                "creator": ("author", str),
+                "keywords": ("keywords", str),
+                "comments": ("comments", str),
+                "last_modified_by": ("last_saved_by", str),
+                "subject": ("subject", str),
+                "creating_application": ("creating_application", str),
+            }
+
+            for field, (meta_attr, type_converter) in metadata_fields.items():
+                try:
+                    value = getattr(meta, meta_attr).decode("utf-8")
+                    parsed_data[field] = type_converter(value) if value else None
+                except (AttributeError, UnicodeDecodeError):
+                    continue
+
+            # Handle numeric fields
+            numeric_fields = ["total_edit_time", "num_pages", "num_slides", "num_chars"]
+            for field in numeric_fields:
+                try:
+                    parsed_data[field] = getattr(meta, field)
+                except AttributeError:
+                    continue
+
+            # Handle dates
+            try:
+                parsed_data["created"] = meta.create_time.isoformat() if meta.create_time else None  # pyright: ignore[reportAttributeAccessIssue]
+                parsed_data["modified"] = meta.last_saved_time.isoformat() if meta.last_saved_time else None  # pyright: ignore[reportAttributeAccessIssue]
+            except AttributeError:
+                pass
+
+            # Extract macros if not encrypted
+            if not parsed_data["is_encrypted"]:
+                macros = extract_macros(file_path)
+                parsed_data["has_macros"] = len(macros) > 0
+                parsed_data["macros"] = macros
+
+    except Exception as e:
+        logger.exception(message="Error parsing Office OLE file")
+        parsed_data["error"] = f"Error parsing Office OLE file: {str(e)}"
+
+    return parsed_data
+
+
+def parse_office_new_file(file_path: str) -> dict[str, Any]:
+    """
+    Parse a new Office file (docx, xlsx, pptx) and return its metadata.
+    """
+    parsed_data = {
+        "is_encrypted": False,
+        "encryption_hash": None,
+        "is_rms_protected": False,
+        "title": None,
+        "subject": None,
+        "creator": None,
+        "keywords": None,
+        "description": None,
+        "last_modified_by": None,
+        "revision": None,
+        "created": None,
+        "modified": None,
+        "has_macros": False,
+        "macros": [],
+    }
+
+    try:
+        # Check encryption first
+        is_encrypted, enc_hash = check_encryption(file_path)
+        if is_encrypted:
+            parsed_data["is_encrypted"] = True
+            parsed_data["encryption_hash"] = enc_hash
+            return parsed_data
+
+        if check_rms_protected(file_path):
+            parsed_data["is_rms_protected"] = True
+
+        # If not encrypted, extract metadata
+        with zipfile.ZipFile(file_path, "r") as myFile:
+            if myFile.getinfo("docProps/core.xml").file_size > MAX_XML_MEMBER_SIZE:
+                raise ValueError("docProps/core.xml is too large")
+            doc = xml.dom.minidom.parseString(myFile.read("docProps/core.xml"))
+
+            # Extract metadata fields
+            metadata_fields = {
+                "title": ("dc:title", str),
+                "subject": ("dc:subject", str),
+                "creator": ("dc:creator", str),
+                "keywords": ("cp:keywords", str),
+                "description": ("dc:description", str),
+                "last_modified_by": ("cp:lastModifiedBy", str),
+                "revision": ("cp:revision", int),
+            }
+
+            for field, (tag, type_converter) in metadata_fields.items():
+                try:
+                    value = doc.getElementsByTagName(tag)[0].childNodes[0].data  # pyright: ignore[reportAttributeAccessIssue]
+                    parsed_data[field] = type_converter(value) if value else None
+                except (IndexError, AttributeError):
+                    continue
+
+            # Handle dates
+            for date_field, tag in [("created", "dcterms:created"), ("modified", "dcterms:modified")]:
+                try:
+                    date_string = doc.getElementsByTagName(tag)[0].childNodes[0].data  # pyright: ignore[reportAttributeAccessIssue]
+                    dt = datetime.datetime.strptime(date_string, "%Y-%m-%dT%H:%M:%Sz")
+                    parsed_data[date_field] = dt.isoformat()
+                except (IndexError, AttributeError, ValueError):
+                    continue
+
+            # Extract macros if not encrypted
+            if not parsed_data["is_encrypted"]:
+                macros = extract_macros(file_path)
+                parsed_data["has_macros"] = len(macros) > 0
+                parsed_data["macros"] = macros
+
+    except Exception as e:
+        logger.exception(message="Error parsing new Office file")
+        parsed_data["error"] = f"Error parsing Office file: {str(e)}"
+
+    return parsed_data
+
+
+def parse_office_file(file_path: str, is_openxml: bool) -> dict[str, Any]:
+    """Entry point for the isolated child process."""
+    return parse_office_new_file(file_path) if is_openxml else parse_office_ole_file(file_path)

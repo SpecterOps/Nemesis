@@ -1619,6 +1619,7 @@ class OleFileIO:
             fat1 = self.sect2array(sect)
             self.dumpsect(sect)
         # The FAT is a sector chain starting at the first index of itself.
+        isect = ENDOFCHAIN
         for isect in fat1:
             isect = isect & 0xFFFFFFFF  # JYTHON-WORKAROUND
             debug("isect = %X" % isect)
@@ -1626,12 +1627,15 @@ class OleFileIO:
                 # the end of the sector chain has been reached
                 debug("found end of sector chain")
                 break
+            if len(self.fat) >= self.nb_sect:
+                # the FAT already covers every sector in the file; more is a malformed header
+                break
             # read the FAT sector
             s = self.getsect(isect)
             # parse it as an array of 32 bits integers, and add it to the
-            # global FAT array
+            # global FAT array (in place: rebuilding it each time is quadratic)
             nextfat = self.sect2array(s)
-            self.fat = self.fat + nextfat
+            self.fat.extend(nextfat)
         return isect
 
     def loadfat(self, header):
@@ -1680,9 +1684,15 @@ class OleFileIO:
             debug("nb_difat = %d" % nb_difat)
             if self.csectDif != nb_difat:
                 raise OSError("incorrect DIFAT")
+            if nb_difat > self.nb_sect:
+                raise OSError("incorrect DIFAT, more DIFAT sectors than the file holds")
             isect_difat = self.sectDifStart
+            seen_difat = set()
             for i in iterrange(nb_difat):
                 debug("DIFAT block %d, sector %X" % (i, isect_difat))
+                if isect_difat >= self.nb_sect or isect_difat in seen_difat:
+                    raise OSError("incorrect DIFAT, sector out of range or chain loops")
+                seen_difat.add(isect_difat)
                 # TODO: check if corresponding FAT SID = DIFSECT
                 sector_difat = self.getsect(isect_difat)
                 difat = self.sect2array(sector_difat)
@@ -2188,12 +2198,14 @@ class OleFileIO:
                 s = b"****" + fp.read(i32(fp.read(4)) - 4)
                 # number of properties:
                 num_props = i32(s, 4)
+                # each property needs an 8-byte (id, offset) entry, so a larger count is bogus
+                num_props = min(num_props, len(s) // 8)
             except BaseException as exc:
                 # catch exception while parsing property header, and only raise
                 # a DEFECT_INCORRECT then return an empty dict, because this is not
                 # a fatal error when parsing the whole file
                 msg = "Error while parsing properties header in stream %s: %s" % (repr(streampath), exc)
-                self._raise_defect(DEFECT_INCORRECT, msg, type(exc))
+                self._raise_defect(DEFECT_INCORRECT, msg, exc.__class__)  # `type` is shadowed below
                 return data
 
             for i in range(num_props):
@@ -2295,7 +2307,7 @@ class OleFileIO:
                     # catch exception while parsing each property, and only raise
                     # a DEFECT_INCORRECT, because parsing can go on
                     msg = "Error while parsing property id %d in stream %s: %s" % (id, repr(streampath), exc)
-                    self._raise_defect(DEFECT_INCORRECT, msg, type(exc))
+                    self._raise_defect(DEFECT_INCORRECT, msg, exc.__class__)  # `type` is shadowed below
 
             return data
         finally:
