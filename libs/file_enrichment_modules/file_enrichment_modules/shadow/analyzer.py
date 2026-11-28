@@ -24,6 +24,7 @@ class ShadowParser(EnrichmentModule):
         self.asyncpg_pool = None  # type: ignore
         # the workflows this module should automatically run in
         self.workflows = ["default"]
+        self.scan_limit = 1024 * 1024
 
         # Yara rule to detect shadow files
         self.yara_rule = yara_x.compile("""
@@ -60,13 +61,14 @@ rule shadow_file
         if not file_enriched.is_plaintext:
             return False
 
+        # Shadow files are a few KB with root first; scanning a bounded prefix keeps a large text file
+        # from being loaded whole
         if file_path:
-            # Use provided file path
             with open(file_path, "rb") as f:
-                file_bytes = f.read()
+                file_bytes = f.read(self.scan_limit)
         else:
-            # Fallback to downloading the file itself
-            file_bytes = self.storage.download_bytes(file_enriched.object_id)
+            num_bytes = min(file_enriched.size, self.scan_limit)
+            file_bytes = self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
 
         # Verify shadow file format using YARA
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0

@@ -6,13 +6,12 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-import yara_x
 from chromium import convert_chromium_timestamp, process_chromium_cookies
 from common.logger import get_logger
 from common.models import EnrichmentResult, Transform
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
-from common.untrusted_sqlite import read_untrusted_sqlite_async, require_tables
+from common.untrusted_sqlite import read_schema_objects_async, read_untrusted_sqlite_async, require_tables
 from file_enrichment_modules.module_loader import EnrichmentModule
 
 if TYPE_CHECKING:
@@ -62,21 +61,8 @@ class ChromeCookiesParser(EnrichmentModule):
         self.loop: asyncio.AbstractEventLoop = None  # type: ignore
         self.asyncpg_pool = None  # type: ignore
 
-        # Yara rule to check for Chrome Cookies tables
-        self.yara_rule = yara_x.compile("""
-rule Chrome_Cookies_Tables
-{
-    meta:
-        description = "Detects Chrome/Chromium cookies database tables"
-
-    strings:
-        $cookies_table = "CREATE TABLE cookies"
-        $cookies_index = "CREATE UNIQUE INDEX cookies_unique_index"
-
-    condition:
-        all of them
-}
-        """)
+        # Schema objects Chromium creates in every Cookies database
+        self.required_schema = {"cookies": "table", "cookies_unique_index": "index"}
 
     async def should_process(self, object_id: UUID, file_path: str | None = None) -> bool:
         """Determine if this module should run.
@@ -91,21 +77,18 @@ rule Chrome_Cookies_Tables
         if "sqlite 3.x database" not in file_enriched.magic_type.lower():
             return False
 
-        if file_path:
-            # Use provided file path
-            with open(file_path, "rb") as f:
-                file_bytes = f.read()
-        else:
-            # Fallback to downloading the file itself
-            file_bytes = self.storage.download_bytes(file_enriched.object_id)
-
         if file_enriched.is_plaintext:
             return False
 
-        # Verify Chrome cookies tables using Yara
-        should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
+        # Recognize the database by its schema: SQLite can keep the schema anywhere in the file, and
+        # reading only the schema keeps memory flat however large the collected file is
+        if file_path:
+            schema = await read_schema_objects_async(file_path)
+        else:
+            with self.storage.download(file_enriched.object_id) as temp_file:
+                schema = await read_schema_objects_async(temp_file.name)
 
-        return should_run
+        return all(schema.get(name) == kind for name, kind in self.required_schema.items())
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
         """Process Chrome Cookies database.
