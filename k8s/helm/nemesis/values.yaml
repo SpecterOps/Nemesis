@@ -478,6 +478,10 @@ fileEnrichment:
     moduleWorkers: "8"
     maxParallelWorkflows: "5"
     maxWorkflowExecutionTime: "300"
+  # Other file-enrichment settings as NAME: value, e.g. parser limits (see docs/enrichment_configuration.md):
+  #   LSASS_PARSE_TIMEOUT_SECONDS: "150"
+  #   DPAPI_MAX_MASTERKEY_ITERATIONS: "100000"
+  extraEnv: {}
   resources:
     requests:
       cpu: 500m

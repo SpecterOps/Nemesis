@@ -1,4 +1,5 @@
 # enrichment_modules/office_doc/analyzer.py
+import os
 import tempfile
 from uuid import UUID
 
@@ -12,8 +13,8 @@ from file_enrichment_modules.module_loader import EnrichmentModule
 logger = get_logger(__name__)
 
 # olefile/oletools/msoffcrypto can hang or exhaust memory on crafted files, so parsing runs in a child process.
-PARSE_TIMEOUT_SECONDS = 120.0
-PARSE_MEMORY_LIMIT_BYTES = 1024 * 1024 * 1024
+PARSE_TIMEOUT_SECONDS = float(os.getenv("OFFICE_PARSE_TIMEOUT_SECONDS", "120"))
+PARSE_MEMORY_LIMIT_BYTES = int(os.getenv("OFFICE_PARSE_MEMORY_LIMIT_BYTES", str(1024 * 1024 * 1024)))
 
 
 def create_encryption_finding(file_enriched, encryption_hash: str, module_name: str) -> Finding:

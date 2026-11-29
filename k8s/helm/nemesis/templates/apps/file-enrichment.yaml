@@ -61,6 +61,10 @@ spec:
               value: {{ .Values.fileEnrichment.env.maxWorkflowExecutionTime | quote }}
             - name: NEMESIS_MONITORING
               value: {{ ternary "enabled" "disabled" .Values.monitoring.enabled | quote }}
+            {{- range $name, $value := .Values.fileEnrichment.extraEnv }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
             {{- include "nemesis.s3Env" . | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}
