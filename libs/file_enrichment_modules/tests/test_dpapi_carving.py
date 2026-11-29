@@ -22,12 +22,22 @@ MASTERKEY_GUID = "ed93694f-5a6d-46e2-b821-219f2c0ecd4d"
 TIMEOUT = 10
 
 
+def run(coro):
+    # A private loop: asyncio.run() would clear the thread's current loop, and pytest-asyncio then creates one
+    # for the next async test that it never closes (an "unclosed event loop" warning, an error here)
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(asyncio.wait_for(coro, TIMEOUT))
+    finally:
+        loop.close()
+
+
 def carve(data: bytes, **kwargs):
-    return asyncio.run(asyncio.wait_for(carve_dpapi_blobs_from_bytes(data, **kwargs), TIMEOUT))
+    return run(carve_dpapi_blobs_from_bytes(data, **kwargs))
 
 
 def carve_file(path, **kwargs):
-    return asyncio.run(asyncio.wait_for(carve_dpapi_blobs_from_file(str(path), **kwargs), TIMEOUT))
+    return run(carve_dpapi_blobs_from_file(str(path), **kwargs))
 
 
 class TestCarveFromBytes:

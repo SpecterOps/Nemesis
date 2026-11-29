@@ -1,6 +1,5 @@
 """Tests for the certificate module's KDF cost checks, file size cap and off-loop processing."""
 
-import asyncio
 import datetime
 import os
 import time
@@ -345,12 +344,13 @@ class TestCertificateAnalyzerLimits:
         assert result["encryption_info"]["password_found"] == "123456"
         assert len(result["private_keys"]) == 1
 
-    def test_oversized_file_skipped(self, tmp_path, monkeypatch):
+    @pytest.mark.asyncio
+    async def test_oversized_file_skipped(self, tmp_path, monkeypatch):
         monkeypatch.setattr(analyzer_module, "CERTIFICATE_MAX_FILE_SIZE", 1024)
         path = write(tmp_path, "big.pem", b"A" * 1025)
         assert get_analyzer().analyze_certificate_file(path) is None
         file_enriched = SimpleNamespace(file_name="big.pem")
-        assert asyncio.run(get_analyzer()._analyze_certificate(path, file_enriched)) is None
+        assert await get_analyzer()._analyze_certificate(path, file_enriched) is None
 
     def test_file_at_size_limit_processed(self, tmp_path, monkeypatch):
         with open(os.path.join(FIXTURES_DIR, "cert_with_san.pem"), "rb") as f:
@@ -363,17 +363,19 @@ class TestCertificateAnalyzerLimits:
     @pytest.mark.parametrize(
         ("size", "expected"), [(4096, True), (analyzer_module.CERTIFICATE_MAX_FILE_SIZE + 1, False)]
     )
-    def test_should_process_respects_size(self, size, expected):
+    @pytest.mark.asyncio
+    async def test_should_process_respects_size(self, size, expected):
         file_enriched = SimpleNamespace(file_name="a.pfx", magic_type="data", size=size)
         with patch.object(analyzer_module, "get_file_enriched_async", AsyncMock(return_value=file_enriched)):
-            assert asyncio.run(get_analyzer().should_process(uuid4())) is expected
+            assert await get_analyzer().should_process(uuid4()) is expected
 
-    def test_process_parses_in_a_child_process(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_process_parses_in_a_child_process(self, tmp_path):
         file_enriched = SimpleNamespace(file_name="cert_with_san.pem", magic_type="PEM certificate", size=100)
         analyzer = get_analyzer()
         analyzer.storage.upload_file.return_value = uuid4()
         with patch.object(analyzer_module, "get_file_enriched_async", AsyncMock(return_value=file_enriched)):
-            result = asyncio.run(analyzer.process(uuid4(), os.path.join(FIXTURES_DIR, "cert_with_san.pem")))
+            result = await analyzer.process(uuid4(), os.path.join(FIXTURES_DIR, "cert_with_san.pem"))
         assert result is not None
         assert len(result.results["certificates"]) == 1
         assert result.transforms[0].type == "displayable_parsed"
@@ -383,14 +385,16 @@ class TestCertificateAnalyzerLimits:
             result = analyzer_module.analyze_certificate_path(os.path.join(FIXTURES_DIR, "cert_with_san.pem"), ".pem")
         assert len(result["certificates"]) == 1
 
-    def test_parse_timeout_returns_none(self, monkeypatch):
+    @pytest.mark.asyncio
+    async def test_parse_timeout_returns_none(self, monkeypatch):
         monkeypatch.setattr(analyzer_module, "run_isolated", AsyncMock(side_effect=TimeoutError("timed out")))
         file_enriched = SimpleNamespace(file_name="cert_with_san.pem")
         path = os.path.join(FIXTURES_DIR, "cert_with_san.pem")
-        assert asyncio.run(get_analyzer()._analyze_certificate(path, file_enriched)) is None
+        assert await get_analyzer()._analyze_certificate(path, file_enriched) is None
 
-    def test_parse_error_returns_none(self, monkeypatch):
+    @pytest.mark.asyncio
+    async def test_parse_error_returns_none(self, monkeypatch):
         monkeypatch.setattr(analyzer_module, "run_isolated", AsyncMock(side_effect=IsolatedCallError("MemoryError")))
         file_enriched = SimpleNamespace(file_name="cert_with_san.pem")
         path = os.path.join(FIXTURES_DIR, "cert_with_san.pem")
-        assert asyncio.run(get_analyzer()._analyze_certificate(path, file_enriched)) is None
+        assert await get_analyzer()._analyze_certificate(path, file_enriched) is None
