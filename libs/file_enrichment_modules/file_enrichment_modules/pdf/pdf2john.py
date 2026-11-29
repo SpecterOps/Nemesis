@@ -245,20 +245,21 @@ class PdfParser:
         return trailer
 
     def get_data_between(self, s1, s2, tag):
-        output = b""
+        # Collect the lines in a list: concatenating bytes line by line is quadratic on crafted files
+        parts = []
         inside_first = False
         lines = re.split(b"\n|\r", self.encrypted)
         for line in lines:
             inside_first = inside_first or line.find(s1) != -1
             if inside_first:
-                output += line
+                parts.append(line)
                 if line.find(s2) != -1:
+                    output = b"".join(parts)
                     if tag == b"" or output.find(tag) != -1:
-                        break
-                    else:
-                        output = b""
-                        inside_first = False
-        return output
+                        return output
+                    parts = []
+                    inside_first = False
+        return b"".join(parts)
 
     def get_hex_byte(self, o_or_u, i):
         if PY3:

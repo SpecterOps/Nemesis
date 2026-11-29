@@ -1,6 +1,17 @@
+import json
 import os
+import time
+from unittest.mock import AsyncMock, patch
 
-from file_enrichment_modules.pdf.analyzer import parse_pdf_file
+import pytest
+from file_enrichment_modules.isolation import IsolatedCallError
+from file_enrichment_modules.pdf import analyzer as pdf_analyzer
+from file_enrichment_modules.pdf import parsing
+from file_enrichment_modules.pdf.analyzer import PDFAnalyzer
+from file_enrichment_modules.pdf.parsing import parse_pdf_file
+from file_enrichment_modules.pdf.pdf2john import PdfParser
+
+from tests.harness import FileEnrichedFactory, ModuleTestHarness
 
 # Get the path to the fixtures directory
 FIXTURES_DIR = os.path.join(os.path.dirname(__file__), "fixtures", "test_files")
@@ -268,3 +279,107 @@ class TestParsePdfFile:
         assert metadata["subject"] is None, f"Empty subject should be None, got {metadata['subject']!r}"
         assert metadata["keywords"] is None, f"Empty keywords should be None, got {metadata['keywords']!r}"
         assert metadata["trapped"] is None, f"Empty trapped should be None, got {metadata['trapped']!r}"
+
+
+class TestEncryptionHashDefault:
+    """#63: an encrypted PDF whose hash cannot be extracted must report None, not a type object."""
+
+    def test_pdf2john_failure_gives_none(self):
+        with patch.object(parsing.PdfParser, "parse", side_effect=KeyError("octal escape")):
+            result = parse_pdf_file(os.path.join(FIXTURES_DIR, "enc_pdf_test.pdf"))
+        assert result["is_encrypted"] is True
+        assert result["encryption_hash"] is None
+        json.dumps(result)
+
+    def test_pdf2john_no_hash_gives_none(self):
+        with patch.object(parsing.PdfParser, "parse", return_value=None):
+            result = parse_pdf_file(os.path.join(FIXTURES_DIR, "enc_pdf_test.pdf"))
+        assert result["encryption_hash"] is None
+
+
+class TestPdf2JohnDataBetween:
+    """#31: get_data_between must not concatenate bytes line by line."""
+
+    def _parser(self, tmp_path, data: bytes) -> PdfParser:
+        path = tmp_path / "x.pdf"
+        path.write_bytes(b"%PDF-1.4\n" + data)
+        return PdfParser(str(path))
+
+    def test_finds_trailer_with_tag(self, tmp_path):
+        parser = self._parser(tmp_path, b"trailer\n<< /Size 3 >>\ntrailer\n<< /Encrypt 9 0 R\n/ID [<ab>] >>\n")
+        assert parser.get_data_between(b"trailer", b">>", b"/ID") == b"trailer<< /Encrypt 9 0 R/ID [<ab>] >>"
+
+    def test_unterminated_section_returned(self, tmp_path):
+        parser = self._parser(tmp_path, b"trailer\n<< /Encrypt 9 0 R\n")
+        assert parser.get_data_between(b"trailer", b">>", b"") == b"trailer<< /Encrypt 9 0 R"
+
+    def test_not_found(self, tmp_path):
+        assert self._parser(tmp_path, b"nothing here\n").get_data_between(b"trailer", b">>", b"") == b""
+
+    def test_many_lines_are_linear(self, tmp_path):
+        parser = self._parser(tmp_path, b"%trailer\n" + b"%\n" * 1_000_000 + b">> /ID\n")
+        start = time.monotonic()
+        output = parser.get_data_between(b"trailer", b">>", b"/ID")
+        assert time.monotonic() - start < 5
+        assert output.endswith(b">> /ID")
+
+
+def make_harness(file_name: str) -> ModuleTestHarness:
+    path = os.path.join(FIXTURES_DIR, file_name)
+    harness = ModuleTestHarness()
+    harness.register_file(
+        "pdf", path, FileEnrichedFactory.create_pdf_file(file_name=file_name, size=os.path.getsize(path))
+    )
+    return harness
+
+
+async def process(harness: ModuleTestHarness):
+    async with harness.create_module(PDFAnalyzer) as module:
+        return await module.process("pdf")
+
+
+class TestPdfAnalyzerIsolated:
+    """PDF parsing runs in a killable, memory-limited child process (#31)."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("file_name", ["pdf_test.pdf", "enc_pdf_test.pdf", "enc_pdf_uncrackable.pdf"])
+    async def test_child_result_matches_in_process_parse(self, file_name):
+        result = await process(make_harness(file_name))
+        assert result is not None
+        assert result.results == json.loads(json.dumps(parse_pdf_file(os.path.join(FIXTURES_DIR, file_name))))
+
+    @pytest.mark.asyncio
+    async def test_encrypted_pdf_finding(self):
+        result = await process(make_harness("enc_pdf_test.pdf"))
+        assert [f.finding_name for f in result.findings] == ["encrypted_pdf"]
+        assert result.findings[0].raw_data["encryption_hash"].startswith("$pdf$")
+
+    @pytest.mark.asyncio
+    async def test_unencrypted_pdf_has_no_finding(self):
+        result = await process(make_harness("pdf_test.pdf"))
+        assert not result.findings
+
+    @pytest.mark.asyncio
+    async def test_invalid_pdf_reports_open_failure(self, tmp_path):
+        path = tmp_path / "bad.pdf"
+        path.write_bytes(b"not a pdf at all")
+        harness = ModuleTestHarness()
+        harness.register_file("pdf", str(path), FileEnrichedFactory.create_pdf_file(file_name="bad.pdf"))
+        result = await process(harness)
+        assert result is not None
+        assert result.results["parse_status"] == "failed_to_open"
+
+    @pytest.mark.asyncio
+    async def test_timeout_kills_the_child_and_returns_none(self):
+        with patch.object(pdf_analyzer, "PDF_PARSE_TIMEOUT_SECONDS", 0.001):
+            assert await process(make_harness("enc_pdf_test.pdf")) is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [TimeoutError(), IsolatedCallError("MemoryError")])
+    async def test_child_failure_returns_none(self, error):
+        with patch.object(pdf_analyzer, "run_isolated", AsyncMock(side_effect=error)):
+            assert await process(make_harness("pdf_test.pdf")) is None
+
+    def test_parse_needs_no_storage(self):
+        with patch("common.storage.StorageMinio", side_effect=AssertionError("storage constructed")):
+            assert parse_pdf_file(os.path.join(FIXTURES_DIR, "pdf_test.pdf"))["parse_status"] == "success"
