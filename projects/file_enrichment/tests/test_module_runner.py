@@ -368,6 +368,65 @@ async def test_timed_out_should_process_skips_the_module(activity):
     activity.record.assert_any_await(WORKFLOW_ID, failure=["lnk:lnk.should_process timed out after 0.2s"])
 
 
+class _AwaitingModule(_Module):
+    async def should_process(self, object_id, path):
+        await asyncio.sleep(self.should_sleep)
+        return self.applies
+
+
+class _ErrorCheckModule(_Module):
+    async def should_process(self, object_id, path):
+        raise RuntimeError("bad header")
+
+
+@pytest.mark.asyncio
+async def test_should_process_checks_run_in_one_worker_call(activity, monkeypatch):
+    calls = []
+    original = ModuleRunner.run
+
+    async def counting_run(self, label, *args, **kwargs):
+        calls.append(label)
+        return await original(self, label, *args, **kwargs)
+
+    monkeypatch.setattr(ModuleRunner, "run", counting_run)
+    modules = {f"m{i}": _Module(applies=i % 2 == 0) for i in range(10)}
+    results = await activity.run(modules)
+    assert [name for name, _ in results] == ["m0", "m2", "m4", "m6", "m8"]
+    assert calls.count("should_process") == 1
+
+
+@pytest.mark.asyncio
+async def test_blocking_check_times_out_and_later_checks_still_run(activity):
+    hung = _Module(should_sleep=0.6)
+    after = _Module()
+    results = await activity.run({"yara": _Module(), "lnk": hung, "pe": after})
+    assert [name for name, _ in results] == ["yara", "pe"]
+    assert hung.processed == 0 and after.processed == 1
+    activity.record.assert_any_await(WORKFLOW_ID, failure=["lnk:lnk.should_process timed out after 0.2s"])
+
+
+@pytest.mark.asyncio
+async def test_awaiting_check_times_out_without_abandoning_the_worker(activity):
+    results = await activity.run({"lnk": _AwaitingModule(should_sleep=5), "pe": _Module()})
+    assert [name for name, _ in results] == ["pe"]
+    assert global_vars.module_runner.stuck == 0
+    activity.record.assert_any_await(WORKFLOW_ID, failure=["lnk:lnk.should_process timed out after 0.2s"])
+
+
+@pytest.mark.asyncio
+async def test_checks_that_each_fit_their_deadline_are_not_timed_out_together(activity):
+    # 4 x 0.12 s is past one 0.2 s timeout, but each check is within its own
+    modules = {f"m{i}": _Module(should_sleep=0.12) for i in range(4)}
+    results = await activity.run(modules)
+    assert [name for name, _ in results] == ["m0", "m1", "m2", "m3"]
+
+
+@pytest.mark.asyncio
+async def test_failing_check_skips_only_that_module(activity):
+    results = await activity.run({"lnk": _ErrorCheckModule(), "pe": _Module()})
+    assert [name for name, _ in results] == ["pe"]
+
+
 @pytest.mark.asyncio
 async def test_replay_skips_modules_an_earlier_attempt_started(activity):
     activity.earlier.return_value = {"evtx", "yara"}

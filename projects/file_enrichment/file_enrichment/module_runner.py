@@ -28,6 +28,7 @@ import functools
 import inspect
 import os
 import threading
+import time
 from typing import TYPE_CHECKING, Any
 
 import asyncpg
@@ -335,11 +336,20 @@ class ModuleRunner:
             max_stuck_workers=self._max_stuck,
         )
 
-    async def run(self, label: str, coro_factory: Callable[[], Awaitable[Any]], timeout: float) -> Any:
+    async def run(
+        self,
+        label: str,
+        coro_factory: Callable[[], Awaitable[Any]],
+        timeout: float,
+        deadline: Callable[[], float] | None = None,
+    ) -> Any:
         """Run `coro_factory()` on a worker loop and return its result.
 
         Raises ModuleTimeoutError after `timeout` seconds (the time waiting for a free worker is not counted), and
         ModuleRunnerSaturatedError when too many timed-out calls are still running.
+
+        `deadline`, if given, replaces the fixed timeout: it returns the current deadline (time.monotonic()), and is
+        re-read whenever it passes, so a call that runs several steps can move it forward as each step starts.
         """
         if self._closed:
             raise RuntimeError("Module runner is closed")
@@ -351,10 +361,12 @@ class ModuleRunner:
             worker = self._idle.pop() if self._idle else self._new_worker()
             try:
                 future = worker.submit(coro_factory, contextvars.copy_context())
-                try:
-                    return await asyncio.wait_for(asyncio.wrap_future(future), timeout)
-                except TimeoutError:
-                    raise ModuleTimeoutError(label, timeout) from None
+                if deadline is None:
+                    try:
+                        return await asyncio.wait_for(asyncio.wrap_future(future), timeout)
+                    except TimeoutError:
+                        raise ModuleTimeoutError(label, timeout) from None
+                return await _wait_until(asyncio.wrap_future(future), deadline, label, timeout)
             finally:
                 self._release(worker, label)
 
@@ -368,6 +380,22 @@ class ModuleRunner:
             await asyncio.wait([asyncio.wrap_future(f) for f in futures], timeout=timeout)
         for thread in threads:
             await asyncio.to_thread(thread.join, timeout)
+
+
+async def _wait_until(waiter: asyncio.Future, deadline: Callable[[], float], label: str, timeout: float) -> Any:
+    """Await `waiter` until `deadline()` passes (re-read each time it does); cancel it then, or when cancelled."""
+    try:
+        while True:
+            remaining = deadline() - time.monotonic()
+            if remaining <= 0:
+                waiter.cancel()
+                raise ModuleTimeoutError(label, timeout)
+            done, _ = await asyncio.wait({waiter}, timeout=remaining)
+            if done:
+                return waiter.result()
+    except asyncio.CancelledError:
+        waiter.cancel()
+        raise
 
 
 def _pool_factory_like(main_pool: asyncpg.Pool, max_size: int) -> Callable[[], Awaitable[asyncpg.Pool]]:

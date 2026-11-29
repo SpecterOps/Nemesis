@@ -1,6 +1,8 @@
 """Enrichment modules activity."""
 
+import asyncio
 import os
+import time
 from uuid import UUID
 
 import common.helpers as helpers
@@ -202,31 +204,90 @@ async def run_process(module_name: str, object_id: UUID, temp_file_path: str | N
     )
 
 
+class _ShouldProcessProgress:
+    """Shared between a should_process batch on a worker thread and the activity waiting for it."""
+
+    def __init__(self):
+        self.current: str | None = None
+        self.started = time.monotonic()
+        self.results: dict[str, tuple[str, object]] = {}  # module -> ("ok", bool) | ("timeout", None) | ("error", exc)
+
+
+async def _should_process_batch(
+    module_names: list[str], object_id: UUID, temp_file_path: str | None, progress: _ShouldProcessProgress
+) -> None:
+    """Run each module's should_process in turn on this (worker) loop, recording each outcome in `progress`."""
+    for module_name in module_names:
+        progress.current = module_name
+        progress.started = time.monotonic()
+        module = global_vars.global_module_map[module_name]
+        try:
+            # Stops a check stuck in an await; a check blocking the thread is caught by the activity's deadline
+            result = await asyncio.wait_for(
+                module.should_process(object_id, temp_file_path), SHOULD_PROCESS_TIMEOUT_SECONDS
+            )
+            progress.results[module_name] = ("ok", bool(result))
+        except TimeoutError:
+            progress.results[module_name] = ("timeout", None)
+        except Exception as e:
+            progress.results[module_name] = ("error", e)
+    progress.current = None
+
+
 async def determine_modules_to_process(
     object_id: UUID, temp_file_path: str, execution_order: list[str], failures: list[str] | None = None
 ) -> list[str]:
     """First pass: determine which modules should process this file.
 
+    All checks run in one call to a worker thread (one round trip instead of one per module: each hop between the
+    service loop and a worker costs up to several GIL switch intervals when other threads are busy). Each check has
+    its own deadline; when one blocks past it, its worker is abandoned and the checks after it run on another one.
     A should_process that times out is skipped and listed in `failures`; other errors are only logged.
     """
-    modules_to_process = []
-
+    remaining = []
     for module_name in execution_order:
-        if module_name not in global_vars.global_module_map:
+        if module_name in global_vars.global_module_map:
+            remaining.append(module_name)
+        else:
             logger.warning("Module not found", module_name=module_name)
-            continue
 
+    outcomes: dict[str, tuple[str, object]] = {}
+    while remaining:
+        progress = _ShouldProcessProgress()
+        batch = list(remaining)
         try:
-            should_process = await run_should_process(module_name, object_id, temp_file_path)
+            await get_module_runner().run(
+                "should_process",
+                lambda batch=batch, progress=progress: _should_process_batch(
+                    batch, object_id, temp_file_path, progress
+                ),
+                SHOULD_PROCESS_TIMEOUT_SECONDS,
+                deadline=lambda progress=progress: progress.started + SHOULD_PROCESS_TIMEOUT_SECONDS,
+            )
+            outcomes.update(progress.results)
+        except ModuleTimeoutError:
+            # Snapshot first: the abandoned worker may still record results for later modules
+            outcomes.update(dict(progress.results))
+            stuck = progress.current
+            if stuck is not None and stuck not in outcomes:
+                outcomes[stuck] = ("timeout", None)
+        except Exception as e:
+            logger.exception("Error running should_process checks", object_id=object_id, error=str(e))
+            break
+        remaining = [m for m in batch if m not in outcomes]
 
-            if should_process:
-                modules_to_process.append(module_name)
-        except ModuleTimeoutError as e:
+    modules_to_process = []
+    for module_name in execution_order:
+        kind, value = outcomes.get(module_name, ("missing", None))
+        if kind == "ok" and value:
+            modules_to_process.append(module_name)
+        elif kind == "timeout":
             logger.error("should_process timed out", module_name=module_name, object_id=object_id)
             if failures is not None:
-                failures.append(f"{module_name}:{e}"[:150])
-        except Exception as e:
-            logger.exception("Error in should_process", module_name=module_name, error=str(e))
+                error = ModuleTimeoutError(f"{module_name}.should_process", SHOULD_PROCESS_TIMEOUT_SECONDS)
+                failures.append(f"{module_name}:{error}"[:150])
+        elif kind == "error":
+            logger.error("Error in should_process", module_name=module_name, error=str(value)[:300])
 
     return modules_to_process
 
