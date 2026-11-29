@@ -7,6 +7,7 @@ import asyncpg
 
 from .auto_decrypt import AutoDecryptionObserver
 from .core import Blob, MasterKey, MasterKeyType
+from .decryption_pool import shutdown_decryption_pool
 from .eventing import (
     DaprDpapiEventPublisher,
     DpapiObserver,
@@ -117,7 +118,7 @@ class DpapiManager(DpapiManagerProtocol):
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
         """Async context manager exit."""
-        pass
+        shutdown_decryption_pool()
 
     async def subscribe(self, observer: DpapiObserver) -> None:
         """Subscribe an observer to DPAPI events.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import struct
 from enum import IntFlag, StrEnum
@@ -24,12 +25,71 @@ from impacket.dpapi import MasterKey as ImpacketMasterKey
 from pydantic import BaseModel as PydanticBaseModel
 from pydantic import ConfigDict, model_validator
 
-from .exceptions import BlobDecryptionError, BlobParsingError, InvalidBackupKeyError, MasterKeyDecryptionError
+from .exceptions import (
+    BlobDecryptionError,
+    BlobParsingError,
+    InvalidBackupKeyError,
+    MasterKeyDecryptionError,
+    MasterKeyIterationCountError,
+)
 
 if TYPE_CHECKING:
     from .keys import DomainBackupKey, MasterKeyEncryptionKey
 
 DEFAULT_BLOB_PROVIDER_GUID = UUID("DF9D8CD0-1501-11D1-8C7A-00C04FC297EB")
+
+# Windows derives the masterkey encryption key with 4000-17400 rounds (Windows 10/11 use 8000). The count is read
+# from the (untrusted) masterkey file and impacket derives in pure Python, so a huge count pins a CPU for hours.
+MAX_MASTERKEY_ITERATIONS = int(os.environ.get("DPAPI_MAX_MASTERKEY_ITERATIONS", "100000"))
+
+# Domain backup keys are 2048-bit RSA. Larger keys only make RSA key construction/decryption slower.
+MAX_BACKUP_KEY_BITS = 8192
+
+# MASTERKEY header: Version (4 bytes), Salt (16 bytes), MasterKeyIterationCount (4 bytes, little-endian)
+_MASTERKEY_ITERATION_COUNT_OFFSET = 20
+
+
+def masterkey_iteration_count(encrypted_key_usercred: bytes) -> int:
+    """Return the key-derivation round count stored in an encrypted MASTERKEY structure."""
+    if len(encrypted_key_usercred) < _MASTERKEY_ITERATION_COUNT_OFFSET + 4:
+        raise MasterKeyDecryptionError("Encrypted masterkey is too short")
+    return struct.unpack_from("<I", encrypted_key_usercred, _MASTERKEY_ITERATION_COUNT_OFFSET)[0]
+
+
+def check_masterkey_iteration_count(encrypted_key_usercred: bytes, max_iterations: int | None = None) -> None:
+    """Raise MasterKeyIterationCountError if the masterkey asks for more rounds than max_iterations."""
+    limit = MAX_MASTERKEY_ITERATIONS if max_iterations is None else max_iterations
+    count = masterkey_iteration_count(encrypted_key_usercred)
+    if count > limit:
+        raise MasterKeyIterationCountError(f"Masterkey iteration count {count} exceeds the limit of {limit}")
+
+
+def decrypt_masterkey_bytes(encrypted_key_usercred: bytes, key: bytes, max_iterations: int | None = None) -> bytes:
+    """Decrypt an encrypted MASTERKEY structure with a 20-byte masterkey encryption key.
+
+    CPU cost is proportional to the stored iteration count, which is checked against max_iterations
+    (default MAX_MASTERKEY_ITERATIONS) before any derivation starts.
+
+    Raises:
+        MasterKeyIterationCountError: If the iteration count exceeds the limit
+        MasterKeyDecryptionError: If the key is wrong or the structure is malformed
+    """
+    check_masterkey_iteration_count(encrypted_key_usercred, max_iterations)
+    try:
+        plaintext = ImpacketMasterKey(encrypted_key_usercred).decrypt(key)
+    except Exception as e:  # unknown algorithm IDs, truncated data, ...
+        raise MasterKeyDecryptionError(f"Malformed masterkey: {type(e).__name__}: {e}") from e
+    if not plaintext:
+        raise MasterKeyDecryptionError("Decryption failed")
+    return plaintext
+
+
+def check_backup_key_size(private_key_blob) -> None:
+    """Raise ValueError if an impacket PRIVATE_KEY_BLOB is larger than MAX_BACKUP_KEY_BITS."""
+    bitlen = private_key_blob["rsapubkey"]["bitlen"]
+    if bitlen > MAX_BACKUP_KEY_BITS:
+        raise ValueError(f"RSA key size {bitlen} bits exceeds the limit of {MAX_BACKUP_KEY_BITS}")
+
 
 # Pre-compiled regex patterns for MasterKeyType path matching
 _PATTERN_SYSTEM_USER = re.compile(r"/windows/system32/microsoft/protect/s-1-5-18/user/", re.IGNORECASE)
@@ -218,6 +278,9 @@ class MasterKey(BaseModel):
     def decrypt(self, master_key_encryption_key: MasterKeyEncryptionKey) -> MasterKey:
         """Decrypt the master key using the provided master key encryption key.
 
+        This is CPU-bound (thousands of HMAC rounds) and blocks the caller; async code should use
+        nemesis_dpapi.decryption_pool instead.
+
         Args:
             master_key_encryption_key: The 20-byte SHA1 hash used to decrypt the master key
 
@@ -226,17 +289,17 @@ class MasterKey(BaseModel):
 
         Raises:
             ValueError: If encrypted_key_usercred is None
+            MasterKeyIterationCountError: If the masterkey's iteration count exceeds MAX_MASTERKEY_ITERATIONS
             MasterKeyDecryptionError: If decryption fails
         """
         if self.encrypted_key_usercred is None:
             raise ValueError("No encrypted user credential key available for decryption")
 
-        mk = ImpacketMasterKey(self.encrypted_key_usercred)
-        plaintext_mk = mk.decrypt(master_key_encryption_key.key.value)
+        plaintext_mk = decrypt_masterkey_bytes(self.encrypted_key_usercred, master_key_encryption_key.key.value)
+        return self.with_plaintext_key(plaintext_mk)
 
-        if not plaintext_mk:
-            raise MasterKeyDecryptionError("Decryption failed")
-
+    def with_plaintext_key(self, plaintext_mk: bytes) -> MasterKey:
+        """Return a copy of this masterkey with the given plaintext key (and its SHA1) filled in."""
         plaintext_key_sha1 = SHA1.new(plaintext_mk).digest()
 
         return self.model_copy(
@@ -723,6 +786,7 @@ class MasterKeyFile(BaseModel):
         try:
             # Extract the private key from the backup key data
             key = PRIVATE_KEY_BLOB(backup_key.key_data[len(PVK_FILE_HDR()) :])
+            check_backup_key_size(key)
             private = privatekeyblob_to_pkcs1(key)
             cipher = PKCS1_v1_5.new(private)
         except Exception as e:

@@ -6,11 +6,8 @@ from logging import getLogger
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from nemesis_dpapi.exceptions import MasterKeyDecryptionError
-from nemesis_dpapi.keys import MasterKeyEncryptionKey
-from nemesis_dpapi.repositories import EncryptionFilter
-
 from .core import BackupKeyRecoveryBlob, MasterKey, MasterKeyFile, MasterKeyPolicy, MasterKeyType
+from .decryption_pool import get_decryption_pool
 from .eventing import (
     DpapiEvent,
     DpapiObserver,
@@ -18,7 +15,9 @@ from .eventing import (
     NewDpapiSystemCredentialEvent,
     NewEncryptedMasterKeyEvent,
 )
-from .keys import DpapiSystemCredential
+from .exceptions import MasterKeyDecryptionError
+from .keys import DpapiSystemCredential, MasterKeyEncryptionKey
+from .repositories import EncryptionFilter
 
 if TYPE_CHECKING:
     from .manager import DpapiManager
@@ -131,28 +130,25 @@ class AutoDecryptionObserver(DpapiObserver):
         if not encrypted_masterkeys:
             return
 
-        decrypted_count = 0
+        # Try the machine key first, then the user key
+        mk_keys = [
+            MasterKeyEncryptionKey.from_dpapi_system_cred(credential.machine_key),
+            MasterKeyEncryptionKey.from_dpapi_system_cred(credential.user_key),
+        ]
+        pool = get_decryption_pool()
+
         for encrypted_mk in encrypted_masterkeys:
             try:
                 if not encrypted_mk.encrypted_key_usercred:
                     continue
 
-                # Try the machine key first, then the user key
-                for i in range(2):
-                    if i == 0:
-                        mk_key = MasterKeyEncryptionKey.from_dpapi_system_cred(credential.machine_key)
-                    else:
-                        mk_key = MasterKeyEncryptionKey.from_dpapi_system_cred(credential.user_key)
+                # Runs in a worker process with a round cap and timeout; None if neither key worked
+                plaintext_mk = await pool.decrypt(encrypted_mk, mk_keys)
+                if plaintext_mk is None:
+                    continue
 
-                    try:
-                        plaintext_mk = encrypted_mk.decrypt(mk_key)
-                        decrypted_count += 1
-                    except MasterKeyDecryptionError:
-                        continue
-
-                    print(f"Successfully decrypted masterkey {encrypted_mk.guid} with DPAPI_SYSTEM credential")
-                    await self.dpapi_manager.upsert_masterkey(plaintext_mk, project=project)
-                    break  # Decrypted successfully, no need to try other key
+                logger.info(f"Successfully decrypted masterkey {encrypted_mk.guid} with DPAPI_SYSTEM credential")
+                await self.dpapi_manager.upsert_masterkey(plaintext_mk, project=project)
             except Exception as e:
                 logger.error(
                     f"Error decrypting masterkey with DPAPI_SYSTEM credential. MasterKey UUID: {encrypted_mk.guid}: {e}"

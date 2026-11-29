@@ -49,6 +49,12 @@ class MasterKeyDecryptionError(DpapiCryptoError):
     pass
 
 
+class MasterKeyIterationCountError(MasterKeyDecryptionError):
+    """Raised when a masterkey asks for more key-derivation rounds than we are willing to compute."""
+
+    pass
+
+
 class BlobParsingError(DpapiError):
     """Raised when DPAPI blob data is invalid or malformed."""
 
