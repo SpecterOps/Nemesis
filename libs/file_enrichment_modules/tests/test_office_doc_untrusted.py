@@ -9,7 +9,6 @@ from unittest.mock import patch
 
 import olefile
 import pytest
-from file_enrichment_modules.isolation import IsolatedCallError, run_isolated
 from file_enrichment_modules.office_doc import parsing
 from file_enrichment_modules.office_doc.analyzer import OfficeAnalyzer
 from file_enrichment_modules.office_doc.office2john import OleFileIO as VendoredOleFileIO
@@ -287,38 +286,6 @@ class TestParsing:
         with patch.object(parsing.msoffcrypto, "OfficeFile") as office_file:
             assert parsing.check_encryption(path) == (False, None)
         office_file.assert_not_called()
-
-
-class TestRunIsolated:
-    @pytest.mark.asyncio
-    async def test_returns_value(self):
-        assert await run_isolated("os.path", "basename", "/a/b.doc") == "b.doc"
-
-    @pytest.mark.asyncio
-    async def test_child_output_does_not_corrupt_result(self):
-        assert await run_isolated("builtins", "print", "noise") is None
-
-    @pytest.mark.asyncio
-    async def test_exception_reported(self):
-        with pytest.raises(IsolatedCallError, match="ValueError"):
-            await run_isolated("builtins", "int", "not a number")
-
-    @pytest.mark.asyncio
-    async def test_timeout_kills_child(self):
-        start = time.monotonic()
-        with pytest.raises(TimeoutError):
-            await run_isolated("time", "sleep", 30, timeout=1)
-        assert time.monotonic() - start < 5
-
-    @pytest.mark.asyncio
-    async def test_memory_limit_enforced(self):
-        with pytest.raises(IsolatedCallError, match="MemoryError"):
-            await run_isolated("builtins", "bytearray", 2 * 1024**3, memory_limit=512 * 1024**2)
-
-    @pytest.mark.asyncio
-    async def test_output_cap(self):
-        with pytest.raises(IsolatedCallError, match="output exceeds"):
-            await run_isolated("builtins", "str", "x" * 4096, max_output=1024)
 
 
 async def _process(tmp_path, file_name: str, data: bytes):

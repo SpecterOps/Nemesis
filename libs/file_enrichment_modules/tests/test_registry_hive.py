@@ -12,6 +12,7 @@ import struct
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from file_enrichment_modules import isolation
 from file_enrichment_modules.isolation import IsolatedCallError
 from file_enrichment_modules.registry_hive import parsing
 from file_enrichment_modules.registry_hive.analyzer import HEX_BLOB_TRUNCATE_CHARS, RegistryHiveAnalyzer
@@ -1040,6 +1041,7 @@ class TestIsolatedParsing:
 
     @pytest.mark.asyncio
     async def test_timeouts_give_error_results(self, isolated_analyzer):
+        isolation.shutdown()  # a fresh worker cannot even start within the timeout; each timeout kills it again
         with patch("file_enrichment_modules.registry_hive.analyzer.REGISTRY_PARSE_TIMEOUT_SECONDS", 0.001):
             assert await isolated_analyzer._identify_hive_type(SAM_HIVE) is None
             system = await isolated_analyzer._process_system_hive(SYSTEM_HIVE)

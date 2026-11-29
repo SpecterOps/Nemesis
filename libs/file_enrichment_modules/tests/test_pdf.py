@@ -4,6 +4,7 @@ import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from file_enrichment_modules import isolation
 from file_enrichment_modules.isolation import IsolatedCallError
 from file_enrichment_modules.pdf import analyzer as pdf_analyzer
 from file_enrichment_modules.pdf import parsing
@@ -371,6 +372,7 @@ class TestPdfAnalyzerIsolated:
 
     @pytest.mark.asyncio
     async def test_timeout_kills_the_child_and_returns_none(self):
+        isolation.shutdown()  # a fresh worker cannot even start within the timeout
         with patch.object(pdf_analyzer, "PDF_PARSE_TIMEOUT_SECONDS", 0.001):
             assert await process(make_harness("enc_pdf_test.pdf")) is None
 

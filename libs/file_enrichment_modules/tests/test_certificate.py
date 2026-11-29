@@ -1,16 +1,9 @@
 import os
-from unittest.mock import patch
 
-from file_enrichment_modules.certificate.analyzer import CertificateAnalyzer
+from file_enrichment_modules.certificate import parsing
 
 # Get the path to the fixtures directory
 FIXTURES_DIR = os.path.join(os.path.dirname(__file__), "fixtures", "test_files")
-
-
-def get_analyzer():
-    """Helper to create a CertificateAnalyzer instance without Dapr dependency."""
-    with patch("file_enrichment_modules.certificate.analyzer.StorageMinio"):
-        return CertificateAnalyzer()
 
 
 class TestCertificateAnalyzer:
@@ -24,10 +17,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -89,10 +80,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -122,10 +111,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -162,10 +149,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -197,10 +182,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -229,10 +212,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -253,10 +234,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -276,10 +255,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -332,10 +309,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -365,10 +340,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -425,10 +398,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"

@@ -5,7 +5,14 @@ import sys
 
 import pytest
 
-FORBIDDEN = ("common.storage", "nemesis_dpapi", "dapr", "asyncpg", "file_enrichment_modules.module_loader")
+FORBIDDEN = (
+    "common.storage",
+    "nemesis_dpapi",
+    "dapr",
+    "asyncpg",
+    "minio",
+    "file_enrichment_modules.module_loader",
+)
 
 
 @pytest.mark.parametrize(
@@ -15,6 +22,7 @@ FORBIDDEN = ("common.storage", "nemesis_dpapi", "dapr", "asyncpg", "file_enrichm
         "file_enrichment_modules.registry_hive.parsing",
         "file_enrichment_modules.pdf.parsing",
         "file_enrichment_modules.office_doc.parsing",
+        "file_enrichment_modules.certificate.parsing",
     ],
 )
 def test_child_module_imports_no_service_stack(module):

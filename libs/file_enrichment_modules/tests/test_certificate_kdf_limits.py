@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import BestAvailableEncryption, PrivateFormat, pkcs12
 from cryptography.x509.oid import NameOID
 from file_enrichment_modules.certificate import analyzer as analyzer_module
+from file_enrichment_modules.certificate import parsing
 from file_enrichment_modules.certificate.analyzer import CertificateAnalyzer
 from file_enrichment_modules.certificate.kdf_limits import (
     Asn1Error,
@@ -277,7 +278,7 @@ class TestCertificateAnalyzerLimits:
         enc = PrivateFormat.PKCS12.encryption_builder().kdf_rounds(20_000).hmac_hash(hashes.SHA256()).build(b"secret")
         path = write(tmp_path, "ok.pfx", pkcs12.serialize_key_and_certificates(b"x", key, cert, None, enc))
 
-        result = get_analyzer().analyze_certificate_file(path)
+        result = parsing.analyze_certificate_file(path)
 
         assert result["encryption_info"]["decryption_successful"] is True
         assert result["encryption_info"]["password_found"] == "secret"
@@ -288,9 +289,9 @@ class TestCertificateAnalyzerLimits:
     @pytest.mark.parametrize("make", [lambda: pfx(mac_iterations=HUGE), lambda: pfx(2048, HUGE)])
     def test_huge_iteration_pfx_rejected_without_decrypting(self, tmp_path, make):
         path = write(tmp_path, "evil.pfx", make())
-        with patch.object(analyzer_module.pkcs12, "load_key_and_certificates") as load:
+        with patch.object(parsing.pkcs12, "load_key_and_certificates") as load:
             start = time.monotonic()
-            result = get_analyzer().analyze_certificate_file(path)
+            result = parsing.analyze_certificate_file(path)
             elapsed = time.monotonic() - start
 
         load.assert_not_called()
@@ -308,22 +309,22 @@ class TestCertificateAnalyzerLimits:
             data = replace_mac_iterations(f.read(), HUGE)
         assert pkcs12_kdf_cost(data).max_iterations == HUGE
         path = write(tmp_path, "evil.pfx", data)
-        with patch.object(analyzer_module.pkcs12, "load_key_and_certificates") as load:
-            result = get_analyzer().analyze_certificate_file(path)
+        with patch.object(parsing.pkcs12, "load_key_and_certificates") as load:
+            result = parsing.analyze_certificate_file(path)
         load.assert_not_called()
         assert result["encryption_info"]["kdf_limit_exceeded"] is True
 
     def test_iteration_limit_is_configurable(self, monkeypatch):
-        monkeypatch.setattr(analyzer_module, "CERTIFICATE_MAX_KDF_ITERATIONS", 1000)
-        with patch.object(analyzer_module.pkcs12, "load_key_and_certificates") as load:
-            result = get_analyzer().analyze_certificate_file(os.path.join(FIXTURES_DIR, "cert_with_san.pfx"))
+        monkeypatch.setattr(parsing, "CERTIFICATE_MAX_KDF_ITERATIONS", 1000)
+        with patch.object(parsing.pkcs12, "load_key_and_certificates") as load:
+            result = parsing.analyze_certificate_file(os.path.join(FIXTURES_DIR, "cert_with_san.pfx"))
         load.assert_not_called()
         assert result["encryption_info"]["kdf_limit_exceeded"] is True
 
     def test_malformed_pfx_not_decrypted(self, tmp_path):
         path = write(tmp_path, "junk.p12", b"\x30\x03\x02\x01")
-        with patch.object(analyzer_module.pkcs12, "load_key_and_certificates") as load:
-            result = get_analyzer().analyze_certificate_file(path)
+        with patch.object(parsing.pkcs12, "load_key_and_certificates") as load:
+            result = parsing.analyze_certificate_file(path)
         load.assert_not_called()
         assert result["encryption_info"]["kdf_limit_exceeded"] is True
 
@@ -331,8 +332,8 @@ class TestCertificateAnalyzerLimits:
         with open(os.path.join(FIXTURES_DIR, "cert_with_san.pem"), "rb") as f:
             cert_pem = f.read()
         path = write(tmp_path, "bundle.pem", cert_pem + to_pem(pbes2_epki(HUGE)))
-        with patch.object(analyzer_module.serialization, "load_pem_private_key") as load:
-            result = get_analyzer().analyze_certificate_file(path)
+        with patch.object(parsing.serialization, "load_pem_private_key") as load:
+            result = parsing.analyze_certificate_file(path)
         load.assert_not_called()
         assert result["encryption_info"]["kdf_limit_exceeded"] is True
         assert len(result["certificates"]) >= 1
@@ -340,29 +341,27 @@ class TestCertificateAnalyzerLimits:
     def test_normal_encrypted_pem_key_decrypted(self, tmp_path):
         key, _ = make_key_and_cert()
         data = key.private_bytes(serialization.Encoding.PEM, PrivateFormat.PKCS8, BestAvailableEncryption(b"123456"))
-        result = get_analyzer().analyze_certificate_file(write(tmp_path, "key.pem", data))
+        result = parsing.analyze_certificate_file(write(tmp_path, "key.pem", data))
         assert result["encryption_info"]["password_found"] == "123456"
         assert len(result["private_keys"]) == 1
 
     @pytest.mark.asyncio
     async def test_oversized_file_skipped(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(analyzer_module, "CERTIFICATE_MAX_FILE_SIZE", 1024)
+        monkeypatch.setattr(parsing, "CERTIFICATE_MAX_FILE_SIZE", 1024)
         path = write(tmp_path, "big.pem", b"A" * 1025)
-        assert get_analyzer().analyze_certificate_file(path) is None
+        assert parsing.analyze_certificate_file(path) is None
         file_enriched = SimpleNamespace(file_name="big.pem")
         assert await get_analyzer()._analyze_certificate(path, file_enriched) is None
 
     def test_file_at_size_limit_processed(self, tmp_path, monkeypatch):
         with open(os.path.join(FIXTURES_DIR, "cert_with_san.pem"), "rb") as f:
             data = f.read()
-        monkeypatch.setattr(analyzer_module, "CERTIFICATE_MAX_FILE_SIZE", len(data))
-        result = get_analyzer().analyze_certificate_file(write(tmp_path, "c.pem", data))
+        monkeypatch.setattr(parsing, "CERTIFICATE_MAX_FILE_SIZE", len(data))
+        result = parsing.analyze_certificate_file(write(tmp_path, "c.pem", data))
         assert result is not None
         assert len(result["certificates"]) == 1
 
-    @pytest.mark.parametrize(
-        ("size", "expected"), [(4096, True), (analyzer_module.CERTIFICATE_MAX_FILE_SIZE + 1, False)]
-    )
+    @pytest.mark.parametrize(("size", "expected"), [(4096, True), (parsing.CERTIFICATE_MAX_FILE_SIZE + 1, False)])
     @pytest.mark.asyncio
     async def test_should_process_respects_size(self, size, expected):
         file_enriched = SimpleNamespace(file_name="a.pfx", magic_type="data", size=size)
@@ -380,10 +379,12 @@ class TestCertificateAnalyzerLimits:
         assert len(result.results["certificates"]) == 1
         assert result.transforms[0].type == "displayable_parsed"
 
-    def test_child_entry_point_needs_no_storage(self):
-        with patch.object(analyzer_module, "StorageMinio", side_effect=AssertionError("storage used")):
-            result = analyzer_module.analyze_certificate_path(os.path.join(FIXTURES_DIR, "cert_with_san.pem"), ".pem")
-        assert len(result["certificates"]) == 1
+    def test_worker_entry_point_honours_extension_override(self, tmp_path):
+        with open(os.path.join(FIXTURES_DIR, "cert_with_san.pfx"), "rb") as f:
+            path = write(tmp_path, "upload.tmp", f.read())
+        result = parsing.analyze_certificate_file(path, ".pfx")
+        assert result["encryption_info"]["decryption_successful"] is True
+        assert len(result["certificates"]) >= 1
 
     @pytest.mark.asyncio
     async def test_parse_timeout_returns_none(self, monkeypatch):

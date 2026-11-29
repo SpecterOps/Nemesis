@@ -38,6 +38,8 @@ Enrichment modules run on worker threads, so a slow parser can't stall the rest 
 
 Parsers that crafted files can drive into very long runs or huge memory use (Office, certificates, PDF, LSASS dumps, registry hives, DPAPI masterkey decryption) run in separate processes with their own time and memory limits, and are killed when they exceed them.
 
+Office, certificate, PDF, LSASS and registry parsing runs in a small pool of reusable worker processes. A worker runs one parse at a time; one that exceeds its limits, crashes or returns too much output is killed and replaced, and workers are replaced after a set number of parses. Parses beyond the pool size wait for a free worker (the parse time limit starts when a worker takes the file, but the wait counts towards `ENRICHMENT_MODULE_TIMEOUT_SECONDS`).
+
 The first two settings below can be set in your `.env` (or the Helm values `fileEnrichment.env.moduleTimeoutSeconds` / `moduleWorkers`). The others are set in the `file-enrichment` service's `environment` in [compose.yaml](https://github.com/SpecterOps/Nemesis/blob/main/compose.yaml), or with Helm's `fileEnrichment.extraEnv`.
 
 | Variable | Default | Meaning |
@@ -57,6 +59,10 @@ The first two settings below can be set in your `.env` (or the Helm values `file
 | `REGISTRY_PARSE_TIMEOUT_SECONDS` / `REGISTRY_PARSE_MEMORY_LIMIT_BYTES` | `40` / 2 GiB | Each registry hive parsing step (one hive can take up to four). |
 | `DPAPI_MAX_MASTERKEY_ITERATIONS` | `100000` | Masterkeys declaring more key-derivation rounds are never decrypted (Windows uses about 4000-17400). |
 | `DPAPI_DECRYPT_WORKERS` / `DPAPI_DECRYPT_TIMEOUT_SECONDS` | `2` / `60` | Processes that decrypt masterkeys, and the time limit for one masterkey. |
+| `ISOLATED_PARSER_WORKERS` | `3` | Parser worker processes (parses that run at the same time) in one file-enrichment container. |
+| `ISOLATED_PARSER_MAX_CALLS` | `200` | Parses a worker runs before it is replaced. |
+| `ISOLATED_PARSER_MAX_MEMORY_BYTES` | 4 GiB | Hard address-space cap of a parser worker; the per-parser memory limits above apply on top of what the worker has already loaded, up to this. |
+| `ISOLATED_PARSER_MAX_IDLE_RSS_BYTES` | 512 MiB | A worker using more memory than this after a parse is replaced instead of kept. |
 
 A process memory limit applies to that parser only; the container's own memory limit (4 GiB in the Helm chart) still has to fit it.
 

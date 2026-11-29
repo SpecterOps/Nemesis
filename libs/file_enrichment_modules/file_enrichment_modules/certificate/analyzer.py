@@ -2,33 +2,20 @@
 import asyncio
 import os
 import tempfile
-from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
-from common.log_safety import mask
 from common.logger import get_logger
 from common.models import EnrichmentResult, Transform
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
-from cryptography import x509
-from cryptography.exceptions import UnsupportedAlgorithm
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.serialization import pkcs12
-from file_enrichment_modules.certificate.kdf_limits import check_kdf_limits
+from file_enrichment_modules.certificate import parsing
 from file_enrichment_modules.isolation import IsolatedCallError, run_isolated
 from file_enrichment_modules.module_loader import EnrichmentModule
 
 logger = get_logger(__name__)
 
-# Certificates, keys and PFX files are a few KB; anything much larger is not worth reading into memory.
-CERTIFICATE_MAX_FILE_SIZE = int(os.getenv("CERTIFICATE_MAX_FILE_SIZE", str(5 * 1024 * 1024)))
-# Password attempts are skipped when a file asks for more KDF work than this. Typical values:
-# OpenSSL 2048, Windows 2000-10000, cryptography's PKCS12 builder 20000-ish, OWASP PBKDF2-SHA256 600000.
-CERTIFICATE_MAX_KDF_ITERATIONS = int(os.getenv("CERTIFICATE_MAX_KDF_ITERATIONS", "1000000"))
-# scrypt N*r*p (OpenSSL's PKCS#8 default is N=16384, r=8, p=1 -> 131072)
-CERTIFICATE_MAX_SCRYPT_WORK = int(os.getenv("CERTIFICATE_MAX_SCRYPT_WORK", str(2**20)))
-# Parsing and password attempts run in a child process that is killed after this long. The KDF limits are checked
+# Parsing and password attempts run in an isolated worker process that is killed after this long. The KDF limits are checked
 # before any attempt, but a key bag inside an encrypted part of a PFX can only be checked after that part is
 # decrypted, so its iteration count is bounded by this timeout instead.
 CERTIFICATE_PARSE_TIMEOUT_SECONDS = float(os.getenv("CERTIFICATE_PARSE_TIMEOUT_SECONDS", "60"))
@@ -40,21 +27,6 @@ class CertificateAnalyzer(EnrichmentModule):
 
     # Valid certificate file extensions
     valid_extensions = frozenset({".pem", ".crt", ".cer", ".der", ".p7b", ".p7c", ".pfx", ".p12"})
-
-    # Common passwords to try for encrypted certificates/keys
-    common_passwords = (
-        "",
-        "12345",
-        "123456",
-        "12345678",
-        "123456789",
-        "password",
-        "password123",
-        "qwerty123",
-        "qwerty1",
-        "secret",
-        "123123",
-    )
 
     def __init__(self):
         self.storage = StorageMinio()
@@ -70,12 +42,12 @@ class CertificateAnalyzer(EnrichmentModule):
         file_extension = Path(file_enriched.file_name).suffix.lower()
         magic_type = file_enriched.magic_type.lower()
 
-        if file_enriched.size > CERTIFICATE_MAX_FILE_SIZE:
+        if file_enriched.size > parsing.CERTIFICATE_MAX_FILE_SIZE:
             logger.debug(
                 "Skipping certificate analysis of oversized file",
                 object_id=object_id,
                 size=file_enriched.size,
-                max_size=CERTIFICATE_MAX_FILE_SIZE,
+                max_size=parsing.CERTIFICATE_MAX_FILE_SIZE,
             )
             return False
 
@@ -86,332 +58,6 @@ class CertificateAnalyzer(EnrichmentModule):
             or "x.509" in magic_type
             or "pem" in magic_type
         )
-
-    def _try_decrypt_with_passwords(self, data: bytes, file_extension: str) -> dict:
-        """Try to decrypt encrypted certificate/key with common passwords."""
-        decrypt_results = {
-            "is_encrypted": False,
-            "password_found": None,
-            "decryption_successful": False,
-            "unsupported_algorithm": False,
-            "error_details": None,
-        }
-
-        # First check if the file is encrypted at all by trying to load without password
-        try:
-            if file_extension in {".pfx", ".p12"}:
-                # Try PKCS#12 without password first
-                try:
-                    pkcs12.load_key_and_certificates(data, None)
-                    decrypt_results.update(
-                        {"is_encrypted": False, "password_found": None, "decryption_successful": True}
-                    )
-                    return decrypt_results
-                except ValueError:
-                    # File is encrypted, continue with password attempts
-                    decrypt_results["is_encrypted"] = True
-                except UnsupportedAlgorithm as e:
-                    # Legacy encryption algorithm detected
-                    decrypt_results["is_encrypted"] = True
-                    decrypt_results["unsupported_algorithm"] = True
-                    decrypt_results["error_details"] = f"Unsupported encryption algorithm: {str(e)}"
-                    logger.debug("Unsupported algorithm detected when checking encryption", error=mask(e))
-            else:
-                # Try PEM private key without password
-                try:
-                    serialization.load_pem_private_key(data, None)
-                    decrypt_results.update(
-                        {"is_encrypted": False, "password_found": None, "decryption_successful": True}
-                    )
-                    return decrypt_results
-                except (ValueError, TypeError):
-                    # May be encrypted or may not be a private key, continue checking
-                    pass
-                except UnsupportedAlgorithm as e:
-                    decrypt_results["unsupported_algorithm"] = True
-                    decrypt_results["error_details"] = f"Unsupported encryption algorithm: {str(e)}"
-                    logger.debug("Unsupported algorithm detected", error=mask(e))
-        except Exception as e:
-            logger.debug(
-                "Unexpected exception during initial decryption check",
-                error_type=type(e).__name__,
-                error=mask(e),
-            )
-            pass
-
-        # Try with passwords if potentially encrypted
-        for password in self.common_passwords:
-            try:
-                password_bytes = password.encode("utf-8")
-
-                # Try PKCS#12 (PFX/P12) format
-                if file_extension in {".pfx", ".p12"}:
-                    try:
-                        pkcs12.load_key_and_certificates(data, password_bytes)
-                        decrypt_results.update(
-                            {
-                                "is_encrypted": True,
-                                "password_found": password,
-                                "decryption_successful": True,
-                                "error_details": None,
-                            }
-                        )
-                        logger.debug("Successfully decrypted PFX", password=mask(password))
-                        return decrypt_results
-                    except ValueError as e:
-                        # Wrong password or other value error
-                        decrypt_results["is_encrypted"] = True
-                        logger.debug("ValueError with PFX password", password=mask(password), error=mask(e))
-                        continue
-                    except UnsupportedAlgorithm as e:
-                        # Unsupported encryption algorithm - mark but continue trying
-                        decrypt_results["is_encrypted"] = True
-                        decrypt_results["unsupported_algorithm"] = True
-                        if not decrypt_results["error_details"]:
-                            decrypt_results["error_details"] = f"Unsupported encryption algorithm: {str(e)}"
-                        logger.debug(
-                            "UnsupportedAlgorithm with PFX password",
-                            password=mask(password),
-                            error=mask(e),
-                        )
-                        continue
-
-                # Try encrypted private key
-                try:
-                    serialization.load_pem_private_key(data, password_bytes)
-                    decrypt_results.update(
-                        {
-                            "is_encrypted": True,
-                            "password_found": password,
-                            "decryption_successful": True,
-                            "error_details": None,
-                        }
-                    )
-                    logger.debug("Successfully decrypted PEM private key", password=mask(password))
-                    return decrypt_results
-                except ValueError as e:
-                    decrypt_results["is_encrypted"] = True
-                    logger.debug("ValueError with PEM key password", password=mask(password), error=mask(e))
-                    continue
-                except UnsupportedAlgorithm as e:
-                    decrypt_results["unsupported_algorithm"] = True
-                    if not decrypt_results["error_details"]:
-                        decrypt_results["error_details"] = f"Unsupported encryption algorithm: {str(e)}"
-                    logger.debug(
-                        "UnsupportedAlgorithm with PEM key password",
-                        password=mask(password),
-                        error=mask(e),
-                    )
-                    continue
-
-            except Exception as e:
-                logger.debug(
-                    "Unexpected exception with password",
-                    password=mask(password),
-                    error_type=type(e).__name__,
-                    error=mask(e),
-                )
-                continue
-
-        return decrypt_results
-
-    def _parse_certificate_data(self, data: bytes, file_extension: str) -> dict:
-        """Parse certificate data and extract metadata."""
-        result = {"certificates": [], "private_keys": [], "public_keys": [], "errors": [], "encryption_info": {}}
-
-        is_pkcs12 = file_extension in {".pfx", ".p12"}
-
-        # The KDF parameters come from the file: refuse to derive keys when they ask for too much work
-        kdf_check = check_kdf_limits(data, is_pkcs12, CERTIFICATE_MAX_KDF_ITERATIONS, CERTIFICATE_MAX_SCRYPT_WORK)
-        if not kdf_check.allowed:
-            logger.warning("Skipping certificate decryption", reason=kdf_check.reason)
-            result["encryption_info"] = {
-                "is_encrypted": True,
-                "password_found": None,
-                "decryption_successful": False,
-                "unsupported_algorithm": False,
-                "kdf_limit_exceeded": True,
-                "error_details": kdf_check.reason,
-            }
-            result["errors"].append(f"Skipped decryption: {kdf_check.reason}")
-            if is_pkcs12:
-                return result
-            decrypt_info = result["encryption_info"]
-        else:
-            # Try password decryption first
-            decrypt_info = self._try_decrypt_with_passwords(data, file_extension)
-            result["encryption_info"] = decrypt_info
-
-        # Parse different certificate formats
-        try:
-            # Try PKCS#12 first (PFX/P12)
-            if file_extension in {".pfx", ".p12"}:
-                password = None
-                if decrypt_info["decryption_successful"] and decrypt_info["password_found"] is not None:
-                    password = decrypt_info["password_found"].encode("utf-8")
-
-                try:
-                    private_key, certificate, additional_certificates = pkcs12.load_key_and_certificates(data, password)
-
-                    if certificate:
-                        result["certificates"].append(self._extract_certificate_info(certificate))
-
-                    if additional_certificates:
-                        for cert in additional_certificates:
-                            result["certificates"].append(self._extract_certificate_info(cert))
-
-                    if private_key:
-                        result["private_keys"].append(self._extract_private_key_info(private_key))
-
-                except Exception as e:
-                    result["errors"].append(f"PKCS#12 parsing error: {str(e)}")
-
-            # Try DER format
-            elif file_extension == ".der":
-                try:
-                    cert = x509.load_der_x509_certificate(data)
-                    result["certificates"].append(self._extract_certificate_info(cert))
-                except Exception as e:
-                    result["errors"].append(f"DER certificate parsing error: {str(e)}")
-
-            # Try PEM format (default for most text-based formats)
-            else:
-                # Try to load as certificate
-                try:
-                    cert = x509.load_pem_x509_certificate(data)
-                    result["certificates"].append(self._extract_certificate_info(cert))
-                except Exception:
-                    pass
-
-                # Try to load as private key
-                password = None
-                if decrypt_info["decryption_successful"] and decrypt_info["password_found"] is not None:
-                    password = decrypt_info["password_found"].encode("utf-8")
-
-                try:
-                    if kdf_check.allowed:
-                        private_key = serialization.load_pem_private_key(data, password)
-                        result["private_keys"].append(self._extract_private_key_info(private_key))
-                except Exception:
-                    pass
-
-                # Try to load as public key
-                try:
-                    public_key = serialization.load_pem_public_key(data)
-                    result["public_keys"].append(self._extract_public_key_info(public_key))
-                except Exception:
-                    pass
-
-        except Exception as e:
-            result["errors"].append(f"General parsing error: {str(e)}")
-
-        return result
-
-    def _extract_certificate_info(self, cert: x509.Certificate) -> dict:
-        """Extract detailed information from a certificate."""
-        now = datetime.now(UTC)
-
-        info = {
-            "version": cert.version.value,
-            "serial_number": str(cert.serial_number),
-            "subject": cert.subject.rfc4514_string(),
-            "issuer": cert.issuer.rfc4514_string(),
-            "not_valid_before": cert.not_valid_before_utc.isoformat(),
-            "not_valid_after": cert.not_valid_after_utc.isoformat(),
-            "is_valid": cert.not_valid_before_utc <= now <= cert.not_valid_after_utc,
-            "signature_algorithm": cert.signature_algorithm_oid._name,
-            "public_key_info": self._extract_public_key_info(cert.public_key()),
-            "extensions": [],
-        }
-
-        # Extract extensions
-        for ext in cert.extensions:
-            ext_info = {"name": ext.oid._name, "critical": ext.critical, "value": str(ext.value)}
-
-            # Special handling for Extended Key Usage
-            if isinstance(ext.value, x509.ExtendedKeyUsage):
-                eku_list = []
-                for eku in ext.value:
-                    eku_list.append({"oid": eku.dotted_string, "name": eku._name})
-                ext_info["extended_key_usages"] = eku_list
-
-            # Special handling for Subject Alternative Names
-            if isinstance(ext.value, x509.SubjectAlternativeName):
-                san_list = []
-                for san in ext.value:
-                    san_entry = {"type": type(san).__name__}
-
-                    if isinstance(san, x509.DNSName):
-                        san_entry["value"] = san.value
-                    elif isinstance(san, x509.RFC822Name):
-                        san_entry["value"] = san.value
-                    elif isinstance(san, x509.UniformResourceIdentifier):
-                        san_entry["value"] = san.value
-                    elif isinstance(san, x509.IPAddress):
-                        san_entry["value"] = str(san.value)
-                    elif isinstance(san, x509.DirectoryName):
-                        san_entry["value"] = san.value.rfc4514_string()
-                    elif isinstance(san, x509.RegisteredID):
-                        san_entry["value"] = san.value.dotted_string
-                    elif isinstance(san, x509.OtherName):
-                        san_entry["type_id"] = san.type_id.dotted_string
-                        # Handle UPN (User Principal Name) - OID 1.3.6.1.4.1.311.20.2.3
-                        if san.type_id.dotted_string == "1.3.6.1.4.1.311.20.2.3":
-                            san_entry["type"] = "UPN"
-                            try:
-                                # UPN is encoded as UTF8String in ASN.1 DER format
-                                # The value includes the tag (0x0c for UTF8String) and length
-                                # Skip the first 2 bytes (tag + length) to get the actual string
-                                value_bytes = san.value
-                                if len(value_bytes) >= 2 and value_bytes[0] == 0x0C:
-                                    # 0x0c is UTF8String tag, next byte is length
-                                    upn_value = value_bytes[2:].decode("utf-8")
-                                    san_entry["value"] = upn_value
-                                else:
-                                    # Fallback: try to decode the whole thing
-                                    san_entry["value"] = value_bytes.decode("utf-8")
-                            except Exception:
-                                san_entry["value"] = san.value.hex()
-                        else:
-                            san_entry["value"] = san.value.hex()
-                    else:
-                        san_entry["value"] = str(san)
-
-                    san_list.append(san_entry)
-
-                ext_info["subject_alternative_names"] = san_list
-
-            info["extensions"].append(ext_info)
-
-        return info
-
-    def _extract_private_key_info(self, private_key) -> dict:
-        """Extract information from a private key."""
-        key_type = type(private_key).__name__
-
-        info = {"key_type": key_type, "key_size": getattr(private_key, "key_size", None)}
-
-        # Add algorithm-specific information
-        if hasattr(private_key, "curve"):
-            info["curve"] = private_key.curve.name
-        elif hasattr(private_key, "key_size"):
-            info["key_size_bits"] = private_key.key_size
-
-        return info
-
-    def _extract_public_key_info(self, public_key) -> dict:
-        """Extract information from a public key."""
-        key_type = type(public_key).__name__
-
-        info = {"key_type": key_type, "key_size": getattr(public_key, "key_size", None)}
-
-        # Add algorithm-specific information
-        if hasattr(public_key, "curve"):
-            info["curve"] = public_key.curve.name
-        elif hasattr(public_key, "key_size"):
-            info["key_size_bits"] = public_key.key_size
-
-        return info
 
     def _generate_report(self, analysis_result: dict, file_name: str) -> str:
         """Generate a human-readable report."""
@@ -532,40 +178,9 @@ class CertificateAnalyzer(EnrichmentModule):
 
         return "\n".join(report_lines)
 
-    def analyze_certificate_file(self, file_path: str, file_extension: str | None = None) -> dict | None:
-        """
-        Analyze a certificate file and return parsed data.
-
-        This is a standalone method that can be used for testing without needing
-        the full enrichment infrastructure.
-
-        Args:
-            file_path: Path to the certificate file
-            file_extension: Optional extension override (e.g., ".pfx"). If not provided,
-                           extracted from file_path. Use this when the file_path is a
-                           temp file that doesn't preserve the original extension.
-
-        Returns:
-            Dictionary containing parsed certificate data, or None if the file is too large
-        """
-        with open(file_path, "rb") as f:
-            data = f.read(CERTIFICATE_MAX_FILE_SIZE + 1)
-        if len(data) > CERTIFICATE_MAX_FILE_SIZE:
-            logger.warning(
-                "Skipping certificate analysis of oversized file",
-                file_path=file_path,
-                max_size=CERTIFICATE_MAX_FILE_SIZE,
-            )
-            return None
-
-        if file_extension is None:
-            file_extension = Path(file_path).suffix.lower()
-
-        return self._parse_certificate_data(data, file_extension)
-
     async def _analyze_certificate(self, file_path: str, file_enriched) -> EnrichmentResult | None:
         """Analyze certificate file and generate enrichment result."""
-        if os.path.getsize(file_path) > CERTIFICATE_MAX_FILE_SIZE:
+        if os.path.getsize(file_path) > parsing.CERTIFICATE_MAX_FILE_SIZE:
             logger.warning("Skipping certificate analysis of oversized file", file_name=file_enriched.file_name)
             return None
 
@@ -574,8 +189,8 @@ class CertificateAnalyzer(EnrichmentModule):
         file_extension = Path(file_enriched.file_name).suffix.lower()
         try:
             analysis_result = await run_isolated(
-                __name__,
-                analyze_certificate_path.__name__,
+                parsing.__name__,
+                parsing.analyze_certificate_file.__name__,
                 file_path,
                 file_extension,
                 timeout=CERTIFICATE_PARSE_TIMEOUT_SECONDS,
@@ -635,12 +250,6 @@ class CertificateAnalyzer(EnrichmentModule):
         except Exception:
             logger.exception(message="Error processing certificate file", file_object_id=object_id)
             return None
-
-
-def analyze_certificate_path(file_path: str, file_extension: str) -> dict | None:
-    """Parse a certificate file without storage or database access: the entry point of the child process."""
-    analyzer = CertificateAnalyzer.__new__(CertificateAnalyzer)  # skip __init__, which connects to storage
-    return analyzer.analyze_certificate_file(file_path, file_extension)
 
 
 def create_enrichment_module() -> EnrichmentModule:
