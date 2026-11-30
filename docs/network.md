@@ -39,6 +39,21 @@ The proxy always refuses:
 - ports other than 443 and 80 (`EGRESS_PROXY_ALLOWED_PORTS`);
 - requests without the role's password (`407`). Nemesis generates the passwords in `.env`.
 
+### When you change something that reaches the internet
+
+Nothing reaches a new destination until its host is on the right list. When you:
+
+| Change | Also update (`.env` / Helm values) | Example |
+|---|---|---|
+| Add or switch an LLM provider or region (LiteLLM config or UI) | `EGRESS_PROXY_LLM_ALLOW` / `egressProxy.allow.llm` | `api.openai.com`, `bedrock-runtime.us-west-2.amazonaws.com` |
+| Add or change an `APPRISE_URLS` entry | `EGRESS_PROXY_ALERTING_ALLOW` / `egressProxy.allow.alerting` | `hooks.slack.com` |
+| Turn on Titus secret validation (`ENABLE_VALIDATION=true`) | `EGRESS_PROXY_TITUS_ALLOW` / `egressProxy.allow.titus` | `api.github.com,slack.com` |
+| Install Jupyter packages from somewhere other than PyPI | `EGRESS_PROXY_JUPYTER_ALLOW` / `egressProxy.allow.jupyter` | `github.com,codeload.github.com` |
+| Use a destination port other than 443 or 80 | `EGRESS_PROXY_ALLOWED_PORTS` / `egressProxy.allowedPorts` | `443,8443` |
+
+Then restart Nemesis (`tools/nemesis-ctl.sh start ...` or `helm upgrade`) so the proxy picks up the new list. To find
+a missing host, see [Seeing what was blocked](#seeing-what-was-blocked).
+
 ### Allowing destinations
 
 Set the role's `EGRESS_PROXY_<ROLE>_ALLOW` in `.env`, then start Nemesis again:

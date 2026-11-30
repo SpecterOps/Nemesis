@@ -156,7 +156,9 @@ export ENABLE_VALIDATION=true
 ```
 
 Validation requests reach the internet only through the [egress proxy](network.md#the-egress-proxy) (role `titus`,
-which may reach any public destination, `EGRESS_PROXY_TITUS_ALLOW`, and exists only while validation is on). Validators
+which exists only while validation is on). It allows no destination by default: list the APIs of the services whose
+credentials you want checked in `EGRESS_PROXY_TITUS_ALLOW` (e.g. `api.github.com,slack.com`), or `*` for any public
+host. Validators
 that don't use HTTP(S), such as database logins, can't connect.
 
 When enabled, each detected secret is validated and assigned one of three outcomes:

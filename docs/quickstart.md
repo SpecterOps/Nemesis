@@ -43,6 +43,8 @@ Some Nemesis enrichments allow for (or require) configuration. See the [enrichme
 
 **NOTE:** for `APPRISE_URLs` to route user feedback to a specific channel use `?tag=feedback` as shown in the example .env file. Otherwise stock alerts will go to the first URL listed. See the [Alerting](./usage_guide.md#alerting) section of the Usage Guide for more information.
 
+**NOTE:** Nemesis reaches the internet only through its [egress proxy](network.md#the-egress-proxy), which allows nothing for alerts or LLM providers by default. When you set `APPRISE_URLS`, add each notification service's host to `EGRESS_PROXY_ALERTING_ALLOW` (e.g. `hooks.slack.com`); with `--llm`, add your model provider's host to `EGRESS_PROXY_LLM_ALLOW` (the default Bedrock model needs `bedrock-runtime.us-east-1.amazonaws.com`). See [what to update when you change something that reaches the internet](network.md#when-you-change-something-that-reaches-the-internet).
+
 **NOTE:** On the first start, `nemesis-ctl.sh` creates a self-signed TLS certificate for this deployment in `./infra/traefik/certs/` (no certificate ships with Nemesis). To use your own, put it there as `server.crt` and `server.key` before launching Nemesis; it is never replaced.
 
 ### Step 3: Start Nemesis
