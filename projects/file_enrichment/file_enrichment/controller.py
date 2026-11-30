@@ -3,6 +3,7 @@ import os
 from contextlib import AsyncExitStack, asynccontextmanager
 
 import file_enrichment.global_vars as global_vars
+from common.dapr_auth import dapr_stream_interceptors
 from common.db import create_connection_pool, pool_stats_logger
 from common.logger import WORKFLOW_CLIENT_LOG_LEVEL, get_logger
 from common.queues import (
@@ -107,7 +108,8 @@ async def lifespan(app: FastAPI):
 
     async with AsyncExitStack() as stack:
         # One client for the process: each new client checks sidecar health synchronously and opens a gRPC channel
-        dapr_client = await stack.enter_async_context(DaprClient())
+        # Its streaming DPAPI subscription needs the API token, which the SDK only sends on unary calls
+        dapr_client = await stack.enter_async_context(DaprClient(interceptors=dapr_stream_interceptors()))
         global_vars.dapr_client = dapr_client
         global_vars.async_workflow_client = AsyncDaprWorkflowClient(
             logger_options=LoggerOptions(log_level=WORKFLOW_CLIENT_LOG_LEVEL),
