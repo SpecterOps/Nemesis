@@ -29,7 +29,12 @@ from .storage_postgres import (
     PostgresDpapiSystemCredentialRepository,
     PostgresMasterKeyRepository,
 )
-from .validation import check_write_once_conflicts, validate_and_calculate_sha1, validate_no_empty_string
+from .validation import (
+    check_write_once_conflicts,
+    merge_masterkey,
+    validate_and_calculate_sha1,
+    validate_no_empty_string,
+)
 
 if TYPE_CHECKING:
     from .repositories import (
@@ -136,8 +141,9 @@ class DpapiManager(DpapiManagerProtocol):
     ) -> None:
         """Add or update a project's masterkey (encrypted or plaintext).
 
-        This method enforces write-once semantics: once a field is set to a non-NULL value,
-        it cannot be changed to a different value. Fields can only be written once.
+        The new record is merged into any stored record for the same GUID: NULL fields are filled from whichever
+        side has a value and an UNKNOWN masterkey_type is replaced by a known one. Once a field holds a non-NULL
+        value it cannot be changed to a different non-NULL value (write-once).
 
         Args:
             masterkey: MasterKey object to add or update
@@ -145,7 +151,8 @@ class DpapiManager(DpapiManagerProtocol):
 
         Raises:
             ValueError: If plaintext_key and plaintext_key_sha1 don't match, or project is empty
-            WriteOnceViolationError: If attempting to modify fields that already have values
+            WriteOnceViolationError: If a field already holds a different non-NULL value, or the record's known
+                masterkey_type differs from the new known type
         """
         require_project(project)
         if not self._initialized:
@@ -166,34 +173,29 @@ class DpapiManager(DpapiManagerProtocol):
         else:
             new_masterkey = masterkey
 
-        # Check write-once constraints against existing record
+        # Merge with the stored record: NULL fields are filled from the new record, while two different non-NULL
+        # values (or two different known masterkey types) are a write-once conflict.
         existing_list = await self._masterkey_repo.get_masterkeys(guid=new_masterkey.guid, project=project)
-        if existing_list:
-            existing = existing_list[0]
-            conflicts = check_write_once_conflicts(
-                existing,
-                new_masterkey,
-                fields=[
-                    "encrypted_key_usercred",
-                    "encrypted_key_backup",
-                    "plaintext_key",
-                    "plaintext_key_sha1",
-                    "backup_key_guid",
-                    "masterkey_type",
-                ],
-            )
+        existing = existing_list[0] if existing_list else None
+        if existing is not None:
+            new_masterkey, conflicts = merge_masterkey(existing, new_masterkey)
             if conflicts:
                 raise WriteOnceViolationError("masterkey", str(new_masterkey.guid), conflicts)
+            if new_masterkey == existing:
+                return  # Nothing new (e.g. the same masterkey file ingested again)
 
         # Call repository to perform the upsert (repository layer also enforces write-once at SQL level)
         await self._masterkey_repo.upsert_masterkey(new_masterkey, project=project)
 
         # Publish appropriate event based on what was added
-        if new_masterkey.plaintext_key or new_masterkey.plaintext_key_sha1:
+        had_plaintext = existing is not None and existing.is_decrypted
+        if new_masterkey.is_decrypted and not had_plaintext:
             await self._publisher.publish_event(
                 NewPlaintextMasterKeyEvent(project=project, masterkey_guid=new_masterkey.guid)
             )
-        elif new_masterkey.encrypted_key_usercred or new_masterkey.encrypted_key_backup:
+        elif not new_masterkey.is_decrypted and (
+            new_masterkey.encrypted_key_usercred or new_masterkey.encrypted_key_backup
+        ):
             await self._publisher.publish_event(
                 NewEncryptedMasterKeyEvent(project=project, masterkey_guid=new_masterkey.guid)
             )

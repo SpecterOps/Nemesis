@@ -206,3 +206,76 @@ class TestLsassDumpParser:
             result, _ = await process(make_harness(tmp_path, data=f.read()))
         assert result is not None
         assert result.results["logon_sessions"]
+
+
+def bare_session(**creds_by_ssp) -> dict:
+    return {"authentication_id": 1, "username": "svc", "credentials_by_ssp": creds_by_ssp}
+
+
+def parsed_result(logon_sessions=None, credentials=None, ticket_count=0, masterkeys=None) -> dict:
+    return {
+        "logon_sessions": logon_sessions if logon_sessions is not None else [bare_session()],
+        "credentials": credentials or [],
+        "ticket_count": ticket_count,
+        "masterkeys": masterkeys or [],
+        "dpapi_masterkeys": [],
+    }
+
+
+class TestLsassFindingSeverity:
+    """A finding is raised only when something sensitive was extracted (#95)."""
+
+    async def _process(self, tmp_path, parsed):
+        with patch.object(lsass_analyzer, "run_isolated", AsyncMock(return_value=parsed)):
+            result, _ = await process(make_harness(tmp_path))
+        return result
+
+    @pytest.mark.asyncio
+    async def test_full_credentials_are_severity_9(self, tmp_path):
+        result = await self._process(tmp_path, parse_fake())
+        assert [f.severity for f in result.findings] == [9]
+
+    @pytest.mark.asyncio
+    async def test_sessions_without_credentials_raise_no_finding(self, tmp_path):
+        result = await self._process(tmp_path, parsed_result())
+        assert result is not None
+        assert not result.findings
+        assert result.results["credentials"] == []
+        assert len(result.transforms) == 1
+
+    @pytest.mark.asyncio
+    async def test_session_with_empty_username_only_credential_raises_no_finding(self, tmp_path):
+        session = bare_session(msv_creds=[{"username": "svc", "domainname": "CORP"}])
+        result = await self._process(tmp_path, parsed_result(logon_sessions=[session]))
+        assert not result.findings
+
+    @pytest.mark.asyncio
+    async def test_no_sessions_returns_none(self, tmp_path):
+        assert await self._process(tmp_path, parsed_result(logon_sessions=[])) is None
+
+    @pytest.mark.parametrize(
+        "credential",
+        [
+            {"username": "a", "password": "Passw0rd!"},
+            {"username": "a", "nthash": "11" * 16},
+            {"username": "a", "lmhash": "22" * 16},
+            {"username": "a", "ticket": {"domain": "CORP.LOCAL"}},
+        ],
+    )
+    def test_secrets_are_severity_9(self, credential):
+        assert lsass_analyzer.credential_severity([bare_session()], [credential], 0, []) == 9
+
+    def test_kerberos_aes_keys_are_severity_9(self):
+        session = bare_session(kerberos_creds=[{"username": "a", "aes256": "33" * 32, "tickets": []}])
+        assert lsass_analyzer.credential_severity([session], [], 0, []) == 9
+
+    def test_masterkeys_only_are_lower_severity(self):
+        mk = f"{{{MASTERKEY_GUID}}}:{MASTERKEY_SHA1_HEX}"
+        assert lsass_analyzer.credential_severity([bare_session()], [{"masterkey": mk}], 0, [mk]) == 7
+
+    def test_service_tickets_only_are_lower_severity(self):
+        assert lsass_analyzer.credential_severity([bare_session()], [], 3, []) == 7
+
+    def test_nothing_extracted_has_no_severity(self):
+        assert lsass_analyzer.credential_severity([bare_session()], [], 0, []) is None
+        assert lsass_analyzer.credential_severity([], [], 0, []) is None

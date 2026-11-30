@@ -37,46 +37,42 @@ class PostgresMasterKeyRepository:
         self.pool = connection_pool
 
     async def upsert_masterkey(self, masterkey: MasterKey, *, project: str) -> None:
-        """Add or update a project's masterkey with write-once semantics.
+        """Add or merge a project's masterkey with write-once semantics.
 
-        Write-once enforcement: Fields can only be set once. Once a field has a non-NULL value,
-        it cannot be changed to a different value (including NULL).
-
-        Raises:
-            WriteOnceViolationError: If attempting to modify fields that already have values
+        The new record is merged into any stored record for the GUID, mirroring ``merge_masterkey``: NULL columns
+        are filled from the new record, an 'unknown' masterkey_type is replaced by a known one, and a stored non-NULL
+        value is never overwritten. The row is left untouched if any field holds a different non-NULL value (the
+        service layer reports that conflict as a WriteOnceViolationError).
         """
+        t = MASTKEYS_TABLE
         async with self.pool.acquire() as conn:
             await conn.execute(
                 f"""
-                INSERT INTO {MASTKEYS_TABLE} (project, guid, encrypted_key_usercred, encrypted_key_backup,
+                INSERT INTO {t} (project, guid, encrypted_key_usercred, encrypted_key_backup,
                                       plaintext_key, plaintext_key_sha1, backup_key_guid, masterkey_type)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                 ON CONFLICT (project, guid) DO UPDATE SET
-                    encrypted_key_usercred = EXCLUDED.encrypted_key_usercred,
-                    encrypted_key_backup = EXCLUDED.encrypted_key_backup,
-                    plaintext_key = EXCLUDED.plaintext_key,
-                    plaintext_key_sha1 = EXCLUDED.plaintext_key_sha1,
-                    backup_key_guid = EXCLUDED.backup_key_guid,
-                    masterkey_type = EXCLUDED.masterkey_type
+                    encrypted_key_usercred = COALESCE({t}.encrypted_key_usercred, EXCLUDED.encrypted_key_usercred),
+                    encrypted_key_backup = COALESCE({t}.encrypted_key_backup, EXCLUDED.encrypted_key_backup),
+                    plaintext_key = COALESCE({t}.plaintext_key, EXCLUDED.plaintext_key),
+                    plaintext_key_sha1 = COALESCE({t}.plaintext_key_sha1, EXCLUDED.plaintext_key_sha1),
+                    backup_key_guid = COALESCE({t}.backup_key_guid, EXCLUDED.backup_key_guid),
+                    masterkey_type = CASE WHEN {t}.masterkey_type = 'unknown'
+                                          THEN EXCLUDED.masterkey_type ELSE {t}.masterkey_type END
                 WHERE
-                    -- Write-once enforcement: only update if existing is NULL or matches new value
-                    -- SQL Pattern: (existing IS NULL OR existing = new)
-                    -- This correctly handles NULL because:
-                    --   - If existing IS NULL: first condition is TRUE, allows write
-                    --   - If existing is NOT NULL: second condition checked, must equal new value
-                    --   - Note: "NULL = NULL" returns NULL (falsy), but "IS NULL" returns TRUE
-                    ({MASTKEYS_TABLE}.encrypted_key_usercred IS NULL OR
-                     {MASTKEYS_TABLE}.encrypted_key_usercred = EXCLUDED.encrypted_key_usercred)
-                    AND ({MASTKEYS_TABLE}.encrypted_key_backup IS NULL OR
-                         {MASTKEYS_TABLE}.encrypted_key_backup = EXCLUDED.encrypted_key_backup)
-                    AND ({MASTKEYS_TABLE}.plaintext_key IS NULL OR
-                         {MASTKEYS_TABLE}.plaintext_key = EXCLUDED.plaintext_key)
-                    AND ({MASTKEYS_TABLE}.plaintext_key_sha1 IS NULL OR
-                         {MASTKEYS_TABLE}.plaintext_key_sha1 = EXCLUDED.plaintext_key_sha1)
-                    AND ({MASTKEYS_TABLE}.backup_key_guid IS NULL OR
-                         {MASTKEYS_TABLE}.backup_key_guid = EXCLUDED.backup_key_guid)
-                    AND ({MASTKEYS_TABLE}.masterkey_type IS NULL OR
-                         {MASTKEYS_TABLE}.masterkey_type = EXCLUDED.masterkey_type)
+                    -- Write-once: a NULL on either side never conflicts; two different non-NULL values do.
+                    ({t}.encrypted_key_usercred IS NULL OR EXCLUDED.encrypted_key_usercred IS NULL OR
+                     {t}.encrypted_key_usercred = EXCLUDED.encrypted_key_usercred)
+                    AND ({t}.encrypted_key_backup IS NULL OR EXCLUDED.encrypted_key_backup IS NULL OR
+                         {t}.encrypted_key_backup = EXCLUDED.encrypted_key_backup)
+                    AND ({t}.plaintext_key IS NULL OR EXCLUDED.plaintext_key IS NULL OR
+                         {t}.plaintext_key = EXCLUDED.plaintext_key)
+                    AND ({t}.plaintext_key_sha1 IS NULL OR EXCLUDED.plaintext_key_sha1 IS NULL OR
+                         {t}.plaintext_key_sha1 = EXCLUDED.plaintext_key_sha1)
+                    AND ({t}.backup_key_guid IS NULL OR EXCLUDED.backup_key_guid IS NULL OR
+                         {t}.backup_key_guid = EXCLUDED.backup_key_guid)
+                    AND ({t}.masterkey_type = 'unknown' OR EXCLUDED.masterkey_type = 'unknown' OR
+                         {t}.masterkey_type = EXCLUDED.masterkey_type)
                 """,
                 project,
                 str(masterkey.guid),
@@ -87,12 +83,6 @@ class PostgresMasterKeyRepository:
                 str(masterkey.backup_key_guid) if masterkey.backup_key_guid else None,
                 masterkey.masterkey_type.value,
             )
-
-            # Check if the WHERE clause prevented the update (write-once violation)
-            # Note: asyncpg returns "INSERT 0 1" for new rows, "UPDATE 1" for updated rows
-            # If WHERE clause fails, we get "INSERT 0 0" (conflict but no update)
-            # However, asyncpg's execute() doesn't reliably return row counts for ON CONFLICT
-            # so we rely on service layer validation as the primary check
 
     async def get_masterkeys(
         self,

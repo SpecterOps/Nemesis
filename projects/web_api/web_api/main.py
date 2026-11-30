@@ -1207,46 +1207,36 @@ async def reload_yara_rules():
     tags=["system"],
     responses={500: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
     summary="Trigger database and datalake cleanup",
-    description="Trigger the housekeeping service to clean up expired files and database entries, "
-    "and reset the workflow manager state. Optionally specify an expiration date or 'all' to remove all files.",
+    description="Trigger the housekeeping service to clean up expired files and database entries. "
+    "Optionally specify an ISO datetime with a timezone, or 'all' to remove all files. Only 'all' also purges the "
+    "RabbitMQ queues and resets the workflow manager state, and only once housekeeping accepted the request.",
 )
 async def trigger_cleanup(request: CleanupRequest = Body(default=None, description="Optional cleanup parameters")):
     """
-    Trigger the housekeeping service to clean up expired files and reset the workflow manager
-    by forwarding requests through Dapr service invocation.
+    Forward a cleanup request to the housekeeping service through Dapr service invocation. A full wipe
+    (expiration "all") then purges the RabbitMQ queues and resets the workflows; a dated cleanup leaves in-flight
+    work alone.
     """
     try:
         # Create request payload (default to empty dict if no request body provided)
         payload = {} if request is None else request.model_dump(exclude_unset=True)
+        full_wipe = request is not None and request.is_full_wipe
         results = {}
 
-        # 1. Purge everything in the RabbitMQ queues
-        async with WorkflowQueueMonitor() as monitor:
-            results["queues"] = await monitor.purge_all_rabbitmq_queues()
-
-        # 2. Send PostgreSQL NOTIFY to trigger workflow reset across all workers/replicas
-        try:
-            logger.info("Sending PostgreSQL NOTIFY for workflow reset")
-            await send_postgres_notify("nemesis_workflow_reset", "reset")
-            results["file_enrichment"] = {
-                "status": "success",
-                "message": "Workflow reset notification sent to all workers/replicas",
-            }
-        except Exception as reset_error:
-            logger.exception("Error sending workflow reset notification", error=str(reset_error))
-            results["file_enrichment"] = {
-                "status": "error",
-                "message": f"Error sending workflow reset notification: {str(reset_error)}",
-            }
-
-        # 3. Call housekeeping service
+        # 1. Call housekeeping service
         housekeeping_url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/housekeeping/method/trigger-cleanup"
         logger.info("Forwarding cleanup request to housekeeping service", expiration=payload.get("expiration"))
 
         housekeeping_response = await _dapr_request("POST", housekeeping_url, json_body=payload, timeout=30)
 
-        # 3.5 Handle housekeeping response
-        if housekeeping_response.status_code != 200:
+        housekeeping_ok = housekeeping_response.status_code == 200
+        if housekeeping_ok:
+            results["housekeeping"] = housekeeping_response.json()
+            # Housekeeping reports rejected input or an uninitialized service as 200 with status "error"
+            housekeeping_ok = not (
+                isinstance(results["housekeeping"], dict) and results["housekeeping"].get("status") == "error"
+            )
+        else:
             logger.warning(
                 "Error from housekeeping service",
                 status_code=housekeeping_response.status_code,
@@ -1256,12 +1246,26 @@ async def trigger_cleanup(request: CleanupRequest = Body(default=None, descripti
                 "status": "error",
                 "message": f"Error from housekeeping service: {housekeeping_response.text}",
             }
-        else:
-            results["housekeeping"] = housekeeping_response.json()
 
-        # 4. Purge everything in the RabbitMQ queues (again)
-        async with WorkflowQueueMonitor() as monitor:
-            await monitor.purge_all_rabbitmq_queues()
+        # 2. A full wipe also drops in-flight work: purge every RabbitMQ queue and reset the workflows. Never for a
+        # dated cleanup (that would drop the enrichment of files that are kept), and never if housekeeping failed.
+        if full_wipe and housekeeping_ok:
+            async with WorkflowQueueMonitor() as monitor:
+                results["queues"] = await monitor.purge_all_rabbitmq_queues()
+
+            try:
+                logger.info("Sending PostgreSQL NOTIFY for workflow reset")
+                await send_postgres_notify("nemesis_workflow_reset", "reset")
+                results["file_enrichment"] = {
+                    "status": "success",
+                    "message": "Workflow reset notification sent to all workers/replicas",
+                }
+            except Exception as reset_error:
+                logger.exception("Error sending workflow reset notification", error=str(reset_error))
+                results["file_enrichment"] = {
+                    "status": "error",
+                    "message": f"Error sending workflow reset notification: {str(reset_error)}",
+                }
 
         # Return combined results
         return {"status": "completed", "services": results, "timestamp": datetime.now(UTC).isoformat()}

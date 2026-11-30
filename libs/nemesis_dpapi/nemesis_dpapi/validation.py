@@ -4,6 +4,8 @@ from typing import Any
 
 from Crypto.Hash import SHA1
 
+from .core import MasterKey, MasterKeyType
+
 
 def validate_and_calculate_sha1(
     plaintext_key: bytes | None,
@@ -114,3 +116,51 @@ def check_write_once_conflicts(
             conflicts.append(field)
 
     return conflicts
+
+
+# Masterkey fields merged by merge_masterkey. A NULL on either side never conflicts: the stored record keeps its
+# value or takes the new one. Two different non-NULL values do conflict, so the first write of each field wins.
+MASTERKEY_MERGE_FIELDS = (
+    "encrypted_key_usercred",
+    "encrypted_key_backup",
+    "plaintext_key",
+    "plaintext_key_sha1",
+    "backup_key_guid",
+)
+
+
+def merge_masterkey(existing: MasterKey, new: MasterKey) -> tuple[MasterKey, list[str]]:
+    """Merge a new masterkey record into the stored record for the same GUID.
+
+    Each source (the ``{GUID}`` masterkey file, an LSASS dump, a domain backup key decryption, ...) supplies part of
+    a masterkey, so records are merged rather than replaced:
+
+    - A field that is NULL on one side takes the other side's value; NULL never conflicts.
+    - Two different non-NULL values for a field conflict; the stored value is kept (first write wins).
+    - ``masterkey_type`` UNKNOWN never conflicts and is replaced by a known type; two different known types conflict.
+
+    Args:
+        existing: The stored masterkey record
+        new: The incoming masterkey record (same GUID)
+
+    Returns:
+        ``(merged, conflicts)``: the merged record and the names of conflicting fields (empty if none).
+    """
+    conflicts: list[str] = []
+    update: dict[str, Any] = {}
+    for field in MASTERKEY_MERGE_FIELDS:
+        existing_val = getattr(existing, field)
+        new_val = getattr(new, field)
+        if existing_val is None:
+            update[field] = new_val
+        elif new_val is not None and new_val != existing_val:
+            conflicts.append(field)
+
+    existing_type = existing.masterkey_type
+    new_type = new.masterkey_type
+    if existing_type == MasterKeyType.UNKNOWN:
+        update["masterkey_type"] = new_type
+    elif new_type != MasterKeyType.UNKNOWN and new_type != existing_type:
+        conflicts.append("masterkey_type")
+
+    return existing.model_copy(update=update), conflicts

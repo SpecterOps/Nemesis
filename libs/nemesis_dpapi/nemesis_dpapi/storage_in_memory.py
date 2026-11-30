@@ -9,7 +9,7 @@ from .core import MasterKey, MasterKeyType
 from .exceptions import StorageError, WriteOnceViolationError
 from .keys import DomainBackupKey, DpapiSystemCredential
 from .repositories import EncryptionFilter
-from .validation import check_write_once_conflicts
+from .validation import check_write_once_conflicts, merge_masterkey
 
 
 class InMemoryMasterKeyRepository:
@@ -19,36 +19,20 @@ class InMemoryMasterKeyRepository:
         self._masterkeys: dict[tuple[str, UUID], MasterKey] = {}
 
     async def upsert_masterkey(self, masterkey: MasterKey, *, project: str) -> None:
-        """Add or update a project's masterkey with write-once semantics.
+        """Add or merge a project's masterkey with write-once semantics.
 
-        Write-once enforcement: Fields can only be set once. Once a field has a non-NULL value,
-        it cannot be changed to a different value (including NULL).
+        The new record is merged into any stored record for the GUID (see ``merge_masterkey``): NULL fields are
+        filled, an UNKNOWN masterkey_type is replaced by a known one, and a different non-NULL value is rejected.
 
         Raises:
-            WriteOnceViolationError: If attempting to modify fields that already have values
+            WriteOnceViolationError: If a field already holds a different non-NULL value
         """
         key = (project, masterkey.guid)
         if key in self._masterkeys:
-            existing = self._masterkeys[key]
-
-            # Check write-once constraints - ensure consistency with PostgreSQL implementation
-            conflicts = check_write_once_conflicts(
-                existing,
-                masterkey,
-                fields=[
-                    "encrypted_key_usercred",
-                    "encrypted_key_backup",
-                    "plaintext_key",
-                    "plaintext_key_sha1",
-                    "backup_key_guid",
-                    "masterkey_type",
-                ],
-            )
-
+            masterkey, conflicts = merge_masterkey(self._masterkeys[key], masterkey)
             if conflicts:
                 raise WriteOnceViolationError("masterkey", str(masterkey.guid), conflicts)
 
-        # Insert or update (only reached if no conflicts)
         self._masterkeys[key] = masterkey
 
     async def get_masterkeys(

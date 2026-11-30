@@ -491,7 +491,7 @@ Query Traefik to determine which optional services are currently available
 
 Trigger database and datalake cleanup
 
-Trigger the housekeeping service to clean up expired files and database entries, and reset the workflow manager state. Optionally specify an expiration date or 'all' to remove all files.
+Trigger the housekeeping service to clean up expired files and database entries. Optionally specify an ISO datetime with a timezone, or 'all' to remove all files. Only 'all' also purges the RabbitMQ queues and resets the workflow manager state, and only once housekeeping accepted the request.
 
 **Request Body:** `CleanupRequest` (JSON)
 

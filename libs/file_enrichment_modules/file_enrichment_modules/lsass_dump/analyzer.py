@@ -13,6 +13,7 @@ from file_enrichment_modules.isolation import IsolatedCallError, run_isolated
 from file_enrichment_modules.lsass_dump import parsing
 from file_enrichment_modules.module_loader import EnrichmentModule
 from nemesis_dpapi import DpapiManager, MasterKey, MasterKeyType
+from nemesis_dpapi.exceptions import WriteOnceViolationError
 
 if TYPE_CHECKING:
     import asyncio
@@ -27,6 +28,32 @@ LSASS_DUMP_MAX_FILE_SIZE = int(os.getenv("LSASS_DUMP_MAX_FILE_SIZE", str(100 * 1
 LSASS_PARSE_TIMEOUT_SECONDS = float(os.getenv("LSASS_PARSE_TIMEOUT_SECONDS", "150"))
 # Address-space limit of that child process
 LSASS_PARSE_MEMORY_LIMIT_BYTES = int(os.getenv("LSASS_PARSE_MEMORY_LIMIT_BYTES", str(3 * 1024 * 1024 * 1024)))
+
+
+# Severity of the LSASS finding by what was extracted
+SEVERITY_SECRETS = 9  # plaintext passwords, NT/LM hashes, Kerberos AES keys or valid TGTs
+SEVERITY_KEYS_OR_TICKETS = 7  # only DPAPI masterkeys or Kerberos service/expired tickets
+
+
+def _session_has_kerberos_keys(session: dict) -> bool:
+    return any(
+        cred.get("aes128") or cred.get("aes256")
+        for cred in session.get("credentials_by_ssp", {}).get("kerberos_creds", [])
+    )
+
+
+def credential_severity(logon_sessions: list, credentials: list, ticket_count: int, masterkeys: list) -> int | None:
+    """Severity for what a dump yielded, or None when nothing sensitive was extracted.
+
+    `credentials` (from parsing.parse_lsass_dump) holds password/hash entries, DPAPI masterkey entries and valid TGTs.
+    """
+    if any(c.get("password") or c.get("nthash") or c.get("lmhash") or c.get("ticket") for c in credentials):
+        return SEVERITY_SECRETS
+    if any(_session_has_kerberos_keys(s) for s in logon_sessions):
+        return SEVERITY_SECRETS
+    if masterkeys or ticket_count or any(c.get("masterkey") for c in credentials):
+        return SEVERITY_KEYS_OR_TICKETS
+    return None
 
 
 # adapted from/inspired by https://github.com/login-securite/lsassy/blob/9682127364f6f64ce190e8b7f03cdfa1dd457066/lsassy/parser.py (MIT License)
@@ -97,6 +124,12 @@ class LsassDumpParser(EnrichmentModule):
                 )
                 await self.dpapi_manager.upsert_masterkey(mk, project=project)
                 logger.info("Inserted masterkey from lsass dump into DPAPI manager", masterkey_guid=entry["guid"])
+            except WriteOnceViolationError as e:
+                # The store already holds a different key for this GUID (merging fills NULL fields, so only a
+                # genuine disagreement lands here)
+                logger.error(
+                    "LSASS masterkey conflicts with the stored masterkey", masterkey_guid=entry["guid"], fields=e.fields
+                )
             except Exception as e:
                 logger.warning(f"Inserting master key failed, skipping masterkey database update. Error: {e}")
 
@@ -188,34 +221,30 @@ class LsassDumpParser(EnrichmentModule):
             logger.error("Failed to parse LSASS dump file")
             return None
 
-        if logon_sessions or credentials_data or ticket_count or masterkeys:
-            # Create finding summary
-            summary_markdown = await self._create_finding_summary(
-                logon_sessions, credentials_data, ticket_count, masterkeys
-            )
+        severity = credential_severity(logon_sessions, credentials_data, ticket_count, masterkeys)
 
-            # Create display data
-            display_data = FileObject(type="finding_summary", metadata={"summary": summary_markdown})
-
-            # Create finding
-            finding = Finding(
-                category=FindingCategory.CREDENTIAL,
-                finding_name="lsass_credentials_detected",
-                origin_type=FindingOrigin.ENRICHMENT_MODULE,
-                origin_name=self.name,
-                object_id=file_enriched.object_id,
-                severity=9,  # High severity for credential extraction
-                raw_data={
-                    "logon_sessions": logon_sessions,
-                    "credentials": credentials_data,
-                    "ticket_count": ticket_count,
-                    "masterkey_count": len(masterkeys),
-                },
-                data=[display_data],
-            )
-
-            # Add finding to enrichment result
-            enrichment_result.findings = [finding]
+        if logon_sessions:
+            if severity is not None:
+                summary_markdown = await self._create_finding_summary(
+                    logon_sessions, credentials_data, ticket_count, masterkeys
+                )
+                display_data = FileObject(type="finding_summary", metadata={"summary": summary_markdown})
+                finding = Finding(
+                    category=FindingCategory.CREDENTIAL,
+                    finding_name="lsass_credentials_detected",
+                    origin_type=FindingOrigin.ENRICHMENT_MODULE,
+                    origin_name=self.name,
+                    object_id=file_enriched.object_id,
+                    severity=severity,
+                    raw_data={
+                        "logon_sessions": logon_sessions,
+                        "credentials": credentials_data,
+                        "ticket_count": ticket_count,
+                        "masterkey_count": len(masterkeys),
+                    },
+                    data=[display_data],
+                )
+                enrichment_result.findings = [finding]
             enrichment_result.results = {
                 "logon_sessions": logon_sessions,
                 "credentials": credentials_data,

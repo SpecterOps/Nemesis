@@ -108,28 +108,31 @@ class TestMasterKeyWriteOnce:
             assert "plaintext_key" in exc_info.value.fields
 
     @pytest.mark.asyncio
-    async def test_reject_changing_masterkey_type(self):
-        """Should reject attempt to change masterkey_type (strict enforcement)."""
+    async def test_unknown_masterkey_type_refined_to_known(self):
+        """An UNKNOWN masterkey_type is not a conflict: the known type replaces it."""
         async with DpapiManager(storage_backend="memory") as manager:
             guid = uuid4()
+            await manager.upsert_masterkey(MasterKey(guid=guid, masterkey_type=MasterKeyType.UNKNOWN), project="proj-a")
+            await manager.upsert_masterkey(MasterKey(guid=guid, masterkey_type=MasterKeyType.USER), project="proj-a")
 
-            # First insert as UNKNOWN
-            masterkey1 = MasterKey(
-                guid=guid,
-                masterkey_type=MasterKeyType.UNKNOWN,
-            )
-            await manager.upsert_masterkey(masterkey1, project="proj-a")
+            result = await manager.get_masterkeys(guid=guid, project="proj-a")
+            assert result[0].masterkey_type == MasterKeyType.USER
 
-            # Try to change to USER (even though it's a refinement, we're strict)
-            masterkey2 = MasterKey(
-                guid=guid,
-                masterkey_type=MasterKeyType.USER,
-            )
+    @pytest.mark.asyncio
+    async def test_reject_changing_known_masterkey_type(self):
+        """Two different known masterkey types for one GUID conflict."""
+        async with DpapiManager(storage_backend="memory") as manager:
+            guid = uuid4()
+            await manager.upsert_masterkey(MasterKey(guid=guid, masterkey_type=MasterKeyType.USER), project="proj-a")
 
             with pytest.raises(WriteOnceViolationError) as exc_info:
-                await manager.upsert_masterkey(masterkey2, project="proj-a")
+                await manager.upsert_masterkey(
+                    MasterKey(guid=guid, masterkey_type=MasterKeyType.SYSTEM), project="proj-a"
+                )
 
-            assert "masterkey_type" in exc_info.value.fields
+            assert exc_info.value.fields == ["masterkey_type"]
+            result = await manager.get_masterkeys(guid=guid, project="proj-a")
+            assert result[0].masterkey_type == MasterKeyType.USER
 
     @pytest.mark.asyncio
     async def test_allow_filling_null_fields(self):
@@ -160,30 +163,21 @@ class TestMasterKeyWriteOnce:
             assert result[0].plaintext_key == b"now_decrypted"
 
     @pytest.mark.asyncio
-    async def test_reject_clearing_non_null_field(self):
-        """Should reject attempt to set non-NULL field to NULL."""
+    async def test_null_does_not_clear_non_null_field(self):
+        """A NULL in the new record is not a conflict and never clears a stored value."""
         async with DpapiManager(storage_backend="memory") as manager:
             guid = uuid4()
-
-            # First insert with plaintext
-            masterkey1 = MasterKey(
-                guid=guid,
-                masterkey_type=MasterKeyType.USER,
-                plaintext_key=b"plaintext_data",
+            await manager.upsert_masterkey(
+                MasterKey(guid=guid, masterkey_type=MasterKeyType.USER, plaintext_key=b"plaintext_data"),
+                project="proj-a",
             )
-            await manager.upsert_masterkey(masterkey1, project="proj-a")
-
-            # Try to clear plaintext_key
-            masterkey2 = MasterKey(
-                guid=guid,
-                masterkey_type=MasterKeyType.USER,
-                plaintext_key=None,  # Trying to clear
+            await manager.upsert_masterkey(
+                MasterKey(guid=guid, masterkey_type=MasterKeyType.USER, plaintext_key=None),
+                project="proj-a",
             )
 
-            with pytest.raises(WriteOnceViolationError) as exc_info:
-                await manager.upsert_masterkey(masterkey2, project="proj-a")
-
-            assert "plaintext_key" in exc_info.value.fields
+            result = await manager.get_masterkeys(guid=guid, project="proj-a")
+            assert result[0].plaintext_key == b"plaintext_data"
 
     @pytest.mark.asyncio
     async def test_sha1_auto_calculation(self):
