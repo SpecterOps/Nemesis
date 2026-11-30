@@ -40,7 +40,7 @@ services:
     networks:
       # The sidecar stands in for web-api: other sidecars reach it as web-api:50050
       backend: { aliases: [web-api] }
-      render: { aliases: [web-api] }
+      render-web: { aliases: [web-api] }
       dev-host: {}
     extra_hosts:
       - "host.docker.internal:host-gateway"

@@ -2,8 +2,9 @@
 
 - Only Traefik (ingress) and the egress proxy (egress) are on networks routed off the host; everything else is on
   internal networks, so nothing reaches the internet except through the proxy.
-- The parsers (they open attacker-supplied files) get no internet and no proxy credentials; Gotenberg shares a network
-  only with its callers.
+- The parsers (they open attacker-supplied files) get no internet and no proxy credentials. Those nothing invokes
+  (dotnet-service, titus-scanner, document-conversion) are on `workers` with only the data stores they use, not on
+  `backend`. Gotenberg has one network per caller (render-*), so the callers share no network through it.
 - Every service a container talks to (connection URLs, Dapr service invocation, the Scheduler, the config files of
   Traefik/Prometheus/Alloy/...) is on a network it shares.
 - Proxy variables only on the containers that need the internet, with NO_PROXY covering loopback and every service.
@@ -36,6 +37,18 @@ INVOKES = {
     "document-conversion": {"gotenberg"},
     "agents": {"gotenberg"},
     "alerting": {"agents"},
+}
+# Parsers that only consume pub/sub messages (nothing invokes them): on `workers`, not `backend`
+WORKER_APPS = {"dotnet-service", "titus-scanner", "document-conversion"}
+# What they and their sidecars use: pub/sub, the database and state store, S3, the Scheduler, the trace collector
+WORKERS = WORKER_APPS | {"rabbitmq", "postgres", "seaweedfs", "scheduler", "otel-collector"}
+# Gotenberg's networks: one per caller (file-enrichment's replicas extend it) and Prometheus's scrape
+RENDER = {
+    "render-web": {"web-api"},
+    "render-fe": {"file-enrichment"},
+    "render-dc": {"document-conversion"},
+    "render-agents": {"agents"},
+    "render-metrics": {"prometheus"},
 }
 # Service names in the configuration files a service mounts
 CONFIG_FILES = {
@@ -164,18 +177,64 @@ def test_parsers_have_no_internet_and_no_proxy_variables():
 
 def test_gotenberg_shares_a_network_only_with_its_callers():
     services = _services()
-    assert _nets(services["gotenberg"]) == {"render"}
+    assert _nets(services["gotenberg"]) == set(RENDER)
     assert services["gotenberg-dapr"]["network_mode"] == "service:gotenberg"
-    render = {name for name, svc in services.items() if "render" in _nets(svc)}
     callers = {app for app, callees in INVOKES.items() if "gotenberg" in callees}
-    # Prometheus scrapes its (and its sidecar's) metrics
-    assert render == {"gotenberg", "prometheus"} | callers
-    # Its sidecar needs no Scheduler and no trace collector (neither is on the render network)
+    assert set().union(*RENDER.values()) == callers | {"prometheus"}
+    for net, members in RENDER.items():
+        on_net = {name for name, svc in services.items() if net in _nets(svc)}
+        assert on_net == {"gotenberg"} | members, net
+        assert _compose()["networks"][net] == {"internal": True}, net
+    # No two of Gotenberg's peers share a render network
+    for a in callers | {"prometheus"}:
+        for b in callers | {"prometheus"}:
+            if a < b:
+                assert not _nets(services[a]) & _nets(services[b]) & set(RENDER), (a, b)
+    # Its sidecar needs no Scheduler and no trace collector (neither is on a render network)
     command = services["gotenberg-dapr"]["command"]
     assert "--scheduler-host-address" not in command
     assert set(services["gotenberg-dapr"].get("depends_on", {})) == {"gotenberg"}
     config = yaml.safe_load((REPO / "infra/dapr/configuration/gotenberg.yaml").read_text())
     assert "tracing" not in config["spec"]
+
+
+def test_uninvoked_parsers_are_on_workers_only_with_what_they_use():
+    compose = _compose()
+    services = compose["services"]
+    assert compose["networks"]["workers"] == {"internal": True}
+    assert {name for name, svc in services.items() if "workers" in _nets(svc)} == WORKERS
+    for name in WORKER_APPS:
+        assert not _nets(services[name]) & {"backend", "edge", "llm"}, name
+    assert _nets(services["dotnet-service"]) == {"workers"}
+    assert _nets(services["titus-scanner"]) == {"workers", "proxy"}
+    assert _nets(services["document-conversion"]) == {"workers", "render-dc"}
+    # Nothing invokes them (pub/sub only): service invocation would need a shared network
+    assert not WORKER_APPS & set().union(*INVOKES.values())
+    # The data stores' other clients still reach them over backend
+    for name in WORKERS - WORKER_APPS:
+        assert "backend" in _nets(services[name]), name
+    # file-enrichment stays on backend: web-api invokes it
+    assert "backend" in _nets(services["file-enrichment"])
+
+
+def test_prometheus_gets_the_workers_sidecar_metrics_through_the_collector():
+    """Prometheus is not on workers: the OTel collector scrapes those sidecars and serves their metrics on :8889."""
+    prometheus = yaml.safe_load((REPO / "infra/prometheus/prometheus.yml").read_text())
+    jobs = {job["job_name"]: job for job in prometheus["scrape_configs"]}
+    scraped = {t.split(":")[0] for job in jobs.values() for sc in job["static_configs"] for t in sc["targets"]}
+    assert not scraped & WORKER_APPS
+    relay = jobs["workers-metrics"]
+    assert relay["honor_labels"] is True
+    assert relay["static_configs"] == [{"targets": ["otel-collector:8889"]}]
+    collector = yaml.safe_load((REPO / "infra/otel-collector/otel-collector-config.yaml").read_text())
+    (scrape,) = collector["receivers"]["prometheus/workers"]["config"]["scrape_configs"]
+    assert scrape["job_name"] == "dapr-sidecars"  # the job of the sidecars Prometheus scrapes itself
+    assert {t.split(":")[0] for t in scrape["static_configs"][0]["targets"]} == WORKER_APPS
+    exporter = collector["exporters"]["prometheus/workers"]
+    assert exporter["endpoint"] == "0.0.0.0:8889"
+    assert exporter["translation_strategy"] == "UnderscoreEscapingWithoutSuffixes"  # names unchanged (no _total)
+    pipeline = collector["service"]["pipelines"]["metrics/workers"]
+    assert pipeline == {"receivers": ["prometheus/workers"], "exporters": ["prometheus/workers"]}
 
 
 def test_llm_network():
@@ -381,6 +440,45 @@ def test_resolved_config(tmp_path, args):
             assert name in {"traefik", "egress-proxy"}, name
         if "dev-host" in nets:
             assert dev and name == "postgres", name
+    _assert_workers_and_render(config)
+
+
+def _assert_workers_and_render(config: dict) -> None:
+    """The resolved workers and render-* memberships (of the services the profiles start) are as in compose.yaml."""
+    services = config["services"]
+    for net, expected in [("workers", WORKERS)] + [(n, {"gotenberg"} | m) for n, m in RENDER.items()]:
+        assert config["networks"][net]["internal"] is True, net
+        on_net = {name for name, svc in services.items() if net in (svc.get("networks") or {})}
+        assert on_net == expected & set(services), net
+    for name in WORKER_APPS:
+        assert not set(services[name]["networks"]) & {"backend", "edge"}, name
+
+
+@pytest.mark.skipif(DOCKER is None, reason="docker unavailable")
+@pytest.mark.parametrize(
+    ("debug_file", "sidecar", "render"),
+    [
+        ("projects/web_api/docker-compose.debug.yml", "web-api-dapr", "render-web"),
+        ("projects/file_enrichment/docker-compose.debug.yml", "file-enrichment-dapr", "render-fe"),
+    ],
+)
+def test_debug_files_keep_the_network_layout(tmp_path, debug_file, sidecar, render):
+    """A debug file runs the app on the host and the sidecar in its own network namespace, standing in for the app."""
+    args = ["-f", "compose.yaml", "-f", debug_file, "--profile", "monitoring"]
+    config = _resolved(tmp_path, *args)
+    app = sidecar.removesuffix("-dapr")
+    nets = config["services"][sidecar]["networks"]
+    assert set(nets) == {"backend", render, "dev-host"}
+    assert nets[render]["aliases"] == [app]
+    # The data stores the debug file publishes keep their workers membership
+    for name in ("seaweedfs", "otel-collector", "postgres"):
+        assert "workers" in config["services"][name]["networks"], name
+    config["services"][app]["networks"] = {}  # taken off the networks (network_mode: none)
+    services = config["services"]
+    for net in ["workers", *RENDER]:
+        on_net = {n for n, svc in services.items() if net in (svc.get("networks") or {})} - {sidecar}
+        expected = WORKERS if net == "workers" else {"gotenberg"} | RENDER[net]
+        assert on_net == (expected - {app}) & set(services), net
 
 
 @pytest.mark.skipif(DOCKER is None, reason="docker unavailable")
@@ -390,6 +488,7 @@ def test_enrichment_replicas_get_the_same_networks(tmp_path):
     services = _resolved(tmp_path, "-f", "compose.yaml", "-f", str(override))["services"]
     for n in (2, 3):
         assert set(services[f"file-enrichment-{n}"]["networks"]) == set(services["file-enrichment"]["networks"])
+        assert set(services[f"file-enrichment-{n}"]["networks"]) == {"backend", "render-fe"}
         assert services[f"file-enrichment-{n}-dapr"]["network_mode"] == f"service:file-enrichment-{n}"
         assert not services[f"file-enrichment-{n}-dapr"].get("networks")
 

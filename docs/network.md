@@ -14,40 +14,75 @@ as each one's job allows. Two things do this:
 Only `ingress` and `egress` are routed off the host. The others are Docker `internal` networks: no gateway, no
 external DNS, and no published ports.
 
-| Network   | Internal | Purpose |
-|-----------|----------|---------|
-| `ingress` | no       | Traefik's published port (Docker publishes ports only from a non-internal network) |
-| `edge`    | yes      | Traefik and the services it routes to |
-| `backend` | yes      | The application services and their Dapr sidecars, data stores, Scheduler, monitoring |
-| `render`  | yes      | Gotenberg (renders attacker-influenced documents) and only the services that call it |
-| `llm`     | yes      | LiteLLM, Phoenix and their client (agents) |
-| `proxy`   | yes      | The egress proxy and the containers allowed to use it |
-| `egress`  | no       | The egress proxy's route to the internet |
+| Network | Internal | Purpose |
+|---------|----------|---------|
+| `ingress` | no | Traefik's published port (Docker publishes ports only from a non-internal network) |
+| `edge` | yes | Traefik and the services it routes to |
+| `backend` | yes | The application services and their Dapr sidecars, data stores, Scheduler, monitoring |
+| `workers` | yes | The parsers nothing invokes directly (dotnet-service, titus-scanner, document-conversion) and only the data stores they use |
+| `render-web`, `render-fe`, `render-dc`, `render-agents` | yes | Gotenberg (renders attacker-influenced documents) and one of its callers: web-api, file-enrichment (and its replicas), document-conversion, agents |
+| `render-metrics` | yes | Gotenberg and Prometheus (which scrapes it) |
+| `llm` | yes | LiteLLM, Phoenix and their client (agents) |
+| `proxy` | yes | The egress proxy and the containers allowed to use it |
+| `egress` | no | The egress proxy's route to the internet |
 
 | Service | Networks |
 |---------|----------|
 | traefik | ingress, edge |
 | frontend | edge |
-| web-api | edge, backend, render |
-| hasura, rabbitmq, grafana, jaeger | edge, backend |
-| prometheus | edge, backend, render (it scrapes Gotenberg) |
+| web-api | edge, backend, render-web |
+| hasura, grafana, jaeger | edge, backend |
+| rabbitmq | edge, backend, workers |
+| prometheus | edge, backend, render-metrics |
 | jupyter | edge, proxy |
-| agents | edge, backend, llm, render |
+| agents | edge, backend, llm, render-agents |
 | litellm | edge, backend, llm, proxy |
 | phoenix | edge, backend, llm |
-| file-enrichment (and its replicas), document-conversion | backend, render |
-| titus-scanner | backend, proxy (secret validation only) |
+| file-enrichment (and its replicas) | backend, render-fe |
+| document-conversion | workers, render-dc |
+| titus-scanner | workers, proxy (secret validation only) |
+| dotnet-service | workers |
 | alerting | backend, proxy |
-| dotnet-service, housekeeping | backend |
-| postgres, seaweedfs, seaweedfs-init, scheduler | backend |
-| otel-collector, loki, alloy, node-exporter, cadvisor, postgres-exporter | backend |
-| gotenberg | render |
+| housekeeping | backend |
+| postgres, seaweedfs, scheduler, otel-collector | backend, workers |
+| seaweedfs-init | backend |
+| loki, alloy, node-exporter, cadvisor, postgres-exporter | backend |
+| gotenberg | render-web, render-fe, render-dc, render-agents, render-metrics |
 | egress-proxy | proxy, egress |
 | scheduler-init | none |
 
 Each Dapr sidecar (`<app>-dapr`) shares its app's network namespace, so it is on the app's networks. The parsers
 (file-enrichment, document-conversion, titus-scanner, dotnet-service) have no route to the internet, and Gotenberg can
-reach only its callers.
+reach only its callers, each over its own network.
+
+### The `workers` network
+
+dotnet-service, titus-scanner and document-conversion open attacker-supplied files and only consume pub/sub messages:
+no other service invokes them (Dapr service invocation or HTTP). They are not on `backend`, so a compromised parser
+cannot reach web-api, file-enrichment, alerting, housekeeping, agents, Hasura, Jaeger, Grafana, Prometheus, Loki or
+the other apps' Dapr sidecars. `workers` holds only what they and their sidecars use:
+
+| Member | Used for |
+|--------|----------|
+| rabbitmq | Dapr pub/sub (the `dotnet`, `titus`, `files` and `document-conversion` components) |
+| postgres | document-conversion's database connection and its sidecar's state store (workflows) |
+| seaweedfs | S3 (the files) |
+| scheduler | document-conversion's sidecar (workflows, actors, jobs) |
+| otel-collector | traces from the sidecars and document-conversion (`--monitoring`) |
+
+document-conversion also calls Gotenberg, over its own `render-dc`. file-enrichment stays on `backend`: web-api
+invokes it through Dapr.
+
+Prometheus is not on `workers`: the OTel collector scrapes these three sidecars' metrics (`<app>:9090`) and serves them
+on `otel-collector:8889`, which Prometheus scrapes (`workers-metrics`, keeping their `dapr-sidecars` job and
+`<app>:9090` instance labels).
+
+Limits: Docker networks don't filter ports. Every port of a member is reachable on `workers`: the SeaweedFS master,
+volume and filer/admin ports as well as S3, Postgres (any database, with the credentials the parsers hold), the
+RabbitMQ management API, and the Scheduler and collector ports. The parsers also share `workers` with each other.
+Likewise Gotenberg can connect to each caller (and to Prometheus over `render-metrics`) on any port, though its
+renderers are denied network access (`compose.yaml`). The Helm NetworkPolicies (below) allow each edge per port and
+direction instead.
 
 !!! note "Dapr service invocation"
     Dapr's default name resolution (mDNS) does not work on internal networks (they have no multicast route), and it

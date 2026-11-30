@@ -46,7 +46,7 @@ services:
     networks:
       # The sidecar stands in for file-enrichment: other sidecars reach it as file-enrichment:50050
       backend: { aliases: [file-enrichment] }
-      render: { aliases: [file-enrichment] }
+      render-fe: { aliases: [file-enrichment] }
       dev-host: {}
     extra_hosts:
       - "host.docker.internal:host-gateway"

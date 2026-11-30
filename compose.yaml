@@ -23,8 +23,23 @@ networks:
   # Application services, their Dapr sidecars (which share the app's network namespace), data stores, monitoring
   backend:
     internal: true
-  # Gotenberg renders attacker-influenced documents: it shares a network only with its callers (and Prometheus)
-  render:
+  # The parsers nothing invokes directly (pub/sub only), which open attacker-supplied files: dotnet-service,
+  # titus-scanner, document-conversion, with only the data stores they and their sidecars use (RabbitMQ, Postgres,
+  # SeaweedFS, the Scheduler, the trace collector). No app APIs, Hasura or monitoring UIs.
+  workers:
+    internal: true
+  # Gotenberg renders attacker-influenced documents: one network per caller, so it reaches each caller only over
+  # that caller's own network and the callers don't share a network through it
+  render-web:
+    internal: true
+  render-fe:
+    internal: true
+  render-dc:
+    internal: true
+  render-agents:
+    internal: true
+  # Prometheus scraping Gotenberg's and its sidecar's metrics
+  render-metrics:
     internal: true
   # LiteLLM, Phoenix and their client (agents)
   llm:
@@ -64,7 +79,7 @@ services:
 
   web-api:
     image: ghcr.io/specterops/nemesis/web-api:latest
-    networks: [edge, backend, render]
+    networks: [edge, backend, render-web]
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8000/healthz"]
       interval: 10s
@@ -148,7 +163,7 @@ services:
   titus-scanner:
     logging: *logging-config
     image: ghcr.io/specterops/nemesis/titus-scanner:latest
-    networks: [backend, proxy]
+    networks: [workers, proxy]
     depends_on:
       seaweedfs: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
@@ -237,7 +252,7 @@ services:
   dotnet-service:
     logging: *logging-config
     image: ghcr.io/specterops/nemesis/dotnet-service:latest
-    networks: [backend]
+    networks: [workers]
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
       interval: 30s
@@ -311,7 +326,7 @@ services:
 
   file-enrichment: &file-enrichment-template
     image: ghcr.io/specterops/nemesis/file-enrichment:latest
-    networks: [backend, render]
+    networks: [backend, render-fe]
     healthcheck: &file-enrichment-healthcheck
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8001/healthz"]
       interval: 5s
@@ -650,7 +665,7 @@ services:
 
   document-conversion:
     image: ghcr.io/specterops/nemesis/document-conversion:latest
-    networks: [backend, render]
+    networks: [workers, render-dc]
     volumes:
       - ./infra/tika/tika-config${TIKA_USE_OCR:+-tesseract}.json:/tika-config.json:ro
     environment:
@@ -749,7 +764,7 @@ services:
     logging: *logging-config
     # 9.x drops the bundled JRE (Java4Shell, CVE-2026-114938)
     image: gotenberg/gotenberg:9.10.3
-    networks: [render]
+    networks: [render-web, render-fe, render-dc, render-agents, render-metrics]
     command:
       [
         "gotenberg",
@@ -831,7 +846,7 @@ services:
   seaweedfs:
     logging: *logging-config
     image: chrislusf/seaweedfs:4.55
-    networks: [backend]
+    networks: [backend, workers]
     environment:
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:?}
       S3_SECRET_KEY: ${S3_SECRET_KEY:?}
@@ -869,7 +884,7 @@ services:
   rabbitmq:
     logging: *logging-config
     image: rabbitmq:4.4.1-management
-    networks: [edge, backend]
+    networks: [edge, backend, workers]
     hostname: rabbitmq-node # have to do this for persistence reasons
     environment:
       - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASSWORD:?}
@@ -889,7 +904,7 @@ services:
   postgres:
     logging: *logging-config
     image: postgres:18.7
-    networks: [backend]
+    networks: [backend, workers]
     command:
       [
         "postgres",
@@ -1058,7 +1073,7 @@ services:
   scheduler:
     logging: *logging-config
     image: "daprio/scheduler:1.19.2"
-    networks: [backend]
+    networks: [backend, workers]
     command:
       [
         "./scheduler",
@@ -1134,7 +1149,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: otel/opentelemetry-collector:0.166.0
-    networks: [backend]
+    networks: [backend, workers]
     command: ["--config=/etc/otel-collector-config.yaml"]
     volumes:
       - ./infra/otel-collector/otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
@@ -1237,7 +1252,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: prom/prometheus:v3.16.0
-    networks: [edge, backend, render]
+    networks: [edge, backend, render-metrics]
     volumes:
       - ./infra/prometheus:/etc/prometheus:ro
       - prometheus_data:/prometheus
@@ -1302,7 +1317,7 @@ services:
   agents:
     profiles: ["llm"]
     image: ghcr.io/specterops/nemesis/agents:latest
-    networks: [edge, backend, llm, render]
+    networks: [edge, backend, llm, render-agents]
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
