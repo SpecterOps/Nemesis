@@ -9,7 +9,7 @@ from uuid import UUID
 import asyncpg
 
 from .core import MasterKey, MasterKeyType
-from .exceptions import StorageError
+from .exceptions import StorageError, WriteOnceViolationError
 from .keys import DomainBackupKey, DpapiSystemCredential
 from .repositories import EncryptionFilter
 
@@ -28,6 +28,10 @@ def _row_to_masterkey(row) -> MasterKey:
         plaintext_key_sha1=row["plaintext_key_sha1"],
         backup_key_guid=row["backup_key_guid"],
     )
+
+
+def _row_to_backup_key(row) -> DomainBackupKey:
+    return DomainBackupKey(guid=row["guid"], key_data=row["key_data"], domain_controller=row["domain_controller"])
 
 
 class PostgresMasterKeyRepository:
@@ -154,36 +158,30 @@ class PostgresDomainBackupKeyRepository:
         self.pool = connection_pool
 
     async def upsert_backup_key(self, key: DomainBackupKey, *, project: str) -> int:
-        """Add or update a project's domain backup key with write-once semantics.
+        """Add a project's domain backup key, or merge it into the stored one with write-once semantics.
 
-        Write-once enforcement: Fields can only be set once. Once a field has a non-NULL value,
-        it cannot be changed to a different value (including NULL).
+        The key data must match the stored key. A NULL domain_controller on either side never conflicts: the
+        stored record keeps its value or takes the new one. Two different domain controllers conflict.
 
         Returns:
             The ID of the inserted or updated backup key
 
         Raises:
-            WriteOnceViolationError: If attempting to modify fields that already have values
+            WriteOnceViolationError: If the key data or domain controller differ from the stored record
         """
+        t = BACKUPKEYS_TABLE
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
                 f"""
-                INSERT INTO {BACKUPKEYS_TABLE} (project, guid, key_data, domain_controller)
+                INSERT INTO {t} (project, guid, key_data, domain_controller)
                 VALUES ($1, $2, $3, $4)
                 ON CONFLICT (project, guid) DO UPDATE SET
-                    key_data = EXCLUDED.key_data,
-                    domain_controller = EXCLUDED.domain_controller
+                    domain_controller = COALESCE({t}.domain_controller, EXCLUDED.domain_controller)
                 WHERE
-                    -- Write-once enforcement: only update if existing is NULL or matches new value
-                    -- SQL Pattern: (existing IS NULL OR existing = new)
-                    -- This correctly handles NULL because:
-                    --   - If existing IS NULL: first condition is TRUE, allows write
-                    --   - If existing is NOT NULL: second condition checked, must equal new value
-                    --   - Note: "NULL = NULL" returns NULL (falsy), but "IS NULL" returns TRUE
-                    ({BACKUPKEYS_TABLE}.key_data IS NULL OR
-                     {BACKUPKEYS_TABLE}.key_data = EXCLUDED.key_data)
-                    AND ({BACKUPKEYS_TABLE}.domain_controller IS NULL OR
-                         {BACKUPKEYS_TABLE}.domain_controller = EXCLUDED.domain_controller)
+                    -- Write-once: same key data; a NULL domain controller on either side never conflicts
+                    {t}.key_data = EXCLUDED.key_data
+                    AND ({t}.domain_controller IS NULL OR EXCLUDED.domain_controller IS NULL OR
+                         {t}.domain_controller = EXCLUDED.domain_controller)
                 RETURNING id
                 """,
                 project,
@@ -191,6 +189,19 @@ class PostgresDomainBackupKeyRepository:
                 key.key_data,
                 key.domain_controller,
             )
+            if row is None:
+                # The WHERE refused the update: the stored record holds different values
+                existing = await conn.fetchrow(
+                    f"SELECT key_data, domain_controller FROM {t} WHERE project = $1 AND guid = $2",
+                    project,
+                    str(key.guid),
+                )
+                fields = []
+                if existing is not None and existing["key_data"] != key.key_data:
+                    fields.append("key_data")
+                if existing is not None and existing["domain_controller"] not in (None, key.domain_controller):
+                    fields.append("domain_controller")
+                raise WriteOnceViolationError("backup_key", str(key.guid), fields or ["key_data"])
             return row["id"]
 
     async def get_backup_keys(self, guid: UUID | None = None, *, project: str) -> list[DomainBackupKey]:
@@ -208,12 +219,10 @@ class PostgresDomainBackupKeyRepository:
                 row = await conn.fetchrow(
                     f"SELECT * FROM {BACKUPKEYS_TABLE} WHERE project = $1 AND guid = $2", project, str(guid)
                 )
-                if not row:
-                    return []
-                return [DomainBackupKey(guid=row["guid"], key_data=row["key_data"])]
+                return [_row_to_backup_key(row)] if row else []
 
             rows = await conn.fetch(f"SELECT * FROM {BACKUPKEYS_TABLE} WHERE project = $1", project)
-            return [DomainBackupKey(guid=row["guid"], key_data=row["key_data"]) for row in rows]
+            return [_row_to_backup_key(row) for row in rows]
 
     async def delete_backup_key(self, guid: UUID, *, project: str) -> None:
         """Delete a project's backup key by GUID."""

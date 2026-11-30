@@ -5,6 +5,7 @@ from typing import Any
 from Crypto.Hash import SHA1
 
 from .core import MasterKey, MasterKeyType
+from .keys import DomainBackupKey
 
 
 def validate_and_calculate_sha1(
@@ -164,3 +165,23 @@ def merge_masterkey(existing: MasterKey, new: MasterKey) -> tuple[MasterKey, lis
         conflicts.append("masterkey_type")
 
     return existing.model_copy(update=update), conflicts
+
+
+def merge_backup_key(existing: DomainBackupKey, new: DomainBackupKey) -> tuple[DomainBackupKey, list[str]]:
+    """Merge a re-submitted domain backup key into the stored one (same GUID).
+
+    The key data must be identical. A domain_controller that is NULL on either side never conflicts (the stored
+    record keeps its value or takes the new one); two different domain controllers conflict.
+
+    Returns:
+        ``(merged, conflicts)``: the merged record and the names of conflicting fields (empty if none).
+    """
+    conflicts: list[str] = []
+    if existing.key_data != new.key_data:
+        conflicts.append("key_data")
+    domain_controller = existing.domain_controller
+    if domain_controller is None:
+        domain_controller = new.domain_controller
+    elif new.domain_controller is not None and new.domain_controller != domain_controller:
+        conflicts.append("domain_controller")
+    return existing.model_copy(update={"domain_controller": domain_controller}), conflicts

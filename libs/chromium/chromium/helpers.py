@@ -374,7 +374,7 @@ def derive_abe_key(abe_data: dict) -> bytes | None:
                 nonce=abe_data["iv"],
             )
         elif abe_data["version"] == 3:
-            if abe_data["xored_aes_key"]:
+            if abe_data.get("xored_aes_key"):
                 cipher = AES.new(abe_data["xored_aes_key"], AES.MODE_GCM, nonce=abe_data["iv"])
             else:
                 # Version 3 requires CNG decryption of encrypted AES key

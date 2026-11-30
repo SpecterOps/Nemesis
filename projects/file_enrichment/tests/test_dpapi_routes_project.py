@@ -1,6 +1,6 @@
 """The DPAPI routes and the masterkey monitor keep every key operation inside one project."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 import pytest
@@ -82,8 +82,8 @@ async def test_masterkey_monitor_retries_only_the_events_project(manager, monkey
         seen["state_keys"] = project
         return {"state_keys_progressed": 1}
 
-    async def chromium_data(guid, dpapi_manager, pool, masterkey_type, *, project):
-        seen["chromium_data"] = project
+    async def chromium_data(guid, dpapi_manager, pool, masterkey_type, *, project, include_state_key_rows):
+        seen["chromium_data"] = (project, include_state_key_rows)
         return {}
 
     monkeypatch.setattr(routes, "retry_decrypt_chrome_keys_for_masterkey", chrome_keys)
@@ -95,7 +95,7 @@ async def test_masterkey_monitor_retries_only_the_events_project(manager, monkey
         NewPlaintextMasterKeyEvent(project="proj-a", masterkey_guid=GUID)
     )
     # The masterkey type comes from this project's copy of the key
-    assert seen == {"chrome_keys": ("proj-a", "system"), "state_keys": "proj-a", "chromium_data": "proj-a"}
+    assert seen == {"chrome_keys": ("proj-a", "system"), "state_keys": "proj-a", "chromium_data": ("proj-a", True)}
 
 
 @pytest.mark.asyncio
@@ -114,6 +114,7 @@ async def test_masterkey_monitor_does_not_see_other_projects_keys(manager, monke
 
     monkeypatch.setattr(routes, "retry_decrypt_chrome_keys_for_masterkey", chrome_keys)
     monkeypatch.setattr(routes, "retry_decrypt_state_keys_for_masterkey", state_keys)
+    monkeypatch.setattr(routes, "retry_decrypt_chromium_data", AsyncMock(return_value={}))
     monkeypatch.setattr(global_vars, "asyncpg_pool", object())
 
     await routes.PlaintextMasterKeyMonitor(manager).update(
@@ -121,3 +122,25 @@ async def test_masterkey_monitor_does_not_see_other_projects_keys(manager, monke
     )
     # proj-b has no such key, so its type is unknown (None) rather than proj-a's "system"
     assert types == [("proj-b", None)]
+
+
+@pytest.mark.asyncio
+async def test_masterkey_monitor_retries_dpapi_rows_even_when_no_state_key_progressed(manager, monkeypatch):
+    """Cookies/logins encrypted directly with DPAPI (pre-v80 Chromium) only need the masterkey, not a state key."""
+    await manager.upsert_masterkey(
+        MasterKey(guid=GUID, masterkey_type=MasterKeyType.USER, plaintext_key=b"\x01" * 64), project="proj-a"
+    )
+    chromium_data = AsyncMock(return_value={})
+    monkeypatch.setattr(routes, "retry_decrypt_chrome_keys_for_masterkey", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        routes, "retry_decrypt_state_keys_for_masterkey", AsyncMock(return_value={"state_keys_progressed": 0})
+    )
+    monkeypatch.setattr(routes, "retry_decrypt_chromium_data", chromium_data)
+    monkeypatch.setattr(global_vars, "asyncpg_pool", object())
+
+    await routes.PlaintextMasterKeyMonitor(manager).update(
+        NewPlaintextMasterKeyEvent(project="proj-a", masterkey_guid=GUID)
+    )
+
+    chromium_data.assert_awaited_once()
+    assert chromium_data.await_args.kwargs == {"project": "proj-a", "include_state_key_rows": False}

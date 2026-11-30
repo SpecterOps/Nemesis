@@ -318,7 +318,7 @@ def check_bcrypt_key_blob(key_data: bytes) -> BcryptKeyDataBlobHeader | None:
         # Extract final 32 bytes
         final_key = extract_final_key_material(key_data)
         if final_key:
-            logger.info(f"Extracted final 32-byte key material: {final_key.hex()}")
+            logger.debug("Extracted the final 32-byte key material")
         else:
             logger.warning("Failed to extract final 32-byte key material")
     else:

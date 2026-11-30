@@ -1144,3 +1144,25 @@ class TestSystemHiveServices:
 
     def test_unreadable_hive_reports_no_services(self):
         assert parsing.get_installed_services("/nonexistent/SYSTEM", parsing.INTERESTING_SERVICES) == []
+
+
+def test_security_hive_secrets_are_read_once(tmp_path):
+    """OfflineRegistry.from_files() already decrypts the secrets and closes the hives; a second get_secrets()
+    re-read closed files and replaced registry.system with a broken object."""
+    security, system = tmp_path / "SECURITY", tmp_path / "SYSTEM"
+    security.write_bytes(b"regf")
+    system.write_bytes(b"regf")
+    secret = {"key_name": "DPAPI_SYSTEM", "machine_key": b"\x01" * 20, "user_key": b"\x02" * 20}
+    registry = MagicMock()
+    registry.system.bootkey = b"\x03" * 16
+    registry.security.to_dict.return_value = {"cached_secrets": [secret]}
+    registry.get_secrets.side_effect = ValueError("seek of closed file")
+
+    with patch.object(parsing.OfflineRegistry, "from_files", return_value=registry):
+        results = parsing.process_security_hive(str(security), str(system))
+
+    registry.get_secrets.assert_not_called()
+    dpapi = [s for s in results["lsa_secrets"] if s.get("secret_type") == "dpapi_system"]
+    assert len(dpapi) == 1
+    assert dpapi[0]["machine_key"] == ("01" * 20) and dpapi[0]["user_key"] == ("02" * 20)
+    assert results["bootkey"] == "03" * 16

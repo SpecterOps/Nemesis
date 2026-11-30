@@ -354,3 +354,21 @@ async def test_retry_with_wrong_key_leaves_rows_pending(monkeypatch):
     )
     assert (result["cookies_decrypted"], result["logins_decrypted"]) == (0, 0)
     assert updates(pool, "cookies") == updates(pool, "logins") == {}
+
+
+def test_abe_v3_without_chromekey_needs_the_cng_key():
+    """A v3 App-Bound blob parsed without the 'Google Chromekey1' key has no xored_aes_key: derivation reports that
+    the CNG key is missing instead of failing on a KeyError."""
+    from unittest.mock import patch
+
+    from chromium import helpers
+
+    content = bytes([3]) + b"\x00" * (32 + 12 + 32 + 16)
+    header = b"\x02" * 4
+    blob = len(header).to_bytes(4, "little") + header + len(content).to_bytes(4, "little") + content
+    parsed = helpers.parse_abe_blob(blob, chromekey=None)
+    assert parsed is not None and parsed["version"] == 3 and "xored_aes_key" not in parsed
+
+    with patch.object(helpers.logger, "warning") as warning:
+        assert helpers.derive_abe_key(parsed) is None
+    assert "Chromekey1" in warning.call_args.args[0]

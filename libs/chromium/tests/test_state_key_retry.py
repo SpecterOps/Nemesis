@@ -5,6 +5,7 @@ import base64
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID
 
 import pytest
 from chromium import local_state, retry
@@ -118,12 +119,43 @@ async def test_no_pending_rows_is_a_noop(decrypts):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("username", "browser"), [(None, BROWSER), (USER, None)])
-async def test_unknown_profile_is_a_noop(username, browser):
+async def test_unknown_browser_is_a_noop():
     pool = MagicMock()
-    result = await retry.retry_decrypt_chromium_data_for_state_key(SOURCE, username, browser, pool, project=PROJECT)
+    result = await retry.retry_decrypt_chromium_data_for_state_key(SOURCE, USER, None, pool, project=PROJECT)
     assert result["cookies_attempted"] == 0
     pool.acquire.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_rows_without_a_profile_user_are_retried_with_every_source_key(monkeypatch):
+    """A profile path the parser cannot read (username None) still gets its rows decrypted once the key exists."""
+    monkeypatch.setattr(retry, "get_state_key_bytes", AsyncMock(return_value=None))
+    all_keys = AsyncMock(return_value=(b"secret-value", 9))
+    monkeypatch.setattr(retry, "try_decrypt_with_all_keys", all_keys)
+    row = pending(1, "value_enc", state_key_id=None) | {"username": None, "browser": "unknown"}
+    conn = FakeConn(cookies=[row], logins=[pending(2, "password_value_enc", state_key_id=None) | {"username": None}])
+
+    result = await retry.retry_decrypt_chromium_data_for_state_key(
+        SOURCE, None, "unknown", FakePool(conn), project=PROJECT
+    )
+
+    assert (result["cookies_decrypted"], result["logins_decrypted"]) == (1, 1)
+    for query, params in conn.fetch_calls:
+        assert "username IS NOT DISTINCT FROM $2" in query
+        assert params == (SOURCE, None, "unknown", PROJECT)
+    assert all(call.kwargs["project"] == PROJECT for call in all_keys.await_args_list)
+    # the row is linked to the state key that decrypted it
+    assert decrypted_updates(conn, "cookies")[0][1][1] == 9
+
+
+@pytest.mark.asyncio
+async def test_masterkey_retry_falls_back_to_every_source_key(monkeypatch):
+    monkeypatch.setattr(retry, "get_state_key_bytes", AsyncMock(return_value=None))
+    monkeypatch.setattr(retry, "try_decrypt_with_all_keys", AsyncMock(return_value=(None, None)))
+    conn = FakeConn(cookies=[pending(1, "value_enc", state_key_id=None)], state_key_id=None)
+    result = await retry.retry_decrypt_chromium_data("guid-1", MagicMock(), FakePool(conn), project=PROJECT)
+    assert result["cookies_decrypted"] == 0
+    retry.try_decrypt_with_all_keys.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -238,3 +270,52 @@ async def test_state_key_fallback_lookup_is_project_scoped(monkeypatch):
 def test_patch_targets_exist():
     """Guards the monkeypatch targets above against renames."""
     assert hasattr(local_state, "Blob") and hasattr(local_state, "_get_chromekey_from_source")
+
+
+# --- DPAPI-encrypted rows (pre-v80 Chromium) retried when their masterkey arrives ---
+
+DPAPI_MASTERKEY = UUID("0f0e0d0c-0b0a-4908-8706-050403020100")
+
+
+def pending_dpapi(row_id, column):
+    # asyncpg returns UUID columns as uuid.UUID
+    return pending(row_id, column, "dpapi", state_key_id=None) | {"masterkey_guid": DPAPI_MASTERKEY}
+
+
+@pytest.fixture
+def dpapi_manager(monkeypatch):
+    monkeypatch.setattr(retry.Blob, "from_bytes", MagicMock(return_value=object()))
+    manager = MagicMock()
+    manager.decrypt_blob = AsyncMock(return_value=b"secret-value")
+    return manager
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event_guid", [DPAPI_MASTERKEY, str(DPAPI_MASTERKEY), str(DPAPI_MASTERKEY).upper()])
+async def test_dpapi_rows_with_uuid_masterkey_column_are_decrypted(dpapi_manager, event_guid):
+    conn = FakeConn(cookies=[pending_dpapi(1, "value_enc")], logins=[pending_dpapi(2, "password_value_enc")])
+    result = await retry.retry_decrypt_chromium_data(event_guid, dpapi_manager, FakePool(conn), project=PROJECT)
+    assert (result["cookies_decrypted"], result["logins_decrypted"]) == (1, 1)
+    assert dpapi_manager.decrypt_blob.await_args.kwargs["project"] == PROJECT
+
+
+@pytest.mark.asyncio
+async def test_dpapi_row_for_another_masterkey_is_not_tried(dpapi_manager):
+    conn = FakeConn(cookies=[pending_dpapi(1, "value_enc")])
+    other = UUID("00000000-0000-4000-8000-000000000001")
+    result = await retry.retry_decrypt_chromium_data(other, dpapi_manager, FakePool(conn), project=PROJECT)
+    assert result["cookies_decrypted"] == 0
+    dpapi_manager.decrypt_blob.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_dpapi_only_retry_skips_state_key_rows(dpapi_manager):
+    conn = FakeConn()
+    await retry.retry_decrypt_chromium_data(
+        DPAPI_MASTERKEY, dpapi_manager, FakePool(conn), project=PROJECT, include_state_key_rows=False
+    )
+    assert len(conn.fetch_calls) == 2
+    for query, params in conn.fetch_calls:
+        assert params == (str(DPAPI_MASTERKEY), PROJECT)
+        assert "encryption_type = 'dpapi'" in query
+        assert "'key'" not in query and "'abe'" not in query

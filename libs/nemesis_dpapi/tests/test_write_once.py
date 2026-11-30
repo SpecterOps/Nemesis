@@ -416,6 +416,23 @@ class TestDomainBackupKeyWriteOnce:
             assert result[0].domain_controller == "DC01.contoso.com"
 
     @pytest.mark.asyncio
+    async def test_resubmitting_without_domain_controller_keeps_it(self):
+        """A re-submission that lacks the domain controller is a no-op, not a conflict (same as Postgres)."""
+        async with DpapiManager(storage_backend="memory") as manager:
+            guid = uuid4()
+            key_data = self._create_valid_backup_key_data()
+            first = DomainBackupKey(guid=guid, key_data=key_data, domain_controller="DC01.contoso.com")
+            key_id = await manager.upsert_domain_backup_key(first, project="proj-a")
+
+            again = await manager.upsert_domain_backup_key(
+                DomainBackupKey(guid=guid, key_data=key_data), project="proj-a"
+            )
+
+            assert again == key_id
+            result = await manager.get_backup_keys(guid=guid, project="proj-a")
+            assert result[0].domain_controller == "DC01.contoso.com"
+
+    @pytest.mark.asyncio
     async def test_reject_empty_string_domain_controller(self):
         """Should reject empty string for domain_controller."""
         async with DpapiManager(storage_backend="memory") as manager:

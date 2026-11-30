@@ -9,7 +9,7 @@ from file_enrichment_modules.lsass_dump import analyzer as lsass_analyzer
 from file_enrichment_modules.lsass_dump.analyzer import LsassDumpParser
 from nemesis_dpapi import DpapiManager, MasterKey, MasterKeyType
 
-GUID = "1a9398dc-63f3-4d92-b829-4190ff91416f"
+GUID = "3c5e7a90-1b2d-4f60-8a1c-2e4f6a8b0c1d"
 PLAINTEXT_HEX = "aa" * 64
 PROJECT = "test-project"
 

@@ -9,7 +9,7 @@ from .core import MasterKey, MasterKeyType
 from .exceptions import StorageError, WriteOnceViolationError
 from .keys import DomainBackupKey, DpapiSystemCredential
 from .repositories import EncryptionFilter
-from .validation import check_write_once_conflicts, merge_masterkey
+from .validation import merge_backup_key, merge_masterkey
 
 
 class InMemoryMasterKeyRepository:
@@ -98,8 +98,8 @@ class InMemoryDomainBackupKeyRepository:
     async def upsert_backup_key(self, key: DomainBackupKey, *, project: str) -> int:
         """Add or update a project's domain backup key with write-once semantics.
 
-        Write-once enforcement: Fields can only be set once. Once a field has a non-NULL value,
-        it cannot be changed to a different value (including NULL).
+        Re-submitting a stored key merges into it: the key data must match, and a NULL domain controller on
+        either side never conflicts.
 
         Returns:
             The ID of the inserted or updated backup key
@@ -111,18 +111,13 @@ class InMemoryDomainBackupKeyRepository:
         if store_key in self._backup_keys:
             existing = self._backup_keys[store_key]
 
-            # Check write-once constraints - ensure consistency with PostgreSQL implementation
-            conflicts = check_write_once_conflicts(
-                existing,
-                key,
-                fields=["key_data", "domain_controller"],
-            )
-
+            # Same merge as the PostgreSQL implementation: identical key data, a NULL domain controller never
+            # conflicts and is filled from the other side
+            merged, conflicts = merge_backup_key(existing, key)
             if conflicts:
                 raise WriteOnceViolationError("backup_key", str(key.guid), conflicts)
 
-            # Update existing key, return existing ID
-            self._backup_keys[store_key] = key
+            self._backup_keys[store_key] = merged
             return self._backup_key_ids[store_key]
 
         # Insert new key with new ID

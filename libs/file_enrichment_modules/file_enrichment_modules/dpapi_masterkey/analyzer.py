@@ -67,7 +67,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
         return self.guid_pattern.match(file_name_lower) is not None
 
     async def _find_existing_hive(self, file_enriched, target_hive_path: str) -> UUID | None:
-        """Find an existing hive by path."""
+        """Find an existing hive by path, in the masterkey file's project and source only."""
         if not self.asyncpg_pool:
             logger.warning("No connection pool available, cannot find existing hive")
             return None
@@ -83,12 +83,14 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
                     SELECT object_id
                     FROM files_enriched
                     WHERE source = $1
+                    AND project = $3
                     AND LOWER(path) = LOWER($2)
                     ORDER BY timestamp DESC
                     LIMIT 1
                 """,
                     file_enriched.source,
                     target_hive_path,
+                    file_enriched.project,
                 )
 
                 if result:
@@ -104,6 +106,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
                     FROM files_enriched fe
                     JOIN enrichments e ON fe.object_id = e.object_id
                     WHERE fe.source = $1
+                    AND fe.project = $3
                     AND fe.magic_type = 'MS Windows registry file, NT/2000 or above'
                     AND e.module_name = 'registry_hive'
                     AND e.result_data->'results'->'hive_type' = $2
@@ -112,6 +115,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
                 """,
                     file_enriched.source,
                     f'"{target_hive_type}"',
+                    file_enriched.project,
                 )
 
                 if result:
@@ -198,7 +202,6 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
         """
 
         try:
-            file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
             file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
             enrichment_result = EnrichmentResult(module_name=self.name)
 

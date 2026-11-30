@@ -16,7 +16,7 @@ from file_enrichment_modules.lsass_dump.analyzer import LsassDumpParser
 
 from tests.harness import FileEnrichedFactory, ModuleTestHarness
 
-MASTERKEY_GUID = "1a9398dc-63f3-4d92-b829-4190ff91416f"
+MASTERKEY_GUID = "3c5e7a90-1b2d-4f60-8a1c-2e4f6a8b0c1d"
 MASTERKEY_HEX = "aa" * 64
 MASTERKEY_SHA1_HEX = hashlib.sha1(bytes.fromhex(MASTERKEY_HEX)).hexdigest()
 MINIDUMP_MAGIC = "Mini DuMP crash report, 16 streams"

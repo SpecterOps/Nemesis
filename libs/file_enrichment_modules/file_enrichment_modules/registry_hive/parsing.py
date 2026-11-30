@@ -363,7 +363,9 @@ def process_security_hive(security_file: str, system_file: str | None) -> dict:
         shutil.copy2(security_file, security_copy_path)
         shutil.copy2(system_file, system_copy_path)
 
-        # Now parse with pypykatz using the persistent copies
+        # Now parse with pypykatz using the persistent copies. from_files() already extracts and decrypts the
+        # secrets and then closes the hives: calling get_secrets() again would re-read closed files and replace
+        # registry.system with a broken object.
         registry = OfflineRegistry.from_files(system_path=system_copy_path, security_path=security_copy_path)
 
         # Extract bootkey from SYSTEM
@@ -373,14 +375,6 @@ def process_security_hive(security_file: str, system_file: str | None) -> dict:
             logger.debug("Extracted bootkey from SYSTEM hive")
         else:
             logger.warning("Failed to extract bootkey from SYSTEM hive")
-
-        # Call get_secrets to extract and decrypt secrets
-        try:
-            registry.get_secrets()
-            logger.debug("get_secrets() completed successfully")
-        except Exception as e:
-            logger.warning(f"Failed to extract secrets: {e}")
-            # Continue anyway to see if we can get any data
 
         # Extract LSA secrets from parsed SECURITY hive
         if hasattr(registry, "security") and registry.security:

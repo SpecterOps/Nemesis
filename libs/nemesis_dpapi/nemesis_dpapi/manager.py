@@ -30,7 +30,7 @@ from .storage_postgres import (
     PostgresMasterKeyRepository,
 )
 from .validation import (
-    check_write_once_conflicts,
+    merge_backup_key,
     merge_masterkey,
     validate_and_calculate_sha1,
     validate_no_empty_string,
@@ -235,8 +235,8 @@ class DpapiManager(DpapiManagerProtocol):
     async def upsert_domain_backup_key(self, backup_key: DomainBackupKey, *, project: str) -> int:
         """Add or update a project's domain backup key and decrypt the project's compatible masterkeys.
 
-        This method enforces write-once semantics: once a field is set to a non-NULL value,
-        it cannot be changed to a different value. Fields can only be written once.
+        Re-submitting a stored key merges into it: the key data must match, and a domain controller is kept once
+        set (a submission without one never conflicts, a different one does).
 
         Args:
             backup_key: Domain backup key to add or update
@@ -256,15 +256,10 @@ class DpapiManager(DpapiManagerProtocol):
         # Validate that domain_controller is not an empty string (NULL or non-empty only)
         validate_no_empty_string(backup_key.domain_controller, "domain_controller")
 
-        # Check write-once constraints against existing record
+        # Merge with the stored record: the key data must match, a missing domain controller never conflicts
         existing_list = await self._backup_key_repo.get_backup_keys(guid=backup_key.guid, project=project)
         if existing_list:
-            existing = existing_list[0]
-            conflicts = check_write_once_conflicts(
-                existing,
-                backup_key,
-                fields=["key_data", "domain_controller"],
-            )
+            backup_key, conflicts = merge_backup_key(existing_list[0], backup_key)
             if conflicts:
                 raise WriteOnceViolationError("backup_key", str(backup_key.guid), conflicts)
 

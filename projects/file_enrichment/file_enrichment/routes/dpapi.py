@@ -108,22 +108,24 @@ class PlaintextMasterKeyMonitor(DpapiObserver):
                 result=result,
             )
 
-            if result and result["state_keys_progressed"] > 0:
-                # Finally, try to decrypt chromium cookies and logins with newly available keys
-                chromium_data_result = await retry_decrypt_chromium_data(
-                    evnt.masterkey_guid,
-                    self.dpapi_manager,
-                    global_vars.asyncpg_pool,
-                    masterkey_type,
-                    project=project,
-                )
+            # Finally, decrypt the cookies and logins this masterkey protects directly (DPAPI rows), plus the
+            # key/abe rows when a state key progressed with it
+            state_keys_progressed = bool(result and result["state_keys_progressed"] > 0)
+            chromium_data_result = await retry_decrypt_chromium_data(
+                evnt.masterkey_guid,
+                self.dpapi_manager,
+                global_vars.asyncpg_pool,
+                masterkey_type,
+                project=project,
+                include_state_key_rows=state_keys_progressed,
+            )
 
-                logger.debug(
-                    "Completed retroactive chromium data decryption",
-                    masterkey_guid=evnt.masterkey_guid,
-                    masterkey_type=masterkey_type,
-                    result=chromium_data_result,
-                )
+            logger.debug(
+                "Completed retroactive chromium data decryption",
+                masterkey_guid=evnt.masterkey_guid,
+                masterkey_type=masterkey_type,
+                result=chromium_data_result,
+            )
 
 
 def get_event_loop(request: Request):

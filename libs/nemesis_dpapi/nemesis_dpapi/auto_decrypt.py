@@ -221,7 +221,7 @@ class AutoDecryptionObserver(DpapiObserver):
                     continue
 
                 if result:
-                    print(
+                    logger.info(
                         f"Successfully decrypted masterkey {enc_masterkey.guid} with new backup key {new_backup_key.guid}"
                     )
                     new_mk = MasterKey(
@@ -285,7 +285,7 @@ class AutoDecryptionObserver(DpapiObserver):
                     plaintext_key_sha1=result.plaintext_key_sha1,
                     backup_key_guid=result.backup_key_guid,
                 )
-                print(f"Successfully decrypted masterkey {masterkey.guid} with backup key {backup_key.guid}")
+                logger.info(f"Successfully decrypted masterkey {masterkey.guid} with backup key {backup_key.guid}")
                 await self.dpapi_manager.upsert_masterkey(new_mk, project=project)
                 break
 
