@@ -66,14 +66,27 @@ const EnrichmentStatusSection = ({ objectId }) => {
       .join(' ');
   };
 
+  // Workflow statuses are stored uppercase in the DB (SCHEDULED, RUNNING, COMPLETED, FAILED, TIMEOUT);
+  // normalize so comparisons don't depend on casing.
+  const normalizeStatus = (status) => (typeof status === 'string' ? status.toLowerCase() : '');
+
+  // Human-readable status label, e.g. "COMPLETED" -> "Completed"
+  const formatStatusLabel = (status) => {
+    const normalized = normalizeStatus(status);
+    if (!normalized) return 'Unknown';
+    return normalized.charAt(0).toUpperCase() + normalized.slice(1);
+  };
+
   // Get status color based on workflow status
   const getStatusColor = (status) => {
-    switch (status) {
+    switch (normalizeStatus(status)) {
       case 'completed':
         return 'text-green-600 dark:text-green-400';
       case 'failed':
+      case 'timeout':
         return 'text-red-600 dark:text-red-400';
       case 'running':
+      case 'scheduled':
         return 'text-blue-600 dark:text-blue-400';
       default:
         return 'text-gray-600 dark:text-gray-400';
@@ -82,12 +95,14 @@ const EnrichmentStatusSection = ({ objectId }) => {
 
   // Get status icon based on workflow status
   const getStatusIcon = (status) => {
-    switch (status) {
+    switch (normalizeStatus(status)) {
       case 'completed':
         return <CheckCircle className="w-5 h-5 text-green-600 dark:text-green-400" />;
       case 'failed':
+      case 'timeout':
         return <XCircle className="w-5 h-5 text-red-600 dark:text-red-400" />;
       case 'running':
+      case 'scheduled':
         return <Clock className="w-5 h-5 text-blue-600 dark:text-blue-400" />;
       default:
         return <AlertCircle className="w-5 h-5 text-gray-600 dark:text-gray-400" />;
@@ -115,10 +130,11 @@ const EnrichmentStatusSection = ({ objectId }) => {
 
   // Extract error details for tooltips with improved formatting
   const parseErrorMessage = (errorString) => {
-    // Split the string at the first colon
-    const parts = errorString.split(':', 2);
-    const moduleName = parts[0].trim();
-    const errorMessage = parts.length > 1 ? parts[1].trim() : '';
+    // Split on the first colon only; the error message itself may contain colons.
+    // (String.split's limit truncates the result rather than splitting once.)
+    const idx = errorString.indexOf(':');
+    const moduleName = (idx === -1 ? errorString : errorString.slice(0, idx)).trim();
+    const errorMessage = idx === -1 ? '' : errorString.slice(idx + 1).trim();
 
     return {
       moduleName,
@@ -193,7 +209,7 @@ const EnrichmentStatusSection = ({ objectId }) => {
                     <div className="flex items-center">
                       {getStatusIcon(workflow.status)}
                       <span className={`ml-2 ${getStatusColor(workflow.status)}`}>
-                        {workflow.status.charAt(0).toUpperCase() + workflow.status.slice(1)}
+                        {formatStatusLabel(workflow.status)}
                       </span>
                     </div>
                   </td>
