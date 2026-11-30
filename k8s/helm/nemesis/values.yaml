@@ -636,13 +636,18 @@ gotenberg:
   env:
     apiTimeout: "180s"
     libreofficeRestartAfter: "5"
+  # Writable scratch space on a read-only root filesystem (emptyDir, in memory: it counts against the memory limit)
+  # /tmp: uploads, conversion output, the LibreOffice profile and Chromium's user data dir
+  tmpSizeLimit: 512Mi
+  # $HOME (/home/gotenberg): Chromium's crash reports dir and the fontconfig cache
+  homeSizeLimit: 64Mi
   resources:
     requests:
       cpu: 100m
       memory: 256Mi
     limits:
       cpu: "1"
-      memory: 1Gi
+      memory: 2Gi
 
 # ============================================
 # Egress proxy (docs/network.md)
@@ -685,6 +690,44 @@ egressProxy:
     - 192.168.0.0/16
     - 224.0.0.0/4
     - 240.0.0.0/4
+  resources:
+    requests:
+      cpu: 50m
+      memory: 32Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
+
+# ============================================
+# Internal DNS resolver (docs/kubernetes.md)
+# ============================================
+# Every Nemesis pod but the egress proxy resolves names through this CoreDNS, which answers only cluster names
+# (Services in the release namespace and internalDns.namespaces, reverse lookups of their addresses) and refuses
+# everything else: it forwards nothing upstream, so a compromised pod can't tunnel data out through DNS queries. The
+# egress proxy alone keeps the cluster DNS (it resolves the allowed internet destinations). With
+# networkPolicies.enabled, pods may send DNS only to this resolver, and only it and the egress proxy reach kube-dns.
+# false: every pod uses the cluster DNS again (dnsPolicy ClusterFirst).
+internalDns:
+  enabled: true
+  image:
+    repository: coredns/coredns
+    tag: "1.13.1"
+  replicas: 2
+  # Fixed ClusterIP of its Service, which the pods' dnsConfig names: a free address inside the cluster's service
+  # CIDR. Empty: the address the installed Service already has, else the kube-dns Service's address with the last
+  # octet replaced by 53 (k3s/k3d 10.43.0.10 -> 10.43.0.53; EKS 172.20.0.10 -> 172.20.0.53 or 10.100.0.10 ->
+  # 10.100.0.53), else (no cluster access, e.g. helm template) fallbackClusterIP, k3s's default service CIDR.
+  clusterIP: ""
+  fallbackClusterIP: "10.43.0.53"
+  clusterDomain: cluster.local
+  # Other namespaces whose names it answers: the Dapr control plane (sentry, operator, placement, scheduler) that the
+  # sidecars dial
+  namespaces: [dapr-system]
+  # Its route to the Kubernetes API server (the kubernetes plugin watches Services, EndpointSlices and Namespaces):
+  # narrow the CIDRs to the API server's addresses where they are known
+  apiServer:
+    cidrs: ["0.0.0.0/0"]
+    ports: [443, 6443]
   resources:
     requests:
       cpu: 50m
@@ -816,10 +859,14 @@ networkPolicies:
     namespaceSelector:
       matchLabels:
         kubernetes.io/metadata.name: dapr-system
+    # Pod ports Gotenberg's sidecar may reach there (the other sidecars reach the whole namespace): dapr-sentry
+    # 50001, dapr-operator 6500, dapr-scheduler-server 50006 (Dapr 1.19; the Scheduler also serves actor placement)
+    ports: [50001, 6500, 50006]
   dapr:
     # Sidecar-to-sidecar port (service invocation, workflow actors) and sidecar metrics port
     internalGrpcPort: 50002
     metricsPort: 9090
+  # The cluster DNS: only the egress proxy uses it with internalDns.enabled (the other pods use the internal resolver)
   dns:
     namespaceSelector:
       matchLabels:
@@ -832,7 +879,7 @@ networkPolicies:
   egress:
     # Parser pods (file-enrichment, document-conversion, titus-scanner, dotnet-service) may only reach this
     # namespace (Titus secret validation goes out through the egress proxy), the Dapr control plane and DNS; gotenberg
-    # only DNS, the Dapr control plane and otel-collector
+    # only DNS, its sidecar's Dapr control plane ports (daprControlPlane.ports) and otel-collector
     restrict: true
     # CIDRs every restricted pod may also reach (e.g. NodeLocal DNSCache 169.254.20.10/32)
     extraCidrs: []

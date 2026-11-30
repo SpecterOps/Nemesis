@@ -68,6 +68,7 @@ spec:
         checksum/config: {{ printf "%s-%s-%s-%s" .Values.postgres.database .Values.credentials.postgres.user (include "nemesis.postgresPassword" .) (toYaml .Values.pgbouncer) | sha256sum }}
         checksum/chatbot: {{ include "nemesis.chatbotDbPassword" . | sha256sum }}
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true

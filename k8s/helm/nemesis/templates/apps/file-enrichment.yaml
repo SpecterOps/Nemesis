@@ -23,6 +23,7 @@ spec:
         prometheus.io/port: {{ .Values.fileEnrichment.port | quote }}
         prometheus.io/path: "/metrics"
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
       serviceAccountName: file-enrichment
       automountServiceAccountToken: false
       initContainers:

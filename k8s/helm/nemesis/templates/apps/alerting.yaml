@@ -18,6 +18,7 @@ spec:
       annotations:
         {{- include "nemesis.daprAnnotations" (dict "appId" .Values.alerting.dapr.appId "appPort" (toString .Values.alerting.port) "config" .Values.alerting.dapr.config "sidecarImage" .Values.dapr.sidecarImage) | nindent 8 }}
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
       serviceAccountName: alerting
       automountServiceAccountToken: false
       initContainers:

@@ -187,8 +187,14 @@ check("only seaweedfs itself reaches every seaweedfs port", {s for t, s, p in ed
 dapr_pods = {labels["app.kubernetes.io/name"] for _, labels, ann, _ in pods if ann.get("dapr.io/enabled") == "true"}
 check("every Dapr pod has a sidecar policy", {t for t, _, p in edges if p == 50002} == dapr_pods)
 
-# egress
-egress = {n["spec"]["podSelector"]["matchLabels"]["app.kubernetes.io/name"]: n for n in nps if "Egress" in n["spec"]["policyTypes"]}
+# egress (restrict-egress-<app>; the internal DNS resolver's policies are checked in test_internal_dns_render.sh)
+def restrict_egress(objs):
+    return {n["spec"]["podSelector"]["matchLabels"]["app.kubernetes.io/name"]: n for n in kind(objs, "NetworkPolicy")
+            if n["metadata"]["name"].startswith("restrict-egress-")}
+
+
+DNS_POLICIES = {"allow-nemesis-dns", "restrict-dns-egress"}
+egress = restrict_egress(objs)
 parsers = {"file-enrichment", "document-conversion", "titus-scanner", "dotnet-service", "gotenberg"}
 # Pods that used to reach the internet directly: now only through the egress proxy
 proxied = {"alerting", "jupyter", "litellm", "phoenix", "agents"}
@@ -202,9 +208,10 @@ def egress_peers(np):
 
 for app in sorted(parsers | proxied):
     peers = egress_peers(egress[app])
-    check(f"{app}: egress allows DNS", ("ns:kube-system", (53, 53)) in peers)
-    dapr = app in parsers or app in ("alerting", "agents")
-    check(f"{app}: egress {'allows' if dapr else 'does not allow'} the Dapr control plane", (("ns:dapr-system", ()) in peers) == dapr)
+    check(f"{app}: egress allows DNS to the internal resolver only", ("nemesis-dns", (1053, 1053)) in peers
+          and not any(n == "ns:kube-system" for n, _ in peers))
+    dapr = (app in parsers or app in ("alerting", "agents")) and app != "gotenberg"
+    check(f"{app}: egress {'allows' if dapr else 'does not allow'} the whole Dapr control plane", (("ns:dapr-system", ()) in peers) == dapr)
     check(f"{app}: no internet or ipBlock egress by default", not any(n.startswith("cidr:") for n, _ in peers))
 for app in sorted((parsers - {"gotenberg"}) | proxied):
     check(f"{app}: egress allows this namespace (the egress proxy included)", ("*", ()) in egress_peers(egress[app]))
@@ -281,7 +288,7 @@ check("the proxy NetworkPolicy follows allowedPorts", ("cidr:0.0.0.0/0", (443,))
 
 no_proxy_docs = docs("no-proxy.yaml")
 check("egressProxy.enabled=false renders no proxy", not [d for d in no_proxy_docs if "egress-proxy" in d["metadata"]["name"]])
-np_egress = {n["spec"]["podSelector"]["matchLabels"]["app.kubernetes.io/name"] for n in kind(no_proxy_docs, "NetworkPolicy") if "Egress" in n["spec"]["policyTypes"]}
+np_egress = set(restrict_egress(no_proxy_docs))
 check("egressProxy.enabled=false leaves the former internet clients unrestricted", np_egress == parsers)
 np_workloads = {d["metadata"]["name"]: d for d in kind(no_proxy_docs, "Deployment")}
 check("egressProxy.enabled=false sets no proxy variables",
@@ -289,14 +296,20 @@ check("egressProxy.enabled=false sets no proxy variables",
               for c in d["spec"]["template"]["spec"]["containers"] for e in c.get("env", [])))
 gt = egress_peers(egress["gotenberg"])
 check("gotenberg: no namespace-wide egress", ("*", ()) not in gt)
-check("gotenberg: egress only to otel-collector in the namespace", [p for p in gt if not p[0].startswith("ns:")] == [("otel-collector", (4317,))])
+check("gotenberg: egress only to the resolver and otel-collector in the namespace",
+      [p for p in gt if not p[0].startswith("ns:")] == [("nemesis-dns", (1053, 1053)), ("otel-collector", (4317,))])
+check("gotenberg: the Dapr control plane only on its sidecar's ports (sentry, operator, scheduler)",
+      [p for p in gt if p[0].startswith("ns:")] == [("ns:dapr-system", (6500, 50001, 50006))])
+gt_dapr = next(r for r in egress["gotenberg"]["spec"]["egress"] for p in r["to"] if "namespaceSelector" in p)["to"][0]
+check("gotenberg: the Dapr control plane rule selects only sentry, operator and the scheduler",
+      gt_dapr["podSelector"]["matchExpressions"] == [{"key": "app", "operator": "In", "values": ["dapr-sentry", "dapr-operator", "dapr-scheduler-server"]}])
 
 # toggles
 off = docs("off.yaml")
 check("networkPolicies.enabled=false renders no NetworkPolicy", not kind(off, "NetworkPolicy"))
 no_egress = docs("no-egress.yaml")
-check("egress.restrict=false drops only the egress policies",
-      not [n for n in kind(no_egress, "NetworkPolicy") if "Egress" in n["spec"]["policyTypes"]]
+check("egress.restrict=false drops only the egress policies (the DNS pinning stays)",
+      {n["metadata"]["name"] for n in kind(no_egress, "NetworkPolicy") if "Egress" in n["spec"]["policyTypes"]} == DNS_POLICIES
       and len(kind(no_egress, "NetworkPolicy")) == len(nps) - len(egress))
 minimal = docs("minimal.yaml")
 min_names = {labels.get("app.kubernetes.io/name") for _, labels, _, _ in pod_specs(minimal)}
@@ -304,6 +317,7 @@ min_refs = set()
 for n in kind(minimal, "NetworkPolicy"):
     for rule in n["spec"].get("ingress") or []:
         min_refs |= {(p["podSelector"].get("matchLabels") or {}).get("app.kubernetes.io/name") for p in rule.get("from", []) if "podSelector" in p and "namespaceSelector" not in p}
+min_refs.discard(None)  # podSelector: {} (the internal resolver serves every pod)
 check(f"minimal render names only rendered pods (unknown: {sorted(min_refs - min_names)})", min_refs <= min_names)
 check("minimal render has no empty allow policy", all(n["spec"].get("ingress") for n in kind(minimal, "NetworkPolicy") if n["metadata"]["name"].startswith("allow-")))
 
@@ -312,7 +326,7 @@ x_edges = ingress_edges(extras)
 check("extraIngressFrom reaches the routed services", allowed(x_edges, "web-api", "ns:{'matchLabels': {'team': 'edge'}}", 8000))
 check("ingressController.namespaceSelector is honored", allowed(x_edges, "frontend", "traefik@traefik", 3000))
 check("extraIngressFrom does not reach the data stores", not allowed(x_edges, "postgres", "ns:{'matchLabels': {'team': 'edge'}}", 5432))
-x_egress = {n["spec"]["podSelector"]["matchLabels"]["app.kubernetes.io/name"]: egress_peers(n) for n in kind(extras, "NetworkPolicy") if "Egress" in n["spec"]["policyTypes"]}
+x_egress = {a: egress_peers(n) for a, n in restrict_egress(extras).items()}
 check("extraCidrs reach every restricted pod", all(("cidr:169.254.20.10/32", ()) in p for p in x_egress.values()))
 check("per-app extraRules apply only to that app",
       ("cidr:0.0.0.0/0", (443,)) in x_egress["titus-scanner"]
@@ -336,6 +350,9 @@ for name in ("all.yaml", "minimal.yaml"):
         if app == "prometheus":
             check("prometheus keeps its token for pod discovery", sa == "prometheus" and spec.get("automountServiceAccountToken") is not False)
             continue
+        if app == "nemesis-dns":
+            check("the internal resolver mounts its token (kubernetes plugin watches)", sa == "nemesis-dns" and spec.get("automountServiceAccountToken") is True)
+            continue
         check(f"{name}: {app} mounts no ServiceAccount token", spec.get("automountServiceAccountToken") is False)
         check(f"{name}: {app} ServiceAccount exists", sa == "default" or sa in sas)
         if ann.get("dapr.io/enabled") == "true":
@@ -345,7 +362,7 @@ for name in ("all.yaml", "minimal.yaml"):
     check(f"{name}: Nemesis ServiceAccounts mount no token",
           all(s.get("automountServiceAccountToken") is False for n, s in sas.items() if n != "prometheus"))
     bound = {s["name"] for b in bindings for s in b.get("subjects", [])}
-    check(f"{name}: only prometheus has RBAC", bound <= {"prometheus"})
+    check(f"{name}: only prometheus and the internal resolver have RBAC", bound <= {"prometheus", "nemesis-dns"})
 
 if failures:
     print(f"{failures} check(s) failed")

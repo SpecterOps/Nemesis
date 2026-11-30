@@ -30,12 +30,19 @@ spec:
       annotations:
         {{- include "nemesis.daprAnnotations" (dict "appId" "gotenberg" "appPort" (toString .Values.gotenberg.port) "config" "gotenberg-dapr-config" "sidecarImage" .Values.dapr.sidecarImage "mountSecrets" false) | nindent 8 }}
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
       serviceAccountName: gotenberg
       automountServiceAccountToken: false
       # Match the 180s API timeout (gotenberg.env.apiTimeout in values.yaml,
       # httpx client in document_conversion/activities/pdf_conversion.py) so
       # in-flight LibreOffice conversions finish before KEDA scale-down kills the pod.
       terminationGracePeriodSeconds: 180
+      # Non-root, RuntimeDefault seccomp (the Dapr sidecar too); the user is set per container below
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: gotenberg
           image: "{{ .Values.gotenberg.image.repository }}:{{ .Values.gotenberg.image.tag }}"
@@ -59,6 +66,28 @@ spec:
             - --libreoffice-deny-public-ips=true
             - --api-disable-download-from=true
             - --webhook-disable=true
+            # Only /forms/libreoffice/convert (agents, document-conversion, file-enrichment) and
+            # /forms/chromium/convert/html (web-api) are used: no PDF engine routes (merge, split,
+            # encrypt, metadata, ...) and no PDF stages on the conversion routes
+            - --pdf-disable-routes=true
+            - --pdf-disable-stages=true
+          # Contain a renderer exploited by a crafted document: read-only root filesystem, no
+          # capabilities, no privilege gain; it writes only to the in-memory volumes below
+          securityContext:
+            # The image's non-root user (gotenberg, 1001), without its root supplementary group
+            runAsUser: 1001
+            runAsGroup: 1001
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            # Uploads, conversion output, the LibreOffice profile and Chromium's user data dir
+            - name: tmp
+              mountPath: /tmp
+            # $HOME: Chromium's crash reports dir (~/.config/chromium) and the fontconfig cache (~/.cache)
+            - name: home
+              mountPath: /home/gotenberg
           env:
             - name: DISABLE_GOOGLE_CHROME
               value: "1"
@@ -87,6 +116,16 @@ spec:
             periodSeconds: 15
           resources:
             {{- toYaml .Values.gotenberg.resources | nindent 12 }}
+      volumes:
+        # In memory, size-capped (it counts against the memory limit)
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ .Values.gotenberg.tmpSizeLimit }}
+        - name: home
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ .Values.gotenberg.homeSizeLimit }}
 ---
 apiVersion: v1
 kind: Service

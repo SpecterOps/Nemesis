@@ -1,7 +1,5 @@
 # Documentation: https://opentelemetry.io/docs/collector/configuration/
 # Traces from the Dapr sidecars and instrumented apps arrive over OTLP/gRPC, are filtered and batched, and go to Jaeger.
-# The collector also relays the Dapr metrics of the parsers on the `workers` network (docs/network.md), which
-# Prometheus doesn't share: it scrapes them and serves them unchanged on :8889 for Prometheus.
 
 extensions:
   health_check:
@@ -13,15 +11,6 @@ receivers:
     protocols:
       grpc:
         endpoint: "0.0.0.0:4317"
-  # The Dapr sidecars of the apps on the workers network (network_mode: service:<app>, metrics on <app>:9090), with
-  # the job name Prometheus uses for the other sidecars
-  prometheus/workers:
-    config:
-      scrape_configs:
-        - job_name: dapr-sidecars
-          scrape_interval: 15s
-          static_configs:
-            - targets: ['document-conversion:9090', 'titus-scanner:9090', 'dotnet-service:9090']
 
 processors:
   # prevents the collector from dying if Jaeger stalls
@@ -64,12 +53,6 @@ exporters:
       initial_interval: 1s
       max_interval: 30s
       max_elapsed_time: 300s
-  # Served for Prometheus (job workers-metrics, honor_labels): the original metric names, with the job and instance
-  # labels of the scrape above
-  prometheus/workers:
-    endpoint: "0.0.0.0:8889"
-    translation_strategy: UnderscoreEscapingWithoutSuffixes
-    without_scope_info: true
 
 service:
   extensions: [health_check]
@@ -79,9 +62,6 @@ service:
       receivers: [otlp]
       processors: [memory_limiter, filter/noise, batch]
       exporters: [otlp_grpc/jaeger]
-    metrics/workers:
-      receivers: [prometheus/workers]
-      exporters: [prometheus/workers]
 
   telemetry:
     metrics:

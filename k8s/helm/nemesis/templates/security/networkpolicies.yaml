@@ -194,8 +194,9 @@ spec:
 {{- end }}
 {{- /*
 Egress: the parser pods (they open attacker-supplied files) may only reach this namespace, the Dapr
-control plane and DNS, plus networkPolicies.egress.extraCidrs / the per-app extra rules. Gotenberg
-renders attacker-influenced documents and gets less: DNS, the Dapr control plane and the trace collector.
+control plane and DNS (the internal resolver with internalDns.enabled), plus networkPolicies.egress.extraCidrs /
+the per-app extra rules. Gotenberg renders attacker-influenced documents and gets less: DNS, its sidecar's Dapr
+control plane ports (sentry, operator, scheduler) and the trace collector.
 With the egress proxy, the pods that used to reach the internet directly (alerting, Jupyter, LiteLLM, Phoenix,
 agents) get the parsers' rules too, and only the egress proxy reaches the internet (never the private ranges).
 */ -}}
@@ -223,19 +224,25 @@ spec:
   policyTypes:
     - Egress
   egress:
-    # DNS
+    {{- include "nemesis.dnsEgressRule" $ | nindent 4 }}
+    {{- if eq $app "gotenberg" }}
+    # Its sidecar's Dapr control plane connections only: sentry (certificates), operator (configuration) and the
+    # scheduler, on their pod ports
     - to:
         - namespaceSelector:
-            {{- toYaml $np.dns.namespaceSelector | nindent 12 }}
+            {{- toYaml $np.daprControlPlane.namespaceSelector | nindent 12 }}
           podSelector:
-            {{- toYaml $np.dns.podSelector | nindent 12 }}
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [dapr-sentry, dapr-operator, dapr-scheduler-server]
       ports:
-        - protocol: UDP
-          port: 53
+        {{- range $np.daprControlPlane.ports }}
         - protocol: TCP
-          port: 53
-    {{- if has $app $daprApps }}
-    # Dapr control plane (sentry, operator, placement, scheduler)
+          port: {{ int . }}
+        {{- end }}
+    {{- else if has $app $daprApps }}
+    # Dapr control plane (sentry, operator, scheduler)
     - to:
         - namespaceSelector:
             {{- toYaml $np.daprControlPlane.namespaceSelector | nindent 12 }}
@@ -312,5 +319,88 @@ spec:
         {{- end }}
     {{- end }}
 {{- end }}
+{{- end }}
+{{- if $v.internalDns.enabled }}
+{{- /*
+Internal DNS resolver (templates/infra/internal-dns.yaml): reachable from every pod in the namespace on its DNS port;
+it reaches only the Kubernetes API server. The pods with a restrict-egress policy send DNS only to it (above); every
+other pod but the egress proxy and the resolver may reach anything except port 53, and DNS only through it. So only
+the egress proxy (and the cluster's own components) query kube-dns. Port ranges (endPort) need Kubernetes 1.25+.
+*/ -}}
+{{- $restricted := list "egress-proxy" "nemesis-dns" }}
+{{- if $np.egress.restrict }}
+{{- $restricted = concat $restricted (list "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "gotenberg") }}
+{{- if $v.egressProxy.enabled }}
+{{- $restricted = append $restricted "alerting" }}
+{{- if .Values.jupyter.enabled }}{{ $restricted = append $restricted "jupyter" }}{{ end }}
+{{- if $llm }}{{ $restricted = concat $restricted (list "litellm" "phoenix" "agents") }}{{ end }}
+{{- end }}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-nemesis-dns
+  namespace: {{ $ns }}
+  labels:
+    {{- include "nemesis.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "nemesis.selectorLabels" (dict "name" "nemesis-dns" "context" $) | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: UDP
+          port: 1053
+        - protocol: TCP
+          port: 1053
+  egress:
+    # The Kubernetes API server (the kubernetes plugin's watches)
+    - to:
+        {{- range $v.internalDns.apiServer.cidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        {{- range $v.internalDns.apiServer.ports }}
+        - protocol: TCP
+          port: {{ int . }}
+        {{- end }}
+---
+# Pods whose egress is otherwise open: any destination on any port but 53, and DNS only to the internal resolver
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: restrict-dns-egress
+  namespace: {{ $ns }}
+  labels:
+    {{- include "nemesis.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: NotIn
+        values:
+          {{- range $restricted | sortAlpha }}
+          - {{ . }}
+          {{- end }}
+  policyTypes:
+    - Egress
+  egress:
+    {{- include "nemesis.dnsEgressRule" $ | nindent 4 }}
+    - ports:
+        {{- range list "TCP" "UDP" }}
+        - protocol: {{ . }}
+          port: 1
+          endPort: 52
+        - protocol: {{ . }}
+          port: 54
+          endPort: 65535
+        {{- end }}
 {{- end }}
 {{- end }}

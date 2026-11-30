@@ -20,6 +20,7 @@ spec:
       annotations:
         {{- include "nemesis.daprAnnotations" (dict "appId" .Values.documentConversion.dapr.appId "appPort" (toString .Values.documentConversion.port) "config" .Values.documentConversion.dapr.config "sidecarImage" .Values.dapr.sidecarImage "maxRequestSizeMB" "1024") | nindent 8 }}
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
       serviceAccountName: document-conversion
       automountServiceAccountToken: false
       initContainers:

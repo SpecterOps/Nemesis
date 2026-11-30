@@ -1,0 +1,186 @@
+{{- /*
+Internal DNS resolver (docs/kubernetes.md): a CoreDNS that answers only cluster names and forwards nothing upstream,
+so a compromised pod can't tunnel data out through DNS queries for names under a domain it controls. Every Nemesis
+pod but the egress proxy uses it (nemesis.podDns in _helpers.tpl); the NetworkPolicies send their DNS here only.
+*/ -}}
+{{- /*
+The resolver's Corefile. No forward plugin: names outside the cluster zones are refused, never sent upstream.
+It listens on 1053 (the Service maps port 53 to it), an unprivileged port.
+*/ -}}
+{{- define "nemesis.internalDnsCorefile" -}}
+{{- $dns := .Values.internalDns -}}
+{{- $ns := include "nemesis.namespace" . -}}
+{{- $domain := $dns.clusterDomain -}}
+{{ $domain }}:1053 in-addr.arpa:1053 ip6.arpa:1053 {
+    errors
+    kubernetes {{ $domain }} in-addr.arpa ip6.arpa {
+        namespaces {{ $ns }}{{ range $dns.namespaces }}{{ if ne . $ns }} {{ . }}{{ end }}{{ end }}
+        pods disabled
+        ttl 30
+    }
+    cache 30
+}
+.:1053 {
+    errors
+    # Refused lookups (external names) are logged: a pod trying to resolve the internet shows up here
+    log . {
+        class denial error
+    }
+    health :8080
+    ready :8181
+    acl {
+        block
+    }
+}
+{{- end }}
+{{- if .Values.internalDns.enabled }}
+{{- $dns := .Values.internalDns }}
+{{- $ns := include "nemesis.namespace" . }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nemesis-dns
+  namespace: {{ $ns }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+data:
+  # No forward plugin: names outside the cluster zones are refused, never sent upstream
+  Corefile: |
+    {{- include "nemesis.internalDnsCorefile" . | nindent 4 }}
+---
+# Reads Services, EndpointSlices and Namespaces for the kubernetes plugin, which lists and watches them cluster-wide
+# even when `namespaces` limits the names it answers: a ClusterRole, read-only, for these three resources only
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nemesis-dns
+  namespace: {{ $ns }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $ns }}-nemesis-dns
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["services", "namespaces"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $ns }}-nemesis-dns
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $ns }}-nemesis-dns
+subjects:
+  - kind: ServiceAccount
+    name: nemesis-dns
+    namespace: {{ $ns }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nemesis-dns
+  namespace: {{ $ns }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+    {{- include "nemesis.selectorLabels" (dict "name" "nemesis-dns" "context" .) | nindent 4 }}
+spec:
+  replicas: {{ $dns.replicas }}
+  selector:
+    matchLabels:
+      {{- include "nemesis.selectorLabels" (dict "name" "nemesis-dns" "context" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "nemesis.selectorLabels" (dict "name" "nemesis-dns" "context" .) | nindent 8 }}
+      annotations:
+        checksum/config: {{ include "nemesis.internalDnsCorefile" . | sha256sum | trunc 16 }}
+    spec:
+      serviceAccountName: nemesis-dns
+      # The only Nemesis pod with an API token (read-only, see the ClusterRole above)
+      automountServiceAccountToken: true
+      # It resolves nothing itself (the API server is reached by its address)
+      dnsPolicy: Default
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: coredns
+          image: "{{ $dns.image.repository }}:{{ $dns.image.tag }}"
+          args: ["-conf", "/etc/coredns/Corefile"]
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+              # The image's /coredns carries this file capability: without it in the bounding set, exec fails
+              # (EPERM). It listens on 1053 regardless, so the capability is never used.
+              add: ["NET_BIND_SERVICE"]
+          ports:
+            - containerPort: 1053
+              name: dns
+              protocol: UDP
+            - containerPort: 1053
+              name: dns-tcp
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8181
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            {{- toYaml $dns.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/coredns
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: nemesis-dns
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nemesis-dns
+  namespace: {{ $ns }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+    {{- include "nemesis.selectorLabels" (dict "name" "nemesis-dns" "context" .) | nindent 4 }}
+spec:
+  # Fixed: the pods' dnsConfig names this address (nemesis.internalDnsIP)
+  clusterIP: {{ include "nemesis.internalDnsIP" . }}
+  selector:
+    {{- include "nemesis.selectorLabels" (dict "name" "nemesis-dns" "context" .) | nindent 4 }}
+  ports:
+    - name: dns
+      port: 53
+      targetPort: dns
+      protocol: UDP
+    - name: dns-tcp
+      port: 53
+      targetPort: dns-tcp
+      protocol: TCP
+{{- end }}

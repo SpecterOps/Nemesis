@@ -18,6 +18,7 @@ spec:
       annotations:
         {{- include "nemesis.daprAnnotations" (dict "appId" .Values.housekeeping.dapr.appId "appPort" "8000" "config" .Values.housekeeping.dapr.config "sidecarImage" .Values.dapr.sidecarImage) | nindent 8 }}
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
       serviceAccountName: housekeeping
       automountServiceAccountToken: false
       initContainers:

@@ -10,6 +10,7 @@ metadata:
     "helm.sh/hook": test
     dapr.io/enabled: "false"
 spec:
+  {{- include "nemesis.podDns" $ | nindent 2 }}
   automountServiceAccountToken: false
   restartPolicy: Never
   containers:

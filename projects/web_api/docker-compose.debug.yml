@@ -39,8 +39,7 @@ services:
     network_mode: !reset null # Its own network namespace instead of the (isolated) app's
     networks:
       # The sidecar stands in for web-api: other sidecars reach it as web-api:50050
-      backend: { aliases: [web-api] }
-      render-web: { aliases: [web-api] }
+      internal: { aliases: [web-api] }
       dev-host: {}
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -54,6 +53,6 @@ services:
 
   # Open up SeaweedFS so web-api being debugged can access it
   seaweedfs:
-    networks: [backend, dev-host]
+    networks: [internal, dev-host]
     ports:
       - "127.0.0.1:8333:8333"

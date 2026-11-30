@@ -118,6 +118,29 @@ gt_config = find(default, "Configuration", "gotenberg-dapr-config")
 denied = {s["storeName"] for s in gt_config["spec"]["secrets"]["scopes"] if s["defaultAccess"] == "deny"}
 check("gotenberg Dapr config denies every secret store", denied == {"nemesis-secret-store", "kubernetes"})
 
+# Gotenberg hardening: non-root, read-only root, no capabilities, in-memory scratch volumes, unused routes off
+gt_spec = gt_pod["spec"]
+gt_ctr = next(c for c in gt_spec["containers"] if c["name"] == "gotenberg")
+check("gotenberg pod runs non-root with RuntimeDefault seccomp",
+      gt_spec["securityContext"]["runAsNonRoot"] is True and gt_spec["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"})
+check("gotenberg container: the image's user, read-only root filesystem, no capabilities, no privilege escalation",
+      gt_ctr["securityContext"] == {"runAsUser": 1001, "runAsGroup": 1001, "readOnlyRootFilesystem": True,
+                                    "allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}})
+gt_mounts = {m["mountPath"]: m["name"] for m in gt_ctr["volumeMounts"]}
+gt_vols = {v["name"]: v for v in gt_spec["volumes"]}
+check("gotenberg writes only to /tmp and its home directory", gt_mounts == {"/tmp": "tmp", "/home/gotenberg": "home"})
+check("gotenberg's scratch volumes are in memory and size-capped",
+      gt_vols["tmp"]["emptyDir"] == {"medium": "Memory", "sizeLimit": "512Mi"}
+      and gt_vols["home"]["emptyDir"] == {"medium": "Memory", "sizeLimit": "64Mi"})
+check("gotenberg has CPU and memory limits", gt_ctr["resources"]["limits"] == {"cpu": "1", "memory": "2Gi"})
+gt_args = gt_ctr["command"]
+for flag in ("--pdf-disable-routes=true", "--pdf-disable-stages=true", "--api-disable-download-from=true",
+             "--webhook-disable=true", "--chromium-disable-javascript=true", "--chromium-deny-private-ips=true",
+             "--libreoffice-deny-public-ips=true"):
+    check(f"gotenberg runs with {flag}", flag in gt_args)
+check("gotenberg keeps the routes Nemesis uses (chromium, libreoffice)",
+      not any(a.startswith(("--chromium-disable-routes", "--libreoffice-disable-routes")) for a in gt_args))
+
 web_ann = find(default, "Deployment", "web-api")["spec"]["template"]["metadata"]["annotations"]
 check("other sidecars still mount the secrets file", web_ann.get("dapr.io/volume-mounts") == "dapr-secrets:/dapr/secrets")
 
@@ -193,7 +216,8 @@ check("every other route needs the Nemesis login", all("nemesis-basic-auth" in m
 # --- log shipping (Alloy): node log files only, no Kubernetes API access ---
 alloy = find(default, "DaemonSet", "alloy")["spec"]["template"]["spec"]
 check("no promtail objects remain", not [d for d in default if "promtail" in d["metadata"]["name"]])
-check("no cluster-wide RBAC for log shipping", not [d for d in default if d["kind"] in ("ClusterRole", "ClusterRoleBinding")])
+check("no cluster-wide RBAC for log shipping (the only ClusterRole is the internal DNS resolver's)",
+      {d["metadata"]["name"] for d in default if d["kind"] in ("ClusterRole", "ClusterRoleBinding")} == {"nemesis-nemesis-dns"})
 check("alloy mounts no ServiceAccount token", alloy.get("automountServiceAccountToken") is False)
 alloy_c = alloy["containers"][0]
 host_paths = {v["name"]: v["hostPath"]["path"] for v in alloy["volumes"] if "hostPath" in v}

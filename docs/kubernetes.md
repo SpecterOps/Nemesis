@@ -231,8 +231,9 @@ connections Nemesis makes: Traefik (kube-system) to the routed services, each ap
 service invocation, KEDA to RabbitMQ, and Prometheus/Alloy/Grafana/OpenTelemetry inside the monitoring stack.
 The Dapr sidecar API ports (3500, 50001) and the SeaweedFS master/volume/filer ports are reachable from no
 other pod. The parser pods (file-enrichment, document-conversion, titus-scanner, dotnet-service) may only
-open connections inside the namespace, to the Dapr control plane and to DNS; Gotenberg only to DNS, the Dapr
-control plane and the trace collector. The matrix is in the template; settings are under `networkPolicies`
+open connections inside the namespace, to the Dapr control plane and to DNS; Gotenberg only to DNS, its sidecar's
+Dapr control plane ports (sentry 50001, operator 6500, scheduler 50006: `networkPolicies.daprControlPlane.ports`)
+and the trace collector. The matrix is in the template; settings are under `networkPolicies`
 in `values.yaml` (`enabled`, the Traefik namespace, `extraIngressFrom`, `egress.extraCidrs`,
 `egress.extraRules` per app).
 
@@ -255,11 +256,61 @@ helm upgrade nemesis ./k8s/helm/nemesis --namespace nemesis --reuse-values \
 The policies need a CNI that enforces them: k3s/k3d (built-in kube-router) does by default; on EKS enable
 network policy in the VPC CNI add-on (`enableNetworkPolicy: "true"`), otherwise they are silently ignored.
 
-Every pod except Prometheus (which discovers pods through a namespaced Role) runs with
-`automountServiceAccountToken: false`, and each Dapr app has its own ServiceAccount with no RBAC. Dapr
+Every pod except Prometheus (which discovers pods through a namespaced Role) and the internal DNS resolver (below)
+runs with `automountServiceAccountToken: false`, and each Dapr app has its own ServiceAccount with no RBAC. Dapr
 components read their credentials from the `secretstores.local.file` store mounted into the sidecar, and the
 sidecars' built-in Kubernetes secret store is disabled (`dapr.io/disable-builtin-k8s-secret-store`), so no
 workload can read Kubernetes Secrets through the API.
+
+### Internal DNS Resolver
+
+The cluster DNS (CoreDNS in `kube-system`) forwards names it doesn't serve to upstream resolvers, so any pod that can
+query it can send data out in DNS queries for names under a domain someone controls (DNS tunneling), whatever its
+NetworkPolicies say about direct connections. The chart therefore runs its own resolver, `nemesis-dns`
+(`templates/infra/internal-dns.yaml`, `internalDns` in `values.yaml`, on by default):
+
+- A CoreDNS (`coredns/coredns`, pinned) whose Corefile answers only cluster names, with the `kubernetes` plugin:
+  Services of the release namespace and of `internalDns.namespaces` (default `dapr-system`, whose sentry, operator
+  and scheduler the Dapr sidecars dial) and reverse lookups. There is no `forward`: every other name gets `REFUSED`
+  at once (and is logged by the resolver, so a pod trying to resolve the internet shows up in its log).
+- Every Nemesis pod except the egress proxy uses it: `dnsPolicy: None` with a `dnsConfig` naming its Service
+  address, the search domains `<namespace>.svc.cluster.local svc.cluster.local cluster.local` and `ndots:5` (the
+  Dapr sidecars share their pod's DNS, so they resolve `dapr-sentry.dapr-system.svc.cluster.local` and the others
+  through it). The egress proxy keeps the cluster DNS: it resolves the allowed internet destinations.
+- With `networkPolicies.enabled`, the restricted pods may send DNS only to the resolver pods, and every other pod may
+  reach anything except port 53 and DNS only through the resolver; so only the egress proxy (and the cluster's own
+  components) query kube-dns. The resolver itself reaches only the Kubernetes API server
+  (`internalDns.apiServer.cidrs`/`ports`, default any address on 443 and 6443; narrow it to your API server).
+- RBAC: the `kubernetes` plugin lists and watches Services, EndpointSlices and Namespaces cluster-wide even when
+  `namespaces` limits the names it answers (it builds its caches with `NamespaceAll`), so a namespaced Role can't
+  serve it. Its ServiceAccount gets a ClusterRole with `list`/`watch` on exactly those three resources (no Secrets,
+  no Pods, no writes), and it is the only Nemesis pod besides Prometheus with an API token.
+- It runs as non-root (65532) with a read-only root filesystem, RuntimeDefault seccomp and only the
+  `NET_BIND_SERVICE` capability (the image's binary carries it as a file capability and can't be executed without
+  it), listening on the unprivileged port 1053 behind its Service's port 53.
+
+The pods' `dnsConfig` needs the resolver's address when the chart renders, so its Service has a fixed ClusterIP,
+which must be a free address in the cluster's service CIDR. With `internalDns.clusterIP` empty (the default) the
+chart uses the address the installed Service already has (a ClusterIP can't change), else the kube-dns Service's
+address with the last octet replaced by 53, which is in the same CIDR: `10.43.0.53` on k3s/k3d (service CIDR
+`10.43.0.0/16`), `172.20.0.53` or `10.100.0.53` on EKS. Without access to the cluster (`helm template`,
+client-side `--dry-run`) it falls back to `internalDns.fallbackClusterIP` (`10.43.0.53`). Set `internalDns.clusterIP`
+if that address is taken or kube-dns has an unusual address (IPv6 needs it set).
+
+`internalDns.enabled: false` puts every pod back on the cluster DNS (no `dnsPolicy`/`dnsConfig`) and the restricted
+pods' DNS policies back on kube-dns.
+
+### Gotenberg Hardening
+
+Gotenberg converts attacker-supplied Office documents (LibreOffice) and Nemesis-generated HTML (Chromium). Besides its
+NetworkPolicy, it runs as the image's non-root user (1001, without the root supplementary group the image gives it)
+with a read-only root filesystem, no capabilities, no privilege escalation and RuntimeDefault seccomp. It writes only
+to two in-memory `emptyDir` volumes: `/tmp` (uploads, output, the LibreOffice profile and Chromium's user data;
+`gotenberg.tmpSizeLimit`, 512Mi) and its home directory (Chromium's crash reports dir and the fontconfig cache;
+`gotenberg.homeSizeLimit`, 64Mi). Both count against its 2Gi memory limit. Only the two routes Nemesis calls are
+useful (`/forms/libreoffice/convert`, `/forms/chromium/convert/html`): the PDF engine routes and the PDF stages are
+disabled (`--pdf-disable-routes`, `--pdf-disable-stages`), as are `downloadFrom` and webhooks; the renderers may not
+load anything over the network. Docker Compose runs it the same way (`compose.yaml`).
 
 ### Helm Chart Structure
 
@@ -276,7 +327,7 @@ k8s/helm/nemesis/
     ├── secrets.yaml
     ├── configmap-*.yaml
     ├── dapr/                # Dapr CRDs (secretstore, statestore, pubsub, configs)
-    ├── infra/               # PostgreSQL, RabbitMQ, SeaweedFS, Hasura
+    ├── infra/               # PostgreSQL, RabbitMQ, SeaweedFS, Hasura, egress proxy, internal DNS resolver
     ├── apps/                # Application deployments + services
     ├── ingress/             # Traefik IngressRoute + middleware
     ├── keda/                # KEDA ScaledObjects + TriggerAuthentication

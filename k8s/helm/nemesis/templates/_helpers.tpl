@@ -530,3 +530,90 @@ egressProxy.enabled is false). dict: context, role. Usage: under a container's e
   value: {{ include "nemesis.noProxy" .context | quote }}
 {{- end }}
 {{- end }}
+
+{{/*
+Address of the internal DNS resolver (templates/infra/internal-dns.yaml), its Service's fixed ClusterIP:
+internalDns.clusterIP when set; else the address the installed Service already has (a ClusterIP can't change);
+else the kube-dns Service's address with its last octet replaced by 53 (same service CIDR: k3s/k3d 10.43.0.10 ->
+10.43.0.53, EKS 172.20.0.10 -> 172.20.0.53 or 10.100.0.10 -> 10.100.0.53); else, without access to the cluster
+(helm template), internalDns.fallbackClusterIP. Resolved once per render.
+*/}}
+{{- define "nemesis.internalDnsIP" -}}
+{{- $dns := .Values.internalDns -}}
+{{- if not (hasKey $dns "_resolvedClusterIP") -}}
+{{- $ip := $dns.clusterIP | default "" -}}
+{{- if eq $ip "" -}}
+{{- $own := lookup "v1" "Service" (include "nemesis.namespace" .) "nemesis-dns" -}}
+{{- if and $own $own.spec $own.spec.clusterIP (ne $own.spec.clusterIP "None") -}}
+{{- $ip = $own.spec.clusterIP -}}
+{{- end -}}
+{{- end -}}
+{{- if eq $ip "" -}}
+{{- $kubeDns := lookup "v1" "Service" "kube-system" "kube-dns" -}}
+{{- if and $kubeDns $kubeDns.spec $kubeDns.spec.clusterIP -}}
+{{- $octets := splitList "." $kubeDns.spec.clusterIP -}}
+{{- if ne (len $octets) 4 -}}
+{{- fail (printf "internalDns: kube-dns has the address %s; set internalDns.clusterIP to a free address in the cluster's service CIDR" $kubeDns.spec.clusterIP) -}}
+{{- end -}}
+{{- $ip = printf "%s.53" (join "." (initial $octets)) -}}
+{{- end -}}
+{{- end -}}
+{{- if eq $ip "" -}}
+{{- $ip = $dns.fallbackClusterIP -}}
+{{- end -}}
+{{- $_ := set $dns "_resolvedClusterIP" $ip -}}
+{{- end -}}
+{{- index $dns "_resolvedClusterIP" -}}
+{{- end }}
+
+{{/*
+Pod DNS: with internalDns.enabled, the pod resolves through the internal resolver, which answers only cluster names
+(no external names, so no DNS tunneling out). Every pod but the egress proxy's and the resolver's own.
+Usage, under a pod spec: {{- include "nemesis.podDns" $ | nindent 6 }}
+*/}}
+{{- define "nemesis.podDns" -}}
+{{- if .Values.internalDns.enabled }}
+dnsPolicy: None
+dnsConfig:
+  nameservers:
+    - {{ include "nemesis.internalDnsIP" . }}
+  searches:
+    - {{ include "nemesis.namespace" . }}.svc.{{ .Values.internalDns.clusterDomain }}
+    - svc.{{ .Values.internalDns.clusterDomain }}
+    - {{ .Values.internalDns.clusterDomain }}
+  options:
+    - name: ndots
+      value: "5"
+{{- end }}
+{{- end }}
+
+{{/*
+NetworkPolicy egress rule for DNS: to the internal resolver's pods (on their port, 1053) with internalDns.enabled,
+else to the cluster DNS (networkPolicies.dns). Usage, under a NetworkPolicy's egress: {{- include "nemesis.dnsEgressRule" $ | nindent 4 }}
+*/}}
+{{- define "nemesis.dnsEgressRule" -}}
+{{- if .Values.internalDns.enabled -}}
+# DNS: the internal resolver only (cluster names; nothing is forwarded upstream)
+- to:
+    - podSelector:
+        matchLabels:
+          {{- include "nemesis.selectorLabels" (dict "name" "nemesis-dns" "context" .) | nindent 10 }}
+  ports:
+    - protocol: UDP
+      port: 1053
+    - protocol: TCP
+      port: 1053
+{{- else -}}
+# DNS
+- to:
+    - namespaceSelector:
+        {{- toYaml .Values.networkPolicies.dns.namespaceSelector | nindent 8 }}
+      podSelector:
+        {{- toYaml .Values.networkPolicies.dns.podSelector | nindent 8 }}
+  ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+{{- end -}}
+{{- end }}

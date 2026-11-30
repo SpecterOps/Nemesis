@@ -148,6 +148,7 @@ spec:
       annotations:
         dapr.io/enabled: "false"
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
       serviceAccountName: prometheus
       securityContext:
         fsGroup: 65534

@@ -18,6 +18,7 @@ spec:
       annotations:
         {{- include "nemesis.daprAnnotations" (dict "appId" .Values.webApi.dapr.appId "appPort" (toString .Values.webApi.port) "config" .Values.webApi.dapr.config "sidecarImage" .Values.dapr.sidecarImage "maxRequestSizeMB" "1024") | nindent 8 }}
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
       serviceAccountName: web-api
       automountServiceAccountToken: false
       initContainers:

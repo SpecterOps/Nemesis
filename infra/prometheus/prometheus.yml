@@ -59,8 +59,6 @@ scrape_configs:
   # Only file-enrichment serves app metrics (DB pool gauges). The other services have no /metrics
   # route; their Dapr sidecars (network_mode: service:<app>) serve Dapr metrics on <app>:9090:
   # pub/sub, service invocation, workflow and activity counts/latency.
-  # The sidecars of the parsers on the `workers` network (docs/network.md), which Prometheus is not on, are
-  # scraped by the OTel collector instead (job workers-metrics below).
   - job_name: 'nemesis-file-enrichment'
     metrics_path: '/metrics'
     static_configs:
@@ -72,18 +70,13 @@ scrape_configs:
       - targets:
           - 'web-api:9090'
           - 'file-enrichment:9090'
+          - 'document-conversion:9090'
           - 'alerting:9090'
           - 'housekeeping:9090'
+          - 'titus-scanner:9090'
+          - 'dotnet-service:9090'
           - 'gotenberg:9090'
           - 'agents:9090' # only with the llm profile
-
-  # Relayed by the OTel collector (infra/otel-collector): the Dapr sidecars on the workers network, with their own
-  # job (dapr-sidecars) and instance (<app>:9090) labels
-  - job_name: 'workers-metrics'
-    metrics_path: '/metrics'
-    honor_labels: true
-    static_configs:
-      - targets: ['otel-collector:8889']
 
   - job_name: 'nemesis-gotenberg'
     metrics_path: '/metrics'

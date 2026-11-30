@@ -88,6 +88,7 @@ spec:
         dapr.io/enabled: "false"
         checksum/config: {{ include "nemesis.alloyConfig" . | sha256sum | trunc 16 }}
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
       automountServiceAccountToken: false
       containers:
         - name: alloy

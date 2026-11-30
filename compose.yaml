@@ -10,45 +10,17 @@ x-logging: &logging-config
     max-file: "3"
     labels: "com.docker.compose.project,com.docker.compose.service,com.docker.compose.container-number"
 
-# Network isolation (docs/network.md). Every container joins only the networks it needs. Only `ingress` (Traefik's
-# published port) and `egress` (the egress proxy's way out) are routed off the host; the internal networks have no
-# gateway, no external DNS and no published ports. Nothing reaches the internet except through egress-proxy, which
-# authenticates each client role and allows only the destinations configured for it.
+# Networks (docs/network.md). Every service is on `internal`, a Docker internal network: no gateway, no external DNS
+# and no published ports. Only Traefik (its published port) and egress-proxy (its way out) are also on `edge`, the one
+# network routed off the host. Nothing else reaches the internet, except through egress-proxy, which authenticates each
+# client role and allows only the destinations configured for it. Inside the host, the services are kept apart by their
+# own authentication (Dapr API token, database/broker/S3 credentials) and Gotenberg's hardening, not by networks.
 networks:
-  # Traefik only: Docker publishes ports only from a non-internal network
-  ingress: {}
-  # Traefik and the services it routes to (infra/traefik/config/routes.yml)
-  edge:
+  # Traefik and egress-proxy only: Docker publishes ports only from a non-internal network
+  edge: {}
+  # Every service (Traefik and egress-proxy too); Dapr sidecars share their app's network namespace
+  internal:
     internal: true
-  # Application services, their Dapr sidecars (which share the app's network namespace), data stores, monitoring
-  backend:
-    internal: true
-  # The parsers nothing invokes directly (pub/sub only), which open attacker-supplied files: dotnet-service,
-  # titus-scanner, document-conversion, with only the data stores they and their sidecars use (RabbitMQ, Postgres,
-  # SeaweedFS, the Scheduler, the trace collector). No app APIs, Hasura or monitoring UIs.
-  workers:
-    internal: true
-  # Gotenberg renders attacker-influenced documents: one network per caller, so it reaches each caller only over
-  # that caller's own network and the callers don't share a network through it
-  render-web:
-    internal: true
-  render-fe:
-    internal: true
-  render-dc:
-    internal: true
-  render-agents:
-    internal: true
-  # Prometheus scraping Gotenberg's and its sidecar's metrics
-  render-metrics:
-    internal: true
-  # LiteLLM, Phoenix and their client (agents)
-  llm:
-    internal: true
-  # The egress proxy and the containers allowed to use it
-  proxy:
-    internal: true
-  # egress-proxy only: its route to the internet
-  egress: {}
 
 # Egress proxy clients (egress-proxy below): one user per role, its password generated in .env by nemesis-ctl.
 # NO_PROXY keeps loopback (each app's Dapr sidecar, gRPC included) and every Nemesis service off the proxy.
@@ -79,7 +51,7 @@ services:
 
   web-api:
     image: ghcr.io/specterops/nemesis/web-api:latest
-    networks: [edge, backend, render-web]
+    networks: [internal]
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8000/healthz"]
       interval: 10s
@@ -163,7 +135,7 @@ services:
   titus-scanner:
     logging: *logging-config
     image: ghcr.io/specterops/nemesis/titus-scanner:latest
-    networks: [workers, proxy]
+    networks: [internal]
     depends_on:
       seaweedfs: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
@@ -252,7 +224,7 @@ services:
   dotnet-service:
     logging: *logging-config
     image: ghcr.io/specterops/nemesis/dotnet-service:latest
-    networks: [workers]
+    networks: [internal]
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
       interval: 30s
@@ -326,7 +298,7 @@ services:
 
   file-enrichment: &file-enrichment-template
     image: ghcr.io/specterops/nemesis/file-enrichment:latest
-    networks: [backend, render-fe]
+    networks: [internal]
     healthcheck: &file-enrichment-healthcheck
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8001/healthz"]
       interval: 5s
@@ -473,7 +445,7 @@ services:
   frontend:
     logging: *logging-config
     image: ghcr.io/specterops/nemesis/frontend:latest
-    networks: [edge]
+    networks: [internal]
     depends_on: [postgres, hasura]
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000"]
@@ -485,7 +457,7 @@ services:
     logging: *logging-config
     profiles: ["jupyter"]
     image: ghcr.io/specterops/nemesis/jupyter:latest
-    networks: [edge, proxy]
+    networks: [internal]
     depends_on: [postgres, hasura, egress-proxy]
     environment:
       # No HASURA_ADMIN_SECRET: notebooks use Hasura's limited operator role, so code running in
@@ -510,7 +482,7 @@ services:
 
   alerting:
     image: ghcr.io/specterops/nemesis/alerting:latest
-    networks: [backend, proxy]
+    networks: [internal]
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       DAPR_API_TOKEN: ${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
@@ -591,7 +563,7 @@ services:
 
   housekeeping:
     image: ghcr.io/specterops/nemesis/housekeeping:latest
-    networks: [backend]
+    networks: [internal]
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
@@ -665,7 +637,7 @@ services:
 
   document-conversion:
     image: ghcr.io/specterops/nemesis/document-conversion:latest
-    networks: [workers, render-dc]
+    networks: [internal]
     volumes:
       - ./infra/tika/tika-config${TIKA_USE_OCR:+-tesseract}.json:/tika-config.json:ro
     environment:
@@ -764,7 +736,7 @@ services:
     logging: *logging-config
     # 9.x drops the bundled JRE (Java4Shell, CVE-2026-114938)
     image: gotenberg/gotenberg:9.10.3
-    networks: [render-web, render-fe, render-dc, render-agents, render-metrics]
+    networks: [internal]
     command:
       [
         "gotenberg",
@@ -786,7 +758,31 @@ services:
         "--libreoffice-deny-public-ips=true",
         "--api-disable-download-from=true",
         "--webhook-disable=true",
+        # Only /forms/libreoffice/convert (agents, document-conversion, file-enrichment) and
+        # /forms/chromium/convert/html (web-api) are used: no PDF engine routes (merge, split,
+        # encrypt, metadata, ...) and no PDF stages on the conversion routes
+        "--pdf-disable-routes=true",
+        "--pdf-disable-stages=true",
       ]
+    # Contain a renderer exploited by a crafted document: the image's non-root user (without its root
+    # supplementary group), no capabilities, no privilege gain, a read-only root filesystem and limits
+    user: "1001:1001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      # Uploads, conversion output, the LibreOffice profile and Chromium's user data dir
+      - /tmp:mode=1777,size=512m
+      # $HOME: Chromium's crash reports dir (~/.config/chromium) and the fontconfig cache (~/.cache)
+      - /home/gotenberg:mode=0700,uid=1001,gid=1001,size=64m
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          # The tmpfs contents count against it too
+          memory: 2G
+          # Tasks (threads included): about 240 at 12 parallel conversions; this stops a fork bomb
+          pids: 512
     environment:
       DISABLE_GOOGLE_CHROME: "1"
       OTEL_METRICS_EXPORTER: prometheus
@@ -819,7 +815,7 @@ services:
         "3505",
         "--dapr-grpc-port",
         "50005",
-        # No Scheduler: Gotenberg runs no workflows, actors or jobs, and shares a network only with its callers
+        # No Scheduler: Gotenberg runs no workflows, actors or jobs
         "--resources-path",
         "/dapr/components",
         "--log-level",
@@ -846,7 +842,7 @@ services:
   seaweedfs:
     logging: *logging-config
     image: chrislusf/seaweedfs:4.55
-    networks: [backend, workers]
+    networks: [internal]
     environment:
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:?}
       S3_SECRET_KEY: ${S3_SECRET_KEY:?}
@@ -856,8 +852,8 @@ services:
     entrypoint: ["/entrypoint.sh"]
     # 1 GB volumes: -volume.max=0 sizes the volume count from free disk / volume size, and each bucket
     # (collection) needs its own volume, so the 30 GB default left too few volumes on smaller disks
-    # -ip.bind: listen on every network the container is on (backend and workers); by default it binds only the
-    # one address it detects
+    # -ip.bind: listen on every address, not only the one it detects, so it stays reachable if it is ever put on more
+    # than one network
     command: server -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json -master.port=9333 -master.volumeSizeLimitMB=1024 -volume.port=8080 -volume.max=0 -metricsPort=9324 -dir=/data
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8333/status"]
@@ -868,7 +864,7 @@ services:
   seaweedfs-init:
     logging: *logging-config
     image: amazon/aws-cli:2.42.5
-    networks: [backend]
+    networks: [internal]
     depends_on:
       seaweedfs: { condition: service_healthy }
     environment:
@@ -886,7 +882,7 @@ services:
   rabbitmq:
     logging: *logging-config
     image: rabbitmq:4.4.1-management
-    networks: [edge, backend, workers]
+    networks: [internal]
     hostname: rabbitmq-node # have to do this for persistence reasons
     environment:
       - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASSWORD:?}
@@ -906,7 +902,7 @@ services:
   postgres:
     logging: *logging-config
     image: postgres:18.7
-    networks: [backend, workers]
+    networks: [internal]
     command:
       [
         "postgres",
@@ -949,7 +945,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: prometheuscommunity/postgres-exporter:v0.21.1
-    networks: [backend]
+    networks: [internal]
     environment:
       DATA_SOURCE_NAME: "postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER:?}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD:?}}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-enrichment}?${POSTGRES_PARAMETERS:-sslmode=disable}"
     volumes:
@@ -960,7 +956,7 @@ services:
   hasura:
     logging: *logging-config
     image: hasura/graphql-engine:v2.51.9.cli-migrations-v2
-    networks: [edge, backend]
+    networks: [internal]
     # The image no longer ships a HEALTHCHECK (it did up to v2.48); services wait on service_healthy
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8080/healthz"]
@@ -994,7 +990,7 @@ services:
   traefik:
     logging: *logging-config
     image: traefik:v3.8.0
-    networks: [ingress, edge]
+    networks: [edge, internal]
     command:
       # - "--log.level=DEBUG"
       - "--log.level=WARN"
@@ -1075,7 +1071,7 @@ services:
   scheduler:
     logging: *logging-config
     image: "daprio/scheduler:1.19.2"
-    networks: [backend, workers]
+    networks: [internal]
     command:
       [
         "./scheduler",
@@ -1084,8 +1080,8 @@ services:
         # Dapr 1.19: the Scheduler also places actors (workflows run on actors), so there is no
         # separate Placement service; sidecars learn this from the Scheduler
         "--placement-enabled=true",
-        # The Scheduler is on two networks (backend, workers) and would tell sidecars one of its IPs, unreachable
-        # from the other network; its service name resolves to the right address on each network
+        # Advertise the service name, not one of its IPs: if the Scheduler is ever on more than one network, an IP
+        # would be unreachable from the others, while the name resolves to the right address on each
         "--override-broadcast-host-port",
         "scheduler:50007",
         "--etcd-data-dir=/data",
@@ -1108,7 +1104,7 @@ services:
     # VEY vey-proxy (the successor of ByteDance's g3proxy). The Debian image: the Alpine build of this release dies
     # with SIGILL (illegal instruction) on x86-64 CPUs without AVX2.
     image: ghcr.io/vey-oss/vey-proxy:1.15.2-debian
-    networks: [proxy, egress]
+    networks: [edge, internal]
     # Renders the configuration (users, allowlists) from the environment into the tmpfs, then runs vey-proxy
     entrypoint: ["/etc/egress-proxy/entrypoint.sh"]
     user: "65534:65534"
@@ -1155,7 +1151,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: otel/opentelemetry-collector:0.166.0
-    networks: [backend, workers]
+    networks: [internal]
     command: ["--config=/etc/otel-collector-config.yaml"]
     volumes:
       - ./infra/otel-collector/otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
@@ -1166,7 +1162,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: jaegertracing/jaeger:2.23.0
-    networks: [edge, backend]
+    networks: [internal]
     user: "0:0"
     deploy:
       resources:
@@ -1195,7 +1191,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: grafana/loki:3.7.11
-    networks: [backend]
+    networks: [internal]
     command:
       ["-config.file=/etc/loki/local-config.yaml", "-config.expand-env=true"]
     environment:
@@ -1212,7 +1208,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: grafana/alloy:v1.22.0
-    networks: [backend]
+    networks: [internal]
     # Container logs to Loki (infra/alloy/config.alloy), read from the json-file logs: no Docker socket.
     # Root only to read those files (owned by root, mode 0640); everything is mounted read-only.
     user: "0:0"
@@ -1234,7 +1230,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: grafana/grafana:13.3.2
-    networks: [edge, backend]
+    networks: [internal]
     environment:
       - GF_AUTH_ANONYMOUS_ENABLED=true
       # Viewer, not Editor: Explore (ad-hoc Loki/Postgres queries over every container's logs) stays off
@@ -1258,7 +1254,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: prom/prometheus:v3.16.0
-    networks: [edge, backend, render-metrics]
+    networks: [internal]
     volumes:
       - ./infra/prometheus:/etc/prometheus:ro
       - prometheus_data:/prometheus
@@ -1283,7 +1279,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: prom/node-exporter:v1.13.1
-    networks: [backend]
+    networks: [internal]
     restart: unless-stopped
     volumes:
       - /proc:/host/proc:ro
@@ -1301,7 +1297,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: ghcr.io/google/cadvisor:v0.61.1
-    networks: [backend]
+    networks: [internal]
     restart: unless-stopped
     privileged: true
     command:
@@ -1323,7 +1319,7 @@ services:
   agents:
     profiles: ["llm"]
     image: ghcr.io/specterops/nemesis/agents:latest
-    networks: [edge, backend, llm, render-agents]
+    networks: [internal]
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
@@ -1418,7 +1414,7 @@ services:
   litellm:
     profiles: ["llm"]
     image: ghcr.io/berriai/litellm:v1.111.0
-    networks: [edge, backend, llm, proxy]
+    networks: [internal]
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/litellm
       STORE_MODEL_IN_DB: "True"
@@ -1466,7 +1462,7 @@ services:
     logging: *logging-config
     profiles: ["llm"]
     image: arizephoenix/phoenix:22.1.0
-    networks: [edge, backend, llm]
+    networks: [internal]
     environment:
       - PHOENIX_WORKING_DIR=/data
       - PHOENIX_HOST_ROOT_PATH=/phoenix

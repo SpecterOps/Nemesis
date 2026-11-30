@@ -20,6 +20,7 @@ spec:
       annotations:
         {{- include "nemesis.daprAnnotations" (dict "appId" .Values.titusScanner.dapr.appId "appPort" (toString .Values.titusScanner.port) "config" .Values.titusScanner.dapr.config "sidecarImage" .Values.dapr.sidecarImage "maxConcurrency" (toString .Values.titusScanner.dapr.maxConcurrency)) | nindent 8 }}
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
       serviceAccountName: titus-scanner
       automountServiceAccountToken: false
       containers:

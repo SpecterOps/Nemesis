@@ -45,8 +45,7 @@ services:
     network_mode: !reset null # Its own network namespace instead of the (isolated) app's
     networks:
       # The sidecar stands in for file-enrichment: other sidecars reach it as file-enrichment:50050
-      backend: { aliases: [file-enrichment] }
-      render-fe: { aliases: [file-enrichment] }
+      internal: { aliases: [file-enrichment] }
       dev-host: {}
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -60,17 +59,17 @@ services:
 
   # Open up SeaweedFS so file-enrichment being debugged can access it
   seaweedfs:
-    networks: [backend, dev-host]
+    networks: [internal, dev-host]
     ports:
       - "127.0.0.1:8333:8333"
 
   otel-collector:
-    networks: [backend, dev-host]
+    networks: [internal, dev-host]
     ports:
       - "127.0.0.1:4317:4317"
 
   postgres:
-    networks: [backend, dev-host]
+    networks: [internal, dev-host]
     ports:
       - "127.0.0.1:5432:5432"
 

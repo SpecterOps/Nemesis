@@ -19,6 +19,7 @@ spec:
       annotations:
         dapr.io/enabled: "false"
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
       automountServiceAccountToken: false
       # No hostNetwork/hostPort: those served the unauthenticated metrics on every node's network
       # interfaces. Prometheus scrapes the pod through the node-exporter Service instead. Host network
