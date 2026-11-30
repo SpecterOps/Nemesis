@@ -57,6 +57,7 @@ The first two settings below can be set in your `.env` (or the Helm values `file
 | `LSASS_DUMP_MAX_FILE_SIZE` | 100 MB | Larger LSASS dumps are skipped. |
 | `LSASS_PARSE_TIMEOUT_SECONDS` / `LSASS_PARSE_MEMORY_LIMIT_BYTES` | `150` / 3 GiB | LSASS dump parsing (pypykatz). |
 | `REGISTRY_PARSE_TIMEOUT_SECONDS` / `REGISTRY_PARSE_MEMORY_LIMIT_BYTES` | `40` / 2 GiB | Each registry hive parsing step (one hive can take up to four). |
+| `YARA_MAX_MATCHES_PER_PATTERN` | `10000` | Occurrences of one YARA string recorded per scan; bounds memory on files that repeat a matched string. A rule's `#a` count stops at this value, so only conditions like `#a > 10000` behave differently. |
 | `DPAPI_MAX_MASTERKEY_ITERATIONS` | `100000` | Masterkeys declaring more key-derivation rounds are never decrypted (Windows uses about 4000-17400). |
 | `DPAPI_DECRYPT_WORKERS` / `DPAPI_DECRYPT_TIMEOUT_SECONDS` | `2` / `60` | Processes that decrypt masterkeys, and the time limit for one masterkey. |
 | `ISOLATED_PARSER_WORKERS` | `3` | Parser worker processes (parses that run at the same time) in one file-enrichment container. |

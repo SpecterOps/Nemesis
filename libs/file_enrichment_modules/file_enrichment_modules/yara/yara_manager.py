@@ -16,6 +16,10 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 YARA_RULES_FOLDER_PATH = os.getenv("YARA_RULES_FOLDER_PATH", "/yara_rules/")
+# Occurrences yara-x records per string while scanning. Bounds the scan's memory on files that repeat a matched string
+# millions of times; a rule's `#a` count is capped at this value too, so only conditions needing more occurrences of
+# one string than this (`#a > 10000`) behave differently.
+YARA_MAX_MATCHES_PER_PATTERN = int(os.getenv("YARA_MAX_MATCHES_PER_PATTERN", "10000"))
 check_directory_exists(YARA_RULES_FOLDER_PATH)
 
 
@@ -43,6 +47,7 @@ class YaraRuleManager:
             if self._compiled_rules:
                 self._thread_local.scanner = yara_x.Scanner(self._compiled_rules)
                 self._thread_local.scanner.set_timeout(60)
+                self._thread_local.scanner.max_matches_per_pattern(YARA_MAX_MATCHES_PER_PATTERN)
             else:
                 return None
         return self._thread_local.scanner

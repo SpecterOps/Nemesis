@@ -135,3 +135,39 @@ async def test_rule_matching_without_its_strings_alerts(tmp_path):
 
     assert len(result.findings) == 1
     assert result.findings[0].raw_data["match"]["rule_string_matches"] == []
+
+
+# --- per-pattern match limit on the scan itself (#48) ---
+
+
+def _manager_scanner(monkeypatch, source: str, limit: int):
+    from file_enrichment_modules.yara import yara_manager
+
+    monkeypatch.setattr(yara_manager, "YARA_MAX_MATCHES_PER_PATTERN", limit)
+    manager = yara_manager.YaraRuleManager()
+    manager._compiled_rules = yara_x.compile(source)
+    manager._clear_scanner()  # the scanner cache is per thread and shared by all managers
+    return manager._get_scanner()
+
+
+def test_scan_records_at_most_the_configured_matches_per_pattern(monkeypatch):
+    scanner = _manager_scanner(monkeypatch, 'rule r { strings: $a = "AB" condition: $a }', limit=100)
+    results = scanner.scan(b"AB" * 5000)
+    (rule,) = results.matching_rules
+    assert len(rule.patterns[0].matches) == 100
+
+
+def test_count_conditions_below_the_limit_are_unchanged(monkeypatch):
+    rules = (
+        'rule many { strings: $a = "AB" condition: #a > 50 } rule too_many { strings: $a = "AB" condition: #a > 200 }'
+    )
+    scanner = _manager_scanner(monkeypatch, rules, limit=100)
+    matched = {r.identifier for r in scanner.scan(b"AB" * 5000).matching_rules}
+    # #a counts up to the limit: "> 50" still matches, "> 200" can no longer be reached
+    assert matched == {"many"}
+
+
+def test_default_limit_is_ten_thousand():
+    from file_enrichment_modules.yara import yara_manager
+
+    assert yara_manager.YARA_MAX_MATCHES_PER_PATTERN == 10_000
