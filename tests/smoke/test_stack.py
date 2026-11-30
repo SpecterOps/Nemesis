@@ -1,0 +1,239 @@
+"""End-to-end smoke tests against a running Nemesis (skipped unless NEMESIS_SMOKE_URL is set; see README.md).
+
+Each test uploads its own synthetic file(s) into this run's project, waits for the enrichment workflow, and checks the
+outcome through the REST API and Hasura.
+"""
+
+import json
+import os
+import time
+import uuid
+
+import generators as gen
+import pytest
+from nemesis_client import NemesisClient, SmokeError, wait_for
+
+MAX_NESTING = int(os.getenv("NEMESIS_SMOKE_MAX_NESTING", "8"))  # MAX_EXTRACTION_NESTING_LEVEL of the stack
+ASYNC_RESULT_TIMEOUT = float(os.getenv("NEMESIS_SMOKE_ASYNC_TIMEOUT", "120"))
+
+
+def _results(result_data: dict) -> dict:
+    """The module's own results inside a stored EnrichmentResult."""
+    return result_data.get("results") or {}
+
+
+def _single_enrichment(nemesis: NemesisClient, object_id: str, module: str, wf: dict) -> dict:
+    rows = nemesis.enrichments(object_id, module)
+    assert rows, (
+        f"no '{module}' enrichment stored for {object_id}; workflow success={wf['enrichments_success']} "
+        f"failure={wf['enrichments_failure']}"
+    )
+    return _results(rows[-1])
+
+
+def _assert_module_ok(wf: dict, module: str) -> None:
+    failed = [f for f in wf["enrichments_failure"] if f.split(":", 1)[0] == module]
+    assert not failed, f"module '{module}' failed: {failed}"
+
+
+def _upload_and_wait(nemesis: NemesisClient, project: str, data: bytes, filename: str) -> tuple[str, dict]:
+    object_id = nemesis.upload(data, filename, project)
+    return object_id, nemesis.wait_for_completed(object_id)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Containers
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def test_zip_with_encrypted_members_extracts_only_plain_members(nemesis, project):
+    plain = {"readme.txt": b"plain member one\n", "docs/notes.txt": b"plain member two\n"}
+    encrypted = {"secret.txt": b"encrypted member\n", "keys/id_rsa": b"-----BEGIN OPENSSH PRIVATE KEY-----\n"}
+    data = gen.build_zip_with_encrypted_members(plain, encrypted)
+    zip_id, wf = _upload_and_wait(nemesis, project, data, "mixed_encryption.zip")
+    fe = nemesis.file_enriched(zip_id)
+    assert fe["is_container"], f"zip not recognized as a container: mime={fe['mime_type']} magic={fe['magic_type']}"
+
+    response = nemesis.run_enrichment("container_contents", zip_id)
+    assert response.get("status") == "success", f"container_contents did not run: {response}"
+
+    expected = {name.rsplit("/", 1)[-1] for name in plain}
+    children = wait_for(
+        lambda: (c := nemesis.children(zip_id)) and len(c) >= len(expected) and c,
+        ASYNC_RESULT_TIMEOUT,
+        f"{len(expected)} extracted members of {zip_id}",
+        2.0,
+    )
+    time.sleep(5)  # give a wrongly extracted encrypted member the chance to show up too
+    names = {c["file_name"] for c in nemesis.children(zip_id)}
+    assert names == expected, f"extracted {sorted(names)}, expected only the plain members {sorted(expected)}"
+    assert all(c["nesting_level"] == 1 for c in children), children
+    rows = nemesis.enrichments(zip_id, "container_contents")
+    assert rows, "container_contents stored no result"
+
+
+def test_nested_zips_stop_at_max_nesting_level(nemesis, project):
+    """Extract level by level (as a user clicking "Extract" in the UI would); the archive at MAX_NESTING is not."""
+    data = gen.build_nested_zips(MAX_NESTING + 2)
+    current, _ = _upload_and_wait(nemesis, project, data, "level0.zip")
+    for level in range(MAX_NESTING):
+        response = nemesis.run_enrichment("container_contents", current)
+        assert response.get("status") == "success", f"extraction at level {level} did not run: {response}"
+        child_name = f"level{level + 1}.zip"
+        child = wait_for(
+            lambda cur=current, name=child_name: next(
+                (c for c in nemesis.children(cur) if c["file_name"] == name), None
+            ),
+            ASYNC_RESULT_TIMEOUT,
+            f"{child_name} extracted from level {level}",
+            2.0,
+        )
+        assert child["nesting_level"] == level + 1, f"{child_name} has nesting_level {child['nesting_level']}"
+        nemesis.wait_for_completed(child["object_id"])
+        current = child["object_id"]
+
+    # `current` is now at nesting level MAX_NESTING: extracting it must produce nothing
+    nemesis.run_enrichment("container_contents", current)
+    time.sleep(20)
+    leaked = nemesis.children(current)
+    assert not leaked, f"archive at nesting level {MAX_NESTING} was extracted anyway: {leaked}"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Office / PDF
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def test_docm_without_core_xml_reports_macros(nemesis, project):
+    object_id, wf = _upload_and_wait(nemesis, project, gen.build_docm_without_core_xml(), "macro_no_core.docm")
+    _assert_module_ok(wf, "office_doc")
+    results = _single_enrichment(nemesis, object_id, "office_doc", wf)
+    assert "error" not in results, f"office_doc reported an error: {results.get('error')}"
+    assert results.get("title") is None
+    assert results.get("has_macros") is True, f"macros not detected: {results}"
+    assert any("AutoOpen" in m.get("vba_code", "") for m in results["macros"]), results["macros"]
+    names = [f["finding_name"] for f in nemesis.findings(object_id)]
+    assert "macro_detected" in names, f"no macro_detected finding, findings={names}"
+
+
+def test_encrypted_docx_yields_hash_finding(nemesis, project):
+    object_id, wf = _upload_and_wait(nemesis, project, gen.build_encrypted_docx(), "encrypted.docx")
+    _assert_module_ok(wf, "office_doc")
+    results = _single_enrichment(nemesis, object_id, "office_doc", wf)
+    assert results.get("is_encrypted") is True, results
+    findings = [f for f in nemesis.findings(object_id) if f["finding_name"] == "encrypted_office_document"]
+    assert len(findings) == 1, f"expected one encrypted_office_document finding, got {nemesis.findings(object_id)}"
+    assert findings[0]["raw_data"]["encryption_hash"].startswith("$office$"), findings[0]["raw_data"]
+
+
+def test_encrypted_pdf_yields_hash_finding(nemesis, project):
+    object_id, wf = _upload_and_wait(nemesis, project, gen.build_encrypted_pdf(), "encrypted.pdf")
+    _assert_module_ok(wf, "pdf")
+    findings = [f for f in nemesis.findings(object_id) if f["finding_name"] == "encrypted_pdf"]
+    assert len(findings) == 1, f"expected one encrypted_pdf finding, got {nemesis.findings(object_id)}; workflow={wf}"
+    assert findings[0]["raw_data"]["encryption_hash"].startswith("$pdf$1*2*40*"), findings[0]["raw_data"]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# KeePass
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("builder", "filename", "fmt", "major", "hash_marker"),
+    [
+        (gen.build_kdb, "vault.kdb", "KeePass 1.x (KDB)", 3, "$keepass$*1*"),
+        (gen.build_kdbx3, "vault3.kdbx", "KeePass 2.x (KDBX)", 3, "$keepass$*2*"),
+        (gen.build_kdbx4, "vault4.kdbx", "KeePass 2.x (KDBX)", 4, "$keepass$*4*"),
+    ],
+    ids=["kdb1", "kdbx3", "kdbx4"],
+)
+def test_keepass_database_finding(nemesis, project, builder, filename, fmt, major, hash_marker):
+    object_id, wf = _upload_and_wait(nemesis, project, builder(), filename)
+    _assert_module_ok(wf, "kdbx")
+    results = _single_enrichment(nemesis, object_id, "kdbx", wf)
+    assert results.get("format") == fmt, f"format {results.get('format')!r}, expected {fmt!r}"
+    assert results.get("major_version") == major, results
+    findings = [f for f in nemesis.findings(object_id) if f["finding_name"] == "encrypted_kdbx"]
+    assert len(findings) == 1, f"expected one encrypted_kdbx finding, got {nemesis.findings(object_id)}"
+    assert hash_marker in findings[0]["raw_data"]["encryption_hash"], findings[0]["raw_data"]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# PE
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dotnet", [False, True], ids=["native", "dotnet"])
+def test_pe_dotnet_detection(nemesis, project, dotnet):
+    name = "managed.exe" if dotnet else "native.exe"
+    object_id, wf = _upload_and_wait(nemesis, project, gen.build_pe(dotnet=dotnet), name)
+    _assert_module_ok(wf, "pe")
+    results = _single_enrichment(nemesis, object_id, "pe", wf)
+    assert "error" not in results, f"pe reported an error: {results.get('error')}"
+    assert results["general_info"]["is_dotnet"] is dotnet, results["general_info"]
+    if dotnet:
+        assert results["dotnet"].get("metadata_version") == "v4.0.30319", results["dotnet"]
+    else:
+        assert results["dotnet"] == {}, results["dotnet"]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# YARA
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def test_condition_only_yara_rule_alerts_once(nemesis, project):
+    token = b"NSMK" + os.urandom(8)
+    marker = gen.build_yara_marker(token)
+    rule_name = f"nemesis_smoke_{uuid.uuid4().hex[:12]}"
+    nemesis.add_yara_rule(rule_name, gen.condition_only_yara_rule(rule_name, marker))
+    try:
+        nemesis.reload_yara()
+        time.sleep(float(os.getenv("NEMESIS_SMOKE_YARA_RELOAD_WAIT", "5")))  # the reload is asynchronous (NOTIFY)
+        object_id, wf = _upload_and_wait(nemesis, project, marker, "yara_marker.bin")
+        _assert_module_ok(wf, "yara")
+        matches = [
+            f
+            for f in nemesis.findings(object_id)
+            if f["finding_name"] == "yara_match" and f["raw_data"].get("match", {}).get("rule_name") == rule_name
+        ]
+        assert len(matches) == 1, (
+            f"expected exactly one yara_match finding for {rule_name}, got {len(matches)}; "
+            f"all findings={[(f['finding_name'], f['raw_data'].get('match', {}).get('rule_name')) for f in nemesis.findings(object_id)]}"
+        )
+        assert matches[0]["raw_data"]["match"]["rule_string_matches"] == []
+    finally:
+        nemesis.disable_yara_rule(rule_name)
+        nemesis.reload_yara()
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Plain text
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def test_fake_github_token_yields_titus_finding(nemesis, project):
+    token = gen.fake_github_token()
+    object_id, _ = _upload_and_wait(nemesis, project, gen.build_credential_text(token), "deploy_notes.txt")
+    try:
+        findings = nemesis.wait_for_findings(
+            object_id,
+            lambda f: f["origin_name"] == "titus" and token in json.dumps(f["raw_data"]),
+            "a titus finding containing the token",
+            timeout=ASYNC_RESULT_TIMEOUT,
+        )
+    except SmokeError as e:
+        raise AssertionError(f"{e}; findings={nemesis.findings(object_id)}") from None
+    assert findings[0]["category"] == "credential", findings[0]
+
+
+def test_dpapi_signature_at_end_of_file_does_not_hang(nemesis, project):
+    data = gen.build_text_ending_in_dpapi_signature()
+    object_id = nemesis.upload(data, "ends_in_dpapi_signature.txt", project)
+    wf = nemesis.wait_for_workflow(object_id, timeout=float(os.getenv("NEMESIS_SMOKE_DPAPI_TIMEOUT", "120")))
+    assert wf["status"] == "COMPLETED", f"workflow ended {wf['status']}: {wf['enrichments_failure']}"
+    _assert_module_ok(wf, "dpapi_blob")
+    assert "dpapi_blob" in wf["enrichments_success"], (
+        f"dpapi_blob did not run on a file with a DPAPI signature: success={wf['enrichments_success']}"
+    )
