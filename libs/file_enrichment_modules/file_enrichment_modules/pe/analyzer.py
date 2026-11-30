@@ -4,6 +4,7 @@ import asyncio
 import os
 import shutil
 import signal
+import struct
 import sys
 import tempfile
 import zipfile
@@ -60,6 +61,140 @@ async def run_pydecipher(file_path: str, output_dir: str, timeout: float = PYDEC
         raise RuntimeError(f"pydecipher exited with code {process.returncode}: {tail}")
 
 
+_CLR_RUNTIME_HEADER = lief.PE.DataDirectory.TYPES.CLR_RUNTIME_HEADER
+_RVA = lief.Binary.VA_TYPES.RVA
+
+
+def _is_dotnet(binary) -> bool:
+    """A PE is a .NET assembly when its CLR runtime header data directory is populated."""
+    try:
+        return binary.data_directory(_CLR_RUNTIME_HEADER).size > 0
+    except Exception:
+        return False
+
+
+def _parse_dotnet(binary) -> dict[str, Any]:
+    """Return the CLR runtime header location plus what can be read from the COR20 header and metadata root."""
+    clr_dir = binary.data_directory(_CLR_RUNTIME_HEADER)
+    dotnet: dict[str, Any] = {"header_size": clr_dir.size, "virtual_address": clr_dir.rva}
+    try:
+        # IMAGE_COR20_HEADER: cb, MajorRuntimeVersion, MinorRuntimeVersion, MetaData{rva,size}, Flags, EntryPointToken
+        raw = bytes(binary.get_content_from_virtual_address(clr_dir.rva, min(clr_dir.size, 72), _RVA))
+        if len(raw) < 24:
+            return dotnet
+        _, major, minor, metadata_rva, metadata_size, flags, entry_point = struct.unpack_from("<IHHIIII", raw)
+        dotnet.update(
+            {
+                "runtime_version": f"{major}.{minor}",
+                "flags": flags,
+                "entry_point_token": entry_point,
+                "metadata_virtual_address": metadata_rva,
+                "metadata_size": metadata_size,
+            }
+        )
+
+        # Metadata root: "BSJB" signature, then a length-prefixed version string such as "v4.0.30319"
+        root = bytes(binary.get_content_from_virtual_address(metadata_rva, 16 + 256, _RVA))
+        if root[:4] == b"BSJB" and len(root) >= 16:
+            version_length = min(struct.unpack_from("<I", root, 12)[0], 255)
+            version = root[16 : 16 + version_length].split(b"\x00", 1)[0]
+            dotnet["metadata_version"] = version.decode("ascii", errors="replace")
+    except Exception as e:
+        logger.warning("Could not parse detailed .NET metadata", e=e)
+    return dotnet
+
+
+def _parse_exports(binary) -> dict[str, Any]:
+    exports = binary.get_export()
+    result: dict[str, Any] = {
+        "name": exports.name,
+        "export_flags": exports.export_flags,
+        "timestamp": exports.timestamp,
+        "major_version": exports.major_version,
+        "minor_version": exports.minor_version,
+        "ordinal_base": exports.ordinal_base,
+        "entries": [],
+    }
+    for entry in exports.entries:
+        try:
+            result["entries"].append(
+                {
+                    "name": entry.name,
+                    "ordinal": entry.ordinal,
+                    "address": entry.address,
+                    "is_extern": entry.is_extern,
+                }
+            )
+        except Exception as e:
+            logger.warning("Exception parsing export entry", e=e)
+    return result
+
+
+def _parse_tls(binary) -> dict[str, Any]:
+    tls = binary.tls
+    # addressof_raw_data is a (start, end) tuple of virtual addresses
+    raw_data = tls.addressof_raw_data
+    start, end = (raw_data[0], raw_data[1]) if raw_data else (None, None)
+    return {
+        "callbacks": list(tls.callbacks),
+        "addressof_raw_data": {"start": start, "end": end},
+        "addressof_index": tls.addressof_index,
+        "addressof_callbacks": tls.addressof_callbacks,
+        "sizeof_zero_fill": tls.sizeof_zero_fill,
+        "characteristics": tls.characteristics,
+    }
+
+
+def _x509_time(value) -> str | None:
+    """lief returns X.509 times as [year, month, day, hour, minute, second]."""
+    try:
+        year, month, day, hour, minute, second = value
+        return f"{year:04d}-{month:02d}-{day:02d}T{hour:02d}:{minute:02d}:{second:02d}Z"
+    except Exception:
+        return str(value) if value is not None else None
+
+
+def _hex(value) -> str | None:
+    return bytes(value).hex() if value is not None else None
+
+
+def _parse_signature(signature) -> dict[str, Any]:
+    content_info = signature.content_info
+    signature_data: dict[str, Any] = {
+        "version": signature.version,
+        "digest_algorithm": str(signature.digest_algorithm),
+        "digest": _hex(content_info.digest),
+        "verification": str(signature.check()),
+        "signers": [],
+        "certificates": [],
+    }
+    for signer in signature.signers:
+        cert = signer.cert
+        signature_data["signers"].append(
+            {
+                "version": signer.version,
+                "issuer": str(signer.issuer),
+                "serial_number": _hex(signer.serial_number),
+                "subject": str(cert.subject) if cert is not None else None,
+                "digest_algorithm": str(signer.digest_algorithm),
+                "encryption_algorithm": str(signer.encryption_algorithm),
+            }
+        )
+    for cert in signature.certificates:
+        signature_data["certificates"].append(
+            {
+                "version": cert.version,
+                "serial_number": _hex(cert.serial_number),
+                "issuer": str(cert.issuer),
+                "subject": str(cert.subject),
+                "valid_from": _x509_time(cert.valid_from),
+                "valid_to": _x509_time(cert.valid_to),
+                "signature_algorithm": str(cert.signature_algorithm),
+            }
+        )
+    return signature_data
+
+
 # # simpler but may have additional information we often don't care about
 # def parse_pe_file(file_path: str) -> Dict[str, Any]:
 #     try:
@@ -111,12 +246,7 @@ def parse_pe_file(file_path: str) -> dict[str, Any]:
             "dotnet": {},
         }
 
-        try:
-            is_dotnet = binary.has_configuration and bool(
-                binary.data_directories.get(lief.PE.DATA_DIRECTORY.CLR_RUNTIME_HEADER, None)
-            )
-        except Exception:
-            is_dotnet = False
+        is_dotnet = _is_dotnet(binary)
 
         # General Information
         result["general_info"] = {
@@ -246,44 +376,16 @@ def parse_pe_file(file_path: str) -> dict[str, Any]:
         # Exports
         if binary.has_exports:
             try:
-                exports = binary.get_export()
-                result["exports"] = {
-                    "name": exports.name,
-                    "export_flags": exports.export_flags,
-                    "timestamp": exports.timestamp,
-                    "major_version": exports.major_version,
-                    "minor_version": exports.minor_version,
-                    "ordinal_base": exports.ordinal_base,
-                    "entries": [],
-                }
-                for entry in exports.entries:
-                    entry_data = {
-                        "name": entry.name,
-                        "ordinal": entry.ordinal,
-                        "address": entry.address,
-                        "is_extern": entry.is_extern,
-                    }
-                    result["exports"]["entries"].append(entry_data)
+                result["exports"] = _parse_exports(binary)
             except Exception as e:
-                logger.warning("Exception parsing export", import_name=exports.name, e=e)
+                logger.warning("Exception parsing exports", e=e)
 
         # TLS
         if binary.has_tls:
             try:
-                tls = binary.tls
-                result["tls"] = {
-                    "callbacks": list(tls.callbacks),
-                    "addressof_raw_data": {
-                        "start": tls.addressof_raw_data.start if tls.addressof_raw_data else None,
-                        "end": tls.addressof_raw_data.end if tls.addressof_raw_data else None,
-                    },
-                    "addressof_index": tls.addressof_index,
-                    "addressof_callbacks": tls.addressof_callbacks,
-                    "sizeof_zero_fill": tls.sizeof_zero_fill,
-                    "characteristics": tls.characteristics,
-                }
+                result["tls"] = _parse_tls(binary)
             except Exception as e:
-                logger.warning("Exception parsing rls", e=e)
+                logger.warning("Exception parsing tls", e=e)
 
         # Resources
         if binary.has_resources:
@@ -319,58 +421,24 @@ def parse_pe_file(file_path: str) -> dict[str, Any]:
             except Exception as e:
                 logger.warning("Exception parsing debug", e=e)
 
+        # .NET metadata
+        if is_dotnet:
+            try:
+                result["dotnet"] = _parse_dotnet(binary)
+            except Exception as e:
+                logger.warning("Exception parsing .NET metadata", e=e)
+
         # Signatures
-        # Parse .NET metadata if present
-        try:
-            if result["general_info"]["is_dotnet"]:
-                clr_header = binary.data_directories[lief.PE.DATA_DIRECTORY.CLR_RUNTIME_HEADER]
-                result["dotnet"] = {
-                    "header_size": clr_header.size,
-                    "virtual_address": clr_header.rva,
-                }
-
-                # Try to parse more detailed .NET information
-                try:
-                    # Get CLR metadata
-                    clr = binary.get_configuration()
-                    if clr:
-                        result["dotnet"].update(
-                            {
-                                "version_major": clr.major_version,
-                                "version_minor": clr.minor_version,
-                                "version_build": clr.build_number,
-                                "version_revision": clr.revision_number,
-                                "flags": clr.flags,
-                                "runtime_version": f"{clr.major_runtime_version}.{clr.minor_runtime_version}",
-                            }
-                        )
-                except Exception as e:
-                    logger.warning(f"Could not parse detailed .NET metadata: {str(e)}")
-        except Exception as e:
-            logger.warning("Exception parsing .NET metadata", e=e)
-
         if binary.has_signatures:
-            result["signatures"] = []
+            try:
+                # Checks every signature and that the signed digest matches the file's authentihash
+                result["general_info"]["signature_verification"] = str(binary.verify_signature())
+            except Exception as e:
+                logger.warning("Exception verifying signatures", e=e)
 
             for signature in binary.signatures:
                 try:
-                    signature_data = {
-                        "version": signature.version,
-                        "digest_algorithm": str(signature.digest_algorithm),
-                        "digest": signature.digest,
-                        "certificates": [],
-                    }
-                    for cert in signature.certificates:
-                        cert_data = {
-                            "version": cert.version,
-                            "serial_number": cert.serial_number,
-                            "issuer": str(cert.issuer),
-                            "subject": str(cert.subject),
-                            "valid_from": str(cert.valid_from),
-                            "valid_to": str(cert.valid_to),
-                        }
-                        signature_data["certificates"].append(cert_data)
-                    result["signatures"].append(signature_data)
+                    result["signatures"].append(_parse_signature(signature))
                 except Exception as e:
                     logger.warning("Exception parsing signature", e=e)
 
