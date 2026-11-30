@@ -1,7 +1,7 @@
 """Housekeeping cleanup: storage/database ordering (#199) and the DPAPI, listing and linking cleanups (#200)."""
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import housekeeping.main as hk
@@ -214,8 +214,11 @@ async def test_dpapi_deleted_per_project_once_its_files_expired(conn):
         "dpapi.system_credentials",
     ]
     for sql, args in deletes:
-        assert args == (cutoff,)
+        assert args == (cutoff, cutoff - timedelta(days=hk.DEFAULT_EXPIRATION_DAYS))
         assert "d.updated_at < $1" in sql
+        # keys of a project without any file rows (submitted before its first upload) wait for the default retention
+        assert "EXISTS (SELECT 1 FROM files f WHERE f.project = d.project)" in sql
+        assert "OR d.updated_at < $2" in sql
         # live files are matched on the DPAPI row's own project, in both file tables
         assert "FROM files f WHERE f.project = d.project AND f.expiration >= $1" in sql
         assert "FROM files_enriched fe WHERE fe.project = d.project AND fe.expiration >= $1" in sql

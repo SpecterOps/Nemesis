@@ -568,6 +568,8 @@ services:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
       - APP_ID=housekeeping
+      # Keys of a project with no files yet are kept this long (the same default retention web-api gives files)
+      - DEFAULT_EXPIRATION_DAYS=${DEFAULT_EXPIRATION_DAYS:-100}
       - CLEANUP_SCHEDULE=*/5 * * * * # Every 5 minutes
       - DAPR_GRPC_PORT=50011
       - DAPR_HTTP_PORT=3510

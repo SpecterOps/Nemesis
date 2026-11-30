@@ -30,6 +30,8 @@ spec:
           env:
             - name: APP_ID
               value: {{ .Values.housekeeping.dapr.appId | quote }}
+            - name: DEFAULT_EXPIRATION_DAYS
+              value: {{ .Values.webApi.env.defaultExpirationDays | quote }}
             - name: DAPR_GRPC_PORT
               value: "50001"
             {{- include "nemesis.daprApiTokenEnv" . | nindent 12 }}
