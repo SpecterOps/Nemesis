@@ -633,6 +633,59 @@ def process_security_hive(security_file: str, system_file: str | None) -> dict:
     return results
 
 
+# Services reported from a SYSTEM hive (NTDS and DNS indicate a domain controller)
+INTERESTING_SERVICES = ("NTDS", "DNS", "W32Time", "LanmanServer", "Spooler")
+
+# Services\<name>\Start values
+SERVICE_START_TYPES = {0: "boot", 1: "system", 2: "automatic", 3: "manual", 4: "disabled"}
+
+
+def _current_control_set(hive: RegistryHive) -> str:
+    """Name of the control set Select\\Current points at (ControlSet001 if it cannot be read)."""
+    try:
+        current = hive.get_key("\\Select").get_value("Current")
+        if isinstance(current, int) and 0 < current < 1000:
+            return f"ControlSet{current:03d}"
+    except Exception as e:
+        logger.debug(f"Could not read Select\\Current: {e}")
+    return "ControlSet001"
+
+
+def get_installed_services(system_file: str, service_names) -> list[dict]:
+    """Return the named services that are installed under the SYSTEM hive's current control set.
+
+    A key counts as an installed service only if it has a Type, Start or ImagePath value: some keys (e.g.
+    Services\\NTDS on member machines) exist without the service being installed.
+    """
+    services = []
+    try:
+        hive = RegistryHive(system_file)
+    except Exception as e:
+        logger.warning(f"Could not open SYSTEM hive to enumerate services: {e}")
+        return services
+
+    control_set = _current_control_set(hive)
+    for name in service_names:
+        try:
+            values = {v.name: v.value for v in hive.get_key(f"\\{control_set}\\Services\\{name}").iter_values()}
+        except Exception:
+            continue  # not present
+        if not any(k in values for k in ("Type", "Start", "ImagePath")):
+            continue
+        start = values.get("Start")
+        display_name = values.get("DisplayName")
+        services.append(
+            {
+                "name": name,
+                "display_name": str(display_name) if display_name is not None else None,
+                "start_type": SERVICE_START_TYPES.get(start, start) if isinstance(start, int) else None,
+                "image_path": str(values["ImagePath"]) if values.get("ImagePath") is not None else None,
+                "status": "installed",
+            }
+        )
+    return services
+
+
 def process_system_hive(system_file: str) -> dict:
     """Process SYSTEM hive to extract bootkey and system information using pypykatz."""
     results = {
@@ -663,22 +716,7 @@ def process_system_hive(system_file: str) -> dict:
             if hasattr(system_obj, "currentcontrol"):
                 results["current_control_set"] = system_obj.currentcontrol  # pyright: ignore[reportAttributeAccessIssue]
 
-            # Extract some basic service info if available
-            interesting_services = [
-                "NTDS",
-                "DNS",
-                "W32Time",
-                "LanmanServer",
-                "Spooler",
-            ]
-            for service_name in interesting_services:
-                service_info = {
-                    "name": service_name,
-                    "display_name": None,
-                    "start_type": None,
-                    "status": "present_in_system_hive",
-                }
-                results["services"].append(service_info)
+        results["services"] = get_installed_services(system_file, INTERESTING_SERVICES)
 
     except Exception:
         logger.exception(message="Failed to process SYSTEM hive with pypykatz")

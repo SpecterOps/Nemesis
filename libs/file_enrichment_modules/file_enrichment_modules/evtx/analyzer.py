@@ -45,6 +45,8 @@ SECURITY_EVENT_IDS = {
     "4729",  # Member removed from global security group
     "4732",  # Member added to local security group
     "4733",  # Member removed from local security group
+    "4756",  # Member added to universal security group
+    "4757",  # Member removed from universal security group
     "4768",  # Kerberos TGT request
     "4769",  # Kerberos service ticket request
     "4776",  # NTLM credential validation
@@ -83,11 +85,39 @@ INTERESTING_LOGON_TYPES = {
     9,
 }  # Interactive, Network, RemoteInteractive, Batch, NetworkCleartext, NewCredentials
 
-# Local admin / privileged group SIDs
+# Privileged groups: the AD protected (AdminSDHolder) groups plus Group Policy Creator Owners. See
+# https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/plan/security-best-practices/appendix-c--protected-accounts-and-groups-in-active-directory
+# and https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-identifiers
+# BUILTIN groups have fixed SIDs
 ADMIN_GROUP_SIDS = {
     "S-1-5-32-544",  # BUILTIN\Administrators
-    "S-1-5-32-551",  # Backup Operators
     "S-1-5-32-548",  # Account Operators
+    "S-1-5-32-549",  # Server Operators
+    "S-1-5-32-550",  # Print Operators
+    "S-1-5-32-551",  # Backup Operators
+    "S-1-5-32-552",  # Replicator
+}
+# Domain groups are S-1-5-21-<domain>-<RID>, matched by RID
+ADMIN_DOMAIN_GROUP_RIDS = {
+    "512",  # Domain Admins
+    "516",  # Domain Controllers
+    "518",  # Schema Admins
+    "519",  # Enterprise Admins
+    "520",  # Group Policy Creator Owners
+    "521",  # Read-only Domain Controllers
+    "526",  # Key Admins
+    "527",  # Enterprise Key Admins
+}
+_DOMAIN_SID_RE = re.compile(r"^S-1-5-21-\d+-\d+-\d+-(\d+)$")
+
+# Group membership change event ID -> action
+GROUP_CHANGE_EVENTS = {
+    "4728": "Added to Global Group",
+    "4729": "Removed from Global Group",
+    "4732": "Added to Local Group",
+    "4733": "Removed from Local Group",
+    "4756": "Added to Universal Group",
+    "4757": "Removed from Universal Group",
 }
 
 # Max script blocks to emit as child files (avoid runaway on huge PS logs)
@@ -115,6 +145,15 @@ POWER_EVENT_LABELS = {
     "42": "Sleep",
     "6008": "Unclean Shutdown",
 }
+
+
+def _is_admin_group_sid(sid: str) -> bool:
+    """True for a BUILTIN privileged group SID or a domain SID with a privileged group RID."""
+    sid = sid.strip().upper()
+    if sid in ADMIN_GROUP_SIDS:
+        return True
+    match = _DOMAIN_SID_RE.match(sid)
+    return bool(match) and match.group(1) in ADMIN_DOMAIN_GROUP_RIDS
 
 
 def _normalize_event_id(eid_raw) -> str:
@@ -198,6 +237,7 @@ class EVTXAnalyzer(EnrichmentModule):
 
         # Per-category collected events
         logon_events: list[dict] = []
+        failed_logon_events: list[dict] = []  # capped separately so 4624 volume can't crowd out 4625s
         explicit_logon_events: list[dict] = []
         process_creation_events: list[dict] = []
         account_change_events: list[dict] = []
@@ -265,8 +305,8 @@ class EVTXAnalyzer(EnrichmentModule):
                         )
 
                 elif eid == "4625":  # Failed logon
-                    if len(logon_events) < MAX_EVENTS_PER_ID:
-                        logon_events.append(
+                    if len(failed_logon_events) < MAX_EVENTS_PER_ID:
+                        failed_logon_events.append(
                             {
                                 "time": timestamp,
                                 "type": "FAILED",
@@ -321,7 +361,7 @@ class EVTXAnalyzer(EnrichmentModule):
                         }
                     )
 
-                elif eid in ("4728", "4729", "4732", "4733"):  # Group membership changes
+                elif eid in GROUP_CHANGE_EVENTS:  # Group membership changes
                     target_sid = _safe_str(edata.get("TargetSid", ""))
                     group_change_events.append(
                         {
@@ -332,7 +372,7 @@ class EVTXAnalyzer(EnrichmentModule):
                             "group_domain": _safe_str(edata.get("TargetDomainName")),
                             "group_sid": target_sid,
                             "subject_user": _safe_str(edata.get("SubjectUserName")),
-                            "is_admin_group": target_sid in ADMIN_GROUP_SIDS,
+                            "is_admin_group": _is_admin_group_sid(target_sid),
                         }
                     )
 
@@ -376,11 +416,16 @@ class EVTXAnalyzer(EnrichmentModule):
                         )
 
                 elif eid == "1102":  # Audit log cleared
+                    # The subject is in UserData/LogFileCleared, not EventData
+                    user_data = event.get("UserData") or {}
+                    cleared = user_data.get("LogFileCleared") if isinstance(user_data, dict) else None
+                    if not isinstance(cleared, dict):
+                        cleared = edata
                     log_cleared_events.append(
                         {
                             "time": timestamp,
-                            "subject_user": _safe_str(edata.get("SubjectUserName")),
-                            "subject_domain": _safe_str(edata.get("SubjectDomainName")),
+                            "subject_user": _safe_str(cleared.get("SubjectUserName")),
+                            "subject_domain": _safe_str(cleared.get("SubjectDomainName")),
                         }
                     )
 
@@ -448,7 +493,7 @@ class EVTXAnalyzer(EnrichmentModule):
             "unique_accounts": list(unique_accounts),
             "unique_computers": list(unique_computers),
             "unique_ips": list(unique_ips),
-            "logon_events": logon_events,
+            "logon_events": logon_events + failed_logon_events,
             "explicit_logon_events": explicit_logon_events,
             "process_creation_events": process_creation_events,
             "account_change_events": account_change_events,
@@ -813,12 +858,7 @@ class EVTXAnalyzer(EnrichmentModule):
 
         # Group membership changes — CSV transform + findings split by admin/non-admin
         if parsed["group_change_events"]:
-            eid_desc = {
-                "4728": "Added to Global Group",
-                "4729": "Removed from Global Group",
-                "4732": "Added to Local Group",
-                "4733": "Removed from Local Group",
-            }
+            eid_desc = GROUP_CHANGE_EVENTS
             with tempfile.NamedTemporaryFile(
                 mode="w", encoding="utf-8", newline="", suffix=".csv", delete=False
             ) as tmp_csv:

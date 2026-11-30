@@ -9,6 +9,7 @@ Dataset: cfreds-2017-winreg_sgrd-10
 import json
 import os
 import struct
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1074,3 +1075,72 @@ class TestIsolatedParsing:
         with patch("common.storage.StorageMinio", side_effect=AssertionError("storage constructed")):
             assert parsing.process_sam_hive(SAM_HIVE, SYSTEM_HIVE)["accounts"]
             assert parsing.process_security_hive(SECURITY_HIVE, SYSTEM_HIVE)["lsa_secrets"]
+
+
+# ---------------------------------------------------------------------------
+# SYSTEM hive services (#126): only services installed in the current control set are reported
+# ---------------------------------------------------------------------------
+
+
+class FakeHive:
+    """A regipy RegistryHive stand-in: maps key paths to {value name: value}."""
+
+    def __init__(self, keys: dict[str, dict]):
+        self.keys = keys
+
+    def get_key(self, path):
+        if path not in self.keys:
+            raise KeyError(path)
+        values = self.keys[path]
+        return MagicMock(
+            get_value=lambda name: values.get(name),
+            iter_values=lambda: [SimpleNamespace(name=n, value=v) for n, v in values.items()],
+        )
+
+
+def services_from(keys: dict[str, dict]) -> dict[str, dict]:
+    with patch.object(parsing, "RegistryHive", return_value=FakeHive(keys)):
+        return {s["name"]: s for s in parsing.get_installed_services("/unused/SYSTEM", parsing.INTERESTING_SERVICES)}
+
+
+NTDS_VALUES = {"Type": 32, "Start": 2, "ImagePath": "%SystemRoot%\\System32\\lsass.exe", "DisplayName": "AD DS"}
+
+
+class TestSystemHiveServices:
+    def test_workstation_fixture_does_not_look_like_a_domain_controller(self):
+        names = [s["name"] for s in parsing.process_system_hive(SYSTEM_HIVE)["services"]]
+        assert "NTDS" not in names  # the fixture has a Services\NTDS key with no service values
+        assert "DNS" not in names
+        assert names == ["W32Time", "LanmanServer", "Spooler"]
+
+    def test_fixture_services_have_real_details(self):
+        services = {s["name"]: s for s in parsing.process_system_hive(SYSTEM_HIVE)["services"]}
+        assert services["Spooler"]["start_type"] == "automatic"
+        assert services["Spooler"]["image_path"].lower().endswith("spoolsv.exe")
+        assert services["W32Time"]["start_type"] == "manual"
+
+    def test_ntds_installed_in_current_control_set_is_reported(self):
+        services = services_from({"\\Select": {"Current": 2}, "\\ControlSet002\\Services\\NTDS": NTDS_VALUES})
+        assert list(services) == ["NTDS"]
+        assert services["NTDS"]["start_type"] == "automatic"
+        assert services["NTDS"]["display_name"] == "AD DS"
+        assert services["NTDS"]["status"] == "installed"
+
+    def test_ntds_only_in_a_non_current_control_set_is_not_reported(self):
+        services = services_from({"\\Select": {"Current": 2}, "\\ControlSet001\\Services\\NTDS": NTDS_VALUES})
+        assert services == {}
+
+    def test_missing_select_falls_back_to_controlset001(self):
+        services = services_from({"\\ControlSet001\\Services\\DNS": {"Start": 2, "Type": 16}})
+        assert list(services) == ["DNS"]
+
+    def test_bogus_select_value_falls_back_to_controlset001(self):
+        services = services_from({"\\Select": {"Current": "x"}, "\\ControlSet001\\Services\\DNS": {"Start": 4}})
+        assert services["DNS"]["start_type"] == "disabled"
+
+    def test_key_without_service_values_is_not_reported(self):
+        services = services_from({"\\Select": {"Current": 1}, "\\ControlSet001\\Services\\NTDS": {}})
+        assert services == {}
+
+    def test_unreadable_hive_reports_no_services(self):
+        assert parsing.get_installed_services("/nonexistent/SYSTEM", parsing.INTERESTING_SERVICES) == []
