@@ -149,6 +149,7 @@ const SettingsPage = () => {
   // New state variables for delete functionality
   const [showDeleteConfirmation, setShowDeleteConfirmation] = useState(false);
   const [deleteStatus, setDeleteStatus] = useState('');
+  const [deleteError, setDeleteError] = useState('');
   const [isDeleting, setIsDeleting] = useState(false);
 
   // Version information state
@@ -502,6 +503,7 @@ const SettingsPage = () => {
   const handleDeleteData = async () => {
     setIsDeleting(true);
     setDeleteStatus('');
+    setDeleteError('');
 
     try {
       // Call the trigger-cleanup endpoint with "all" option
@@ -516,7 +518,15 @@ const SettingsPage = () => {
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP error! Status: ${response.status}`);
+        // The API answers failures with an ErrorResponse body ({detail}); 422s carry a list of validation errors
+        let detail = '';
+        try {
+          const body = await response.json();
+          detail = typeof body?.detail === 'string' ? body.detail : '';
+        } catch {
+          // Non-JSON error body (e.g. from the proxy); fall back to the status code
+        }
+        throw new Error(detail || `HTTP error! Status: ${response.status}`);
       }
 
       setDeleteStatus('success');
@@ -524,6 +534,7 @@ const SettingsPage = () => {
       setTimeout(() => setDeleteStatus(''), 5000);
     } catch (error) {
       console.error('Error deleting data:', error);
+      setDeleteError(error.message);
       setDeleteStatus('error');
     } finally {
       setIsDeleting(false);
@@ -993,7 +1004,9 @@ const SettingsPage = () => {
                 {deleteStatus === 'error' && (
                   <div className="flex items-center gap-2 text-red-600 dark:text-red-400 mt-2">
                     <AlertTriangle className="w-4 h-4" />
-                    <span className="text-sm">Failed to trigger data deletion.</span>
+                    <span className="text-sm">
+                      Failed to trigger data deletion{deleteError ? `: ${deleteError}` : '.'}
+                    </span>
                   </div>
                 )}
               </div>
@@ -1266,6 +1279,13 @@ const SettingsPage = () => {
               Do you really want to delete data from the Nemesis database and files from the Nemesis datalake?
             </p>
           </div>
+
+          {deleteStatus === 'error' && (
+            <div className="flex items-start gap-2 text-red-600 dark:text-red-400 text-sm">
+              <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+              <span>Failed to trigger data deletion{deleteError ? `: ${deleteError}` : '.'}</span>
+            </div>
+          )}
 
           <div className="flex justify-center gap-4 mt-4">
             <button

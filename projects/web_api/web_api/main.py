@@ -1205,11 +1205,18 @@ async def reload_yara_rules():
 @app.post(
     "/system/cleanup",
     tags=["system"],
-    responses={500: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+    responses={
+        500: {"model": ErrorResponse},
+        502: {"model": ErrorResponse, "description": "Housekeeping reported an error; nothing was purged"},
+        503: {"model": ErrorResponse, "description": "Housekeeping service unreachable; nothing was purged"},
+        504: {"model": ErrorResponse, "description": "Housekeeping service timed out; nothing was purged"},
+    },
     summary="Trigger database and datalake cleanup",
     description="Trigger the housekeeping service to clean up expired files and database entries. "
     "Optionally specify an ISO datetime with a timezone, or 'all' to remove all files. Only 'all' also purges the "
-    "RabbitMQ queues and resets the workflow manager state, and only once housekeeping accepted the request.",
+    "RabbitMQ queues and resets the workflow manager state, and only once housekeeping accepted the request. "
+    "If housekeeping reports an error the request fails with 502 (504 on timeout, 503 if unreachable) and "
+    "nothing is purged.",
 )
 async def trigger_cleanup(request: CleanupRequest = Body(default=None, description="Optional cleanup parameters")):
     """
@@ -1229,27 +1236,31 @@ async def trigger_cleanup(request: CleanupRequest = Body(default=None, descripti
 
         housekeeping_response = await _dapr_request("POST", housekeeping_url, json_body=payload, timeout=30)
 
-        housekeeping_ok = housekeeping_response.status_code == 200
-        if housekeeping_ok:
-            results["housekeeping"] = housekeeping_response.json()
-            # Housekeeping reports rejected input or an uninitialized service as 200 with status "error"
-            housekeeping_ok = not (
-                isinstance(results["housekeeping"], dict) and results["housekeeping"].get("status") == "error"
-            )
-        else:
+        if housekeeping_response.status_code != 200:
             logger.warning(
                 "Error from housekeeping service",
                 status_code=housekeeping_response.status_code,
                 response=mask(housekeeping_response.text),
             )
-            results["housekeeping"] = {
-                "status": "error",
-                "message": f"Error from housekeeping service: {housekeeping_response.text}",
-            }
+            raise HTTPException(
+                status_code=502,
+                detail=f"Housekeeping service failed (HTTP {housekeeping_response.status_code}); "
+                "nothing was cleaned up or purged",
+            )
+
+        results["housekeeping"] = housekeeping_response.json()
+        # Housekeeping reports rejected input or an uninitialized service as 200 with status "error"
+        if isinstance(results["housekeeping"], dict) and results["housekeeping"].get("status") == "error":
+            reason = results["housekeeping"].get("message") or "unknown error"
+            logger.warning("Housekeeping service reported an error", reason=reason)
+            raise HTTPException(
+                status_code=502,
+                detail=f"Housekeeping service failed: {reason}; nothing was cleaned up or purged",
+            )
 
         # 2. A full wipe also drops in-flight work: purge every RabbitMQ queue and reset the workflows. Never for a
-        # dated cleanup (that would drop the enrichment of files that are kept), and never if housekeeping failed.
-        if full_wipe and housekeeping_ok:
+        # dated cleanup (that would drop the enrichment of files that are kept). Housekeeping succeeded to get here.
+        if full_wipe:
             async with WorkflowQueueMonitor() as monitor:
                 results["queues"] = await monitor.purge_all_rabbitmq_queues()
 

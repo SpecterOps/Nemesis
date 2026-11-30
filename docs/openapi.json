@@ -843,7 +843,7 @@
           "system"
         ],
         "summary": "Trigger database and datalake cleanup",
-        "description": "Trigger the housekeeping service to clean up expired files and database entries. Optionally specify an ISO datetime with a timezone, or 'all' to remove all files. Only 'all' also purges the RabbitMQ queues and resets the workflow manager state, and only once housekeeping accepted the request.",
+        "description": "Trigger the housekeeping service to clean up expired files and database entries. Optionally specify an ISO datetime with a timezone, or 'all' to remove all files. Only 'all' also purges the RabbitMQ queues and resets the workflow manager state, and only once housekeeping accepted the request. If housekeeping reports an error the request fails with 502 (504 on timeout, 503 if unreachable) and nothing is purged.",
         "operationId": "trigger_cleanup_system_cleanup_post",
         "requestBody": {
           "content": {
@@ -874,8 +874,28 @@
               }
             }
           },
+          "502": {
+            "description": "Housekeeping reported an error; nothing was purged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "Service Unavailable",
+            "description": "Housekeeping service unreachable; nothing was purged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Housekeeping service timed out; nothing was purged",
             "content": {
               "application/json": {
                 "schema": {
@@ -2407,7 +2427,8 @@
           }
         },
         "type": "object",
-        "title": "CleanupRequest"
+        "title": "CleanupRequest",
+        "description": "Cleanup parameters: delete files that expired before ``expiration`` (an ISO datetime with a timezone),\neverything (``\"all\"``), or, when omitted, files that have expired as of now."
       },
       "ContainerStatusResponse": {
         "properties": {

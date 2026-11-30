@@ -85,26 +85,56 @@ class TestCleanupEndpoint:
         purge.assert_not_awaited()
         notify.assert_not_awaited()
 
-    def test_housekeeping_http_error_does_not_purge(self, client, services):
+    @pytest.mark.parametrize("expiration", ["all", "2026-01-01T00:00:00Z"])
+    def test_housekeeping_http_error_is_502_without_purge(self, client, services, expiration):
         dapr, purge, notify = services
         dapr.return_value = _response(status_code=500, text="boom")
 
-        response = client.post("/system/cleanup", json={"expiration": "all"})
+        response = client.post("/system/cleanup", json={"expiration": expiration})
 
-        assert response.status_code == 200
-        assert response.json()["services"]["housekeeping"]["status"] == "error"
+        assert response.status_code == 502
+        detail = response.json()["detail"]
+        assert "Housekeeping service failed" in detail
+        assert "HTTP 500" in detail
+        assert "nothing was cleaned up or purged" in detail
         purge.assert_not_awaited()
         notify.assert_not_awaited()
 
-    def test_housekeeping_reported_error_does_not_purge(self, client, services):
+    @pytest.mark.parametrize("expiration", ["all", "2026-01-01T00:00:00Z"])
+    def test_housekeeping_reported_error_is_502_without_purge(self, client, services, expiration):
         dapr, purge, notify = services
         dapr.return_value = _response(body={"message": "Service not initialized yet", "status": "error"})
 
+        response = client.post("/system/cleanup", json={"expiration": expiration})
+
+        assert response.status_code == 502
+        detail = response.json()["detail"]
+        assert "Service not initialized yet" in detail
+        assert "nothing was cleaned up or purged" in detail
+        assert "status" not in response.json()
+        purge.assert_not_awaited()
+        notify.assert_not_awaited()
+
+    def test_housekeeping_reported_error_without_message_is_502(self, client, services):
+        dapr, purge, notify = services
+        dapr.return_value = _response(body={"status": "error"})
+
+        response = client.post("/system/cleanup", json={"expiration": "all"})
+
+        assert response.status_code == 502
+        assert "unknown error" in response.json()["detail"]
+        purge.assert_not_awaited()
+        notify.assert_not_awaited()
+
+    def test_success_response_shape_is_unchanged(self, client, services):
         response = client.post("/system/cleanup", json={"expiration": "all"})
 
         assert response.status_code == 200
-        purge.assert_not_awaited()
-        notify.assert_not_awaited()
+        body = response.json()
+        assert set(body) == {"status", "services", "timestamp"}
+        assert body["status"] == "completed"
+        assert body["services"]["housekeeping"] == {"message": "Cleanup job triggered successfully"}
+        assert set(body["services"]) == {"housekeeping", "queues", "file_enrichment"}
 
     def test_housekeeping_timeout_is_504_without_purge(self, client, services):
         dapr, purge, notify = services
