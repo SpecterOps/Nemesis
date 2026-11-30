@@ -856,7 +856,9 @@ services:
     entrypoint: ["/entrypoint.sh"]
     # 1 GB volumes: -volume.max=0 sizes the volume count from free disk / volume size, and each bucket
     # (collection) needs its own volume, so the 30 GB default left too few volumes on smaller disks
-    command: server -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json -master.port=9333 -master.volumeSizeLimitMB=1024 -volume.port=8080 -volume.max=0 -metricsPort=9324 -dir=/data
+    # -ip.bind: listen on every network the container is on (backend and workers); by default it binds only the
+    # one address it detects
+    command: server -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json -master.port=9333 -master.volumeSizeLimitMB=1024 -volume.port=8080 -volume.max=0 -metricsPort=9324 -dir=/data
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8333/status"]
       interval: 30s
@@ -1082,6 +1084,10 @@ services:
         # Dapr 1.19: the Scheduler also places actors (workflows run on actors), so there is no
         # separate Placement service; sidecars learn this from the Scheduler
         "--placement-enabled=true",
+        # The Scheduler is on two networks (backend, workers) and would tell sidecars one of its IPs, unreachable
+        # from the other network; its service name resolves to the right address on each network
+        "--override-broadcast-host-port",
+        "scheduler:50007",
         "--etcd-data-dir=/data",
         "--enable-metrics",
         "--log-level",

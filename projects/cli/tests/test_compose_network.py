@@ -503,3 +503,13 @@ def test_titus_has_no_internet_by_default():
         assert '"titus:EGRESS_PROXY_TITUS_PASSWORD:EGRESS_PROXY_TITUS_ALLOW:" \\' in (root / entrypoint).read_text()
     values = (root / "k8s/helm/nemesis/values.yaml").read_text()
     assert '    titus: ""\n' in values and 'enableValidation: "false"' in values
+
+
+def test_multi_network_services_are_reachable_on_every_network():
+    """Services on backend and workers must listen on, and advertise, an address each network can reach: SeaweedFS
+    binds only the one address it detects unless told otherwise, and the Scheduler broadcasts one of its IPs to the
+    sidecars (which then can't reach its actor placement from the other network)."""
+    root = Path(__file__).resolve().parents[3]
+    compose_text = (root / "compose.yaml").read_text()
+    assert "command: server -ip.bind=0.0.0.0 " in compose_text
+    assert '"--override-broadcast-host-port",\n        "scheduler:50007",' in compose_text
