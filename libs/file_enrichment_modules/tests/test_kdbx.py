@@ -1,5 +1,7 @@
 """KeePass database detection and header parsing for both KeePass 1.x (KDB) and 2.x (KDBX 3/4) files."""
 
+import base64
+import hashlib
 import struct
 import uuid
 
@@ -205,3 +207,58 @@ def test_signature_constants_match_keepass2john():
     assert analyzer.KEEPASS_SIGNATURE_1 == keepass2john.FILE_SIGNATURE_OLD_1 == keepass2john.FILE_SIGNATURE_1
     assert analyzer.KDB_SIGNATURE_2 == keepass2john.FILE_SIGNATURE_OLD_2
     assert analyzer.KDBX_SIGNATURE_2 == keepass2john.FILE_SIGNATURE_2
+
+
+KEY = bytes(range(32))
+
+
+def _xml_keyfile(version: str, data: str) -> bytes:
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>\n<KeyFile>\n'
+        f"\t<Meta><Version>{version}</Version></Meta>\n"
+        f'\t<Key><Data Hash="0D6EB8C3">{data}</Data></Key>\n</KeyFile>\n'
+    ).encode()
+
+
+class TestXmlKeyfile:
+    def test_version_1_base64_key(self, tmp_path):
+        from file_enrichment_modules.kdbx import keepass2john
+
+        path = tmp_path / "v1.keyx"
+        path.write_bytes(_xml_keyfile("1.00", base64.b64encode(KEY).decode()))
+        assert keepass2john.process_keyfile_v2(path) == "*1*64*" + KEY.hex()
+
+    def test_version_2_hex_key_with_whitespace(self, tmp_path):
+        from file_enrichment_modules.kdbx import keepass2john
+
+        upper = KEY.hex().upper()
+        spaced = "\n\t\t\t" + " ".join(upper[i : i + 8] for i in range(0, 64, 8)) + "\n\t\t"
+        path = tmp_path / "v2.keyx"
+        path.write_bytes(_xml_keyfile("2.0", spaced))
+        assert keepass2john.process_keyfile_v2(path) == "*1*64*" + KEY.hex()
+
+    @pytest.mark.parametrize(
+        ("version", "data"),
+        [("2.0", "ABCD"), ("2.0", "zz" * 32), ("1.00", base64.b64encode(b"short").decode()), ("1.00", "!!!")],
+    )
+    def test_broken_key_returns_none(self, tmp_path, version, data):
+        from file_enrichment_modules.kdbx import keepass2john
+
+        path = tmp_path / "broken.keyx"
+        path.write_bytes(_xml_keyfile(version, data))
+        assert keepass2john.process_keyfile_v2(path) is None
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            b'<?xml version="1.0"?><Other/>',
+            b'<?xml version="1.0"?><KeyFile><Meta><Version>3.0</Version></Meta></KeyFile>',
+            b'<?xml version="1.0"?><KeyFile><unclosed>',
+        ],
+    )
+    def test_unrecognized_xml_is_hashed(self, tmp_path, content):
+        from file_enrichment_modules.kdbx import keepass2john
+
+        path = tmp_path / "other.xml"
+        path.write_bytes(content)
+        assert keepass2john.process_keyfile_v2(path) == "*1*64*" + hashlib.sha256(content).hexdigest()
