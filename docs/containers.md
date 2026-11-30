@@ -79,6 +79,13 @@ MOUNTED_CONTAINER_PATH  /   settings.yaml
 In this case, the `settings.yaml` closest to the hierarchy of the file takes precedence - the "windows_disk.dd" will use the settings.yaml in its current folder, but would use the MOUNTED_CONTAINER_PATH/settings.yaml file if one wasn't present lower down. This lets you create a nested structure with multiple config options depending on where you drop your disk image.
 
 
+### Limits
+
+Extraction is bounded so a crafted archive can't fill the disk or recurse forever:
+
+- An archive is extracted only when its contents add up to at most 1 GB, and extraction stops as soon as the bytes actually written pass that, whatever sizes the archive declares.
+- Files extracted from an archive carry a nesting level (the archive's level plus one). An archive at `MAX_EXTRACTION_NESTING_LEVEL` (default 8) or deeper is not extracted, and an extracted file identical to the archive it came from is skipped. See [Nested Archives](enrichment_configuration.md#nested-archives).
+
 ## Tracking Containers
 
 Whether a container is submitted via the cli or the mounted folder option, it will appear in the "Containers" page accessible from the left navigation page:

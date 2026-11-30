@@ -9,11 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Configurable `agent_id` for the Mythic, Outflank, and Cobalt Strike connectors to distinguish C2 instances (#111, #112 by @IC3-512)
+- `nemesis start/stop/clean/status/logs` in the CLI (a Python port of `tools/nemesis-ctl.sh`), with `--wait` and file-enrichment replicas sized to the host's CPUs
+- An optional CA file for every CLI command and connector; `-k` as a shorthand for `--ignore-cert-errors`
+- Helm: NetworkPolicies (default deny, explicit allows, restricted egress for the file parsers) and a ServiceAccount per app; `fileEnrichment.extraEnv` for any file-enrichment setting
+- Time and memory limits for enrichment modules and parsers, all configurable (see [Module Timeouts and Parser Limits](docs/enrichment_configuration.md#module-timeouts-and-parser-limits))
+- End-to-end tracing of file deliveries across web-api, file-enrichment and document conversion
 
 ### Changed
 
 - The Cobalt Strike connector's default `agent_id` is now `cobaltstrike` (was `Cobalt Strike`)
 - Connector processing state is now kept per framework, URL, project, and `agent_id`, and defaults to `~/.local/state/nemesis/connectors`. After upgrading, previously collected downloads may be uploaded once more.
+- Enrichment modules run on worker threads with a time limit per file, so a slow or hung module no longer stalls the service; heavy parsers (Office, certificates, PDF, LSASS dumps, registry hives, DPAPI masterkey decryption) run in separate processes that are killed when they pass their limits
+- Every file needs a `source` (defaults to `unknown://unknown`, which is never correlated with other files); DPAPI keys, credentials and decryption are scoped to a project
+- Dapr 1.19.2 (actor placement served by the Scheduler), Debian 13 / Java 21 / Node 24 / Go 1.27 / .NET 11 base images, Tika 4.2.0, Titus v1.3.0, Traefik v3.8.0, and current infrastructure images
+- Container logs are shipped by Grafana Alloy (replaces Promtail) from log files, without the Docker socket
+- Traefik uses its file provider only, so it no longer mounts the Docker socket
+- Workflow and database performance work: native async activities, workflow state purged through Dapr retention, fewer downloads and pool resets per file, and document conversion skips files no step can use
+
+### Removed
+
+- The default `n:n` login, the shipped TLS key and all default passwords (see Security)
+- The `tools/tests` shell test scripts
+
+### Security
+
+- No default credentials: the Nemesis login (`NEMESIS_PASSWORD`), PostgreSQL, RabbitMQ, S3, chatbot database and LiteLLM secrets and the Dapr API token are generated on first start (Helm generates them or keeps the installed values); requests are rate-limited at Traefik
+- A self-signed TLS certificate is created per deployment (renewed before it expires; your own certificate is used as-is); TLS 1.2 allows only forward-secret AEAD ciphers
+- Dapr sidecars listen only inside their app's container, require the API token, and each app can read only the secrets it needs
+- The RabbitMQ and LiteLLM UIs are behind the Nemesis login; the RabbitMQ account is accepted only on the logged-in UI session; cross-site requests are blocked and only HTTPS is exposed
+- Helm: no ServiceAccount can read the namespace's Secrets, and pods don't mount an API token
+- Crafted files can no longer hang or exhaust the enrichment service: bounded archive extraction (size and nesting depth), decompression-bomb checks for parquet, Office, tar and SQLite files, KDF iteration limits for certificates and DPAPI masterkeys, and fixes for infinite loops and ReDoS in DPAPI carving, OLE parsing and placeholder path matching
+- Other audit fixes across the CLI, connectors, web API, frontend and alerting (chat-mention defusal, read-only time-limited SQLite reads, YAML alias rejection, and more)
 
 ## [2.2.3]
 

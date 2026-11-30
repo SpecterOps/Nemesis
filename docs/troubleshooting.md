@@ -21,6 +21,12 @@ If the queues are backed up, you have three options :
 2. Monitor Nemesis's performance and adjust its settings to your system and workloads (see [Nemesis Performance Tuning](./performance.md)).
 3. Purge the queues to stop processing. You can purge the queue by clicking on the queue name in the RabbitMQ dashboard (e.g. `files-new_file` for newly added files) and clicking the "Purge Queue" button.
 
+## Modules That Time Out
+
+Each enrichment module has a time limit per file (`ENRICHMENT_MODULE_TIMEOUT_SECONDS`, 180 s; `should_process` checks 30 s). A module that runs past it is recorded as a failure such as `pe:pe.process timed out after 180s` on that file's workflow, and the rest of the workflow continues. Heavy parsers have their own, shorter limits and are killed when they pass them; the file-enrichment logs show them as warnings such as `PDF parsing failed or timed out` or `Office document parsing failed`. See [Module Timeouts and Parser Limits](enrichment_configuration.md#module-timeouts-and-parser-limits) for every setting.
+
+A module stuck in a long computation keeps running in its thread after it timed out. When `ENRICHMENT_MODULE_MAX_STUCK_WORKERS` (16) of them are still running, new module calls fail and file-enrichment's `/healthz` returns 503, so Docker or Kubernetes restarts the container. If that happens repeatedly, `docker compose logs file-enrichment | grep -i "timed out"` shows which module and file caused it.
+
 ## Grafana
 
 Navigating to the **Help** menu reachable in the bottom left of the Nemesis interface and clicking the `/grafana/` route link will take you to the Grafana interface. Clicking the **Metrics** Grafana link on the Help page will take you to the general metrics visualization:
