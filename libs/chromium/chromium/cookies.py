@@ -23,6 +23,7 @@ from .helpers import (
     read_cookie_db_meta_version,
     try_decrypt_with_all_keys,
 )
+from .retry import retry_rows_stored_undecrypted
 
 logger = get_logger(__name__)
 
@@ -111,6 +112,7 @@ async def _insert_cookies(
 
         # Prepare data for PostgreSQL
         cookies_data = []
+        stored_undecrypted: list[tuple[str, str | None]] = []
         for row in rows:
             (
                 host_key,
@@ -236,6 +238,8 @@ async def _insert_cookies(
                 meta_version,
             )
             cookies_data.append(cookie_data_tuple)
+            if not is_decrypted:
+                stored_undecrypted.append((encryption_type, masterkey_guid))
 
         # Insert into PostgreSQL using asyncpg
         async with asyncpg_pool.acquire() as conn:
@@ -273,6 +277,20 @@ async def _insert_cookies(
             await conn.executemany(insert_sql, cookies_data)
 
         logger.info("Inserted cookies into database", count=len(cookies_data))
+
+        if stored_undecrypted:
+            try:
+                await retry_rows_stored_undecrypted(
+                    stored_undecrypted,
+                    file_enriched.source,
+                    username,
+                    browser,
+                    dpapi_manager,
+                    asyncpg_pool,
+                    project=file_enriched.project,
+                )
+            except Exception as e:
+                logger.warning("Failed to retry cookies stored undecrypted", error=str(e))
 
     except Exception:
         logger.exception(

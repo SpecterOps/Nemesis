@@ -13,7 +13,7 @@ from common.storage import StorageMinio
 from file_linking import add_file_linking
 from impacket.dpapi import DPAPI_BLOB
 from impacket.uuid import bin_to_string
-from nemesis_dpapi import Blob, DpapiManager, MasterKeyNotDecryptedError, MasterKeyNotFoundError
+from nemesis_dpapi import Blob, DpapiManager, EncryptionFilter, MasterKeyNotDecryptedError, MasterKeyNotFoundError
 
 from .helpers import (
     derive_abe_key,
@@ -354,6 +354,7 @@ async def _insert_state_keys(
                 serializable_data[key] = value.hex()
 
         # Insert into PostgreSQL using asyncpg
+        state_key_id = None
         async with asyncpg_pool.acquire() as conn:
             insert_sql = """
                 INSERT INTO chromium.state_keys
@@ -461,6 +462,27 @@ async def _insert_state_keys(
                 file_enriched.source, username, browser, asyncpg_pool, project=state_key_project
             )
 
+        # A masterkey decrypted while this file was processed swept chromium.state_keys before this row existed.
+        # Retry the row now if a masterkey it still waits for has since become decrypted.
+        waiting_for = []
+        if key_bytes_enc and not key_is_decrypted:
+            waiting_for.append(key_masterkey_guid)
+        if app_bound_key_enc and not app_bound_key_user_dec:
+            waiting_for.append(
+                app_bound_key_user_masterkey_guid if app_bound_key_system_dec else app_bound_key_system_masterkey_guid
+            )
+        try:
+            if state_key_id is not None and await _any_masterkey_decrypted(
+                dpapi_manager, waiting_for, state_key_project
+            ):
+                progress = await retry_decrypt_state_key(state_key_id, dpapi_manager, asyncpg_pool)
+                if progress["decrypted_v1"] or progress["decrypted_abe_stage2"]:
+                    await retry_decrypt_chromium_data_for_state_key(
+                        file_enriched.source, username, browser, asyncpg_pool, project=state_key_project
+                    )
+        except Exception as e:
+            logger.warning("Failed to retry state key stored undecrypted", state_key_id=state_key_id, error=str(e))
+
         return serializable_data
 
     except json.JSONDecodeError as e:
@@ -469,6 +491,16 @@ async def _insert_state_keys(
     except Exception as e:
         logger.exception("Error processing Local State", error=str(e))
         raise
+
+
+async def _any_masterkey_decrypted(dpapi_manager: DpapiManager, guids: list[str | None], project: str) -> bool:
+    """Whether any of these masterkeys of the project is decrypted now."""
+    for guid in guids:
+        if guid and await dpapi_manager.get_masterkeys(
+            guid=UUID(str(guid)), project=project, encryption_filter=EncryptionFilter.DECRYPTED_ONLY
+        ):
+            return True
+    return False
 
 
 async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager, asyncpg_pool: asyncpg.Pool) -> dict:

@@ -215,6 +215,7 @@ async def test_local_state_key_not_decrypted_leaves_rows_alone(local_state_env):
     file_enriched, retry_mock = local_state_env
     dpapi = MagicMock()
     dpapi.decrypt_blob = AsyncMock(side_effect=MasterKeyNotFoundError("missing"))
+    dpapi.get_masterkeys = AsyncMock(return_value=[])
     await local_state._insert_state_keys(file_enriched, USER, BROWSER, local_state_json(), FakePool(FakeConn()), dpapi)
     retry_mock.assert_not_awaited()
 

@@ -21,6 +21,7 @@ from .helpers import (
     parse_chromium_file_path,
     try_decrypt_with_all_keys,
 )
+from .retry import retry_rows_stored_undecrypted
 
 logger = get_logger(__name__)
 
@@ -94,6 +95,7 @@ async def _insert_logins(
 
         # Prepare data for PostgreSQL
         logins_data = []
+        stored_undecrypted: list[tuple[str, str | None]] = []
         for row in rows:
             (
                 origin_url,
@@ -207,6 +209,8 @@ async def _insert_logins(
                 password_value_dec,  # password_value_dec
             )
             logins_data.append(login_data)
+            if not is_decrypted:
+                stored_undecrypted.append((encryption_type, masterkey_guid))
 
         # Insert into PostgreSQL using asyncpg
         async with asyncpg_pool.acquire() as conn:
@@ -237,6 +241,20 @@ async def _insert_logins(
             await conn.executemany(insert_sql, logins_data)
 
         logger.info("Inserted logins into database", count=len(logins_data))
+
+        if stored_undecrypted:
+            try:
+                await retry_rows_stored_undecrypted(
+                    stored_undecrypted,
+                    file_enriched.source,
+                    username,
+                    browser,
+                    dpapi_manager,
+                    asyncpg_pool,
+                    project=file_enriched.project,
+                )
+            except Exception as e:
+                logger.warning("Failed to retry logins stored undecrypted", error=str(e))
 
     except Exception as e:
         logger.exception(

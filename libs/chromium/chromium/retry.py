@@ -4,9 +4,15 @@ from uuid import UUID
 
 import asyncpg
 from common.logger import get_logger
-from nemesis_dpapi import Blob, DpapiManager, MasterKeyNotDecryptedError, MasterKeyNotFoundError
+from nemesis_dpapi import Blob, DpapiManager, EncryptionFilter, MasterKeyNotDecryptedError, MasterKeyNotFoundError
 
-from .helpers import cookie_value_from_plaintext, decrypt_chrome_string, get_state_key_bytes, try_decrypt_with_all_keys
+from .helpers import (
+    cookie_value_from_plaintext,
+    decrypt_chrome_string,
+    get_all_state_keys_from_source,
+    get_state_key_bytes,
+    try_decrypt_with_all_keys,
+)
 
 logger = get_logger(__name__)
 
@@ -129,6 +135,45 @@ async def retry_decrypt_chromium_data_for_state_key(
         logger.exception("Error decrypting pending chromium data for state key", source=source, error=str(e))
         result["errors"].append(f"Database error during state key decryption: {e}")
     return result
+
+
+async def retry_rows_stored_undecrypted(
+    pending: list[tuple[str, str | None]],
+    source: str,
+    username: str | None,
+    browser: str,
+    dpapi_manager: DpapiManager | None,
+    asyncpg_pool: asyncpg.Pool,
+    *,
+    project: str,
+) -> None:
+    """Decrypt a file's just-stored cookies/logins whose key became available while the file was being processed.
+
+    Cookies and Login Data decide each row's decryption before storing all rows at the end. A state key (Local State)
+    or masterkey that becomes available in between runs its sweep over the stored rows before these rows exist, and
+    nothing would retry them later. ``pending`` holds ``(encryption_type, masterkey_guid)`` of the rows stored
+    undecrypted. A sweep only runs when a usable key now exists, so files whose keys are still missing cost one query.
+    """
+    state_key_types = {encryption_type for encryption_type, _ in pending if encryption_type in ("key", "abe")}
+    if state_key_types:
+        state_keys = await get_all_state_keys_from_source(source, asyncpg_pool, project=project)
+        usable = any(
+            (k["key_bytes_dec"] and "key" in state_key_types) or (k["app_bound_key_dec"] and "abe" in state_key_types)
+            for k in state_keys
+        )
+        if usable:
+            await retry_decrypt_chromium_data_for_state_key(source, username, browser, asyncpg_pool, project=project)
+
+    if dpapi_manager is None:
+        return
+    for masterkey_guid in sorted({guid for encryption_type, guid in pending if encryption_type == "dpapi" and guid}):
+        decrypted = await dpapi_manager.get_masterkeys(
+            guid=UUID(masterkey_guid), project=project, encryption_filter=EncryptionFilter.DECRYPTED_ONLY
+        )
+        if decrypted:
+            await retry_decrypt_chromium_data(
+                UUID(masterkey_guid), dpapi_manager, asyncpg_pool, project=project, include_state_key_rows=False
+            )
 
 
 def _same_guid(row_guid: UUID | str | None, masterkey_guid: UUID | str | None) -> bool:
