@@ -235,6 +235,50 @@ def parse_office_ole_file(file_path: str) -> dict[str, Any]:
     return parsed_data
 
 
+def _parse_core_properties(file_path: str, parsed_data: dict[str, Any]) -> None:
+    """Fill ``parsed_data`` from docProps/core.xml. A missing core.xml leaves the fields empty; an
+    oversized or malformed one is recorded in ``parsed_data["error"]``."""
+    try:
+        with zipfile.ZipFile(file_path, "r") as zf:
+            try:
+                info = zf.getinfo("docProps/core.xml")
+            except KeyError:
+                logger.info("OpenXML file has no docProps/core.xml", file_path=file_path)
+                return
+            if info.file_size > MAX_XML_MEMBER_SIZE:
+                raise ValueError("docProps/core.xml is too large")
+            doc = xml.dom.minidom.parseString(zf.read(info))
+    except Exception as e:
+        logger.warning("Could not read OpenXML core properties", error=str(e), file_path=file_path)
+        parsed_data["error"] = f"Error parsing Office file metadata: {str(e)}"
+        return
+
+    metadata_fields = {
+        "title": ("dc:title", str),
+        "subject": ("dc:subject", str),
+        "creator": ("dc:creator", str),
+        "keywords": ("cp:keywords", str),
+        "description": ("dc:description", str),
+        "last_modified_by": ("cp:lastModifiedBy", str),
+        "revision": ("cp:revision", int),
+    }
+
+    for field, (tag, type_converter) in metadata_fields.items():
+        try:
+            value = doc.getElementsByTagName(tag)[0].childNodes[0].data  # pyright: ignore[reportAttributeAccessIssue]
+            parsed_data[field] = type_converter(value) if value else None
+        except (IndexError, AttributeError, ValueError):
+            continue
+
+    for date_field, tag in [("created", "dcterms:created"), ("modified", "dcterms:modified")]:
+        try:
+            date_string = doc.getElementsByTagName(tag)[0].childNodes[0].data  # pyright: ignore[reportAttributeAccessIssue]
+            dt = datetime.datetime.strptime(date_string, "%Y-%m-%dT%H:%M:%Sz")
+            parsed_data[date_field] = dt.isoformat()
+        except (IndexError, AttributeError, ValueError):
+            continue
+
+
 def parse_office_new_file(file_path: str) -> dict[str, Any]:
     """
     Parse a new Office file (docx, xlsx, pptx) and return its metadata.
@@ -267,44 +311,13 @@ def parse_office_new_file(file_path: str) -> dict[str, Any]:
         if check_rms_protected(file_path):
             parsed_data["is_rms_protected"] = True
 
-        # If not encrypted, extract metadata
-        with zipfile.ZipFile(file_path, "r") as myFile:
-            if myFile.getinfo("docProps/core.xml").file_size > MAX_XML_MEMBER_SIZE:
-                raise ValueError("docProps/core.xml is too large")
-            doc = xml.dom.minidom.parseString(myFile.read("docProps/core.xml"))
+        # Metadata and macros are independent: docProps/core.xml is optional under OPC, so a missing or
+        # unreadable core.xml must not stop macro extraction.
+        _parse_core_properties(file_path, parsed_data)
 
-            # Extract metadata fields
-            metadata_fields = {
-                "title": ("dc:title", str),
-                "subject": ("dc:subject", str),
-                "creator": ("dc:creator", str),
-                "keywords": ("cp:keywords", str),
-                "description": ("dc:description", str),
-                "last_modified_by": ("cp:lastModifiedBy", str),
-                "revision": ("cp:revision", int),
-            }
-
-            for field, (tag, type_converter) in metadata_fields.items():
-                try:
-                    value = doc.getElementsByTagName(tag)[0].childNodes[0].data  # pyright: ignore[reportAttributeAccessIssue]
-                    parsed_data[field] = type_converter(value) if value else None
-                except (IndexError, AttributeError):
-                    continue
-
-            # Handle dates
-            for date_field, tag in [("created", "dcterms:created"), ("modified", "dcterms:modified")]:
-                try:
-                    date_string = doc.getElementsByTagName(tag)[0].childNodes[0].data  # pyright: ignore[reportAttributeAccessIssue]
-                    dt = datetime.datetime.strptime(date_string, "%Y-%m-%dT%H:%M:%Sz")
-                    parsed_data[date_field] = dt.isoformat()
-                except (IndexError, AttributeError, ValueError):
-                    continue
-
-            # Extract macros if not encrypted
-            if not parsed_data["is_encrypted"]:
-                macros = extract_macros(file_path)
-                parsed_data["has_macros"] = len(macros) > 0
-                parsed_data["macros"] = macros
+        macros = extract_macros(file_path)
+        parsed_data["has_macros"] = len(macros) > 0
+        parsed_data["macros"] = macros
 
     except Exception as e:
         logger.exception(message="Error parsing new Office file")
@@ -313,6 +326,14 @@ def parse_office_new_file(file_path: str) -> dict[str, Any]:
     return parsed_data
 
 
-def parse_office_file(file_path: str, is_openxml: bool) -> dict[str, Any]:
-    """Entry point for the isolated child process."""
-    return parse_office_new_file(file_path) if is_openxml else parse_office_ole_file(file_path)
+def parse_office_file(file_path: str) -> dict[str, Any]:
+    """Entry point for the isolated child process.
+
+    Routes on the file's content, not its reported MIME type: libmagic calls OOXML files whose first zip
+    member isn't [Content_Types].xml plain "application/zip". OLE files (including encrypted OOXML, which
+    is an OLE wrapper) take the OLE path, zips the OpenXML path, anything else the OLE path, which reports
+    it as not a valid OLE file.
+    """
+    if not is_ole_file(file_path) and zipfile.is_zipfile(file_path):
+        return parse_office_new_file(file_path)
+    return parse_office_ole_file(file_path)

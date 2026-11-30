@@ -333,3 +333,178 @@ class TestOfficeAnalyzer:
 
         with patch("file_enrichment_modules.office_doc.analyzer.run_isolated", hang):
             assert await _process(tmp_path, "ok.doc", build_ole()) is None
+
+
+def build_zip_ordered_docx(core_xml: bool = True, extra_members: dict[str, bytes] | None = None) -> bytes:
+    """An OOXML file whose first member isn't [Content_Types].xml (as openpyxl writes them); libmagic
+    reports these as plain application/zip."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        if core_xml:
+            zf.writestr(
+                "docProps/core.xml",
+                '<?xml version="1.0"?><cp:coreProperties '
+                'xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+                'xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Zip Ordered</dc:title>'
+                "<dc:creator>bob</dc:creator></cp:coreProperties>",
+            )
+        for name, data in (extra_members or {}).items():
+            zf.writestr(name, data)
+        zf.writestr(
+            "[Content_Types].xml",
+            '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
+        )
+    return buf.getvalue()
+
+
+FAKE_MACRO = {
+    "filename": "word/vbaProject.bin",
+    "stream_path": "VBA/Module1",
+    "vba_filename": "Module1.bas",
+    "vba_code": "Sub AutoOpen()\nEnd Sub",
+}
+
+
+class TestContentRouting:
+    def test_zip_routed_to_openxml_parser(self, tmp_path):
+        result = parsing.parse_office_file(write(tmp_path, "x.bin", build_zip_ordered_docx()))
+        assert "error" not in result
+        assert result["title"] == "Zip Ordered"
+        assert result["creator"] == "bob"
+
+    def test_ole_routed_to_ole_parser(self, tmp_path):
+        path = write(tmp_path, "x.bin", build_ole())
+        with patch.object(parsing, "parse_office_new_file") as new_parser:
+            result = parsing.parse_office_file(path)
+        new_parser.assert_not_called()
+        assert "error" not in result
+        assert "num_pages" in result  # OLE result shape
+
+    def test_encrypted_ooxml_ole_wrapper_routed_to_ole_parser(self):
+        result = parsing.parse_office_file(os.path.join(FIXTURES_DIR, "office_doc_new_enc.docx"))
+        assert result["is_encrypted"] is True
+        assert result["encryption_hash"].startswith("$office$")
+
+    def test_unknown_content_reports_error(self, tmp_path):
+        result = parsing.parse_office_file(write(tmp_path, "x.docx", b"not an office file at all"))
+        assert result["error"] == "Not a valid OLE format file"
+
+
+class TestMacrosWithoutCoreXml:
+    def test_macros_extracted_without_core_xml(self, tmp_path):
+        data = build_zip_ordered_docx(core_xml=False, extra_members={"word/vbaProject.bin": build_ole()})
+        path = write(tmp_path, "m.docm", data)
+        with patch.object(parsing, "_collect_macros", return_value=[FAKE_MACRO]) as collect:
+            result = parsing.parse_office_file(path)
+        collect.assert_called_once()
+        assert "error" not in result
+        assert result["title"] is None
+        assert result["has_macros"] is True
+        assert result["macros"] == [FAKE_MACRO]
+
+    def test_macros_extracted_when_core_xml_oversized(self, tmp_path):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("docProps/core.xml", b"<a>" + b" " * (20 * 1024 * 1024) + b"</a>")
+            zf.writestr("word/vbaProject.bin", build_ole())
+        path = write(tmp_path, "big.docm", buf.getvalue())
+        with patch.object(parsing, "_collect_macros", return_value=[FAKE_MACRO]):
+            result = parsing.parse_office_new_file(path)
+        assert "too large" in result["error"]
+        assert result["has_macros"] is True
+
+    def test_malformed_core_xml_keeps_macros(self, tmp_path):
+        data = build_zip_ordered_docx(
+            core_xml=False, extra_members={"docProps/core.xml": b"<not xml", "word/vbaProject.bin": build_ole()}
+        )
+        with patch.object(parsing, "_collect_macros", return_value=[FAKE_MACRO]):
+            result = parsing.parse_office_new_file(write(tmp_path, "bad.docm", data))
+        assert "metadata" in result["error"]
+        assert result["macros"] == [FAKE_MACRO]
+
+    def test_no_core_xml_no_macros(self, tmp_path):
+        result = parsing.parse_office_new_file(write(tmp_path, "plain.docx", build_zip_ordered_docx(core_xml=False)))
+        assert "error" not in result
+        assert result["has_macros"] is False
+        assert result["macros"] == []
+
+
+class TestAnalyzerRouting:
+    @pytest.mark.asyncio
+    async def test_docx_reported_as_application_zip_takes_openxml_path(self, tmp_path):
+        harness = ModuleTestHarness()
+        enriched = FileEnrichedFactory.create(
+            file_name="report.xlsx",
+            magic_type="Zip archive data, at least v2.0 to extract",
+            mime_type="application/zip",
+        )
+        harness.register_file("office", write(tmp_path, "report.xlsx", build_zip_ordered_docx()), enriched)
+        async with harness.create_module(OfficeAnalyzer) as module:
+            assert await module.should_process("office") is True
+            result = await module.process("office")
+        assert result is not None
+        assert "error" not in result.results
+        assert result.results["title"] == "Zip Ordered"
+
+    @pytest.mark.asyncio
+    async def test_ole_doc_with_openxml_mime_still_takes_ole_path(self, tmp_path):
+        harness = ModuleTestHarness()
+        enriched = FileEnrichedFactory.create(
+            file_name="ok.doc",
+            magic_type="Composite Document File V2 Document",
+            mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+        harness.register_file("office", write(tmp_path, "ok.doc", build_ole()), enriched)
+        async with harness.create_module(OfficeAnalyzer) as module:
+            result = await module.process("office")
+        assert result is not None
+        assert "error" not in result.results
+        assert "num_pages" in result.results
+
+
+class TestShouldProcess:
+    @staticmethod
+    async def _should_process(tmp_path, file_name: str, magic_type: str) -> bool:
+        harness = ModuleTestHarness()
+        enriched = FileEnrichedFactory.create(file_name=file_name, magic_type=magic_type)
+        harness.register_file("f", write(tmp_path, "f.bin", b"x"), enriched)
+        async with harness.create_module(OfficeAnalyzer) as module:
+            return await module.should_process("f")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "magic_type",
+        [
+            "Microsoft Word 2007+",
+            "Microsoft Excel 2007+",
+            "Microsoft PowerPoint 2007+",
+            "Microsoft OOXML",
+            "CDFV2 Encrypted",
+            "Composite Document File V2 Document, Little Endian, Os: Windows, Version 10.0, Code page: 1252, "
+            "Name of Creating Application: Microsoft Office Word, Number of Pages: 1",
+            "Composite Document File V2 Document, Little Endian, Name of Creating Application: Microsoft Excel",
+        ],
+    )
+    async def test_office_magic_types_accepted(self, tmp_path, magic_type):
+        assert await self._should_process(tmp_path, "noext", magic_type) is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "magic_type",
+        [
+            "Keepass password database 2.x KDBX",
+            "Keepass password database 1.x KDB, 3 groups, 5 entries",
+            "Composite Document File V2 Document, Little Endian, Os: Windows, Security: 0, "
+            "Code page: 1252, Title: Installation Database, MSI Installer",
+            "CDFV2 Microsoft Outlook Message",
+            "Zip archive data, at least v2.0 to extract",
+            "PDF document, version 1.7, wordlist inside",
+        ],
+    )
+    async def test_non_office_magic_types_rejected(self, tmp_path, magic_type):
+        assert await self._should_process(tmp_path, "noext", magic_type) is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["a.docx", "a.DOCM", "a.xlsm", "a.ppt"])
+    async def test_office_extensions_accepted(self, tmp_path, name):
+        assert await self._should_process(tmp_path, name, "data") is True

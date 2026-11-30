@@ -1,5 +1,6 @@
 # enrichment_modules/office_doc/analyzer.py
 import os
+import re
 import tempfile
 from uuid import UUID
 
@@ -15,6 +16,13 @@ logger = get_logger(__name__)
 # olefile/oletools/msoffcrypto can hang or exhaust memory on crafted files, so parsing runs in a child process.
 PARSE_TIMEOUT_SECONDS = float(os.getenv("OFFICE_PARSE_TIMEOUT_SECONDS", "120"))
 PARSE_MEMORY_LIMIT_BYTES = int(os.getenv("OFFICE_PARSE_MEMORY_LIMIT_BYTES", str(1024 * 1024 * 1024)))
+
+OFFICE_EXTENSIONS = (".doc", ".docx", ".docm", ".dotm", ".ppt", ".pptx", ".pptm", ".xls", ".xlsx", ".xlsm")
+# libmagic names: "Microsoft Word 2007+", "Microsoft OOXML", "CDFV2 Encrypted" (encrypted OOXML), and for
+# OLE documents "Composite Document File V2 Document, ..., Name of Creating Application: Microsoft Office Word".
+OFFICE_MAGIC_RE = re.compile(
+    r"\bmicrosoft (?:office )?(?:word|excel|powerpoint)\b|\bmicrosoft ooxml\b|\bcdfv2 encrypted\b"
+)
 
 
 def create_encryption_finding(file_enriched, encryption_hash: str, module_name: str) -> Finding:
@@ -101,14 +109,12 @@ class OfficeAnalyzer(EnrichmentModule):
 
         # Check file extension
         path = file_enriched.path.lower() if file_enriched.path else ""
-        valid_extensions = (".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx")
-        has_valid_extension = any(path.endswith(ext) for ext in valid_extensions)
+        has_valid_extension = path.endswith(OFFICE_EXTENSIONS)
 
-        # Check magic type (if available)
+        # Check magic type (if available). Match whole format names: a bare "word" substring matched
+        # "Keepass password database", and "composite document" matched every OLE file (MSI, MSG, ...).
         magic_type = file_enriched.magic_type.lower() if file_enriched.magic_type else ""
-        is_office_type = any(
-            office_type in magic_type for office_type in ["word", "excel", "powerpoint", "composite document"]
-        )
+        is_office_type = OFFICE_MAGIC_RE.search(magic_type) is not None
 
         should_run = has_valid_extension or is_office_type
         return should_run
@@ -131,7 +137,6 @@ class OfficeAnalyzer(EnrichmentModule):
                     "file_enrichment_modules.office_doc.parsing",
                     "parse_office_file",
                     file_path,
-                    "openxmlformats" in file_enriched.mime_type.lower(),
                     timeout=PARSE_TIMEOUT_SECONDS,
                     memory_limit=PARSE_MEMORY_LIMIT_BYTES,
                 )

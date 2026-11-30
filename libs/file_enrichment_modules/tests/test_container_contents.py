@@ -357,3 +357,123 @@ async def test_oversized_container_is_not_extracted(tmp_path):
 def test_nesting_limit_reached_default(monkeypatch, nesting_level, expected):
     monkeypatch.setattr(helpers, "MAX_EXTRACTION_NESTING_LEVEL", 8)
     assert helpers.nesting_limit_reached(nesting_level) is expected
+
+
+def _write_zip(path: Path, members: dict[str, bytes], encrypted: set[str]) -> None:
+    """Write a zip and set the "encrypted" flag bit on the named members, as ZipCrypto/AES writers do.
+
+    zipfile can't write encrypted members, but reading a flagged member without a password fails the
+    same way (RuntimeError) as reading a real encrypted one.
+    """
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, data in members.items():
+            zf.writestr(name, data)
+    data = bytearray(path.read_bytes())
+    with zipfile.ZipFile(path) as zf:
+        infos = {info.filename: info for info in zf.infolist()}
+    for name in encrypted:
+        data[infos[name].header_offset + 6] |= containers.ZIP_FLAG_ENCRYPTED  # local file header flags
+    pos = data.find(b"PK\x01\x02")
+    while pos != -1:  # central directory entries: flags at +8, name length at +28, name at +46
+        name_len = int.from_bytes(data[pos + 28 : pos + 30], "little")
+        if data[pos + 46 : pos + 46 + name_len].decode() in encrypted:
+            data[pos + 8] |= containers.ZIP_FLAG_ENCRYPTED
+        pos = data.find(b"PK\x01\x02", pos + 46 + name_len)
+    path.write_bytes(bytes(data))
+
+
+def test_zip_encrypted_member_skipped_rest_extracted(tmp_path):
+    archive_path = tmp_path / "mixed.zip"
+    _write_zip(archive_path, {"a.txt": b"a", "secret.txt": b"s", "dir/b.txt": b"b"}, encrypted={"secret.txt"})
+    with zipfile.ZipFile(archive_path) as zf, pytest.raises(RuntimeError, match="encrypted"):
+        zf.read("secret.txt")  # the fixture really is unreadable without a password
+
+    extract_dir = tmp_path / "extracted"
+    extract_dir.mkdir()
+    skipped: list[str] = []
+    assert containers.safe_extract_archive(str(archive_path), str(extract_dir), skipped_encrypted=skipped)
+    assert (extract_dir / "a.txt").read_bytes() == b"a"
+    assert (extract_dir / "dir" / "b.txt").read_bytes() == b"b"
+    assert not (extract_dir / "secret.txt").exists()
+    assert skipped == ["secret.txt"]
+
+
+def test_all_encrypted_zip_extracts_nothing(tmp_path):
+    archive_path = tmp_path / "enc.zip"
+    _write_zip(archive_path, {"a.txt": b"a", "b.txt": b"b"}, encrypted={"a.txt", "b.txt"})
+
+    extract_dir = tmp_path / "extracted"
+    extract_dir.mkdir()
+    skipped: list[str] = []
+    assert containers.safe_extract_archive(str(archive_path), str(extract_dir), skipped_encrypted=skipped)
+    assert list(extract_dir.iterdir()) == []
+    assert sorted(skipped) == ["a.txt", "b.txt"]
+
+
+def test_zip_size_limit_still_applies_with_encrypted_members(tmp_path):
+    archive_path = tmp_path / "mixed.zip"
+    _write_zip(archive_path, {"secret.txt": b"s", "big.txt": b"x" * 100}, encrypted={"secret.txt"})
+    extract_dir = tmp_path / "extracted"
+    extract_dir.mkdir()
+    assert not containers.safe_extract_archive(str(archive_path), str(extract_dir), max_size=50)
+
+
+def test_7z_encrypted_folder_skipped_rest_extracted(tmp_path):
+    archive_path = tmp_path / "mixed.7z"
+    with py7zr.SevenZipFile(archive_path, "w") as archive:
+        archive.writestr(b"plain", "plain.txt")
+    with py7zr.SevenZipFile(archive_path, "a", password="pw") as archive:
+        archive.writestr(b"secret", "secret.txt")
+
+    extract_dir = tmp_path / "extracted"
+    extract_dir.mkdir()
+    skipped: list[str] = []
+    assert containers.safe_extract_archive(str(archive_path), str(extract_dir), skipped_encrypted=skipped)
+    assert [p.name for p in extract_dir.iterdir()] == ["plain.txt"]
+    assert skipped == ["secret.txt"]
+
+
+def test_all_encrypted_7z_extracts_nothing(tmp_path):
+    archive_path = tmp_path / "enc.7z"
+    with py7zr.SevenZipFile(archive_path, "w", password="pw") as archive:
+        archive.writestr(b"secret", "secret.txt")
+
+    extract_dir = tmp_path / "extracted"
+    extract_dir.mkdir()
+    skipped: list[str] = []
+    assert containers.safe_extract_archive(str(archive_path), str(extract_dir), skipped_encrypted=skipped)
+    assert list(extract_dir.iterdir()) == []
+    assert skipped == ["secret.txt"]
+
+
+def test_7z_with_encrypted_headers_fails_cleanly(tmp_path):
+    archive_path = tmp_path / "henc.7z"
+    with py7zr.SevenZipFile(archive_path, "w", password="pw", header_encryption=True) as archive:
+        archive.writestr(b"secret", "secret.txt")
+
+    extract_dir = tmp_path / "extracted"
+    extract_dir.mkdir()
+    assert not containers.safe_extract_archive(str(archive_path), str(extract_dir))
+    assert list(extract_dir.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_container_with_encrypted_member_publishes_the_rest(tmp_path):
+    archive = tmp_path / "mixed.zip"
+    _write_zip(archive, {"a.txt": b"a", "secret.txt": b"s", "b.txt": b"b"}, encrypted={"secret.txt"})
+
+    dapr = AsyncMock()
+    await containers.ContainerExtractor(_FakeStorage(archive), dapr).extract(_file_enriched(archive, None))
+
+    assert sorted(m["path"] for m in _published(dapr)) == ["/loot/a.txt", "/loot/b.txt"]
+
+
+@pytest.mark.asyncio
+async def test_all_encrypted_container_publishes_nothing(tmp_path):
+    archive = tmp_path / "enc.zip"
+    _write_zip(archive, {"a.txt": b"a", "b.txt": b"b"}, encrypted={"a.txt", "b.txt"})
+
+    dapr = AsyncMock()
+    await containers.ContainerExtractor(_FakeStorage(archive), dapr).extract(_file_enriched(archive, None))
+
+    dapr.publish_event.assert_not_awaited()

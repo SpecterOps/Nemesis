@@ -16,12 +16,15 @@ from common.logger import get_logger
 from common.models import File, FileEnriched
 from common.queues import FILES_NEW_FILE_TOPIC, FILES_PUBSUB
 from dapr.aio.clients import DaprClient
+from py7zr.compressor import SupportedMethods
 
 logger = get_logger(__name__)
 
 MAX_ARCHIVE_FILES = 10_000
 MAX_EXTRACTED_ARCHIVE_SIZE = 2_147_483_648
 COPY_CHUNK_SIZE = 1024 * 1024
+# General-purpose flag bit 0: the member is encrypted (ZipCrypto, WinZip AES and strong encryption all set it).
+ZIP_FLAG_ENCRYPTED = 0x1
 
 
 class FileNotSupportedException(Exception):
@@ -137,7 +140,7 @@ def _copy_limited(src: IO[bytes], dest_path: str, budget: int) -> int:
     return written
 
 
-def _extract_zip(path: str, extract_dir: str, max_size: int) -> bool:
+def _extract_zip(path: str, extract_dir: str, max_size: int, skipped_encrypted: list[str]) -> bool:
     with zipfile.ZipFile(path) as zf:
         members = zf.infolist()
         if len(members) > MAX_ARCHIVE_FILES:
@@ -155,6 +158,12 @@ def _extract_zip(path: str, extract_dir: str, max_size: int) -> bool:
                 os.makedirs(extract_path, exist_ok=True)
                 continue
 
+            # Encrypted members can't be read without a password; skip them and keep the rest.
+            if member.flag_bits & ZIP_FLAG_ENCRYPTED:
+                logger.info("Skipping encrypted archive member", member=member.filename)
+                skipped_encrypted.append(member.filename)
+                continue
+
             if total_extracted + member.file_size > max_size:
                 logger.warning("Max extraction size exceeded, possible zip bomb")
                 return False
@@ -166,7 +175,14 @@ def _extract_zip(path: str, extract_dir: str, max_size: int) -> bool:
     return True
 
 
-def _extract_7z(path: str, extract_dir: str, max_size: int) -> bool:
+def _encrypted_7z_members(sz: py7zr.SevenZipFile) -> set[str]:
+    """Names of the 7z members stored in a folder (solid block) whose coders include encryption."""
+    if not sz.needs_password():
+        return set()
+    return {f.filename for f in sz.files if f.folder is not None and SupportedMethods.needs_password(f.folder.coders)}
+
+
+def _extract_7z(path: str, extract_dir: str, max_size: int, skipped_encrypted: list[str]) -> bool:
     # max_extract_size makes py7zr count decompressed bytes and raise DecompressionBombError on overflow.
     with py7zr.SevenZipFile(path, max_extract_size=max_size) as sz:
         members = sz.list()
@@ -174,6 +190,8 @@ def _extract_7z(path: str, extract_dir: str, max_size: int) -> bool:
             logger.warning(f"Too many files in archive ({len(members)}), possible archive bomb")
             return False
 
+        encrypted = _encrypted_7z_members(sz)
+        has_files = False
         total_uncompressed_size = 0
         safe_members = []
         for member in members:
@@ -194,6 +212,11 @@ def _extract_7z(path: str, extract_dir: str, max_size: int) -> bool:
                 logger.warning(f"Path traversal attempt detected: {filename}")
                 return False
 
+            if member.is_file and filename in encrypted:
+                logger.info("Skipping encrypted archive member", member=filename)
+                skipped_encrypted.append(filename)
+                continue
+
             if member.is_file:
                 if member.uncompressed < 0:
                     logger.warning(f"Invalid uncompressed size for archive member: {filename}")
@@ -203,10 +226,14 @@ def _extract_7z(path: str, extract_dir: str, max_size: int) -> bool:
                 if total_uncompressed_size > max_size:
                     logger.warning("Max extraction size exceeded, possible archive bomb")
                     return False
+                has_files = True
 
             safe_members.append(filename)
 
-        sz.extract(path=extract_dir, targets=safe_members)
+        # py7zr asks for the password whenever an encrypted folder exists, even if none of its files
+        # are targeted, so with nothing readable left there is nothing to extract.
+        if has_files:
+            sz.extract(path=extract_dir, targets=safe_members)
 
     # Verify the extracted tree as defense in depth. The checks above must
     # prevent links from being created in the first place.
@@ -268,7 +295,9 @@ def _extract_tar(path: str, extract_dir: str, max_size: int) -> bool:
     return True
 
 
-def safe_extract_archive(path: str, extract_dir: str, max_size: int | None = None) -> bool:
+def safe_extract_archive(
+    path: str, extract_dir: str, max_size: int | None = None, skipped_encrypted: list[str] | None = None
+) -> bool:
     """
     Safely extracts an archive file with additional security measures
 
@@ -276,16 +305,18 @@ def safe_extract_archive(path: str, extract_dir: str, max_size: int | None = Non
         path: Path to the archive file
         extract_dir: Directory to extract to
         max_size: Most bytes to write in total (defaults to MAX_EXTRACTED_ARCHIVE_SIZE)
+        skipped_encrypted: If given, the names of encrypted members that were skipped are appended to it
 
     Returns:
         bool: True if extraction was successful, False otherwise
     """
     max_size = MAX_EXTRACTED_ARCHIVE_SIZE if max_size is None else max_size
+    skipped_encrypted = [] if skipped_encrypted is None else skipped_encrypted
     try:
         if zipfile.is_zipfile(path):
-            return _extract_zip(path, extract_dir, max_size)
+            return _extract_zip(path, extract_dir, max_size, skipped_encrypted)
         elif py7zr.is_7zfile(path):
-            return _extract_7z(path, extract_dir, max_size)
+            return _extract_7z(path, extract_dir, max_size, skipped_encrypted)
         elif tarfile.is_tarfile(path):
             return _extract_tar(path, extract_dir, max_size)
         else:
@@ -293,6 +324,10 @@ def safe_extract_archive(path: str, extract_dir: str, max_size: int | None = Non
 
     except ExtractionLimitExceeded as e:
         logger.warning("Max extraction size exceeded, possible archive bomb", error=str(e))
+        return False
+    except py7zr.exceptions.PasswordRequired:
+        # Encrypted 7z headers: not even the member list can be read without the password.
+        logger.info("Archive is encrypted, password required to list its members", path=path)
         return False
     except Exception:
         logger.exception(message="Error in safe_extract_archive")
@@ -334,17 +369,17 @@ def archive_member_details(path: str, object_id: uuid.UUID | None = None) -> dic
     return details
 
 
-def extract_archive(path: str, max_size: int | None = None) -> str:
+def extract_archive(path: str, max_size: int | None = None, skipped_encrypted: list[str] | None = None) -> str:
     """
     Extracts an archive file to a temporary directory and returns the
-    temporary directory name
+    temporary directory name. Encrypted members are skipped and, if given, listed in ``skipped_encrypted``.
     """
     # Create temporary directory
     tmp_dir = f"/tmp/{uuid.uuid4()}"
     os.makedirs(tmp_dir, exist_ok=True)
 
     # Extract using safe extraction
-    if not safe_extract_archive(path, tmp_dir, max_size):
+    if not safe_extract_archive(path, tmp_dir, max_size, skipped_encrypted):
         if os.path.exists(tmp_dir):
             shutil.rmtree(tmp_dir, ignore_errors=True)
         raise ArchiveExtractionError("Failed to safely extract archive")
@@ -381,10 +416,10 @@ class ContainerExtractor:
 
         return archive_size < self.extracted_archive_size_limit
 
-    def extract_archive(self, temp_file, file_enriched):
+    def extract_archive(self, temp_file, file_enriched, skipped_encrypted: list[str] | None = None):
         """Extract the archive and handle extraction errors."""
         try:
-            return extract_archive(temp_file.name, self.extracted_archive_size_limit)
+            return extract_archive(temp_file.name, self.extracted_archive_size_limit, skipped_encrypted)
         except FileNotSupportedException:
             logger.warning(
                 "File is not a supported archive format",
@@ -397,15 +432,6 @@ class ContainerExtractor:
                 path=file_enriched.path,
                 file_path_on_disk=temp_file.name,
             )
-        except RuntimeError as e:
-            if "encrypted, password required for extraction" in str(e):
-                logger.info("Archive is encrypted", path=file_enriched.path, file_path_on_disk=temp_file.name)
-            else:
-                logger.exception(
-                    message="RuntimeError extracting archive",
-                    path=file_enriched.path,
-                    file_path_on_disk=temp_file.name,
-                )
         return None
 
     def get_real_path(self, extracted_path, tmp_dir, file_enriched):
@@ -561,7 +587,8 @@ class ContainerExtractor:
                     )
                     return
 
-                tmp_dir = self.extract_archive(temp_file, file_enriched)
+                skipped_encrypted: list[str] = []
+                tmp_dir = self.extract_archive(temp_file, file_enriched, skipped_encrypted)
                 if not tmp_dir:
                     return
                 member_details = archive_member_details(temp_file.name, object_id=file_enriched.object_id)
@@ -588,7 +615,15 @@ class ContainerExtractor:
                         "Files processed from archive",
                         archive_file_path=file_enriched.path,
                         processed_files=processed_files,
+                        skipped_encrypted_files=len(skipped_encrypted),
                     )
+                    if skipped_encrypted:
+                        logger.info(
+                            "Encrypted archive members were not extracted",
+                            archive_file_path=file_enriched.path,
+                            skipped_encrypted_files=len(skipped_encrypted),
+                            members=skipped_encrypted[:50],
+                        )
                 finally:
                     # Clean up the extracted directory
                     if os.path.exists(tmp_dir):

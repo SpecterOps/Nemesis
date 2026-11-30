@@ -1,0 +1,207 @@
+"""KeePass database detection and header parsing for both KeePass 1.x (KDB) and 2.x (KDBX 3/4) files."""
+
+import struct
+import uuid
+
+import pytest
+from file_enrichment_modules.kdbx import analyzer
+from file_enrichment_modules.kdbx.analyzer import KDBXAnalyzer, keepass_format, parse_kdbx_file
+
+from tests.harness import FileEnrichedFactory, ModuleTestHarness
+
+SIG1 = struct.pack("<I", 0x9AA2D903)
+AES_UUID = uuid.UUID("31c1f2e6-bf71-4350-be58-05216afc5aff").bytes
+ARGON2D_UUID = uuid.UUID("ef636ddf-8c29-444b-91f7-a9a403e30a0c").bytes
+
+
+def build_kdb(flags: int = 0x2, rounds: int = 50_000, payload: bytes = b"\x11" * 32) -> bytes:
+    """A KeePass 1.x file: signatures, then the fixed 116-byte header, then the encrypted payload."""
+    header = struct.pack("<II", flags, 0x00030004)
+    header += b"\x01" * 16  # final random seed
+    header += b"\x02" * 16  # encryption IV
+    header += struct.pack("<II", 1, 2)  # groups, entries
+    header += b"\x03" * 32  # contents hash
+    header += b"\x04" * 32  # transform seed
+    header += struct.pack("<I", rounds)
+    return SIG1 + struct.pack("<I", 0xB54BFB65) + header + payload
+
+
+def _kdbx3_field(field_id: int, data: bytes) -> bytes:
+    return struct.pack("<BH", field_id, len(data)) + data
+
+
+def build_kdbx3(rounds: int = 60_000) -> bytes:
+    fields = [
+        _kdbx3_field(2, AES_UUID),
+        _kdbx3_field(3, struct.pack("<I", 1)),
+        _kdbx3_field(4, b"\x05" * 32),
+        _kdbx3_field(5, b"\x06" * 32),
+        _kdbx3_field(6, struct.pack("<Q", rounds)),
+        _kdbx3_field(7, b"\x07" * 16),
+        _kdbx3_field(8, b"\x08" * 32),
+        _kdbx3_field(9, b"\x09" * 32),
+        _kdbx3_field(10, struct.pack("<I", 2)),
+        _kdbx3_field(0, b"\r\n\r\n"),
+    ]
+    return SIG1 + struct.pack("<II", 0xB54BFB67, 0x00030001) + b"".join(fields) + b"\x0a" * 32
+
+
+def _vardict_entry(value_type: int, name: str, value: bytes) -> bytes:
+    encoded = name.encode()
+    return struct.pack("<BI", value_type, len(encoded)) + encoded + struct.pack("<I", len(value)) + value
+
+
+def build_kdbx4() -> bytes:
+    kdf = struct.pack("<H", 0x0100)
+    kdf += _vardict_entry(0x42, "$UUID", ARGON2D_UUID)
+    kdf += _vardict_entry(0x05, "I", struct.pack("<Q", 10))
+    kdf += _vardict_entry(0x05, "M", struct.pack("<Q", 64 * 1024 * 1024))
+    kdf += _vardict_entry(0x04, "P", struct.pack("<I", 2))
+    kdf += _vardict_entry(0x04, "V", struct.pack("<I", 0x13))
+    kdf += _vardict_entry(0x42, "S", b"\x0b" * 32)
+    kdf += b"\x00"
+    fields = b"".join(
+        struct.pack("<BI", fid, len(data)) + data
+        for fid, data in [
+            (2, AES_UUID),
+            (3, struct.pack("<I", 1)),
+            (4, b"\x05" * 32),
+            (7, b"\x07" * 16),
+            (11, kdf),
+            (0, b"\r\n\r\n"),
+        ]
+    )
+    return SIG1 + struct.pack("<II", 0xB54BFB67, 0x00040000) + fields + b"\x0c" * 64
+
+
+def write(tmp_path, name: str, data: bytes) -> str:
+    path = tmp_path / name
+    path.write_bytes(data)
+    return str(path)
+
+
+class TestKeepassFormat:
+    def test_kdb_signature(self, tmp_path):
+        assert keepass_format(write(tmp_path, "a.kdb", build_kdb())) == "kdb"
+
+    def test_kdbx_signature(self, tmp_path):
+        assert keepass_format(write(tmp_path, "a.kdbx", build_kdbx3())) == "kdbx"
+
+    @pytest.mark.parametrize(
+        "data",
+        [b"", b"\x03\xd9\xa2\x9a", SIG1 + struct.pack("<I", 0xDEADBEEF), b"PK\x03\x04" + b"\0" * 100],
+    )
+    def test_other_files_rejected(self, tmp_path, data):
+        assert keepass_format(write(tmp_path, "x.bin", data)) is None
+
+    def test_missing_file(self, tmp_path):
+        assert keepass_format(str(tmp_path / "missing")) is None
+
+
+class TestParseKdb:
+    def test_keepass1_header_and_hash(self, tmp_path):
+        path = write(tmp_path, "vault.kdb", build_kdb())
+        result = parse_kdbx_file(path)
+        assert "error" not in result
+        assert result["format"] == "KeePass 1.x (KDB)"
+        assert (result["major_version"], result["minor_version"]) == (3, 4)
+        assert result["encryption_algorithm"] == "AES-256"
+        assert result["kdf_rounds"] == 50_000
+        assert result["transform_seed"] == "04" * 32
+        assert result["master_seed"] == "01" * 16
+        # the 1.x branch of keepass2john produced the hash
+        assert "$keepass$*1*50000*0*" in result["encryption_hash"]
+
+    def test_keepass1_twofish(self, tmp_path):
+        result = parse_kdbx_file(write(tmp_path, "tf.kdb", build_kdb(flags=0x8)))
+        assert result["encryption_algorithm"] == "Twofish"
+        assert "$keepass$*1*50000*1*" in result["encryption_hash"]
+
+    def test_truncated_keepass1_header(self, tmp_path):
+        result = parse_kdbx_file(write(tmp_path, "short.kdb", build_kdb()[:40]))
+        assert "Truncated" in result["error"]
+        assert result["encryption_hash"] is None
+
+    def test_invalid_signature(self, tmp_path):
+        result = parse_kdbx_file(write(tmp_path, "x.kdbx", b"not a keepass database"))
+        assert result["error"] == "Invalid KDBX file signatures"
+
+
+class TestParseKdbx:
+    def test_kdbx3_header_and_hash(self, tmp_path):
+        result = parse_kdbx_file(write(tmp_path, "v3.kdbx", build_kdbx3()))
+        assert "error" not in result
+        assert result["format"] == "KeePass 2.x (KDBX)"
+        assert (result["major_version"], result["minor_version"]) == (3, 1)
+        assert result["encryption_algorithm"] == "AES-256"
+        assert result["compression_algorithm"] == "GZip"
+        assert result["kdf_rounds"] == 60_000
+        assert result["master_seed"] == "05" * 32
+        assert "$keepass$*2*60000*0*" in result["encryption_hash"]
+
+    def test_kdbx4_argon2_header_and_hash(self, tmp_path):
+        result = parse_kdbx_file(write(tmp_path, "v4.kdbx", build_kdbx4()))
+        assert "error" not in result
+        assert result["major_version"] == 4
+        assert result["kdf_algorithm"] == "Argon2d"
+        assert result["kdf_rounds"] == 10
+        assert result["kdf_memory"] == 64 * 1024 * 1024
+        assert result["kdf_parallelism"] == 2
+        assert "$keepass$*4*10*ef636ddf*" in result["encryption_hash"]
+
+
+async def _should_process(tmp_path, data: bytes, magic_type: str, pass_path: bool) -> bool:
+    harness = ModuleTestHarness()
+    path = write(tmp_path, "db.bin", data)
+    harness.register_file("kp", path, FileEnrichedFactory.create(file_name="db.bin", magic_type=magic_type))
+    async with harness.create_module(KDBXAnalyzer) as module:
+        return await module.should_process("kp", path if pass_path else None)
+
+
+class TestKdbxAnalyzer:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("pass_path", [True, False])
+    async def test_keepass1_selected(self, tmp_path, pass_path):
+        magic = "Keepass password database 1.x KDB, 1 groups, 2 entries, 50000 key transformation rounds"
+        assert await _should_process(tmp_path, build_kdb(), magic, pass_path) is True
+
+    @pytest.mark.asyncio
+    async def test_keepass1_selected_by_signature_despite_generic_magic(self, tmp_path):
+        assert await _should_process(tmp_path, build_kdb(), "data", pass_path=True) is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("pass_path", [True, False])
+    async def test_kdbx_selected(self, tmp_path, pass_path):
+        assert await _should_process(tmp_path, build_kdbx4(), "Keepass password database 2.x KDBX", pass_path)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("pass_path", [True, False])
+    async def test_other_file_not_selected(self, tmp_path, pass_path):
+        assert await _should_process(tmp_path, b"hello world", "ASCII text", pass_path) is False
+
+    @pytest.mark.asyncio
+    async def test_keepass_magic_with_wrong_signature_not_selected(self, tmp_path):
+        magic = "Keepass password database 2.x KDBX"
+        assert await _should_process(tmp_path, b"\0" * 64, magic, pass_path=True) is False
+
+    @pytest.mark.asyncio
+    async def test_keepass1_processed_into_finding(self, tmp_path):
+        harness = ModuleTestHarness()
+        path = write(tmp_path, "vault.kdb", build_kdb())
+        harness.register_file("kp", path, FileEnrichedFactory.create(file_name="vault.kdb", magic_type="data"))
+        async with harness.create_module(KDBXAnalyzer) as module:
+            result = await module.process("kp", path)
+        assert result is not None
+        assert result.results["format"] == "KeePass 1.x (KDB)"
+        [finding] = result.findings
+        assert finding.finding_name == "encrypted_kdbx"
+        assert "$keepass$*1*" in finding.raw_data["encryption_hash"]
+        assert "KeePass 1.x (KDB)" in finding.data[0].metadata["summary"]
+
+
+def test_signature_constants_match_keepass2john():
+    from file_enrichment_modules.kdbx import keepass2john
+
+    assert analyzer.KEEPASS_SIGNATURE_1 == keepass2john.FILE_SIGNATURE_OLD_1 == keepass2john.FILE_SIGNATURE_1
+    assert analyzer.KDB_SIGNATURE_2 == keepass2john.FILE_SIGNATURE_OLD_2
+    assert analyzer.KDBX_SIGNATURE_2 == keepass2john.FILE_SIGNATURE_2
