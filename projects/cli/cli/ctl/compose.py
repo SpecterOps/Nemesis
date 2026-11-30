@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from cli.ctl import envfile, health, sizing, tlscert
@@ -77,6 +77,8 @@ class Deployment:
     # previous start created but this one doesn't
     replicas_file: Path | None = None
     remove_orphans: bool = False
+    # EGRESS_PROXY_* settings from nemesis.toml's [egress] (see config.egress_environment)
+    egress_env: dict[str, str] = field(default_factory=dict)
 
     @property
     def builds(self) -> bool:
@@ -120,7 +122,7 @@ def resolve_phoenix_enabled(environ: Mapping[str, str], configured: bool | None)
 
 def compose_base_args(d: Deployment, *, for_build: bool) -> tuple[dict[str, str], list[str]]:
     """Environment overrides and the `docker compose ...` prefix (profiles and files) for a deployment."""
-    env: dict[str, str] = {}
+    env: dict[str, str] = dict(d.egress_env)
     argv = ["docker", "compose"]
     # Same order as the bash script
     if "monitoring" in d.profiles:

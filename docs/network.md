@@ -112,6 +112,21 @@ EGRESS_PROXY_LLM_ALLOW="bedrock-runtime.us-east-1.amazonaws.com"
 EGRESS_PROXY_ALERTING_ALLOW="hooks.slack.com,discord.com"
 ```
 
+With the `nemesis` CLI (`nemesis start`), the lists can live in `nemesis.toml` instead, as TOML lists; create the
+file with `nemesis config init` and check the result with `nemesis config show`:
+
+```toml
+[egress]
+llm = ["bedrock-runtime.us-east-1.amazonaws.com", "api.openai.com"]
+alerting = ["hooks.slack.com", "*.webhook.office.com"]
+jupyter = ["pypi.org", "files.pythonhosted.org"]
+ports = [443]   # destination ports for every role (default 443 and 80)
+```
+
+A role in `[egress]` replaces its `.env` value (an empty list allows nothing); a role left out keeps the `.env` value.
+An `EGRESS_PROXY_<ROLE>_ALLOW` set in the shell environment overrides both. `tools/nemesis-ctl.sh` does not read
+`nemesis.toml`, so starting with the script uses the `.env` values.
+
 Hosts for common Apprise services: Slack webhooks `hooks.slack.com` (bot tokens: `slack.com`), Discord `discord.com`,
 Microsoft Teams `*.webhook.office.com` (Workflows/Power Automate URLs: their `*.logic.azure.com` or
 `*.powerplatform.com` host), Telegram `api.telegram.org`, Mattermost/Rocket.Chat/`json://`/`form://`: the server's

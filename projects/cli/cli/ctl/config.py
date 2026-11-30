@@ -9,6 +9,7 @@ Command-line flags always win over the file.
 """
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,6 +37,15 @@ _DEPLOY_KEYS = {
 }
 
 
+# [egress]: destinations each egress-proxy role may reach (infra/egress-proxy/entrypoint.sh), passed to Compose as
+# EGRESS_PROXY_<ROLE>_ALLOW / EGRESS_PROXY_ALLOWED_PORTS
+EGRESS_ROLES = ("llm", "alerting", "titus", "jupyter")
+_EGRESS_KEYS = {*EGRESS_ROLES, "ports"}
+# The entrypoint's HOST_RE: a host name, "*.domain" (the domain and its subdomains) or "*" (every public destination)
+_LABEL = r"[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?"
+EGRESS_HOST_RE = re.compile(rf"^(\*|(\*\.)?{_LABEL}(\.{_LABEL})*)$")
+
+
 class ConfigError(Exception):
     """The config file is invalid, or the Nemesis checkout could not be found."""
 
@@ -52,6 +62,9 @@ class DeployConfig:
     wait_timeout: int | None = None
     enrichment_replicas: str | int | None = None  # "auto" or a count
     project_dir: Path | None = None
+    # [egress]: role -> allowed destinations, and the allowed destination ports (None: not set in the file)
+    egress_allow: dict[str, list[str]] = field(default_factory=dict)
+    egress_ports: list[int] | None = None
     source: Path | None = None  # file this was loaded from
 
 
@@ -118,7 +131,48 @@ def load_config(path: Path) -> DeployConfig:
         _expect(deploy["project_dir"], str, "project_dir", path)
         # Relative paths are relative to the config file
         cfg.project_dir = (path.parent / Path(deploy["project_dir"]).expanduser()).resolve()
+    _load_egress(data.get("egress", {}), cfg, path)
     return cfg
+
+
+def _load_egress(egress: object, cfg: DeployConfig, path: Path) -> None:
+    """The [egress] table: lists of destinations per role, and `ports`."""
+    if not isinstance(egress, dict):
+        raise ConfigError(f"{path}: [egress] must be a table")
+    if unknown := sorted(set(egress) - _EGRESS_KEYS):
+        raise ConfigError(
+            f"{path}: unknown key(s) in [egress]: {', '.join(unknown)} (roles: {', '.join(EGRESS_ROLES)}, and ports)"
+        )
+    for role in EGRESS_ROLES:
+        if role not in egress:
+            continue
+        hosts = egress[role]
+        if not isinstance(hosts, list) or not all(isinstance(h, str) for h in hosts):
+            raise ConfigError(f"{path}: egress.{role} must be a list of host names, got {hosts!r}")
+        for host in hosts:
+            if not EGRESS_HOST_RE.match(host):
+                raise ConfigError(
+                    f"{path}: egress.{role}: invalid destination {host!r} (use host names, *.domain or *)"
+                )
+        cfg.egress_allow[role] = [h.lower() for h in hosts]
+    if "ports" in egress:
+        ports = egress["ports"]
+        if (
+            not isinstance(ports, list)
+            or not ports
+            or not all(isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 65535 for p in ports)
+        ):
+            raise ConfigError(f"{path}: egress.ports must be a non-empty list of port numbers, got {ports!r}")
+        cfg.egress_ports = ports
+
+
+def egress_environment(cfg: DeployConfig, environ: dict[str, str] | os._Environ) -> dict[str, str]:
+    """EGRESS_PROXY_* values for Compose from [egress]. A variable already set in the environment wins (as with
+    PHOENIX_ENABLED); either one wins over .env, which Compose reads last."""
+    env = {f"EGRESS_PROXY_{role.upper()}_ALLOW": ",".join(hosts) for role, hosts in cfg.egress_allow.items()}
+    if cfg.egress_ports is not None:
+        env["EGRESS_PROXY_ALLOWED_PORTS"] = ",".join(str(p) for p in cfg.egress_ports)
+    return {name: value for name, value in env.items() if name not in environ}
 
 
 def _find_upwards(start: Path) -> Path | None:
@@ -202,4 +256,15 @@ wait = false
 
 # Only useful in ~/.config/nemesis/nemesis.toml: the checkout to manage when not run from inside one.
 # project_dir = "~/Nemesis"
+
+# Destinations the egress proxy lets each role reach (docs/network.md). Host names, "*.domain" (the domain and its
+# subdomains) or "*" (every public destination); private and cloud-metadata addresses are always refused.
+# A role left out keeps its .env value (EGRESS_PROXY_<ROLE>_ALLOW); an empty list allows nothing.
+# $EGRESS_PROXY_<ROLE>_ALLOW in the environment overrides this. tools/nemesis-ctl.sh does not read this file.
+[egress]
+# llm = ["bedrock-runtime.us-east-1.amazonaws.com"]      # LiteLLM's model providers
+# alerting = ["hooks.slack.com", "*.webhook.office.com"] # Apprise notification services
+# jupyter = ["pypi.org", "files.pythonhosted.org"]
+# titus = ["*"]                                          # secret validation (only with ENABLE_VALIDATION)
+# ports = [443, 80]                                      # destination ports for every role
 """

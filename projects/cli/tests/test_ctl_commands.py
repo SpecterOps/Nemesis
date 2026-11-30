@@ -1,11 +1,12 @@
 """nemesis.toml loading and the start/stop/clean/status/logs/config commands (docker is faked)."""
 
+import re
 from pathlib import Path
 
 import pytest
 from cli.ctl import compose
 from cli.ctl.compose import Controller, Deployment, compose_command
-from cli.ctl.config import ConfigError, load_config, load_effective_config
+from cli.ctl.config import ConfigError, egress_environment, load_config, load_effective_config
 from cli.main import cli
 from click.testing import CliRunner
 
@@ -253,3 +254,87 @@ def test_invalid_config_reported_cleanly(checkout):
     result = invoke("stop", "prod", "--project-dir", str(checkout))
     assert result.exit_code == 1
     assert "unknown key(s) in [deploy]: nope" in result.output
+
+
+# --- [egress]: egress-proxy allowlists ---
+
+
+def test_egress_config_parsed(tmp_path):
+    cfg = load_config(
+        write_toml(
+            tmp_path / "n.toml",
+            '[egress]\nllm = ["bedrock-runtime.us-east-1.amazonaws.com", "API.OpenAI.com"]\n'
+            'alerting = ["*.webhook.office.com"]\njupyter = []\nports = [443]\n',
+        )
+    )
+    assert cfg.egress_allow == {
+        "llm": ["bedrock-runtime.us-east-1.amazonaws.com", "api.openai.com"],
+        "alerting": ["*.webhook.office.com"],
+        "jupyter": [],
+    }
+    assert cfg.egress_ports == [443]
+
+
+def test_egress_environment_and_precedence(tmp_path):
+    cfg = load_config(
+        write_toml(
+            tmp_path / "n.toml", '[egress]\nllm = ["a.example.com", "*.b.example"]\ntitus = ["*"]\nports = [443, 80]\n'
+        )
+    )
+    assert egress_environment(cfg, {}) == {
+        "EGRESS_PROXY_LLM_ALLOW": "a.example.com,*.b.example",
+        "EGRESS_PROXY_TITUS_ALLOW": "*",
+        "EGRESS_PROXY_ALLOWED_PORTS": "443,80",
+    }
+    # A variable set in the environment wins over the file; roles not in the file are left to .env
+    env = egress_environment(cfg, {"EGRESS_PROXY_LLM_ALLOW": "override.example"})
+    assert "EGRESS_PROXY_LLM_ALLOW" not in env and "EGRESS_PROXY_ALERTING_ALLOW" not in env
+    assert egress_environment(load_config(write_toml(tmp_path / "e.toml", "")), {}) == {}
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ('[egress]\nllm = "api.openai.com"\n', "must be a list of host names"),
+        ("[egress]\nllm = [1]\n", "must be a list of host names"),
+        ('[egress]\nllm = ["https://api.openai.com"]\n', "invalid destination"),
+        ('[egress]\nllm = ["api.openai.com\\nmalicious: true"]\n', "invalid destination"),
+        ('[egress]\nllm = ["a b"]\n', "invalid destination"),
+        ('[egress]\nllm = ["*example.com"]\n', "invalid destination"),
+        ('[egress]\nopenai = ["api.openai.com"]\n', "unknown key(s) in [egress]: openai"),
+        ("[egress]\nports = []\n", "non-empty list of port numbers"),
+        ("[egress]\nports = [0]\n", "non-empty list of port numbers"),
+        ("[egress]\nports = [70000]\n", "non-empty list of port numbers"),
+        ('[egress]\nports = ["443"]\n', "non-empty list of port numbers"),
+        ("[egress]\nports = [true]\n", "non-empty list of port numbers"),
+        ('egress = "x"\n', "[egress] must be a table"),
+    ],
+)
+def test_invalid_egress_config_is_rejected(tmp_path, body, message):
+    with pytest.raises(ConfigError, match=re.escape(message)):
+        load_config(write_toml(tmp_path / "n.toml", body))
+
+
+def test_start_passes_egress_allowlists_to_compose(checkout, calls, monkeypatch):
+    monkeypatch.delenv("EGRESS_PROXY_LLM_ALLOW", raising=False)
+    monkeypatch.setenv("EGRESS_PROXY_ALERTING_ALLOW", "from-environment.example")
+    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
+    (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
+    write_toml(
+        checkout / "nemesis.toml",
+        '[egress]\nllm = ["bedrock-runtime.us-east-1.amazonaws.com", "api.openai.com"]\nalerting = ["hooks.slack.com"]\n',
+    )
+    result = invoke("start", "prod", "--project-dir", str(checkout))
+    assert result.exit_code == 0, result.output
+    _, env = calls[-1]
+    assert env["EGRESS_PROXY_LLM_ALLOW"] == "bedrock-runtime.us-east-1.amazonaws.com,api.openai.com"
+    assert env["EGRESS_PROXY_ALERTING_ALLOW"] == "from-environment.example"  # the environment wins
+    shown = invoke("config", "show", "--project-dir", str(checkout))
+    assert "egress.llm       = bedrock-runtime.us-east-1.amazonaws.com, api.openai.com" in shown.output
+    assert "egress.jupyter   = (not set: .env EGRESS_PROXY_JUPYTER_ALLOW)" in shown.output
+
+
+def test_example_config_egress_section_is_valid_and_empty(checkout):
+    assert invoke("config", "init", "--project-dir", str(checkout)).exit_code == 0
+    cfg = load_config(checkout / "nemesis.toml")
+    assert cfg.egress_allow == {} and cfg.egress_ports is None

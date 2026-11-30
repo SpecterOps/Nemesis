@@ -16,6 +16,7 @@ from cli.ctl.compose import (
 )
 from cli.ctl.config import (
     CONFIG_ENVVAR,
+    EGRESS_ROLES,
     ENVIRONMENTS,
     EXAMPLE_CONFIG,
     PROFILES,
@@ -23,6 +24,7 @@ from cli.ctl.config import (
     PROJECT_DIR_ENVVAR,
     ConfigError,
     DeployConfig,
+    egress_environment,
     load_effective_config,
     user_config_path,
 )
@@ -123,7 +125,14 @@ def _deployment(
         raise click.ClickException(str(e)) from e
     timeout = wait_timeout or r.cfg.wait_timeout or DEFAULT_WAIT_TIMEOUT
     return Deployment(
-        r.environment, r.profiles, build, phoenix, wait=wait, wait_timeout=timeout, enrichment_replicas=replicas
+        r.environment,
+        r.profiles,
+        build,
+        phoenix,
+        wait=wait,
+        wait_timeout=timeout,
+        enrichment_replicas=replicas,
+        egress_env=egress_environment(r.cfg, os.environ),
     )
 
 
@@ -261,6 +270,13 @@ def config_show(config_path, project_dir):
     click.echo(f"phoenix_enabled = {'(default: true)' if cfg.phoenix_enabled is None else cfg.phoenix_enabled}")
     replicas = AUTO if cfg.enrichment_replicas is None else cfg.enrichment_replicas
     click.echo(f"enrichment_replicas = {replicas} (prod)")
+    for role in EGRESS_ROLES:
+        if role in cfg.egress_allow:
+            click.echo(f"egress.{role:<9} = {', '.join(cfg.egress_allow[role]) or '(nothing)'}")
+        else:
+            click.echo(f"egress.{role:<9} = (not set: .env EGRESS_PROXY_{role.upper()}_ALLOW)")
+    if cfg.egress_ports is not None:
+        click.echo(f"egress.ports     = {', '.join(str(p) for p in cfg.egress_ports)}")
 
 
 @config_group.command("init")
