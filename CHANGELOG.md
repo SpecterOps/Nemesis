@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helm: NetworkPolicies (default deny, explicit allows, restricted egress for the file parsers) and a ServiceAccount per app; `fileEnrichment.extraEnv` for any file-enrichment setting
 - Time and memory limits for enrichment modules and parsers, all configurable (see [Module Timeouts and Parser Limits](docs/enrichment_configuration.md#module-timeouts-and-parser-limits))
 - End-to-end tracing of file deliveries across web-api, file-enrichment and document conversion
+- An egress proxy ([VEY](https://github.com/VEY-OSS/vey) vey-proxy) as the only way out to the internet, with a user and a destination allowlist per client role: `EGRESS_PROXY_<ROLE>_ALLOW` in `.env`, `egressProxy` in the Helm values (see [Network Isolation and the Egress Proxy](docs/network.md))
 
 ### Changed
 
@@ -38,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dapr sidecars listen only inside their app's container, require the API token, and each app can read only the secrets it needs
 - The RabbitMQ and LiteLLM UIs are behind the Nemesis login; the RabbitMQ account is accepted only on the logged-in UI session; cross-site requests are blocked and only HTTPS is exposed
 - Helm: no ServiceAccount can read the namespace's Secrets, and pods don't mount an API token
+- Docker Compose network isolation: instead of one flat network, each container joins only the networks it needs; all but Traefik's and the egress proxy's are internal (no route off the host). The parsers have no internet access, Gotenberg shares a network only with its callers, and Dapr resolves app IDs through Docker DNS
+- Nothing reaches the internet directly: LiteLLM, Apprise alerting, Jupyter and Titus secret validation go through the egress proxy, which authenticates each of them, allows only the destinations listed for it (none for LiteLLM and alerting until configured) and always refuses private, loopback, link-local (cloud metadata) and CGNAT destinations; every request is logged. Helm: only the proxy's NetworkPolicy allows internet egress, and alerting, Jupyter, LiteLLM, Phoenix and agents get restricted egress
 - Crafted files can no longer hang or exhaust the enrichment service: bounded archive extraction (size and nesting depth), decompression-bomb checks for parquet, Office, tar and SQLite files, KDF iteration limits for certificates and DPAPI masterkeys, and fixes for infinite loops and ReDoS in DPAPI carving, OLE parsing and placeholder path matching
 - Other audit fixes across the CLI, connectors, web API, frontend and alerting (chat-mention defusal, read-only time-limited SQLite reads, YAML alias rejection, and more)
 

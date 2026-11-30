@@ -1,14 +1,14 @@
 # reference: https://docs.dapr.io/developing-applications/debugging/debugging-docker-compose/
 networks:
-  nemesis:
-    driver: bridge
+  # Docker publishes ports (and reaches host.docker.internal) only from a non-internal network
+  dev-host: {}
 
 services:
-  # Isolate the deployed service by removing its ports and taking it off the network
+  # Isolate the deployed service by removing its ports and taking it off the networks
   file-enrichment:
     ports: !reset []
-    networks: !reset
-      - ""
+    networks: !reset []
+    network_mode: none
 
   # The command args should match the service's sidecar values
   # in the docker-compose.yml file (<service>_dapr)
@@ -38,12 +38,16 @@ services:
         "5",
         "--app-channel-address",
         "host.docker.internal", # DO NOT CHANGE: Causes the sidecar look on the host for the App Channel
+        "--dapr-internal-grpc-port",
+        "50050",
       ]
 
-    network_mode: !reset "service:file-enrichment" # Reset the network_mode...
-    # network_mode: !reset "" # Reset the network_mode...
-    # networks:
-    #   - nemesis
+    network_mode: !reset null # Its own network namespace instead of the (isolated) app's
+    networks:
+      # The sidecar stands in for file-enrichment: other sidecars reach it as file-enrichment:50050
+      backend: { aliases: [file-enrichment] }
+      render: { aliases: [file-enrichment] }
+      dev-host: {}
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
@@ -56,14 +60,17 @@ services:
 
   # Open up SeaweedFS so file-enrichment being debugged can access it
   seaweedfs:
+    networks: [backend, dev-host]
     ports:
       - "127.0.0.1:8333:8333"
 
   otel-collector:
+    networks: [backend, dev-host]
     ports:
       - "127.0.0.1:4317:4317"
 
   postgres:
+    networks: [backend, dev-host]
     ports:
       - "127.0.0.1:5432:5432"
 

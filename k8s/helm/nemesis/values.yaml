@@ -53,6 +53,13 @@ credentials:
   # bcrypt: Traefik checks the hash on every request, and bcrypt costs ~50 ms of CPU each. To make one:
   #   printf 'n:%s' "$(openssl passwd -apr1 'your-password')"
   basicAuthUsers: ""
+  # Passwords of the egress proxy's users, one per client role (stored in the nemesis-egress-proxy Secret). Leave
+  # empty to generate random ones on install (kept across upgrades).
+  egressProxy:
+    llmPassword: ""
+    alertingPassword: ""
+    titusPassword: ""
+    jupyterPassword: ""
 
 # ============================================
 # Nemesis settings
@@ -637,6 +644,55 @@ gotenberg:
       cpu: "1"
       memory: 1Gi
 
+# ============================================
+# Egress proxy (docs/network.md)
+# ============================================
+# The only way out to the internet for Nemesis pods: an authenticated HTTP forward proxy (VEY vey-proxy; CONNECT for
+# HTTPS, no TLS interception). LiteLLM, alerting (Apprise), Jupyter and Titus secret validation use it, each as its
+# own user that may only reach the destinations allowed below; destinations that resolve to private, loopback,
+# link-local or CGNAT addresses (cluster services, cloud metadata, the LAN) are always refused. Every request is
+# logged to stdout. With networkPolicies.egress.restrict, the proxy is the only pod allowed to reach the internet.
+egressProxy:
+  enabled: true
+  image:
+    repository: ghcr.io/vey-oss/vey-proxy
+    # The Debian image: the Alpine build of this release dies with SIGILL on x86-64 CPUs without AVX2
+    tag: "1.15.2-debian"
+  port: 3128
+  # Destination ports every role may reach
+  allowedPorts: [443, 80]
+  # Destinations per role: comma-separated host names, "*.example.com" (example.com and its subdomains) or "*"
+  # (any public destination). Empty: nothing.
+  allow:
+    # LiteLLM's model providers, e.g. "api.openai.com,api.anthropic.com,*.openai.azure.com" or, for the default
+    # Bedrock model, "bedrock-runtime.us-east-1.amazonaws.com"
+    llm: ""
+    # Apprise's notification services (alerting.env.appriseUrls), e.g. "hooks.slack.com,discord.com"
+    alerting: ""
+    # Titus secret validation calls many services' APIs; the titus user exists only with
+    # titusScanner.env.enableValidation "true"
+    titus: "*"
+    # pip in Jupyter
+    jupyter: "pypi.org,files.pythonhosted.org"
+  # Never reached by the proxy's NetworkPolicy (the proxy refuses these resolved addresses itself as well)
+  blockedCidrs:
+    - 0.0.0.0/8
+    - 10.0.0.0/8
+    - 100.64.0.0/10
+    - 127.0.0.0/8
+    - 169.254.0.0/16
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+    - 224.0.0.0/4
+    - 240.0.0.0/4
+  resources:
+    requests:
+      cpu: 50m
+      memory: 32Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
+
 frontend:
   image:
     registry: ""
@@ -775,15 +831,24 @@ networkPolicies:
   allowHelmTest: true
   egress:
     # Parser pods (file-enrichment, document-conversion, titus-scanner, dotnet-service) may only reach this
-    # namespace, the Dapr control plane and DNS; gotenberg only DNS, the Dapr control plane and otel-collector
+    # namespace (Titus secret validation goes out through the egress proxy), the Dapr control plane and DNS; gotenberg
+    # only DNS, the Dapr control plane and otel-collector
     restrict: true
     # CIDRs every restricted pod may also reach (e.g. NodeLocal DNSCache 169.254.20.10/32)
     extraCidrs: []
-    # Extra NetworkPolicyEgressRule entries per pod, e.g. Titus secret validation (titusScanner.env) needs the
-    # internet:  titusScanner: [{to: [{ipBlock: {cidr: 0.0.0.0/0, except: [169.254.169.254/32]}}], ports: [{port: 443}]}]
+    # With egressProxy.enabled, the pods that used to reach the internet directly (alerting, Jupyter, LiteLLM,
+    # Phoenix, agents) are restricted the same way: this namespace (the egress proxy included), DNS and, for Dapr
+    # apps, the Dapr control plane. Only the egress proxy reaches the internet (egressProxy.blockedCidrs excluded).
+    # Extra NetworkPolicyEgressRule entries per pod, e.g. a direct route for one pod:
+    #   alerting: [{to: [{ipBlock: {cidr: 203.0.113.10/32}}], ports: [{port: 587}]}]
     extraRules:
       fileEnrichment: []
       documentConversion: []
       titusScanner: []
       dotnetService: []
       gotenberg: []
+      alerting: []
+      jupyter: []
+      litellm: []
+      phoenix: []
+      agents: []

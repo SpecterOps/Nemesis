@@ -19,6 +19,14 @@ from cli.ctl.config import PROFILES
 
 ACTIONS = ("start", "stop", "clean")
 
+# Egress proxy users, one per client role (infra/egress-proxy/entrypoint.sh)
+EGRESS_PROXY_PASSWORDS = (
+    "EGRESS_PROXY_LLM_PASSWORD",
+    "EGRESS_PROXY_ALERTING_PASSWORD",
+    "EGRESS_PROXY_TITUS_PASSWORD",
+    "EGRESS_PROXY_JUPYTER_PASSWORD",
+)
+
 # Secrets the compose files require (${NAME:?}) that nemesis-ctl generates when unset
 GENERATED_SECRETS = (
     "HASURA_ADMIN_SECRET",
@@ -29,6 +37,7 @@ GENERATED_SECRETS = (
     "S3_SECRET_KEY",
     "CHATBOT_DB_PASSWORD",
     "DAPR_API_TOKEN",
+    *EGRESS_PROXY_PASSWORDS,
 )
 # Credentials generated at start when unset, with the old public defaults that are kept (with a warning) if set
 CREDENTIAL_SECRETS = (
@@ -38,10 +47,12 @@ CREDENTIAL_SECRETS = (
     ("CHATBOT_DB_PASSWORD", ("chatbot_pass_change_me",)),
     # Authenticates the apps to their Dapr sidecars (DAPR_API_TOKEN on both)
     ("DAPR_API_TOKEN", ()),
+    # The egress proxy's users (the clients get them in their HTTPS_PROXY URLs)
+    *((name, ()) for name in EGRESS_PROXY_PASSWORDS),
 )
 # Derived at start from NEMESIS_PASSWORD; also required by compose.yaml
 NEMESIS_LOGIN = "NEMESIS_LOGIN_HTPASSWD"
-URL_CREDENTIALS = ("POSTGRES_USER", "POSTGRES_PASSWORD", "RABBITMQ_USER", "RABBITMQ_PASSWORD")
+URL_CREDENTIALS = ("POSTGRES_USER", "POSTGRES_PASSWORD", "RABBITMQ_USER", "RABBITMQ_PASSWORD", *EGRESS_PROXY_PASSWORDS)
 POSTGRES_VOLUME = "nemesis_postgres_data"
 DEFAULT_WAIT_TIMEOUT = 600  # seconds
 WAIT_POLL_INTERVAL = 2.0

@@ -1,6 +1,8 @@
 package config
 
 import (
+	"errors"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -25,6 +27,9 @@ type Config struct {
 	SnippetLength         int
 	EnableValidation      bool
 	ValidationWorkers     int
+	// Egress proxy for secret validation (http://user:password@host:port) and the hosts it must not be used for
+	ValidationProxyURL string
+	ValidationNoProxy  string
 	DisabledRules         []string
 	CustomRulesDir        string
 
@@ -65,6 +70,8 @@ func Load() *Config {
 		SnippetLength:      getEnvInt("SNIPPET_LENGTH", 512),
 		EnableValidation:   getEnvBool("ENABLE_VALIDATION", false),
 		ValidationWorkers:  getEnvInt("VALIDATION_WORKERS", 4),
+		ValidationProxyURL: getEnv("VALIDATION_PROXY_URL", ""),
+		ValidationNoProxy:  getEnv("VALIDATION_NO_PROXY", ""),
 		DisabledRules:      getEnvStringSlice("DISABLED_RULES"),
 		CustomRulesDir:        getEnv("CUSTOM_RULES_DIR", "/opt/titus"),
 		BulkMaxMessages:        max(1, getEnvInt("BULK_MAX_MESSAGES", 100)),
@@ -136,4 +143,38 @@ func getEnvBool(key string, defaultVal bool) bool {
 	default:
 		return false
 	}
+}
+
+// Never sent through the proxy: the Dapr sidecar (Go never proxies loopback anyway) and anything listed in
+// VALIDATION_NO_PROXY (the S3 endpoint and other Nemesis services)
+const alwaysNoProxy = "localhost,127.0.0.1,::1"
+
+// ApplyValidationProxy sends the outbound HTTP(S) requests of secret validation through the Nemesis egress proxy:
+// the container has no direct internet access. It sets the standard proxy environment variables, which Go's
+// http.ProxyFromEnvironment (the default transport, and the AWS/GCP/Azure SDK clients the validators use) reads
+// on first use, so it must run before any HTTP client is used. Nothing is set when validation is off or no proxy
+// is configured. Returns whether the proxy was applied. The error never contains the URL (it holds a password).
+func ApplyValidationProxy(cfg *Config, setenv func(key, value string) error) (bool, error) {
+	if !cfg.EnableValidation || cfg.ValidationProxyURL == "" {
+		return false, nil
+	}
+	u, err := url.Parse(cfg.ValidationProxyURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false, errors.New("VALIDATION_PROXY_URL must be an http(s)://[user:password@]host:port URL")
+	}
+	noProxy := alwaysNoProxy
+	if extra := strings.Trim(strings.TrimSpace(cfg.ValidationNoProxy), ","); extra != "" {
+		noProxy += "," + extra
+	}
+	values := map[string]string{
+		"HTTPS_PROXY": cfg.ValidationProxyURL, "https_proxy": cfg.ValidationProxyURL,
+		"HTTP_PROXY": cfg.ValidationProxyURL, "http_proxy": cfg.ValidationProxyURL,
+		"NO_PROXY": noProxy, "no_proxy": noProxy,
+	}
+	for key, value := range values {
+		if err := setenv(key, value); err != nil {
+			return false, errors.New("could not set " + key)
+		}
+	}
+	return true, nil
 }

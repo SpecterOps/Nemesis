@@ -3,6 +3,14 @@ kind: Configuration
 metadata:
   name: document-conversion-config
 spec:
+  # Docker Compose: an app ID resolves to <app-id>:50050 (each sidecar's --dapr-internal-grpc-port) through Docker
+  # DNS, which answers with the address on a network the caller shares with that app. mDNS (Dapr's default) does
+  # not work on the internal networks, which have no multicast route, and advertises one arbitrary address of a
+  # container on several networks.
+  nameResolution:
+    component: "nameformat"
+    configuration:
+      format: "{appid}:50050"
   # The secrets API (what the app reads through its sidecar) is limited to these; components still
   # resolve their own secretKeyRefs. Every other secret is refused.
   secrets:

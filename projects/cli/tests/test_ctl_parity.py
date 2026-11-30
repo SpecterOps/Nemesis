@@ -39,6 +39,12 @@ RECORDED_VARS = [
     "S3_SECRET_KEY",
     "CHATBOT_DB_PASSWORD",
     "DAPR_API_TOKEN",
+    "EGRESS_PROXY_LLM_PASSWORD",
+    "EGRESS_PROXY_ALERTING_PASSWORD",
+    "EGRESS_PROXY_TITUS_PASSWORD",
+    "EGRESS_PROXY_JUPYTER_PASSWORD",
+    "EGRESS_PROXY_LLM_PASSWORD_URLENC",
+    "EGRESS_PROXY_JUPYTER_PASSWORD_URLENC",
 ]
 
 STUB_DOCKER = (
@@ -268,6 +274,10 @@ GENERATED_CREDENTIALS = [
     "S3_SECRET_KEY",
     "CHATBOT_DB_PASSWORD",
     "DAPR_API_TOKEN",
+    "EGRESS_PROXY_LLM_PASSWORD",
+    "EGRESS_PROXY_ALERTING_PASSWORD",
+    "EGRESS_PROXY_TITUS_PASSWORD",
+    "EGRESS_PROXY_JUPYTER_PASSWORD",
 ]
 
 
@@ -282,6 +292,7 @@ def test_both_generate_every_credential_for_a_fresh_env_example(tmp_path, stub_p
     # The URL-encoded copies come from the generated values
     assert "POSTGRES_PASSWORD_URLENC=<random48>" in bash["calls"]
     assert "RABBITMQ_PASSWORD_URLENC=<random48>" in bash["calls"]
+    assert "EGRESS_PROXY_LLM_PASSWORD_URLENC=<random48>" in bash["calls"]
 
 
 def test_both_keep_a_set_credential_and_warn_on_public_defaults(tmp_path, stub_path):

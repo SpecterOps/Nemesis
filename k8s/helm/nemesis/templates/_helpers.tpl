@@ -486,3 +486,47 @@ secrets:
 {{- define "nemesis.daprDbAndStorageSecrets" -}}
 {{- list "POSTGRES_USER" "POSTGRES_PASSWORD" "POSTGRES_HOST" "POSTGRES_PORT" "POSTGRES_DB" "POSTGRES_PARAMETERS" "S3_ACCESS_KEY" "S3_SECRET_KEY" | toJson -}}
 {{- end }}
+
+{{/*
+Password of an egress proxy role (credentials.egressProxy.<role>Password; generated when empty), in the
+nemesis-egress-proxy Secret. dict: context, role (llm, alerting, titus, jupyter)
+*/}}
+{{- define "nemesis.egressProxyPassword" -}}
+{{- $creds := .context.Values.credentials.egressProxy | default dict -}}
+{{- $key := printf "%sPassword" .role -}}
+{{- include "nemesis.generatedSecret" (dict "context" .context "secret" "nemesis-egress-proxy" "name" (printf "EGRESS_PROXY_%s_PASSWORD" (upper .role)) "value" (index $creds $key | default "") "path" (printf "credentials.egressProxy.%s" $key)) -}}
+{{- end }}
+
+{{/* The proxy URL of an egress proxy role, with its credentials. dict: context, role */}}
+{{- define "nemesis.egressProxyUrl" -}}
+http://{{ .role }}:{{ include "nemesis.urlEncode" (include "nemesis.egressProxyPassword" .) }}@egress-proxy:{{ .context.Values.egressProxy.port }}
+{{- end }}
+
+{{/*
+Hosts never sent through the egress proxy: loopback (each app's Dapr sidecar, gRPC included), cluster DNS names and
+every Nemesis service
+*/}}
+{{- define "nemesis.noProxy" -}}
+{{- $names := list "localhost" "127.0.0.1" "::1" ".svc" ".cluster.local" "egress-proxy" "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "alerting" "housekeeping" "gotenberg" "frontend" "jupyter" "agents" "litellm" "phoenix" "hasura" "postgres" "pgbouncer" "rabbitmq" "seaweedfs" "otel-collector" "jaeger" "loki" "alloy" "grafana" "prometheus" "node-exporter" "postgres-exporter" -}}
+{{- join "," $names -}}
+{{- end }}
+
+{{/*
+HTTP(S)_PROXY and NO_PROXY for a container that reaches the internet through the egress proxy (nothing when
+egressProxy.enabled is false). dict: context, role. Usage: under a container's env
+*/}}
+{{- define "nemesis.egressProxyEnv" -}}
+{{- if .context.Values.egressProxy.enabled }}
+{{- range list "HTTPS_PROXY" "HTTP_PROXY" "https_proxy" "http_proxy" }}
+- name: {{ . }}
+  valueFrom:
+    secretKeyRef:
+      name: nemesis-egress-proxy
+      key: {{ $.role }}-url
+{{- end }}
+- name: NO_PROXY
+  value: {{ include "nemesis.noProxy" .context | quote }}
+- name: no_proxy
+  value: {{ include "nemesis.noProxy" .context | quote }}
+{{- end }}
+{{- end }}

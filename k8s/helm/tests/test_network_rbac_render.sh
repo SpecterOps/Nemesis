@@ -19,6 +19,9 @@ render "$TMP/all.yaml" "${ALL[@]}"
 render "$TMP/minimal.yaml" --set monitoring.enabled=false
 render "$TMP/off.yaml" "${ALL[@]}" --set networkPolicies.enabled=false
 render "$TMP/no-egress.yaml" "${ALL[@]}" --set networkPolicies.egress.restrict=false
+render "$TMP/no-proxy.yaml" "${ALL[@]}" --set egressProxy.enabled=false
+render "$TMP/proxy-custom.yaml" "${ALL[@]}" --set 'egressProxy.allowedPorts={443}' \
+  --set-string 'egressProxy.allow.llm=api.openai.com\,*.openai.azure.com' --set titusScanner.env.enableValidation=true
 render "$TMP/extras.yaml" "${ALL[@]}" \
   --set 'networkPolicies.extraIngressFrom[0].namespaceSelector.matchLabels.team=edge' \
   --set 'networkPolicies.egress.extraCidrs[0]=169.254.20.10/32' \
@@ -26,13 +29,14 @@ render "$TMP/extras.yaml" "${ALL[@]}" \
   --set 'networkPolicies.egress.extraRules.titusScanner[0].ports[0].port=443' \
   --set 'networkPolicies.ingressController.namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=traefik'
 
-python3 - "$TMP" <<'EOF'
+python3 - "$TMP" "$(cd "$CHART/../../.." && pwd)" <<'EOF'
 import sys
 from pathlib import Path
 
 import yaml
 
 tmp = Path(sys.argv[1])
+repo = Path(sys.argv[2])
 failures = 0
 
 
@@ -186,20 +190,103 @@ check("every Dapr pod has a sidecar policy", {t for t, _, p in edges if p == 500
 # egress
 egress = {n["spec"]["podSelector"]["matchLabels"]["app.kubernetes.io/name"]: n for n in nps if "Egress" in n["spec"]["policyTypes"]}
 parsers = {"file-enrichment", "document-conversion", "titus-scanner", "dotnet-service", "gotenberg"}
-check("egress is restricted for every parser pod", set(egress) == parsers)
+# Pods that used to reach the internet directly: now only through the egress proxy
+proxied = {"alerting", "jupyter", "litellm", "phoenix", "agents"}
+check(f"egress is restricted for every parser pod, every former internet client and the proxy (got {sorted(egress)})",
+      set(egress) == parsers | proxied | {"egress-proxy"})
 
 
 def egress_peers(np):
     return [(peer_name(p), tuple(sorted(x["port"] for x in r.get("ports", [])))) for r in np["spec"]["egress"] for p in r["to"]]
 
 
-for app in sorted(parsers):
+for app in sorted(parsers | proxied):
     peers = egress_peers(egress[app])
     check(f"{app}: egress allows DNS", ("ns:kube-system", (53, 53)) in peers)
-    check(f"{app}: egress allows the Dapr control plane", ("ns:dapr-system", ()) in peers)
+    dapr = app in parsers or app in ("alerting", "agents")
+    check(f"{app}: egress {'allows' if dapr else 'does not allow'} the Dapr control plane", (("ns:dapr-system", ()) in peers) == dapr)
     check(f"{app}: no internet or ipBlock egress by default", not any(n.startswith("cidr:") for n, _ in peers))
-for app in sorted(parsers - {"gotenberg"}):
-    check(f"{app}: egress allows this namespace", ("*", ()) in egress_peers(egress[app]))
+for app in sorted((parsers - {"gotenberg"}) | proxied):
+    check(f"{app}: egress allows this namespace (the egress proxy included)", ("*", ()) in egress_peers(egress[app]))
+
+# the egress proxy
+proxy_rules = egress["egress-proxy"]["spec"]["egress"]
+proxy_peers = egress_peers(egress["egress-proxy"])
+check("egress-proxy: egress allows DNS", ("ns:kube-system", (53, 53)) in proxy_peers)
+check("egress-proxy: the internet only on 80/443", ("cidr:0.0.0.0/0", (80, 443)) in proxy_peers)
+check("egress-proxy: no namespace-wide egress", ("*", ()) not in proxy_peers)
+excepts = [set(p["ipBlock"].get("except", [])) for r in proxy_rules for p in r["to"] if "ipBlock" in p]
+check("egress-proxy: the internet rule excludes the private, link-local and CGNAT ranges",
+      excepts and {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "127.0.0.0/8"} <= excepts[0])
+others_with_internet = [a for a, n in egress.items() if a != "egress-proxy" and any(x.startswith("cidr:0.0.0.0") for x, _ in egress_peers(n))]
+check("only the egress proxy has internet egress", not others_with_internet)
+for client in ("alerting", "titus-scanner", "litellm", "jupyter"):
+    check(f"allows {client} -> egress-proxy:3128", allowed(edges, "egress-proxy", client, 3128))
+for other in ("agents", "phoenix", "web-api", "file-enrichment", "gotenberg", "hasura", "frontend"):
+    check(f"denies {other} -> egress-proxy:3128", not allowed(edges, "egress-proxy", other, 3128))
+
+workloads = {d["metadata"]["name"]: d for d in kind(objs, "Deployment")}
+proxy_pod = workloads["egress-proxy"]["spec"]["template"]["spec"]
+proxy_ctr = proxy_pod["containers"][0]
+check("egress-proxy runs as non-root with a read-only root filesystem and no capabilities",
+      proxy_pod["securityContext"]["runAsNonRoot"] and proxy_pod["securityContext"]["runAsUser"] == 65534
+      and proxy_ctr["securityContext"]["readOnlyRootFilesystem"] and proxy_ctr["securityContext"]["capabilities"]["drop"] == ["ALL"]
+      and proxy_ctr["securityContext"]["allowPrivilegeEscalation"] is False)
+check("egress-proxy has a small memory limit", proxy_ctr["resources"]["limits"]["memory"] == "128Mi")
+check("egress-proxy image is pinned", proxy_ctr["image"] == "ghcr.io/vey-oss/vey-proxy:1.15.2-debian")
+
+
+def env_of(name, container=0):
+    return {e["name"]: e for e in workloads[name]["spec"]["template"]["spec"]["containers"][container]["env"]}
+
+
+proxy_env = env_of("egress-proxy")
+check("egress-proxy: llm and alerting allow nothing by default",
+      proxy_env["EGRESS_PROXY_LLM_ALLOW"]["value"] == "" and proxy_env["EGRESS_PROXY_ALERTING_ALLOW"]["value"] == "")
+check("egress-proxy: jupyter allows PyPI by default",
+      proxy_env["EGRESS_PROXY_JUPYTER_ALLOW"]["value"] == "pypi.org,files.pythonhosted.org")
+check("egress-proxy: titus only with validation (off by default)", proxy_env["ENABLE_VALIDATION"]["value"] == "false")
+check("egress-proxy: passwords come from the nemesis-egress-proxy Secret",
+      all(proxy_env[f"EGRESS_PROXY_{r}_PASSWORD"]["valueFrom"]["secretKeyRef"]["name"] == "nemesis-egress-proxy"
+          for r in ("LLM", "ALERTING", "TITUS", "JUPYTER")))
+for name, role in (("alerting", "alerting"), ("litellm", "llm"), ("jupyter", "jupyter")):
+    env = env_of(name)
+    check(f"{name}: HTTPS_PROXY is its role's proxy URL",
+          all(env[k]["valueFrom"]["secretKeyRef"] == {"name": "nemesis-egress-proxy", "key": f"{role}-url"}
+              for k in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")))
+    no_proxy = env["NO_PROXY"]["value"].split(",")
+    check(f"{name}: NO_PROXY covers loopback and the cluster", {"localhost", "127.0.0.1", "::1", ".svc", ".cluster.local", "hasura", "postgres"} <= set(no_proxy))
+check("litellm: aiohttp honors the proxy variables", env_of("litellm")["AIOHTTP_TRUST_ENV"]["value"] == "True")
+titus_env = env_of("titus-scanner")
+check("titus-scanner: only the validation proxy URL, no proxy variables",
+      titus_env["VALIDATION_PROXY_URL"]["valueFrom"]["secretKeyRef"]["key"] == "titus-url"
+      and not {"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} & set(titus_env))
+for name in ("web-api", "file-enrichment", "document-conversion", "dotnet-service", "gotenberg", "housekeeping", "agents", "hasura"):
+    check(f"{name}: no proxy variables", not {"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} & set(env_of(name)))
+secret = next(d for d in kind(objs, "Secret") if d["metadata"]["name"] == "nemesis-egress-proxy")
+check("the proxy URLs carry the generated passwords",
+      all(secret["stringData"][f"{r}-url"] == f"http://{r}:{secret['stringData'][f'EGRESS_PROXY_{r.upper()}_PASSWORD']}@egress-proxy:3128"
+          for r in ("llm", "alerting", "titus", "jupyter")))
+script = next(d for d in kind(objs, "ConfigMap") if d["metadata"]["name"] == "egress-proxy")["data"]["entrypoint.sh"]
+check("the entrypoint ConfigMap is infra/egress-proxy/entrypoint.sh",
+      script.rstrip("\n") == (repo / "infra/egress-proxy/entrypoint.sh").read_text().rstrip("\n"))
+
+custom = docs("proxy-custom.yaml")
+c_proxy = {d["metadata"]["name"]: d for d in kind(custom, "Deployment")}["egress-proxy"]["spec"]["template"]["spec"]["containers"][0]
+c_env = {e["name"]: e.get("value") for e in c_proxy["env"]}
+check("allowlists and ports come from values", c_env["EGRESS_PROXY_LLM_ALLOW"] == "api.openai.com,*.openai.azure.com"
+      and c_env["EGRESS_PROXY_ALLOWED_PORTS"] == "443" and c_env["ENABLE_VALIDATION"] == "true")
+c_np = {n["metadata"]["name"]: n for n in kind(custom, "NetworkPolicy")}["restrict-egress-egress-proxy"]
+check("the proxy NetworkPolicy follows allowedPorts", ("cidr:0.0.0.0/0", (443,)) in egress_peers(c_np))
+
+no_proxy_docs = docs("no-proxy.yaml")
+check("egressProxy.enabled=false renders no proxy", not [d for d in no_proxy_docs if "egress-proxy" in d["metadata"]["name"]])
+np_egress = {n["spec"]["podSelector"]["matchLabels"]["app.kubernetes.io/name"] for n in kind(no_proxy_docs, "NetworkPolicy") if "Egress" in n["spec"]["policyTypes"]}
+check("egressProxy.enabled=false leaves the former internet clients unrestricted", np_egress == parsers)
+np_workloads = {d["metadata"]["name"]: d for d in kind(no_proxy_docs, "Deployment")}
+check("egressProxy.enabled=false sets no proxy variables",
+      not any(e["name"] in ("HTTPS_PROXY", "VALIDATION_PROXY_URL") for d in np_workloads.values()
+              for c in d["spec"]["template"]["spec"]["containers"] for e in c.get("env", [])))
 gt = egress_peers(egress["gotenberg"])
 check("gotenberg: no namespace-wide egress", ("*", ()) not in gt)
 check("gotenberg: egress only to otel-collector in the namespace", [p for p in gt if not p[0].startswith("ns:")] == [("otel-collector", (4317,))])
@@ -210,7 +297,7 @@ check("networkPolicies.enabled=false renders no NetworkPolicy", not kind(off, "N
 no_egress = docs("no-egress.yaml")
 check("egress.restrict=false drops only the egress policies",
       not [n for n in kind(no_egress, "NetworkPolicy") if "Egress" in n["spec"]["policyTypes"]]
-      and len(kind(no_egress, "NetworkPolicy")) == len(nps) - len(parsers))
+      and len(kind(no_egress, "NetworkPolicy")) == len(nps) - len(egress))
 minimal = docs("minimal.yaml")
 min_names = {labels.get("app.kubernetes.io/name") for _, labels, _, _ in pod_specs(minimal)}
 min_refs = set()

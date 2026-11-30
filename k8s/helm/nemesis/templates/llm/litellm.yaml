@@ -88,6 +88,14 @@ spec:
             # Trust the ingress's X-Forwarded-Proto so LiteLLM's redirects stay on https
             - name: FORWARDED_ALLOW_IPS
               value: "*"
+            # Model providers are reached through the egress proxy (role llm: egressProxy.allow.llm). httpx and boto3
+            # read the proxy variables; LiteLLM's aiohttp transport only with AIOHTTP_TRUST_ENV.
+            {{- include "nemesis.egressProxyEnv" (dict "context" . "role" "llm") | nindent 12 }}
+            - name: AIOHTTP_TRUST_ENV
+              value: "True"
+            # Use the model cost map bundled with LiteLLM instead of fetching it from GitHub at startup
+            - name: LITELLM_LOCAL_MODEL_COST_MAP
+              value: "True"
           volumeMounts:
             - name: config
               mountPath: /app/config.yml

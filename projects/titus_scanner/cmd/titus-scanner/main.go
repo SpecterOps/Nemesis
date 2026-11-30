@@ -28,6 +28,18 @@ func main() {
 	// Configure structured logging
 	initLogging(cfg.LogLevel)
 
+	// Secret validation reaches the internet only through the egress proxy; set it up before any HTTP client runs
+	proxied, err := config.ApplyValidationProxy(cfg, os.Setenv)
+	if err != nil {
+		slog.Error("Invalid validation proxy configuration", "error", err)
+		os.Exit(1)
+	}
+	if proxied {
+		slog.Info("Secret validation uses the egress proxy")
+	} else if cfg.EnableValidation {
+		slog.Warn("Secret validation is enabled but VALIDATION_PROXY_URL is not set; validation requests go direct")
+	}
+
 	slog.Info("Starting titus-scanner service",
 		"port", cfg.AppPort,
 		"pubsub_name", cfg.PubsubName,

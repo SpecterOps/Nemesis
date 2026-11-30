@@ -234,7 +234,23 @@ other pod. The parser pods (file-enrichment, document-conversion, titus-scanner,
 open connections inside the namespace, to the Dapr control plane and to DNS; Gotenberg only to DNS, the Dapr
 control plane and the trace collector. The matrix is in the template; settings are under `networkPolicies`
 in `values.yaml` (`enabled`, the Traefik namespace, `extraIngressFrom`, `egress.extraCidrs`,
-`egress.extraRules` per app, e.g. internet access for Titus secret validation).
+`egress.extraRules` per app).
+
+Nothing but the **egress proxy** (`egressProxy` in `values.yaml`, see [Network Isolation and the Egress
+Proxy](network.md)) reaches the internet. LiteLLM (model providers), alerting (Apprise), Jupyter (`pip`) and
+Titus secret validation use it, each as its own user that may only reach the hosts listed under
+`egressProxy.allow` (nothing for LiteLLM and alerting by default, PyPI for Jupyter, any public host for Titus while
+`titusScanner.env.enableValidation` is `"true"`); the proxy refuses private, loopback, link-local and CGNAT
+destinations whatever the list says. Its users' passwords are generated into the `nemesis-egress-proxy` Secret. The
+pods that used to reach the internet directly (alerting, Jupyter, LiteLLM, Phoenix, agents) get the parsers' egress
+rules, and only the proxy's policy allows `0.0.0.0/0` (minus `egressProxy.blockedCidrs`) on `egressProxy.allowedPorts`.
+For example, for OpenAI models and Slack notifications:
+
+```bash
+helm upgrade nemesis ./k8s/helm/nemesis --namespace nemesis --reuse-values \
+  --set-string 'egressProxy.allow.llm=api.openai.com' \
+  --set-string 'egressProxy.allow.alerting=hooks.slack.com'
+```
 
 The policies need a CNI that enforces them: k3s/k3d (built-in kube-router) does by default; on EKS enable
 network policy in the VPC CNI add-on (`enableNetworkPolicy: "true"`), otherwise they are silently ignored.

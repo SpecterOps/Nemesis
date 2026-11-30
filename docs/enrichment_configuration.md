@@ -155,6 +155,10 @@ To enable secret validation:
 export ENABLE_VALIDATION=true
 ```
 
+Validation requests reach the internet only through the [egress proxy](network.md#the-egress-proxy) (role `titus`,
+which may reach any public destination, `EGRESS_PROXY_TITUS_ALLOW`, and exists only while validation is on). Validators
+that don't use HTTP(S), such as database logins, can't connect.
+
 When enabled, each detected secret is validated and assigned one of three outcomes:
 
 | Status | Label | Description |

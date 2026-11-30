@@ -3,6 +3,11 @@
 # - It mounts local source code for live-reloading.
 # - It adjusts commands and environment for a better dev experience.
 
+networks:
+  # Development only: Docker publishes ports only from a non-internal network, so the services that publish a port to
+  # the host here also join this one (which also routes them to the internet; production has no such network)
+  dev-host: {}
+
 services:
   web-api:
     image: !reset null
@@ -161,5 +166,6 @@ services:
 
   postgres:
     # expose the port locally
+    networks: [backend, dev-host]
     ports:
       - "127.0.0.1:5432:5432"

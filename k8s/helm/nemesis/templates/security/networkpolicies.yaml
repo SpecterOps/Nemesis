@@ -66,6 +66,13 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
 {{- if .Values.jupyter.enabled }}
 {{- $matrix = append $matrix (dict "name" "jupyter" "rules" (list (dict "traefik" true "ports" (list $v.jupyter.port)))) }}
 {{- end }}
+{{- /* The egress proxy: only its clients (each authenticates as its own role) */ -}}
+{{- $proxyClients := list "alerting" "titus-scanner" }}
+{{- if $llm }}{{ $proxyClients = append $proxyClients "litellm" }}{{ end }}
+{{- if .Values.jupyter.enabled }}{{ $proxyClients = append $proxyClients "jupyter" }}{{ end }}
+{{- if $v.egressProxy.enabled }}
+{{- $matrix = append $matrix (dict "name" "egress-proxy" "rules" (list (dict "from" $proxyClients "ports" (list $v.egressProxy.port)))) }}
+{{- end }}
 {{- if $llm }}
 {{- $matrix = concat $matrix (list
   (dict "name" "agents" "rules" (list (dict "traefik" true "ports" (list $v.llm.agents.mcpPort))))
@@ -189,9 +196,16 @@ spec:
 Egress: the parser pods (they open attacker-supplied files) may only reach this namespace, the Dapr
 control plane and DNS, plus networkPolicies.egress.extraCidrs / the per-app extra rules. Gotenberg
 renders attacker-influenced documents and gets less: DNS, the Dapr control plane and the trace collector.
+With the egress proxy, the pods that used to reach the internet directly (alerting, Jupyter, LiteLLM, Phoenix,
+agents) get the parsers' rules too, and only the egress proxy reaches the internet (never the private ranges).
 */ -}}
 {{- if $np.egress.restrict }}
 {{- $parsers := dict "file-enrichment" "fileEnrichment" "document-conversion" "documentConversion" "titus-scanner" "titusScanner" "dotnet-service" "dotnetService" "gotenberg" "gotenberg" }}
+{{- if $v.egressProxy.enabled }}
+{{- $_ := set $parsers "alerting" "alerting" }}
+{{- if .Values.jupyter.enabled }}{{ $_ := set $parsers "jupyter" "jupyter" }}{{ end }}
+{{- if $llm }}{{ $_ := set $parsers "litellm" "litellm" }}{{ $_ := set $parsers "phoenix" "phoenix" }}{{ $_ := set $parsers "agents" "agents" }}{{ end }}
+{{- end }}
 {{- range $app := keys $parsers | sortAlpha }}
 {{- $key := index $parsers $app }}
 ---
@@ -220,10 +234,12 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
+    {{- if has $app $daprApps }}
     # Dapr control plane (sentry, operator, placement, scheduler)
     - to:
         - namespaceSelector:
             {{- toYaml $np.daprControlPlane.namespaceSelector | nindent 12 }}
+    {{- end }}
     {{- if eq $app "gotenberg" }}
     {{- if $mon }}
     # Sidecar traces
@@ -249,6 +265,51 @@ spec:
     {{- end }}
     {{- with index $np.egress.extraRules $key }}
     {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- if $v.egressProxy.enabled }}
+---
+# The egress proxy: DNS and the internet on the allowed ports, never the private ranges (cluster, metadata, LAN)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: restrict-egress-egress-proxy
+  namespace: {{ $ns }}
+  labels:
+    {{- include "nemesis.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "nemesis.selectorLabels" (dict "name" "egress-proxy" "context" $) | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            {{- toYaml $np.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml $np.dns.podSelector | nindent 12 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- toYaml $v.egressProxy.blockedCidrs | nindent 14 }}
+      ports:
+        {{- range $v.egressProxy.allowedPorts }}
+        - protocol: TCP
+          port: {{ int . }}
+        {{- end }}
+    {{- with $np.egress.extraCidrs }}
+    - to:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
     {{- end }}
 {{- end }}
 {{- end }}

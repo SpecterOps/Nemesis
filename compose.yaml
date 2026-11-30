@@ -10,9 +10,38 @@ x-logging: &logging-config
     max-file: "3"
     labels: "com.docker.compose.project,com.docker.compose.service,com.docker.compose.container-number"
 
+# Network isolation (docs/network.md). Every container joins only the networks it needs. Only `ingress` (Traefik's
+# published port) and `egress` (the egress proxy's way out) are routed off the host; the internal networks have no
+# gateway, no external DNS and no published ports. Nothing reaches the internet except through egress-proxy, which
+# authenticates each client role and allows only the destinations configured for it.
 networks:
-  nemesis:
-    driver: bridge
+  # Traefik only: Docker publishes ports only from a non-internal network
+  ingress: {}
+  # Traefik and the services it routes to (infra/traefik/config/routes.yml)
+  edge:
+    internal: true
+  # Application services, their Dapr sidecars (which share the app's network namespace), data stores, monitoring
+  backend:
+    internal: true
+  # Gotenberg renders attacker-influenced documents: it shares a network only with its callers (and Prometheus)
+  render:
+    internal: true
+  # LiteLLM, Phoenix and their client (agents)
+  llm:
+    internal: true
+  # The egress proxy and the containers allowed to use it
+  proxy:
+    internal: true
+  # egress-proxy only: its route to the internet
+  egress: {}
+
+# Egress proxy clients (egress-proxy below): one user per role, its password generated in .env by nemesis-ctl.
+# NO_PROXY keeps loopback (each app's Dapr sidecar, gRPC included) and every Nemesis service off the proxy.
+x-egress-proxy:
+  no-proxy: &egress-no-proxy "localhost,127.0.0.1,::1,egress-proxy,web-api,file-enrichment,document-conversion,titus-scanner,dotnet-service,alerting,housekeeping,gotenberg,frontend,jupyter,agents,litellm,phoenix,hasura,postgres,pgbouncer,rabbitmq,seaweedfs,scheduler,traefik,otel-collector,jaeger,loki,alloy,grafana,prometheus,node-exporter,cadvisor,postgres-exporter"
+  llm: &egress-proxy-llm "http://llm:${EGRESS_PROXY_LLM_PASSWORD_URLENC:-${EGRESS_PROXY_LLM_PASSWORD:?EGRESS_PROXY_LLM_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}}@egress-proxy:3128"
+  alerting: &egress-proxy-alerting "http://alerting:${EGRESS_PROXY_ALERTING_PASSWORD_URLENC:-${EGRESS_PROXY_ALERTING_PASSWORD:?EGRESS_PROXY_ALERTING_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}}@egress-proxy:3128"
+  jupyter: &egress-proxy-jupyter "http://jupyter:${EGRESS_PROXY_JUPYTER_PASSWORD_URLENC:-${EGRESS_PROXY_JUPYTER_PASSWORD:?EGRESS_PROXY_JUPYTER_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}}@egress-proxy:3128"
 
 volumes:
   grafana_data:
@@ -35,6 +64,7 @@ services:
 
   web-api:
     image: ghcr.io/specterops/nemesis/web-api:latest
+    networks: [edge, backend, render]
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8000/healthz"]
       interval: 10s
@@ -64,6 +94,10 @@ services:
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation, actors) on a fixed port: the Dapr configurations
+        # resolve an app ID to <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
         "--app-id",
         "web-api",
         "--max-body-size",
@@ -114,6 +148,7 @@ services:
   titus-scanner:
     logging: *logging-config
     image: ghcr.io/specterops/nemesis/titus-scanner:latest
+    networks: [backend, proxy]
     depends_on:
       seaweedfs: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
@@ -136,6 +171,10 @@ services:
       - EXTRACT_MAX_TOTAL_SIZE_MB=${EXTRACT_MAX_TOTAL_SIZE_MB:-1000} # total extraction budget per archive (MB)
       - EXTRACT_MAX_DEPTH=${EXTRACT_MAX_DEPTH:-2} # max nesting depth for recursive archives
       - ENABLE_VALIDATION=${ENABLE_VALIDATION:-false} # whether to enable credential validation
+      # Validation reaches the internet only through egress-proxy (role titus, allowed only while ENABLE_VALIDATION
+      # is true); the scanner sets the proxy variables itself, only when validation is on
+      - VALIDATION_PROXY_URL=http://titus:${EGRESS_PROXY_TITUS_PASSWORD_URLENC:-${EGRESS_PROXY_TITUS_PASSWORD:?EGRESS_PROXY_TITUS_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}}@egress-proxy:3128
+      - VALIDATION_NO_PROXY=seaweedfs,rabbitmq,postgres
       - VALIDATION_WORKERS=${VALIDATION_WORKERS:-4} # concurrent validation workers
       - DISABLED_RULES=${DISABLED_RULES:-np.s3.1,np.s3.2,np.linkedin.3,kingfisher.jira.1} # comma-separated rule IDs to disable (np.s3.x have backtracking-prone patterns that timeout on large files, np.linkedin.3 / kingfisher.jira.1 have a lot of false positives)
       - PUBSUB_NAME=titus # Name of the Dapr pubsub resource
@@ -158,6 +197,10 @@ services:
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation, actors) on a fixed port: the Dapr configurations
+        # resolve an app ID to <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -194,6 +237,7 @@ services:
   dotnet-service:
     logging: *logging-config
     image: ghcr.io/specterops/nemesis/dotnet-service:latest
+    networks: [backend]
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
       interval: 30s
@@ -226,6 +270,10 @@ services:
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation, actors) on a fixed port: the Dapr configurations
+        # resolve an app ID to <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -263,6 +311,7 @@ services:
 
   file-enrichment: &file-enrichment-template
     image: ghcr.io/specterops/nemesis/file-enrichment:latest
+    networks: [backend, render]
     healthcheck: &file-enrichment-healthcheck
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8001/healthz"]
       interval: 5s
@@ -309,6 +358,10 @@ services:
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation, actors) on a fixed port: the Dapr configurations
+        # resolve an app ID to <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -405,6 +458,7 @@ services:
   frontend:
     logging: *logging-config
     image: ghcr.io/specterops/nemesis/frontend:latest
+    networks: [edge]
     depends_on: [postgres, hasura]
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000"]
@@ -416,12 +470,21 @@ services:
     logging: *logging-config
     profiles: ["jupyter"]
     image: ghcr.io/specterops/nemesis/jupyter:latest
-    depends_on: [postgres, hasura]
+    networks: [edge, proxy]
+    depends_on: [postgres, hasura, egress-proxy]
     environment:
       # No HASURA_ADMIN_SECRET: notebooks use Hasura's limited operator role, so code running in
       # Jupyter cannot reach admin-only APIs (run_sql, metadata).
-      - HASURA_GRAPHQL_URL=http://hasura:8080/v1/graphql
-      - JUPYTER_PASSWORD=${JUPYTER_PASSWORD:-}
+      HASURA_GRAPHQL_URL: http://hasura:8080/v1/graphql
+      JUPYTER_PASSWORD: ${JUPYTER_PASSWORD:-}
+      # pip and notebooks reach the internet only through egress-proxy, role jupyter (EGRESS_PROXY_JUPYTER_ALLOW,
+      # by default PyPI)
+      HTTPS_PROXY: *egress-proxy-jupyter
+      HTTP_PROXY: *egress-proxy-jupyter
+      https_proxy: *egress-proxy-jupyter
+      http_proxy: *egress-proxy-jupyter
+      NO_PROXY: *egress-no-proxy
+      no_proxy: *egress-no-proxy
     volumes:
       - "./projects/jupyter/notebooks:/home/jovyan/work"
     healthcheck:
@@ -432,19 +495,29 @@ services:
 
   alerting:
     image: ghcr.io/specterops/nemesis/alerting:latest
+    networks: [backend, proxy]
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
-      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
-      - DAPR_HTTP_PORT=3508
-      - DAPR_GRPC_PORT=50008
-      - APPRISE_URLS=${APPRISE_URLS:-}
-      - NEMESIS_URL=${NEMESIS_URL:?}
-      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      DAPR_API_TOKEN: ${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
+      DAPR_HTTP_PORT: 3508
+      DAPR_GRPC_PORT: 50008
+      APPRISE_URLS: ${APPRISE_URLS:-}
+      NEMESIS_URL: ${NEMESIS_URL:?}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      # Notifications (Apprise, over HTTP(S) via requests) go out through egress-proxy, role alerting; allow their
+      # destinations with EGRESS_PROXY_ALERTING_ALLOW. The sidecar (gRPC/HTTP on loopback) is in NO_PROXY.
+      HTTPS_PROXY: *egress-proxy-alerting
+      HTTP_PROXY: *egress-proxy-alerting
+      https_proxy: *egress-proxy-alerting
+      http_proxy: *egress-proxy-alerting
+      NO_PROXY: *egress-no-proxy
+      no_proxy: *egress-no-proxy
     logging: *logging-config
     depends_on:
       postgres: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
       hasura: { condition: service_healthy }
+      egress-proxy: { condition: service_started }
     healthcheck: &healthcheck-python-svc
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8000/healthz"]
       interval: 5s
@@ -460,6 +533,10 @@ services:
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation, actors) on a fixed port: the Dapr configurations
+        # resolve an app ID to <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -499,6 +576,7 @@ services:
 
   housekeeping:
     image: ghcr.io/specterops/nemesis/housekeeping:latest
+    networks: [backend]
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
@@ -521,6 +599,10 @@ services:
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation, actors) on a fixed port: the Dapr configurations
+        # resolve an app ID to <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -568,6 +650,7 @@ services:
 
   document-conversion:
     image: ghcr.io/specterops/nemesis/document-conversion:latest
+    networks: [backend, render]
     volumes:
       - ./infra/tika/tika-config${TIKA_USE_OCR:+-tesseract}.json:/tika-config.json:ro
     environment:
@@ -610,6 +693,10 @@ services:
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation, actors) on a fixed port: the Dapr configurations
+        # resolve an app ID to <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -662,6 +749,7 @@ services:
     logging: *logging-config
     # 9.x drops the bundled JRE (Java4Shell, CVE-2026-114938)
     image: gotenberg/gotenberg:9.10.3
+    networks: [render]
     command:
       [
         "gotenberg",
@@ -702,6 +790,10 @@ services:
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation, actors) on a fixed port: the Dapr configurations
+        # resolve an app ID to <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -712,8 +804,7 @@ services:
         "3505",
         "--dapr-grpc-port",
         "50005",
-        "--scheduler-host-address",
-        "scheduler:50007",
+        # No Scheduler: Gotenberg runs no workflows, actors or jobs, and shares a network only with its callers
         "--resources-path",
         "/dapr/components",
         "--log-level",
@@ -725,15 +816,13 @@ services:
         "5",
       ]
     volumes:
-      - ./infra/dapr/configuration/general_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
+      - ./infra/dapr/configuration/gotenberg.yaml:/dapr/configuration/config.yaml:ro
       - empty:/dapr/components:ro
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
     depends_on:
       gotenberg: { condition: service_started }
-      scheduler: { condition: service_started }
-      rabbitmq: { condition: service_healthy }
     network_mode: "service:gotenberg"
 
   ############################
@@ -742,6 +831,7 @@ services:
   seaweedfs:
     logging: *logging-config
     image: chrislusf/seaweedfs:4.55
+    networks: [backend]
     environment:
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:?}
       S3_SECRET_KEY: ${S3_SECRET_KEY:?}
@@ -761,6 +851,7 @@ services:
   seaweedfs-init:
     logging: *logging-config
     image: amazon/aws-cli:2.42.5
+    networks: [backend]
     depends_on:
       seaweedfs: { condition: service_healthy }
     environment:
@@ -778,6 +869,7 @@ services:
   rabbitmq:
     logging: *logging-config
     image: rabbitmq:4.4.1-management
+    networks: [edge, backend]
     hostname: rabbitmq-node # have to do this for persistence reasons
     environment:
       - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASSWORD:?}
@@ -797,6 +889,7 @@ services:
   postgres:
     logging: *logging-config
     image: postgres:18.7
+    networks: [backend]
     command:
       [
         "postgres",
@@ -839,6 +932,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: prometheuscommunity/postgres-exporter:v0.21.1
+    networks: [backend]
     environment:
       DATA_SOURCE_NAME: "postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER:?}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD:?}}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-enrichment}?${POSTGRES_PARAMETERS:-sslmode=disable}"
     volumes:
@@ -849,6 +943,7 @@ services:
   hasura:
     logging: *logging-config
     image: hasura/graphql-engine:v2.51.9.cli-migrations-v2
+    networks: [edge, backend]
     # The image no longer ships a HEALTHCHECK (it did up to v2.48); services wait on service_healthy
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8080/healthz"]
@@ -882,6 +977,7 @@ services:
   traefik:
     logging: *logging-config
     image: traefik:v3.8.0
+    networks: [ingress, edge]
     command:
       # - "--log.level=DEBUG"
       - "--log.level=WARN"
@@ -946,6 +1042,8 @@ services:
   scheduler-init:
     logging: *logging-config
     image: busybox:1.38.0
+    # Only prepares the Scheduler's volume
+    network_mode: none
     user: "0:0"
     command: >
       sh -c "
@@ -960,6 +1058,7 @@ services:
   scheduler:
     logging: *logging-config
     image: "daprio/scheduler:1.19.2"
+    networks: [backend]
     command:
       [
         "./scheduler",
@@ -979,6 +1078,54 @@ services:
     volumes:
       - scheduler_data:/data
 
+  # The only way out to the internet (docs/network.md): an authenticated HTTP forward proxy (CONNECT for HTTPS, no
+  # TLS interception). Each client role (llm, alerting, titus, jupyter) has its own user and may only reach the
+  # destinations in its EGRESS_PROXY_<ROLE>_ALLOW list; private, loopback, link-local and CGNAT addresses (the
+  # Nemesis services, cloud metadata, the LAN) are refused whatever the list says. Every request is logged to stdout.
+  egress-proxy:
+    logging: *logging-config
+    # VEY vey-proxy (the successor of ByteDance's g3proxy). The Debian image: the Alpine build of this release dies
+    # with SIGILL (illegal instruction) on x86-64 CPUs without AVX2.
+    image: ghcr.io/vey-oss/vey-proxy:1.15.2-debian
+    networks: [proxy, egress]
+    # Renders the configuration (users, allowlists) from the environment into the tmpfs, then runs vey-proxy
+    entrypoint: ["/etc/egress-proxy/entrypoint.sh"]
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /run/vey-proxy:mode=0700,uid=65534,gid=65534,size=4m
+    volumes:
+      - ./infra/egress-proxy/entrypoint.sh:/etc/egress-proxy/entrypoint.sh:ro
+    environment:
+      # One user per client role
+      EGRESS_PROXY_LLM_PASSWORD: ${EGRESS_PROXY_LLM_PASSWORD:?EGRESS_PROXY_LLM_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}
+      EGRESS_PROXY_ALERTING_PASSWORD: ${EGRESS_PROXY_ALERTING_PASSWORD:?EGRESS_PROXY_ALERTING_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}
+      EGRESS_PROXY_TITUS_PASSWORD: ${EGRESS_PROXY_TITUS_PASSWORD:?EGRESS_PROXY_TITUS_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}
+      EGRESS_PROXY_JUPYTER_PASSWORD: ${EGRESS_PROXY_JUPYTER_PASSWORD:?EGRESS_PROXY_JUPYTER_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}
+      # Destinations per role: comma-separated host names, *.domain (the domain and its subdomains) or * (anything
+      # public). LiteLLM's model providers and Apprise's notification services must be listed (none by default).
+      EGRESS_PROXY_LLM_ALLOW: ${EGRESS_PROXY_LLM_ALLOW:-}
+      EGRESS_PROXY_ALERTING_ALLOW: ${EGRESS_PROXY_ALERTING_ALLOW:-}
+      # Titus secret validation calls many services' APIs; the titus user exists only while ENABLE_VALIDATION is on
+      EGRESS_PROXY_TITUS_ALLOW: ${EGRESS_PROXY_TITUS_ALLOW:-*}
+      ENABLE_VALIDATION: ${ENABLE_VALIDATION:-false}
+      # pip in Jupyter; set it empty to allow nothing
+      EGRESS_PROXY_JUPYTER_ALLOW: ${EGRESS_PROXY_JUPYTER_ALLOW-pypi.org,files.pythonhosted.org}
+      EGRESS_PROXY_ALLOWED_PORTS: ${EGRESS_PROXY_ALLOWED_PORTS:-443,80}
+    healthcheck:
+      test: ["CMD", "vey-proxy-ctl", "-C", "/run/vey-proxy", "-G", "egress", "-p", "1", "version"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 128M
+
   ############################
   # Monitoring Services (optional profile)
   ############################
@@ -987,6 +1134,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: otel/opentelemetry-collector:0.166.0
+    networks: [backend]
     command: ["--config=/etc/otel-collector-config.yaml"]
     volumes:
       - ./infra/otel-collector/otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
@@ -997,6 +1145,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: jaegertracing/jaeger:2.23.0
+    networks: [edge, backend]
     user: "0:0"
     deploy:
       resources:
@@ -1025,6 +1174,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: grafana/loki:3.7.11
+    networks: [backend]
     command:
       ["-config.file=/etc/loki/local-config.yaml", "-config.expand-env=true"]
     environment:
@@ -1041,6 +1191,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: grafana/alloy:v1.22.0
+    networks: [backend]
     # Container logs to Loki (infra/alloy/config.alloy), read from the json-file logs: no Docker socket.
     # Root only to read those files (owned by root, mode 0640); everything is mounted read-only.
     user: "0:0"
@@ -1062,6 +1213,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: grafana/grafana:13.3.2
+    networks: [edge, backend]
     environment:
       - GF_AUTH_ANONYMOUS_ENABLED=true
       # Viewer, not Editor: Explore (ad-hoc Loki/Postgres queries over every container's logs) stays off
@@ -1085,6 +1237,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: prom/prometheus:v3.16.0
+    networks: [edge, backend, render]
     volumes:
       - ./infra/prometheus:/etc/prometheus:ro
       - prometheus_data:/prometheus
@@ -1109,6 +1262,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: prom/node-exporter:v1.13.1
+    networks: [backend]
     restart: unless-stopped
     volumes:
       - /proc:/host/proc:ro
@@ -1126,6 +1280,7 @@ services:
     logging: *logging-config
     profiles: ["monitoring"]
     image: ghcr.io/google/cadvisor:v0.61.1
+    networks: [backend]
     restart: unless-stopped
     privileged: true
     command:
@@ -1147,6 +1302,7 @@ services:
   agents:
     profiles: ["llm"]
     image: ghcr.io/specterops/nemesis/agents:latest
+    networks: [edge, backend, llm, render]
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
@@ -1189,6 +1345,10 @@ services:
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation, actors) on a fixed port: the Dapr configurations
+        # resolve an app ID to <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -1237,24 +1397,38 @@ services:
   litellm:
     profiles: ["llm"]
     image: ghcr.io/berriai/litellm:v1.111.0
+    networks: [edge, backend, llm, proxy]
     environment:
-      - DATABASE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/litellm
-      - STORE_MODEL_IN_DB=True
-      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
-      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
-      - AWS_REGION_NAME=${AWS_REGION_NAME:-us-east-1}
-      - LITELLM_MASTER_KEY=sk-${LITELLM_ADMIN_PASSWORD:?LITELLM_ADMIN_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}
-      - LITELLM_SALT_KEY=${LITELLM_SALT_KEY:?LITELLM_SALT_KEY must be set in .env - tools/nemesis-ctl.sh generates one}
-      - SERVER_ROOT_PATH=/llm
-      - PROXY_BASE_URL=${NEMESIS_URL:?}
-      - UI_BASE_PATH=/llm/ui
+      DATABASE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/litellm
+      STORE_MODEL_IN_DB: "True"
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_REGION_NAME: ${AWS_REGION_NAME:-us-east-1}
+      LITELLM_MASTER_KEY: sk-${LITELLM_ADMIN_PASSWORD:?LITELLM_ADMIN_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}
+      LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?LITELLM_SALT_KEY must be set in .env - tools/nemesis-ctl.sh generates one}
+      SERVER_ROOT_PATH: /llm
+      PROXY_BASE_URL: ${NEMESIS_URL:?}
+      UI_BASE_PATH: /llm/ui
       # Trust Traefik's X-Forwarded-Proto so LiteLLM's redirects stay on https (the port is not published)
-      - FORWARDED_ALLOW_IPS=*
+      FORWARDED_ALLOW_IPS: "*"
+      # Model providers are reached only through egress-proxy, role llm: allow each provider's API host with
+      # EGRESS_PROXY_LLM_ALLOW (docs/network.md). httpx and boto3 read these variables; LiteLLM's aiohttp transport
+      # only with AIOHTTP_TRUST_ENV.
+      HTTPS_PROXY: *egress-proxy-llm
+      HTTP_PROXY: *egress-proxy-llm
+      https_proxy: *egress-proxy-llm
+      http_proxy: *egress-proxy-llm
+      NO_PROXY: *egress-no-proxy
+      no_proxy: *egress-no-proxy
+      AIOHTTP_TRUST_ENV: "True"
+      # Use the model cost map bundled with LiteLLM instead of fetching it from GitHub at startup
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
     volumes:
       - ./infra/litellm/config.yml:/app/config.yml:ro
     command: ["--config", "/app/config.yml"]
     depends_on:
       postgres: { condition: service_healthy }
+      egress-proxy: { condition: service_started }
     healthcheck:
       test:
         [
@@ -1271,6 +1445,7 @@ services:
     logging: *logging-config
     profiles: ["llm"]
     image: arizephoenix/phoenix:22.1.0
+    networks: [edge, backend, llm]
     environment:
       - PHOENIX_WORKING_DIR=/data
       - PHOENIX_HOST_ROOT_PATH=/phoenix

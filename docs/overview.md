@@ -23,6 +23,8 @@ previous version (we may move back to k8s at some point).
 - Strict protobuf schemas were dropped in favor of a flexible schema
 - Overall project code/approaches were greatly simplified
 - Dropped Elasticsearch (the largest resource hog) in favor of consolidating with PostgreSQL
+- Containers are isolated by network and nothing reaches the internet except through an authenticating egress proxy
+with per-service destination allowlists (see [Network Isolation and the Egress Proxy](network.md))
 
 ### HTTP Endpoint
 
@@ -72,4 +74,4 @@ An example of retrieving secrets is in [libs/common/common/db.py](https://github
 
 ## Service Invocation
 
-In a few places in Nemesis, Dapr's [Service Invocation](https://docs.dapr.io/developing-applications/building-blocks/service-invocation/service-invocation-overview/) building block is used to ease the complexity of some API invocations. This building block is specifically used when calling the Gotenberg API and when calling some of the internal file enrichment APIs by the web API.
+In a few places in Nemesis, Dapr's [Service Invocation](https://docs.dapr.io/developing-applications/building-blocks/service-invocation/service-invocation-overview/) building block is used to ease the complexity of some API invocations. This building block is specifically used when calling the Gotenberg API and when calling some of the internal file enrichment APIs by the web API. In Docker Compose, the sidecars find each other through Docker DNS (`<app-id>:50050`) rather than mDNS, which doesn't work on the internal networks (see [Network Isolation and the Egress Proxy](network.md)).

@@ -43,6 +43,8 @@ spec:
               value: {{ .Values.nemesis.url | quote }}
             - name: APPRISE_URLS
               value: {{ .Values.alerting.env.appriseUrls | quote }}
+            # Notifications go out through the egress proxy (role alerting: egressProxy.allow.alerting)
+            {{- include "nemesis.egressProxyEnv" (dict "context" . "role" "alerting") | nindent 12 }}
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
           readinessProbe:
             httpGet:
