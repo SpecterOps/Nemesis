@@ -1,6 +1,6 @@
 """Cheap structural checks run before handing untrusted files to olefile-based parsers.
 
-olefile (and the copy vendored in office2john) builds the FAT by following header fields without bounding
+olefile (used directly and by office2john) builds the FAT by following header fields without bounding
 them, so a 2 KB file whose DIFAT chain points back at itself makes it spin for hours. oletools' VBA_Parser
 reads every OLE-looking member of a zip fully into memory. These checks reject such inputs up front.
 """

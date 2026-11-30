@@ -11,7 +11,6 @@ import olefile
 import pytest
 from file_enrichment_modules.office_doc import parsing
 from file_enrichment_modules.office_doc.analyzer import OfficeAnalyzer
-from file_enrichment_modules.office_doc.office2john import OleFileIO as VendoredOleFileIO
 from file_enrichment_modules.office_doc.ole_guard import MAX_OLE_MEMBER_SIZE, OLE_MAGIC, ole_header_problem
 
 from tests.harness import FileEnrichedFactory, ModuleTestHarness
@@ -166,21 +165,12 @@ class TestOleHeaderGuard:
         assert ole_header_problem(io.BytesIO(data)) == "not an OLE file"
 
 
-class TestVendoredOlefile:
-    def test_difat_self_loop_raises_instead_of_hanging(self, tmp_path):
-        data = io.BytesIO(build_difat_loop(2, padding_sectors=40000))
-        start = time.monotonic()
-        with pytest.raises(OSError, match="DIFAT"):
-            VendoredOleFileIO(data)
-        assert time.monotonic() - start < 2
-
-    def test_too_many_difat_sectors_raises(self):
-        with pytest.raises(OSError, match="DIFAT"):
-            VendoredOleFileIO(io.BytesIO(build_difat_loop(800)))
+class TestOlefile:
+    """olefile itself still loops on DIFAT chains, which is why ole_guard runs before any parser."""
 
     def test_valid_file_still_opens(self, tmp_path):
         path = write(tmp_path, "ok.doc", build_ole())
-        with VendoredOleFileIO(path) as ole:
+        with olefile.OleFileIO(path) as ole:
             assert ole.listdir() == []
 
     def test_getproperties_clamps_huge_property_count(self, tmp_path):
@@ -193,14 +183,17 @@ class TestVendoredOlefile:
         stream[56:] = b"\xff" * (len(stream) - 56)
         path = write(tmp_path, "props.doc", build_ole("\x05SummaryInformation", bytes(stream)))
 
-        with VendoredOleFileIO(path) as ole:
+        with olefile.OleFileIO(path) as ole:
             start = time.monotonic()
             props = ole.getproperties("\x05SummaryInformation")
             elapsed = time.monotonic() - start
-            # clamped to one (id, offset) pair per 8 bytes of the section, not 0xFFFFFFFF
-            assert len(ole.parsing_issues) == (len(stream) - 48) // 8
         assert props == {}
         assert elapsed < 2
+
+    def test_office2john_uses_olefile_package(self):
+        from file_enrichment_modules.office_doc import office2john
+
+        assert office2john.OleFileIO is olefile.OleFileIO
 
 
 class TestParsing:

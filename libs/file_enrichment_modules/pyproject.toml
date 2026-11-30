@@ -35,6 +35,7 @@ dependencies = [
     "pyasn1>=0.6.3",
     "pytest>=9.0.3",
     "httpx>=0.28.1,<0.29.0",
+    "olefile>=0.47,<0.48",
 ]
 
 [dependency-groups]
