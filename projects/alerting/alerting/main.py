@@ -7,6 +7,7 @@ import aiohttp
 import apprise
 import common.helpers as helpers
 from alerting.mentions import neutralize_mentions
+from common.dapr_auth import dapr_api_headers
 from common.log_safety import mask
 from common.logger import get_logger
 from common.models import Alert, CloudEvent
@@ -85,7 +86,9 @@ async def check_llm_enabled():
         try:
             # Try to reach agents service via Dapr
             async with aiohttp.ClientSession() as session:
-                async with session.get(agents_health_url, timeout=aiohttp.ClientTimeout(total=5)) as response:
+                async with session.get(
+                    agents_health_url, headers=dapr_api_headers(), timeout=aiohttp.ClientTimeout(total=5)
+                ) as response:
                     if response.status == 200:
                         logger.info("LLM functionality detected - agents service is available", attempt=attempt)
                         return True

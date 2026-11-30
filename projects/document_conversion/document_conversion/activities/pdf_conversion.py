@@ -4,6 +4,7 @@ import os
 
 import document_conversion.global_vars as global_vars
 import httpx
+from common.dapr_auth import dapr_api_headers
 from common.helpers import as_uuid, can_convert_to_pdf
 from common.log_safety import mask
 from common.logger import get_logger
@@ -63,6 +64,7 @@ async def convert_to_pdf(ctx: WorkflowActivityContext, file_input: dict) -> dict
                             global_vars.gotenberg_url,
                             files=files,
                             data=data,
+                            headers=dapr_api_headers(),
                         )
 
                     if response.status_code == 200:

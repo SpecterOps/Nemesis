@@ -7,6 +7,7 @@ from pathlib import Path
 
 import nh3
 import requests
+from common.dapr_auth import dapr_api_headers
 from common.log_safety import mask
 from jinja2 import Environment, FileSystemLoader
 from markdown_it import MarkdownIt
@@ -189,7 +190,7 @@ def convert_html_to_pdf(html_content: str) -> bytes:
             files = {"index.html": ("index.html", f, "text/html")}
 
             # Call Gotenberg via Dapr
-            response = requests.post(GOTENBERG_URL, files=files, data=data, timeout=60)
+            response = requests.post(GOTENBERG_URL, files=files, data=data, headers=dapr_api_headers(), timeout=60)
 
             if response.status_code == 200:
                 return response.content

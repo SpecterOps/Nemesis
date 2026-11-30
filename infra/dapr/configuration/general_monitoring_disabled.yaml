@@ -3,6 +3,12 @@ kind: Configuration
 metadata:
   name: dapr-config
 spec:
+  # For apps that read no secrets (titus-scanner, dotnet-service, gotenberg): the secrets API refuses every
+  # secret. Components still resolve their own secretKeyRefs.
+  secrets:
+    scopes:
+      - storeName: nemesis-secret-store
+        defaultAccess: deny
   metric:
     enabled: true
     http:

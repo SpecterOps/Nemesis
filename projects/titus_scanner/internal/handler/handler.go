@@ -277,6 +277,9 @@ func (h *Handler) publishResult(ctx context.Context, output models.TitusOutput) 
 		return fmt.Errorf("failed to create publish request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if h.cfg.DaprAPIToken != "" {
+		req.Header.Set("dapr-api-token", h.cfg.DaprAPIToken)
+	}
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)

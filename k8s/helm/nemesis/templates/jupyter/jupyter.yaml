@@ -20,6 +20,7 @@ spec:
       annotations:
         dapr.io/enabled: "false"
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: jupyter
           image: {{ include "nemesis.image" (dict "image" .Values.jupyter.image "context" .) }}

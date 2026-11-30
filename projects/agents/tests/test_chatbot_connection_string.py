@@ -13,7 +13,7 @@ def _conn(monkeypatch, password):
     return conninfo_to_dict(agent._get_chatbot_connection_string())
 
 
-@pytest.mark.parametrize("password", ["chatbot_pass_change_me", "p@ss:w/rd", "with space", "h#sh?x=1", "per%cent"])
+@pytest.mark.parametrize("password", ["0123abcd", "p@ss:w/rd", "with space", "h#sh?x=1", "per%cent"])
 def test_password_round_trips(monkeypatch, password):
     parsed = _conn(monkeypatch, password)
     assert parsed["password"] == password
@@ -21,7 +21,12 @@ def test_password_round_trips(monkeypatch, password):
     assert parsed["host"] == "pgbouncer"
 
 
-def test_default_password(monkeypatch):
-    monkeypatch.delenv("CHATBOT_DB_PASSWORD", raising=False)
+@pytest.mark.parametrize("value", [None, ""])
+def test_no_default_password(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("CHATBOT_DB_PASSWORD", raising=False)
+    else:
+        monkeypatch.setenv("CHATBOT_DB_PASSWORD", value)
     agent = ChatbotAgent.__new__(ChatbotAgent)
-    assert conninfo_to_dict(agent._get_chatbot_connection_string())["password"] == "chatbot_pass_change_me"
+    with pytest.raises(RuntimeError, match="CHATBOT_DB_PASSWORD is not set"):
+        agent._get_chatbot_connection_string()

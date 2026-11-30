@@ -1,4 +1,4 @@
-# Dedicated ServiceAccount with no RBAC bindings, so Gotenberg's sidecar cannot read Kubernetes Secrets.
+# Dedicated ServiceAccount with no RBAC bindings and no API token.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -6,6 +6,7 @@ metadata:
   namespace: {{ include "nemesis.namespace" . }}
   labels:
     {{- include "nemesis.labels" . | nindent 4 }}
+automountServiceAccountToken: false
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -29,8 +30,8 @@ spec:
       annotations:
         {{- include "nemesis.daprAnnotations" (dict "appId" "gotenberg" "appPort" (toString .Values.gotenberg.port) "config" "gotenberg-dapr-config" "sidecarImage" .Values.dapr.sidecarImage "mountSecrets" false) | nindent 8 }}
     spec:
-      # Own ServiceAccount: the default one is bound to dapr-secret-reader (Kubernetes Secrets)
       serviceAccountName: gotenberg
+      automountServiceAccountToken: false
       # Match the 180s API timeout (gotenberg.env.apiTimeout in values.yaml,
       # httpx client in document_conversion/activities/pdf_conversion.py) so
       # in-flight LibreOffice conversions finish before KEDA scale-down kills the pod.

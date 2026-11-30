@@ -87,14 +87,14 @@ postgresql:// URL with encoded credentials. dict: context, host, database, param
 */}}
 {{- define "nemesis.postgresUrl" -}}
 {{- $v := .context.Values -}}
-postgresql://{{ include "nemesis.urlEncode" $v.credentials.postgres.user }}:{{ include "nemesis.urlEncode" $v.credentials.postgres.password }}@{{ .host }}:{{ $v.postgres.port }}/{{ .database }}{{ if .parameters }}?{{ $v.postgres.parameters }}{{ end }}
+postgresql://{{ include "nemesis.urlEncode" $v.credentials.postgres.user }}:{{ include "nemesis.urlEncode" (include "nemesis.postgresPassword" .context) }}@{{ .host }}:{{ $v.postgres.port }}/{{ .database }}{{ if .parameters }}?{{ $v.postgres.parameters }}{{ end }}
 {{- end }}
 
 {{/*
 RabbitMQ connection string
 */}}
 {{- define "nemesis.rabbitmqConnectionString" -}}
-amqp://{{ include "nemesis.urlEncode" .Values.credentials.rabbitmq.user }}:{{ include "nemesis.urlEncode" .Values.credentials.rabbitmq.password }}@rabbitmq:5672
+amqp://{{ include "nemesis.urlEncode" .Values.credentials.rabbitmq.user }}:{{ include "nemesis.urlEncode" (include "nemesis.rabbitmqPassword" .) }}@rabbitmq:5672
 {{- end }}
 
 {{/*
@@ -113,6 +113,12 @@ dapr.io/enable-metrics: "true"
 dapr.io/metrics-port: {{ .metricsPort | default "9090" | quote }}
 dapr.io/graceful-shutdown-seconds: "5"
 dapr.io/log-level: {{ .logLevel | default "info" | quote }}
+# Every call to the sidecar's API needs the token (apps get it as DAPR_API_TOKEN, see nemesis.daprApiTokenEnv),
+# and the API listens on loopback only
+dapr.io/api-token-secret: "nemesis-dapr-api-token"
+dapr.io/sidecar-listen-addresses: "[::1],127.0.0.1"
+# Secrets come from the local-file store; the built-in Kubernetes store would need an API token and RBAC
+dapr.io/disable-builtin-k8s-secret-store: "true"
 {{- if ne (toString .mountSecrets) "false" }}
 dapr.io/volume-mounts: "dapr-secrets:/dapr/secrets"
 {{- end }}
@@ -357,11 +363,12 @@ Every Dapr app except gotenberg, which renders attacker-influenced HTML and must
 
 
 {{/*
-Value of the cookie that admits the RabbitMQ UI's two pre-login calls (/api/version, /api/auth): derived from
-the RabbitMQ password (same derivation as infra/traefik/config/rabbitmq.yml for Docker Compose).
+Value of the cookie that admits the RabbitMQ UI's two pre-login calls (/api/version, /api/auth) and, together with
+the RabbitMQ account, the UI after its login. Derived from the Nemesis login and the RabbitMQ password, so it can't
+be computed from the RabbitMQ password alone (like infra/traefik/config/rabbitmq.yml for Docker Compose).
 */}}
 {{- define "nemesis.rabbitmqUiGate" -}}
-{{ sha256sum (printf "nemesis-rabbitmq-ui:%s" .Values.credentials.rabbitmq.password) }}
+{{ sha256sum (printf "nemesis-rabbitmq-ui:%s:%s" (include "nemesis.basicAuthUsers" .) (include "nemesis.rabbitmqPassword" .)) }}
 {{- end }}
 
 
@@ -381,4 +388,101 @@ nemesis-basic-auth-secret (an upgrade keeps the installed login). There is no de
 {{- fail "credentials.basicAuthUsers is required (the Nemesis login, user:apr1-hash; there is no default). k8s/scripts/deploy.sh generates one on first install, or set it to: printf 'n:%s' \"$(openssl passwd -apr1 'your-password')\"" -}}
 {{- end -}}
 {{- $users -}}
+{{- end }}
+
+
+{{/*
+A generated credential. dict: context, name (the key in the "secret" Secret, default nemesis-secrets), value (the
+value from values.yaml), length (default 48), publicDefaults (refused values).
+A set value is used as-is (a public default fails the render); otherwise the value already stored in the Secret is
+kept (so upgrades don't rotate it), or a random one is generated on first install. Resolved once per render so
+every template gets the same value.
+*/}}
+{{- define "nemesis.generatedSecret" -}}
+{{- $ctx := .context -}}
+{{- if not (hasKey $ctx.Values.credentials "_generated") -}}
+{{- $_ := set $ctx.Values.credentials "_generated" dict -}}
+{{- end -}}
+{{- $cache := index $ctx.Values.credentials "_generated" -}}
+{{- $secretName := .secret | default "nemesis-secrets" -}}
+{{- $cacheKey := printf "%s/%s" $secretName .name -}}
+{{- if not (hasKey $cache $cacheKey) -}}
+{{- $value := .value | default "" | toString -}}
+{{- if has $value (.publicDefaults | default list) -}}
+{{- fail (printf "%s is set to a public default value; leave it empty to generate a random one" .path) -}}
+{{- end -}}
+{{- if eq $value "" -}}
+{{- $existing := lookup "v1" "Secret" (include "nemesis.namespace" $ctx) $secretName -}}
+{{- if and $existing $existing.data (hasKey $existing.data .name) -}}
+{{- $value = index $existing.data .name | b64dec -}}
+{{- end -}}
+{{- end -}}
+{{- if eq $value "" -}}
+{{- $value = randAlphaNum (int (.length | default 48)) -}}
+{{- end -}}
+{{- $_ := set $cache $cacheKey $value -}}
+{{- end -}}
+{{- index $cache $cacheKey -}}
+{{- end }}
+
+{{/* PostgreSQL password (credentials.postgres.password; generated when empty) */}}
+{{- define "nemesis.postgresPassword" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "name" "POSTGRES_PASSWORD" "value" .Values.credentials.postgres.password "path" "credentials.postgres.password" "publicDefaults" (list "Qwerty12345")) -}}
+{{- end }}
+
+{{/* RabbitMQ password (credentials.rabbitmq.password; generated when empty) */}}
+{{- define "nemesis.rabbitmqPassword" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "name" "RABBITMQ_PASSWORD" "value" .Values.credentials.rabbitmq.password "path" "credentials.rabbitmq.password" "publicDefaults" (list "Qwerty12345")) -}}
+{{- end }}
+
+{{/* SeaweedFS (S3) secret key (credentials.s3.secretKey; generated when empty) */}}
+{{- define "nemesis.s3SecretKey" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "name" "S3_SECRET_KEY" "value" .Values.credentials.s3.secretKey "path" "credentials.s3.secretKey" "publicDefaults" (list "Qwerty12345")) -}}
+{{- end }}
+
+{{/* Password of chatbot_readonly, the chatbot's read-only Postgres role (credentials.chatbotDbPassword) */}}
+{{- define "nemesis.chatbotDbPassword" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "name" "CHATBOT_DB_PASSWORD" "value" .Values.credentials.chatbotDbPassword "path" "credentials.chatbotDbPassword" "publicDefaults" (list "chatbot_pass_change_me")) -}}
+{{- end }}
+
+{{/* Token the apps send to their Dapr sidecars (credentials.daprApiToken), in the nemesis-dapr-api-token Secret */}}
+{{- define "nemesis.daprApiToken" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-dapr-api-token" "name" "token" "value" .Values.credentials.daprApiToken "path" "credentials.daprApiToken") -}}
+{{- end }}
+
+{{/*
+DAPR_API_TOKEN for an app container: the Dapr SDKs send it to the sidecar, which refuses calls without it
+(dapr.io/api-token-secret in nemesis.daprAnnotations). Usage: under a container's env
+*/}}
+{{- define "nemesis.daprApiTokenEnv" -}}
+- name: DAPR_API_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: nemesis-dapr-api-token
+      key: token
+{{- end }}
+
+{{/*
+Dapr Configuration secret scopes: the secrets API (what the app reads through its sidecar) refuses every secret
+but the listed ones. Components still resolve their own secretKeyRefs. Usage: under a Configuration's spec,
+  {{- include "nemesis.daprSecretsApiScopes" (list "POSTGRES_USER" ...) | nindent 2 }}   (an empty list allows none)
+*/}}
+{{- define "nemesis.daprSecretsApiScopes" -}}
+secrets:
+  scopes:
+    - storeName: nemesis-secret-store
+      defaultAccess: deny
+      {{- if . }}
+      allowedSecrets:
+        {{- range . }}
+        - {{ . }}
+        {{- end }}
+      {{- end }}
+    - storeName: kubernetes
+      defaultAccess: deny
+{{- end }}
+
+{{/* Secrets the shared libraries read through Dapr: Postgres (common.db) and S3 (common.storage) */}}
+{{- define "nemesis.daprDbAndStorageSecrets" -}}
+{{- list "POSTGRES_USER" "POSTGRES_PASSWORD" "POSTGRES_HOST" "POSTGRES_PORT" "POSTGRES_DB" "POSTGRES_PARAMETERS" "S3_ACCESS_KEY" "S3_SECRET_KEY" | toJson -}}
 {{- end }}

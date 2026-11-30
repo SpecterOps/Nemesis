@@ -10,6 +10,7 @@ from uuid import UUID
 
 import aiohttp
 import common.helpers as helpers
+from common.dapr_auth import dapr_api_headers
 from common.helpers import as_uuid
 from common.logger import get_logger
 from common.models import Alert
@@ -37,7 +38,9 @@ async def check_llm_enabled() -> bool:
     url = f"http://localhost:{dapr_port}/v1.0/invoke/agents/method/healthz"
     try:
         async with aiohttp.ClientSession() as session:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=LLM_PROBE_TIMEOUT_SECONDS)) as response:
+            async with session.get(
+                url, headers=dapr_api_headers(), timeout=aiohttp.ClientTimeout(total=LLM_PROBE_TIMEOUT_SECONDS)
+            ) as response:
                 return response.status == 200
     except Exception as e:
         logger.debug("Agents service not reachable", error=str(e))

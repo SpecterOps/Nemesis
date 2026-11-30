@@ -114,6 +114,7 @@ spec:
       annotations:
         dapr.io/enabled: "false"
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsUser: 10001
         runAsGroup: 10001

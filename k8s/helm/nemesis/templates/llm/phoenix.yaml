@@ -39,6 +39,7 @@ spec:
       annotations:
         dapr.io/enabled: "false"
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: phoenix
           image: "{{ .Values.llm.phoenix.image.repository }}:{{ .Values.llm.phoenix.image.tag }}"

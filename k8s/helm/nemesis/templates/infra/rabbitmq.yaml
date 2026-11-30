@@ -33,6 +33,7 @@ spec:
       annotations:
         dapr.io/enabled: "false"
     spec:
+      automountServiceAccountToken: false
       hostname: {{ .Values.rabbitmq.hostname }}
       containers:
         - name: rabbitmq

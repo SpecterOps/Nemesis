@@ -85,6 +85,7 @@ spec:
       annotations:
         dapr.io/enabled: "false"
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: otel-collector
           image: "{{ .Values.monitoring.otelCollector.image.repository }}:{{ .Values.monitoring.otelCollector.image.tag }}"

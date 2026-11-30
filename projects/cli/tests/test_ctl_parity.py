@@ -34,6 +34,11 @@ RECORDED_VARS = [
     "RABBITMQ_PASSWORD_URLENC",
     "NEMESIS_LOGIN_HTPASSWD",
     "NEMESIS_TLS_CERT_SHA256",
+    "POSTGRES_PASSWORD",
+    "RABBITMQ_PASSWORD",
+    "S3_SECRET_KEY",
+    "CHATBOT_DB_PASSWORD",
+    "DAPR_API_TOKEN",
 ]
 
 STUB_DOCKER = (
@@ -53,7 +58,7 @@ exit "${STUB_EXIT:-0}"
 ENV_TEMPLATE = """\
 RABBITMQ_PASSWORD="Qw@rty 123"
 RABBITMQ_USER="nemesis"
-POSTGRES_PASSWORD="Qwerty12345"
+POSTGRES_PASSWORD="pg-pass-1"
 POSTGRES_USER="nemesis"
 HASURA_ADMIN_SECRET=""
 LITELLM_ADMIN_PASSWORD="{litellm_password}"
@@ -246,7 +251,7 @@ def test_both_stop_without_env_file(tmp_path, stub_path):
 
 
 def test_both_refuse_dollar_in_credentials(tmp_path, stub_path):
-    env = ENV_TEMPLATE.format(litellm_password="").replace("Qwerty12345", "Qwer$ty")
+    env = ENV_TEMPLATE.format(litellm_password="").replace("pg-pass-1", "pg$pass")
     bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=env)
     assert bash["rc"] != 0 and py["rc"] != 0
     assert bash["calls"] == py["calls"] == ""
@@ -255,3 +260,51 @@ def test_both_refuse_dollar_in_credentials(tmp_path, stub_path):
 def test_both_propagate_docker_failure(tmp_path, stub_path):
     bash, py = run_both(tmp_path, stub_path, ["stop", "prod"], env_content="", extra_env={"STUB_EXIT": "3"})
     assert bash["rc"] == py["rc"] == 3
+
+
+GENERATED_CREDENTIALS = [
+    "POSTGRES_PASSWORD",
+    "RABBITMQ_PASSWORD",
+    "S3_SECRET_KEY",
+    "CHATBOT_DB_PASSWORD",
+    "DAPR_API_TOKEN",
+]
+
+
+def test_both_generate_every_credential_for_a_fresh_env_example(tmp_path, stub_path):
+    """A .env copied from env.example has no passwords: both generate the same set, and compose gets them."""
+    env = (REPO / "env.example").read_text()
+    bash, py = run_both(tmp_path, stub_path, ["start", "prod", "--llm"], env_content=env)
+    assert bash["rc"] == 0 and py == bash
+    for name in GENERATED_CREDENTIALS + ["HASURA_ADMIN_SECRET", "NEMESIS_PASSWORD"]:
+        assert f'{name}="<random48>"' in bash["env"], name
+    assert "Qwerty12345" not in bash["env"] and "chatbot_pass_change_me" not in bash["env"]
+    # The URL-encoded copies come from the generated values
+    assert "POSTGRES_PASSWORD_URLENC=<random48>" in bash["calls"]
+    assert "RABBITMQ_PASSWORD_URLENC=<random48>" in bash["calls"]
+
+
+def test_both_keep_a_set_credential_and_warn_on_public_defaults(tmp_path, stub_path):
+    env = (
+        ENV_TEMPLATE.format(litellm_password="x").replace("pg-pass-1", "Qwerty12345")
+        + 'S3_SECRET_KEY="my-s3-key"\nCHATBOT_DB_PASSWORD="chatbot_pass_change_me"\nDAPR_API_TOKEN="my-token"\n'
+    )
+    bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=env)
+    assert bash["rc"] == 0 and py == bash
+    assert 'POSTGRES_PASSWORD="Qwerty12345"' in bash["env"]
+    assert 'S3_SECRET_KEY="my-s3-key"' in bash["env"]
+    assert 'DAPR_API_TOKEN="my-token"' in bash["env"]
+    assert 'RABBITMQ_PASSWORD="Qw@rty 123"' in bash["env"]
+    for impl in ("bash", "python"):
+        assert (tmp_path / impl / ".env").stat().st_mode & 0o777 == 0o600
+
+
+def test_both_supply_placeholders_for_every_credential_on_stop(tmp_path, stub_path):
+    bash, py = run_both(tmp_path, stub_path, ["stop", "prod"], env_content="")
+    assert bash["rc"] == py["rc"] == 0 and py == bash
+    for name in GENERATED_CREDENTIALS:
+        assert f"{name}=unused-by-compose-down" in bash["calls"], name
+    bash, py = run_both(tmp_path / "set", stub_path, ["stop", "prod"], env_content='DAPR_API_TOKEN="t"\n')
+    assert py == bash
+    # A value in .env is left to compose (nothing exported for it)
+    assert "DAPR_API_TOKEN=\\<unset\\>" in bash["calls"]

@@ -1,18 +1,21 @@
 # RabbitMQ management UI behind the Nemesis login.
 #
 # The UI (4.4+) logs in by POSTing the typed username/password to /api/login, which RabbitMQ checks
-# against its own users, then sends the returned token in the Authorization header - the same header
-# Traefik's basic auth reads. So the /rabbitmq route accepts the Nemesis users *and* the RabbitMQ account
-# (rabbitmq-auth): log in to the RabbitMQ UI with the RabbitMQ credentials (RABBITMQ_USER / RABBITMQ_PASSWORD).
-# rabbitmq-credentials then sends RabbitMQ the RabbitMQ credentials whichever login was used, so API calls
-# made with the Nemesis login also work.
+# against its own users, then sends the returned token (the RabbitMQ account) in the Authorization header - the
+# same header Traefik's basic auth reads. So log in to the UI with the RabbitMQ credentials (RABBITMQ_USER /
+# RABBITMQ_PASSWORD in .env) after the Nemesis login. rabbitmq-credentials then sends RabbitMQ the RabbitMQ
+# credentials whichever login was used, so API calls made with the Nemesis login also work.
+#
+# The RabbitMQ account alone never gets in: /rabbitmq requires a Nemesis user (rabbitmq-auth), and the RabbitMQ
+# account is accepted (rabbitmq-session-auth) only together with a cookie that only a browser that passed the
+# Nemesis login has: the UI page itself (behind the Nemesis login) sets it. Its value derives from the Nemesis
+# login and the RabbitMQ password, so it differs per deployment and can't be computed from the RabbitMQ password.
 #
 # The UI loads /api/version and /api/auth before its login form exists, sending "Authorization: null", so
-# those two can't require the login. Instead they require a cookie that only a logged-in browser has: the UI
-# page itself (behind the login) sets it, and its value derives from RABBITMQ_PASSWORD, so it differs per
-# deployment and can't be guessed. Without it, the endpoints are behind the login like the rest of the UI
-# (RabbitMQ itself would serve them, including its version, to anyone).
-{{- $gate := sha256sum (printf "nemesis-rabbitmq-ui:%s" (env "RABBITMQ_PASSWORD")) }}
+# those two can't require a login either: they too require the cookie (without it they are behind the Nemesis
+# login like the rest of the UI; RabbitMQ itself would serve them, including its version, to anyone).
+{{- $gate := sha256sum (printf "nemesis-rabbitmq-ui:%s:%s" (env "NEMESIS_LOGIN_HTPASSWD") (env "RABBITMQ_PASSWORD")) }}
+{{- $gateCookie := printf "HeaderRegexp(`Cookie`, `(^|;\\s*)nemesis_rabbitmq_ui=%s\\s*(;|$)`)" $gate }}
 http:
   routers:
     rabbitmq-ui:
@@ -20,6 +23,14 @@ http:
       entryPoints: [websecure]
       tls: {}
       middlewares: [rabbitmq-auth, rabbitmq-credentials]
+      service: rabbitmq-ui
+    rabbitmq-ui-session:
+      # The UI after its login (RabbitMQ account in the Authorization header): only with the cookie
+      rule: PathPrefix(`/rabbitmq`) && {{ $gateCookie }}
+      priority: 80
+      entryPoints: [websecure]
+      tls: {}
+      middlewares: [rabbitmq-session-auth, rabbitmq-credentials]
       service: rabbitmq-ui
     rabbitmq-ui-page:
       # The UI page: also hands the browser the cookie for the two endpoints below
@@ -32,7 +43,7 @@ http:
     rabbitmq-ui-public:
       rule: >-
         (Path(`/rabbitmq/api/version`) || Path(`/rabbitmq/api/auth`))
-        && HeaderRegexp(`Cookie`, `(^|;\s*)nemesis_rabbitmq_ui={{ $gate }}\s*(;|$)`)
+        && {{ $gateCookie }}
       priority: 100
       entryPoints: [websecure]
       tls: {}
@@ -40,9 +51,21 @@ http:
       service: rabbitmq-ui
 
   middlewares:
+    # The Nemesis users only
     rabbitmq-auth:
       basicAuth:
         # Backends never see the Nemesis password
+        removeHeader: true
+        users:
+          - {{ env "NEMESIS_LOGIN_HTPASSWD" | quote }}
+{{- range $user := splitList "," (env "BASIC_AUTH_USERS") }}
+{{- if trim $user }}
+          - {{ trim $user | quote }}
+{{- end }}
+{{- end }}
+    # The Nemesis users plus the RabbitMQ account (used only on rabbitmq-ui-session, behind the cookie)
+    rabbitmq-session-auth:
+      basicAuth:
         removeHeader: true
         users:
           - {{ env "NEMESIS_LOGIN_HTPASSWD" | quote }}

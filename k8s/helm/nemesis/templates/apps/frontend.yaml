@@ -18,6 +18,7 @@ spec:
       annotations:
         dapr.io/enabled: "false"
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: frontend
           image: {{ include "nemesis.image" (dict "image" .Values.frontend.image "context" .) }}

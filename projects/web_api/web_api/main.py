@@ -17,6 +17,7 @@ from uuid import UUID
 
 import httpx
 import psycopg
+from common.dapr_auth import dapr_api_headers
 from common.data_issues import DataIssueKind, log_data_issue, log_rejected_validation
 from common.db import get_postgres_connection_str
 from common.helpers import as_uuid, get_drive_from_path
@@ -204,11 +205,18 @@ DAPR_CONNECT_TIMEOUT = 5.0
 UPSTREAM_ERRORS = (httpx.HTTPError, json.JSONDecodeError)
 
 
-async def _http_request(method: str, url: str, *, timeout: float, json_body: Any = None) -> httpx.Response:
+async def _http_request(
+    method: str, url: str, *, timeout: float, json_body: Any = None, headers: dict[str, str] | None = None
+) -> httpx.Response:
     """Make a non-blocking HTTP request with a total timeout of `timeout` seconds."""
     client_timeout = httpx.Timeout(timeout, connect=min(DAPR_CONNECT_TIMEOUT, timeout))
     async with httpx.AsyncClient(timeout=client_timeout) as client:
-        return await client.request(method, url, json=json_body)
+        return await client.request(method, url, json=json_body, headers=headers)
+
+
+async def _dapr_request(method: str, url: str, *, timeout: float, json_body: Any = None) -> httpx.Response:
+    """_http_request to the local Dapr sidecar, which requires the Dapr API token."""
+    return await _http_request(method, url, timeout=timeout, json_body=json_body, headers=dapr_api_headers())
 
 
 # Enrichment module names are plain identifiers; anything else (e.g. "..") could be normalized
@@ -896,7 +904,7 @@ async def list_enrichments():
     try:
         url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/file-enrichment/method/enrichments"
 
-        response = await _http_request("GET", url, timeout=30)
+        response = await _dapr_request("GET", url, timeout=30)
         if response.status_code != 200:
             raise HTTPException(status_code=response.status_code, detail=f"Error listing enrichments: {response.text}")
 
@@ -936,7 +944,7 @@ async def run_enrichment(
 
         logger.info("Forwarding enrichment request", enrichment_name=enrichment_name, object_id=request.object_id)
 
-        response = await _http_request("POST", url, json_body=request.model_dump(), timeout=30)
+        response = await _dapr_request("POST", url, json_body=request.model_dump(), timeout=30)
 
         # Handle various response status codes
         if response.status_code == 404:
@@ -981,7 +989,7 @@ async def run_bulk_enrichment(
         # First verify enrichment module exists
         enrichments_url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/file-enrichment/method/enrichments"
 
-        enrichments_response = await _http_request("GET", enrichments_url, timeout=10)
+        enrichments_response = await _dapr_request("GET", enrichments_url, timeout=10)
         if enrichments_response.status_code != 200:
             raise HTTPException(status_code=503, detail="Enrichment service unavailable")
 
@@ -1096,7 +1104,7 @@ async def submit_dpapi_credential(
         has_user_sid = hasattr(request, "user_sid")
         logger.info("Forwarding DPAPI credential request", credential_type=request.type, has_user_sid=has_user_sid)
 
-        response = await _http_request("POST", url, json_body=request.model_dump(), timeout=30)
+        response = await _dapr_request("POST", url, json_body=request.model_dump(), timeout=30)
 
         # Handle various response status codes
         if response.status_code == 400:
@@ -1235,7 +1243,7 @@ async def trigger_cleanup(request: CleanupRequest = Body(default=None, descripti
         housekeeping_url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/housekeeping/method/trigger-cleanup"
         logger.info("Forwarding cleanup request to housekeeping service", expiration=payload.get("expiration"))
 
-        housekeeping_response = await _http_request("POST", housekeeping_url, json_body=payload, timeout=30)
+        housekeeping_response = await _dapr_request("POST", housekeeping_url, json_body=payload, timeout=30)
 
         # 3.5 Handle housekeeping response
         if housekeeping_response.status_code != 200:
@@ -1356,7 +1364,7 @@ async def get_apprise_info():
     try:
         url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/alerting/method/apprise-info"
 
-        response = await _http_request("GET", url, timeout=10)
+        response = await _dapr_request("GET", url, timeout=10)
         if response.status_code != 200:
             logger.error(f"Error from alerting service: {response.status_code}")
             raise HTTPException(
@@ -1386,7 +1394,7 @@ async def _scan_agent_metadata():
     try:
         url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/agents/method/agents/metadata"
 
-        response = await _http_request("GET", url, timeout=5)  # Short timeout to prevent blocking
+        response = await _dapr_request("GET", url, timeout=5)  # Short timeout to prevent blocking
         if response.status_code == 200:
             return response.json().get("agents", [])
         else:
@@ -1446,7 +1454,7 @@ async def get_agents_spend_data():
     try:
         url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/agents/method/agents/spend-data"
 
-        response = await _http_request("GET", url, timeout=10)
+        response = await _dapr_request("GET", url, timeout=10)
         if response.status_code == 200:
             return response.json()
         else:
@@ -1490,7 +1498,7 @@ async def run_text_summarizer(request: dict = Body(..., description="Request con
     try:
         url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/agents/method/agents/text_summarizer"
 
-        response = await _http_request("POST", url, json_body=request, timeout=10)  # Returns immediately
+        response = await _dapr_request("POST", url, json_body=request, timeout=10)  # Returns immediately
         if response.status_code == 200:
             return response.json()
         else:
@@ -1521,7 +1529,7 @@ async def run_llm_credential_analysis(request: dict = Body(..., description="Req
     try:
         url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/agents/method/agents/llm_credential_analysis"
 
-        response = await _http_request("POST", url, json_body=request, timeout=10)  # Returns immediately
+        response = await _dapr_request("POST", url, json_body=request, timeout=10)  # Returns immediately
         if response.status_code == 200:
             return response.json()
         else:
@@ -1551,7 +1559,7 @@ async def run_dotnet_analysis(request: dict = Body(..., description="Request con
     """Trigger .NET assembly analysis in agents service (returns immediately)."""
     try:
         url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/agents/method/agents/dotnet_analysis"
-        response = await _http_request("POST", url, json_body=request, timeout=10)  # Returns immediately
+        response = await _dapr_request("POST", url, json_body=request, timeout=10)  # Returns immediately
         if response.status_code == 200:
             return response.json()
         else:
@@ -1582,7 +1590,7 @@ async def run_translation(
     """Trigger text translation in agents service (returns immediately)."""
     try:
         url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/agents/method/agents/translate"
-        response = await _http_request("POST", url, json_body=request, timeout=10)  # Returns immediately
+        response = await _dapr_request("POST", url, json_body=request, timeout=10)  # Returns immediately
         if response.status_code == 200:
             return response.json()
         else:
@@ -1627,6 +1635,7 @@ async def chatbot_stream(
                         "POST",
                         url,
                         json=request.model_dump(),
+                        headers=dapr_api_headers(),
                         timeout=120.0,
                     ) as response:
                         response.raise_for_status()
@@ -2023,7 +2032,7 @@ async def synthesize_source_report(
             "max_tokens": max_tokens,
         }
 
-        response = await _http_request("POST", url, json_body=request_data, timeout=120)
+        response = await _dapr_request("POST", url, json_body=request_data, timeout=120)
 
         if response.status_code != 200:
             logger.error("Error calling agents service", status_code=response.status_code, response=mask(response.text))
@@ -2100,7 +2109,7 @@ async def synthesize_system_report(
             "max_tokens": max_tokens,
         }
 
-        response = await _http_request("POST", url, json_body=request_data, timeout=120)
+        response = await _dapr_request("POST", url, json_body=request_data, timeout=120)
 
         if response.status_code != 200:
             logger.error("Error calling agents service", status_code=response.status_code, response=mask(response.text))

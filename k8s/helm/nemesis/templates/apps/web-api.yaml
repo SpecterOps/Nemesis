@@ -18,6 +18,8 @@ spec:
       annotations:
         {{- include "nemesis.daprAnnotations" (dict "appId" .Values.webApi.dapr.appId "appPort" (toString .Values.webApi.port) "config" .Values.webApi.dapr.config "sidecarImage" .Values.dapr.sidecarImage "maxRequestSizeMB" "1024") | nindent 8 }}
     spec:
+      serviceAccountName: web-api
+      automountServiceAccountToken: false
       initContainers:
         {{- include "nemesis.waitForInfra" . | nindent 8 }}
       containers:
@@ -32,6 +34,7 @@ spec:
               value: {{ .Values.webApi.dapr.appId | quote }}
             - name: DAPR_GRPC_PORT
               value: "50001"
+            {{- include "nemesis.daprApiTokenEnv" . | nindent 12 }}
             - name: DAPR_HTTP_PORT
               value: "3500"
             - name: NEMESIS_MONITORING

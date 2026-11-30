@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -210,6 +211,69 @@ func TestBulk_PublishFailure_Retry(t *testing.T) {
 	resp := doBulk(t, h, bulkBody(entry("e1", "obj-1")))
 	if resp.Statuses[0].Status != "RETRY" {
 		t.Errorf("status = %s, want RETRY", resp.Statuses[0].Status)
+	}
+}
+
+// publishCapture starts a fake Dapr publish endpoint that records the dapr-api-token header of each request.
+func publishCapture(t *testing.T, token string) (*Handler, *[]string) {
+	t.Helper()
+	var (
+		mu     sync.Mutex
+		tokens []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		tokens = append(tokens, r.Header.Get("dapr-api-token"))
+		mu.Unlock()
+		// Like daprd with an API token: refuse calls without it
+		if token != "" && r.Header.Get("dapr-api-token") != token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	port := srv.URL[strings.LastIndex(srv.URL, ":")+1:]
+	cfg := &config.Config{
+		MaxFileSizeMB:      200,
+		DaprHTTPPort:       port,
+		DaprAPIToken:       token,
+		PubsubName:         "titus",
+		OutputTopic:        "titus_output",
+		MaxConcurrentFiles: 2,
+		BulkMaxMessages:    100,
+	}
+	return newHandler(cfg, okScanner(2), okDownloader()), &tokens
+}
+
+func TestBulk_PublishSendsDaprAPIToken(t *testing.T) {
+	h, tokens := publishCapture(t, "s3cret-token")
+	resp := doBulk(t, h, bulkBody(entry("e1", "obj-1")))
+	if resp.Statuses[0].Status != "SUCCESS" {
+		t.Errorf("status = %s, want SUCCESS", resp.Statuses[0].Status)
+	}
+	if len(*tokens) != 1 || (*tokens)[0] != "s3cret-token" {
+		t.Errorf("dapr-api-token headers = %q, want [s3cret-token]", *tokens)
+	}
+}
+
+func TestBulk_PublishWithoutTokenSendsNoHeader(t *testing.T) {
+	h, tokens := publishCapture(t, "")
+	resp := doBulk(t, h, bulkBody(entry("e1", "obj-1")))
+	if resp.Statuses[0].Status != "SUCCESS" {
+		t.Errorf("status = %s, want SUCCESS", resp.Statuses[0].Status)
+	}
+	if len(*tokens) != 1 || (*tokens)[0] != "" {
+		t.Errorf("dapr-api-token headers = %q, want none", *tokens)
+	}
+}
+
+func TestBulk_PublishWithWrongTokenRetries(t *testing.T) {
+	h, _ := publishCapture(t, "expected")
+	h.cfg.DaprAPIToken = "wrong"
+	resp := doBulk(t, h, bulkBody(entry("e1", "obj-1")))
+	if resp.Statuses[0].Status != "RETRY" {
+		t.Errorf("status = %s, want RETRY (sidecar refused the token)", resp.Statuses[0].Status)
 	}
 }
 

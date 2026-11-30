@@ -45,6 +45,7 @@ spec:
       annotations:
         dapr.io/enabled: "false"
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: litellm
           image: "{{ .Values.llm.litellm.image.repository }}:{{ .Values.llm.litellm.image.tag }}"

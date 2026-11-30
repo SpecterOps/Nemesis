@@ -145,7 +145,7 @@ Options:
 # Deploy with locally built images (k3d or k3s)
 ./k8s/scripts/deploy.sh install --build
 
-# Override credentials
+# Passwords are generated on install and kept on upgrades; to set your own instead:
 ./k8s/scripts/deploy.sh install \
   --set credentials.postgres.password=StrongPass \
   --set credentials.rabbitmq.password=StrongPass \
@@ -169,7 +169,7 @@ Options:
 |--------|---------------|------------|
 | Dapr sidecars | Manual `-dapr` containers | Operator-injected via pod annotations |
 | Dapr control plane | Standalone scheduler (also serves actor placement) | Helm-installed Dapr (scheduler serves placement) |
-| Secrets | `.env` file + `secretstores.local.env` | K8s Secrets + `secretstores.kubernetes` |
+| Secrets | `.env` file + `secretstores.local.env` | K8s Secrets (env and a mounted `secrets.json`) + `secretstores.local.file`; no pod reads the Kubernetes API for secrets |
 | Reverse proxy | Traefik container with file-provider routes (infra/traefik/config/routes.yml) | Traefik with IngressRoute CRDs |
 | Autoscaling | Manual `docker compose up --scale` | KEDA ScaledObjects on RabbitMQ queue depth |
 | Connection pooling | Per-service pools only | PgBouncer (transaction mode) between services and PostgreSQL |
@@ -223,6 +223,28 @@ PgBouncer sits between all services (including Dapr sidecars) and PostgreSQL, mu
 
 All services connect to `pgbouncer:5432` instead of `postgres:5432`. The `postgres` service remains unchanged and is only accessed by PgBouncer directly.
 
+### Network Policies and Service Accounts
+
+`templates/security/networkpolicies.yaml` denies all ingress in the namespace and then allows only the
+connections Nemesis makes: Traefik (kube-system) to the routed services, each app to the data stores it uses
+(PgBouncer, RabbitMQ, SeaweedFS S3, Hasura), Dapr sidecar to sidecar on the internal gRPC port 50002 for
+service invocation, KEDA to RabbitMQ, and Prometheus/Alloy/Grafana/OpenTelemetry inside the monitoring stack.
+The Dapr sidecar API ports (3500, 50001) and the SeaweedFS master/volume/filer ports are reachable from no
+other pod. The parser pods (file-enrichment, document-conversion, titus-scanner, dotnet-service) may only
+open connections inside the namespace, to the Dapr control plane and to DNS; Gotenberg only to DNS, the Dapr
+control plane and the trace collector. The matrix is in the template; settings are under `networkPolicies`
+in `values.yaml` (`enabled`, the Traefik namespace, `extraIngressFrom`, `egress.extraCidrs`,
+`egress.extraRules` per app, e.g. internet access for Titus secret validation).
+
+The policies need a CNI that enforces them: k3s/k3d (built-in kube-router) does by default; on EKS enable
+network policy in the VPC CNI add-on (`enableNetworkPolicy: "true"`), otherwise they are silently ignored.
+
+Every pod except Prometheus (which discovers pods through a namespaced Role) runs with
+`automountServiceAccountToken: false`, and each Dapr app has its own ServiceAccount with no RBAC. Dapr
+components read their credentials from the `secretstores.local.file` store mounted into the sidecar, and the
+sidecars' built-in Kubernetes secret store is disabled (`dapr.io/disable-builtin-k8s-secret-store`), so no
+workload can read Kubernetes Secrets through the API.
+
 ### Helm Chart Structure
 
 ```
@@ -242,6 +264,7 @@ k8s/helm/nemesis/
     ├── apps/                # Application deployments + services
     ├── ingress/             # Traefik IngressRoute + middleware
     ├── keda/                # KEDA ScaledObjects + TriggerAuthentication
+    ├── security/            # NetworkPolicies, per-app ServiceAccounts
     └── tests/               # Helm test pod
 ```
 
@@ -279,7 +302,7 @@ All configuration is in `k8s/helm/nemesis/values.yaml`. Key sections:
 
 | Section | Description |
 |---------|-------------|
-| `credentials.*` | PostgreSQL, RabbitMQ, S3 (SeaweedFS), Hasura passwords |
+| `credentials.*` | PostgreSQL, RabbitMQ, S3 (SeaweedFS), Hasura, chatbot DB passwords and the Dapr API token; generated on install when empty (no defaults) and kept on upgrades |
 | `nemesis.*` | URL, log level, expiration defaults |
 | `autoscaling.*` | KEDA scaling thresholds and limits |
 | `fileEnrichment.*` | File enrichment replicas, resources, env vars |
@@ -351,7 +374,7 @@ Update queue names in the `autoscaling.*` section of `values.yaml` if names diff
 
 If you see `FATAL: sorry, too many clients already` in PostgreSQL logs:
 
-1. Check PgBouncer stats: `kubectl exec deployment/pgbouncer -n nemesis -- env PGPASSWORD=Qwerty12345 psql -U nemesis -h 127.0.0.1 -p 5432 pgbouncer -c "SHOW POOLS;"`
+1. Check PgBouncer stats: `kubectl exec deployment/pgbouncer -n nemesis -- env PGPASSWORD="$(kubectl get secret nemesis-secrets -n nemesis -o jsonpath='{.data.POSTGRES_PASSWORD}' | base64 -d)" psql -U nemesis -h 127.0.0.1 -p 5432 pgbouncer -c "SHOW POOLS;"`
 2. Check PostgreSQL connections: `kubectl exec deployment/postgres -n nemesis -- psql -U nemesis -d enrichment -c "SELECT count(*) FROM pg_stat_activity;"`
 3. Check per-service pool stats: port-forward to file-enrichment and hit `/system/pool-stats`
 4. Tune PgBouncer: increase `pgbouncer.defaultPoolSize` in `values.yaml` (adds more real PostgreSQL connections)

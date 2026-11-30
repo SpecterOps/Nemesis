@@ -143,21 +143,25 @@ def mw_names(r):
 
 rmq = route("PathPrefix(`/rabbitmq`)")
 check("rabbitmq route needs a login first", mw_names(rmq)[:1] == ["nemesis-rabbitmq-auth"])
-rmq_users = find(default, "Secret", "nemesis-rabbitmq-auth-secret")["stringData"]["users"].split()
+RMQ_PASSWORD = secrets["RABBITMQ_PASSWORD"]
+check("rabbitmq password is generated (no public default)", len(RMQ_PASSWORD) >= 32 and RMQ_PASSWORD != "Qwerty12345")
+rmq_auth = find(default, "Middleware", "nemesis-rabbitmq-auth")["spec"]["basicAuth"]
+check("rabbitmq login accepts only the Nemesis users", rmq_auth["secret"] == "nemesis-basic-auth-secret" and rmq_auth["removeHeader"] is True)
+session_users = find(default, "Secret", "nemesis-rabbitmq-session-auth-secret")["stringData"]["users"].split()
 nemesis_users = find(default, "Secret", "nemesis-basic-auth-secret")["stringData"]["users"].split()
 check("the Nemesis login is the one passed in (no built-in default)", nemesis_users == ["n:$apr1$abcdefgh$AbCdEfGhIjKlMnOpQrStUv"])
-check("rabbitmq login accepts the Nemesis users", all(u in rmq_users for u in nemesis_users))
+check("rabbitmq session login accepts the Nemesis users", all(u in session_users for u in nemesis_users))
 check("rendering without a login fails", (tmp / "no-login.status").read_text().strip() == "failed"
       and "credentials.basicAuthUsers is required" in (tmp / "no-login.out").read_text())
 two = load(tmp / "two-users.yaml") if "load" in globals() else [d for d in yaml.safe_load_all((tmp / "two-users.yaml").read_text()) if d]
 two_users = next(d for d in two if d["kind"] == "Secret" and d["metadata"]["name"] == "nemesis-basic-auth-secret")["stringData"]["users"]
 check("several users become one line each (Traefik's secret format)", two_users.split("\n")[:2] == ["n:$apr1$abcdefgh$AbCdEfGhIjKlMnOpQrStUv", "bob:$apr1$x$y"])
-check("rabbitmq login accepts the RabbitMQ account (bcrypt)", any(u.startswith("nemesis:$2a$") for u in rmq_users))
+check("rabbitmq session login accepts the RabbitMQ account (bcrypt)", any(u.startswith("nemesis:$2a$") for u in session_users))
 check("rabbitmq route swaps in the RabbitMQ credentials", "nemesis-rabbitmq-credentials" in mw_names(rmq))
 creds = find(default, "Middleware", "nemesis-rabbitmq-credentials")["spec"]["headers"]["customRequestHeaders"]
 check(
     "credentials middleware carries user:password from values",
-    base64.b64decode(creds["Authorization"].removeprefix("Basic ")).decode() == "nemesis:Qwerty12345",
+    base64.b64decode(creds["Authorization"].removeprefix("Basic ")).decode() == "nemesis:" + RMQ_PASSWORD,
 )
 public = route("/rabbitmq/api/version")
 check("public rabbitmq route covers only version and auth", public["match"].count("Path(") == 2 and "PathPrefix" not in public["match"])
@@ -173,10 +177,18 @@ set_cookie = find(default, "Middleware", "nemesis-rabbitmq-ui-gate-cookie")["spe
 gate = set_cookie.split(";")[0].removeprefix("nemesis_rabbitmq_ui=")
 check("gate cookie is Secure, HttpOnly, SameSite=Strict, scoped to /rabbitmq",
       all(a in set_cookie for a in ("Path=/rabbitmq", "Secure", "HttpOnly", "SameSite=Strict")))
-check("gate cookie derives from the RabbitMQ password",
-      gate == hashlib.sha256(b"nemesis-rabbitmq-ui:Qwerty12345").hexdigest())
+check("gate cookie derives from the Nemesis login and the RabbitMQ password",
+      gate == hashlib.sha256(f"nemesis-rabbitmq-ui:{nemesis_users[0]}:{RMQ_PASSWORD}".encode()).hexdigest())
+session = next(r for r in routes if r["match"].endswith("PathPrefix(`/rabbitmq`) && HeaderRegexp(`Cookie`, `(^|;\\s*)nemesis_rabbitmq_ui=" + gate + "\\s*(;|$)`)"))
+check("RabbitMQ account accepted only on the route that requires the gate cookie",
+      mw_names(session) == ["nemesis-rabbitmq-session-auth", "nemesis-rabbitmq-credentials"])
+check("session route outranks the prefix route but not the page", rmq["priority"] < session["priority"] < page["priority"])
+session_mw = find(default, "Middleware", "nemesis-rabbitmq-session-auth")["spec"]["basicAuth"]
+check("session auth reads the session users and hides the login", session_mw == {"secret": "nemesis-rabbitmq-session-auth-secret", "removeHeader": True})
+check("no other route accepts the RabbitMQ account",
+      [r for r in routes if "nemesis-rabbitmq-session-auth" in mw_names(r)] == [session])
 check("public rabbitmq route requires the gate cookie", f"nemesis_rabbitmq_ui={gate}" in public["match"] and "HeaderRegexp(`Cookie`" in public["match"])
-check("every other route needs the Nemesis login", all("nemesis-basic-auth" in mw_names(r) for r in routes if r not in (public, rmq, page) and "Sec-Fetch-Site" not in r["match"]))
+check("every other route needs the Nemesis login", all("nemesis-basic-auth" in mw_names(r) for r in routes if r not in (public, rmq, page, session) and "Sec-Fetch-Site" not in r["match"]))
 
 # --- log shipping (Alloy): node log files only, no Kubernetes API access ---
 alloy = find(default, "DaemonSet", "alloy")["spec"]["template"]["spec"]

@@ -965,11 +965,12 @@ CREATE OR REPLACE TRIGGER update_dpapi_system_credentials_updated_at
 -----------------------
 -- CHATBOT READ-ONLY USER
 -----------------------
--- Create read-only user for chatbot queries with restricted table access
+-- Create read-only user for chatbot queries with restricted table access. It has no password here (so it can't
+-- log in): 03-chatbot-password.sh sets one from CHATBOT_DB_PASSWORD.
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'chatbot_readonly') THEN
-        CREATE USER chatbot_readonly WITH PASSWORD 'chatbot_pass_change_me';
+        CREATE USER chatbot_readonly;
     END IF;
 END
 $$;

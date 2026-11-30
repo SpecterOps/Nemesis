@@ -118,10 +118,18 @@ source "${SCRIPT_DIR}/lib/env_secrets.sh"
 # shellcheck source=lib/tls_cert.sh
 source "${SCRIPT_DIR}/lib/tls_cert.sh"
 # Secrets the compose files require (${NAME:?}) that nemesis-ctl generates when unset
-GENERATED_SECRETS=(HASURA_ADMIN_SECRET LITELLM_SALT_KEY LITELLM_ADMIN_PASSWORD)
+GENERATED_SECRETS=(HASURA_ADMIN_SECRET LITELLM_SALT_KEY LITELLM_ADMIN_PASSWORD POSTGRES_PASSWORD RABBITMQ_PASSWORD
+  S3_SECRET_KEY CHATBOT_DB_PASSWORD DAPR_API_TOKEN)
 if [ "$ACTION" = "start" ]; then
-  # Generate random values for any that are unset (values already in .env are kept)
+  # Generate random values for any that are unset (values already in .env are kept; the values listed after a
+  # name are old public defaults, kept with a warning)
   ensure_random_env_secret .env HASURA_ADMIN_SECRET pass456
+  ensure_random_env_secret .env POSTGRES_PASSWORD Qwerty12345
+  ensure_random_env_secret .env RABBITMQ_PASSWORD Qwerty12345
+  ensure_random_env_secret .env S3_SECRET_KEY Qwerty12345
+  ensure_random_env_secret .env CHATBOT_DB_PASSWORD chatbot_pass_change_me
+  # Authenticates the apps to their Dapr sidecars (DAPR_API_TOKEN on both)
+  ensure_random_env_secret .env DAPR_API_TOKEN
   # The salt must be settled before the admin password: it falls back to the old default only when
   # this deployment already has data that may have been encrypted with it.
   POSTGRES_DATA_EXISTS=false

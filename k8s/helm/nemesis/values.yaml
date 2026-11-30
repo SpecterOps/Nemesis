@@ -16,16 +16,25 @@ global:
 # ============================================
 # Credentials
 # ============================================
+# Passwords left empty are generated on install and kept across upgrades (stored in the nemesis-secrets Secret);
+# read one back with, e.g.
+#   kubectl get secret nemesis-secrets -n <namespace> -o jsonpath='{.data.RABBITMQ_PASSWORD}' | base64 -d
+# Postgres and RabbitMQ keep the password they were first started with (in their volumes): don't change one later.
 credentials:
   postgres:
     user: nemesis
-    password: Qwerty12345
+    password: ""
   rabbitmq:
+    # The RabbitMQ UI (/rabbitmq/, after the Nemesis login) logs in with this account
     user: nemesis
-    password: Qwerty12345
+    password: ""
   s3:
     accessKey: nemesis
-    secretKey: Qwerty12345
+    secretKey: ""
+  # Password of chatbot_readonly, the chatbot's (llm.enabled) read-only Postgres role
+  chatbotDbPassword: ""
+  # Token the apps send to their Dapr sidecars (stored in the nemesis-dapr-api-token Secret)
+  daprApiToken: ""
   hasura:
     # Leave empty to generate a random secret on install (kept across upgrades); read it back with
     #   kubectl get secret nemesis-secrets -n <namespace> -o jsonpath='{.data.HASURA_ADMIN_SECRET}' | base64 -d
@@ -205,7 +214,6 @@ llm:
       dotnetAnalysisRunTokensLimit: "1000000"
       triageConsensusThreshold: "3"
       mcpMaxResults: "100"
-      chatbotDbPassword: chatbot_pass_change_me
     resources:
       requests:
         cpu: 250m
@@ -446,7 +454,7 @@ webApi:
   port: 8000
   dapr:
     appId: web-api
-    config: dapr-config
+    config: web-api-config
   env:
     defaultExpirationDays: "100"
   resources:
@@ -581,7 +589,7 @@ alerting:
   port: 8000
   dapr:
     appId: alerting
-    config: dapr-config
+    config: alerting-config
   env:
     appriseUrls: ""
   resources:
@@ -600,7 +608,7 @@ housekeeping:
   replicas: 1
   dapr:
     appId: housekeeping
-    config: dapr-config
+    config: housekeeping-config
   env:
     cleanupSchedule: "*/3 * * * *"
   resources:
@@ -722,3 +730,60 @@ autoscaling:
     scaleUpStabilization: 30
     # Seconds CPU must stay below threshold before removing a replica
     scaleDownStabilization: 30
+
+# ============================================
+# Network policies (templates/security/networkpolicies.yaml)
+# ============================================
+# Default-deny ingress for the namespace plus one allow per edge Nemesis uses (see the matrix in the
+# template). Needs a CNI that enforces NetworkPolicy: k3s/k3d (kube-router, on by default), Calico,
+# Cilium, or the EKS VPC CNI with enableNetworkPolicy=true. Elsewhere the objects are ignored.
+networkPolicies:
+  enabled: true
+  # Where the ingress controller (Traefik) runs; k8s/scripts/setup-cluster-*.sh install it in kube-system
+  ingressController:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: kube-system
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: traefik
+  # Extra peers (NetworkPolicyPeer list) allowed to reach every service Traefik routes to, e.g.
+  #   - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+  #   - ipBlock: {cidr: 10.0.0.0/8}
+  extraIngressFrom: []
+  # KEDA's operator reads RabbitMQ queue lengths over AMQP
+  keda:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: keda
+  daprControlPlane:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: dapr-system
+  dapr:
+    # Sidecar-to-sidecar port (service invocation, workflow actors) and sidecar metrics port
+    internalGrpcPort: 50002
+    metricsPort: 9090
+  dns:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: kube-system
+    podSelector:
+      matchLabels:
+        k8s-app: kube-dns
+  # Let `helm test` reach each Service port
+  allowHelmTest: true
+  egress:
+    # Parser pods (file-enrichment, document-conversion, titus-scanner, dotnet-service) may only reach this
+    # namespace, the Dapr control plane and DNS; gotenberg only DNS, the Dapr control plane and otel-collector
+    restrict: true
+    # CIDRs every restricted pod may also reach (e.g. NodeLocal DNSCache 169.254.20.10/32)
+    extraCidrs: []
+    # Extra NetworkPolicyEgressRule entries per pod, e.g. Titus secret validation (titusScanner.env) needs the
+    # internet:  titusScanner: [{to: [{ipBlock: {cidr: 0.0.0.0/0, except: [169.254.169.254/32]}}], ports: [{port: 443}]}]
+    extraRules:
+      fileEnrichment: []
+      documentConversion: []
+      titusScanner: []
+      dotnetService: []
+      gotenberg: []

@@ -18,6 +18,8 @@ spec:
       annotations:
         {{- include "nemesis.daprAnnotations" (dict "appId" .Values.housekeeping.dapr.appId "appPort" "8000" "config" .Values.housekeeping.dapr.config "sidecarImage" .Values.dapr.sidecarImage) | nindent 8 }}
     spec:
+      serviceAccountName: housekeeping
+      automountServiceAccountToken: false
       initContainers:
         {{- include "nemesis.waitForInfra" . | nindent 8 }}
       containers:
@@ -29,6 +31,7 @@ spec:
               value: {{ .Values.housekeeping.dapr.appId | quote }}
             - name: DAPR_GRPC_PORT
               value: "50001"
+            {{- include "nemesis.daprApiTokenEnv" . | nindent 12 }}
             - name: DAPR_HTTP_PORT
               value: "3500"
             - name: LOG_LEVEL

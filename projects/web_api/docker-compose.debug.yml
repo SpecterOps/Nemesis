@@ -38,6 +38,7 @@ services:
 
     # Expose the Dapr sidecar ports to the host so the app being debugged
     # can communicate with the sidecar running in the cluster
+    # (the sidecar requires DAPR_API_TOKEN from .env: set it in the debugged app's environment too)
     ports:
       - "127.0.0.1:3500:3500" # Sidecar HTTP port
       - "127.0.0.1:50001:50001" # Sidecar GRPC port (Dapr Worfklows depends on it)

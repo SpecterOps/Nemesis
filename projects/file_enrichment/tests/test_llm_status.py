@@ -153,7 +153,7 @@ async def test_check_reports_status_of_health_endpoint(monkeypatch):
         async def __aexit__(self, *exc):
             return False
 
-        def get(self, url, timeout):
+        def get(self, url, headers, timeout):
             assert url.endswith("/v1.0/invoke/agents/method/healthz")
             return Response(Session.status)
 
@@ -161,3 +161,52 @@ async def test_check_reports_status_of_health_endpoint(monkeypatch):
     assert await publish_findings.check_llm_enabled() is True
     Session.status = 500
     assert await publish_findings.check_llm_enabled() is False
+
+
+class _FakeResponse:
+    def __init__(self, status):
+        self.status = status
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+class _FakeSession:
+    """aiohttp.ClientSession stand-in: records GET headers; answers 401 without the expected token, like daprd."""
+
+    def __init__(self, expected_token, seen):
+        self.expected_token = expected_token
+        self.seen = seen
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    def get(self, url, headers=None, timeout=None):
+        self.seen.append((url, dict(headers or {})))
+        ok = (headers or {}).get("dapr-api-token") == self.expected_token
+        return _FakeResponse(200 if ok else 401)
+
+
+@pytest.mark.asyncio
+async def test_probe_sends_the_dapr_api_token(monkeypatch):
+    seen = []
+    monkeypatch.setenv("DAPR_API_TOKEN", "tok-123")
+    monkeypatch.setattr(publish_findings.aiohttp, "ClientSession", lambda: _FakeSession("tok-123", seen))
+    assert await publish_findings.check_llm_enabled() is True
+    assert seen[0][0].endswith("/v1.0/invoke/agents/method/healthz")
+    assert seen[0][1]["dapr-api-token"] == "tok-123"
+
+
+@pytest.mark.asyncio
+async def test_probe_without_token_is_refused(monkeypatch):
+    seen = []
+    monkeypatch.delenv("DAPR_API_TOKEN", raising=False)
+    monkeypatch.setattr(publish_findings.aiohttp, "ClientSession", lambda: _FakeSession("tok-123", seen))
+    assert await publish_findings.check_llm_enabled() is False
+    assert "dapr-api-token" not in seen[0][1]

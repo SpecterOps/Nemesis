@@ -38,6 +38,7 @@ spec:
       annotations:
         dapr.io/enabled: "false"
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: postgres
           image: "{{ .Values.postgres.image.repository }}:{{ .Values.postgres.image.tag }}"
@@ -72,6 +73,12 @@ spec:
                 secretKeyRef:
                   name: nemesis-secrets
                   key: POSTGRES_PASSWORD
+            # 03-chatbot-password.sh sets the chatbot's read-only role password from it
+            - name: CHATBOT_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-secrets
+                  key: CHATBOT_DB_PASSWORD
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql

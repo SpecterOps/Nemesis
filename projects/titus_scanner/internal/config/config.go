@@ -44,6 +44,8 @@ type Config struct {
 
 	// Dapr HTTP port (for publishing events)
 	DaprHTTPPort string
+	// Dapr API token: the sidecar refuses API calls without it (sent as the dapr-api-token header)
+	DaprAPIToken string
 }
 
 // Load reads configuration from environment variables, applying defaults
@@ -74,6 +76,7 @@ func Load() *Config {
 		AppPort:            getEnv("APP_PORT", "8080"),
 		LogLevel:           getEnv("LOG_LEVEL", "info"),
 		DaprHTTPPort:       getEnv("DAPR_HTTP_PORT", "3500"),
+		DaprAPIToken:       getEnv("DAPR_API_TOKEN", ""),
 	}
 }
 

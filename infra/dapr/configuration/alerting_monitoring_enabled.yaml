@@ -1,0 +1,30 @@
+apiVersion: dapr.io/v1alpha1
+kind: Configuration
+metadata:
+  name: alerting-config
+spec:
+  # The secrets API (what the app reads through its sidecar) is limited to these; components still
+  # resolve their own secretKeyRefs. Every other secret is refused.
+  secrets:
+    scopes:
+      - storeName: nemesis-secret-store
+        defaultAccess: deny
+        allowedSecrets:
+          - HASURA_ADMIN_SECRET
+  tracing:
+    expandParams: true
+    samplingRate: "1"
+    otel:
+      protocol: grpc
+      endpointAddress: "otel-collector:4317"
+      isSecure: false
+  metric:
+    enabled: true
+    http:
+      increasedCardinality: false
+  httpPipeline:
+    handlers:
+    - name: maximum-request-size
+      type: middleware.http.requestsize
+      properties:
+        maxBodySize: "300MB"

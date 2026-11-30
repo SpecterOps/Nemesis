@@ -10,3 +10,5 @@ data:
 {{ .Files.Get "files/01-schema.sql" | indent 4 }}
   02-seed.sql: |-
 {{ .Files.Get "files/02-seed.sql" | indent 4 }}
+  03-chatbot-password.sh: |-
+{{ .Files.Get "files/03-chatbot-password.sh" | indent 4 }}

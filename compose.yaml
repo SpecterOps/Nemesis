@@ -41,6 +41,8 @@ services:
       timeout: 5s
       retries: 5
     environment:
+      # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
       - APP_ID=web-api
       - DAPR_GRPC_PORT=50001
       - DAPR_HTTP_PORT=3500
@@ -59,6 +61,9 @@ services:
     command:
       [
         "./daprd",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
         "--app-id",
         "web-api",
         "--max-body-size",
@@ -85,8 +90,10 @@ services:
       - ./infra/dapr/components/pubsub/files.yaml:/dapr/components/files.yaml:ro
       - ./infra/dapr/components/pubsub/workflow_monitor.yaml:/dapr/components/workflow_monitor.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
-      - ./infra/dapr/configuration/general_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
+      - ./infra/dapr/configuration/web_api_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
     environment:
+      # Required on every call to this sidecar's API (the app sends it too)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
       - S3_ACCESS_KEY=${S3_ACCESS_KEY:?}
       - S3_SECRET_KEY=${S3_SECRET_KEY:?}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
@@ -111,6 +118,8 @@ services:
       seaweedfs: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
     environment:
+      # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
       - DAPR_HTTP_PORT=3513
       - S3_ACCESS_KEY=${S3_ACCESS_KEY:?}
       - S3_BUCKET=files
@@ -146,6 +155,9 @@ services:
     command:
       [
         "./daprd",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -169,6 +181,8 @@ services:
         "5",
       ]
     environment:
+      # Required on every call to this sidecar's API (the app sends it too)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     volumes:
       - ./infra/dapr/components/pubsub/titus.yaml:/dapr/components/titus.yaml:ro
@@ -190,8 +204,12 @@ services:
       seaweedfs: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
     environment:
+      # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
       - DAPR_GRPC_PORT=50014
       - DAPR_PORT=3514
+      - DAPR_HTTP_ENDPOINT=http://127.0.0.1:3514
+      - DAPR_GRPC_ENDPOINT=http://127.0.0.1:50014
       - S3_ACCESS_KEY=${S3_ACCESS_KEY:?}
       - S3_BUCKET=files
       - S3_ENDPOINT=http://seaweedfs:8333
@@ -205,6 +223,9 @@ services:
     command:
       [
         "./daprd",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -230,6 +251,8 @@ services:
         "5",
       ]
     environment:
+      # Required on every call to this sidecar's API (the app sends it too)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     volumes:
       - ./infra/dapr/components/pubsub/dotnet.yaml:/dapr/components/dotnet.yaml:ro
@@ -249,6 +272,8 @@ services:
       # Uncomment the following line to use custom YARA rules (*.yar/*.yara files)
       # - ./libs/file_enrichment_modules/yara_rules/prod/:/yara_rules/:ro
     environment: &file-enrichment-environment
+      # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
+      DAPR_API_TOKEN: ${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
       ENABLE_PII_DETECTION: ${ENABLE_PII_DETECTION:-false}
       PII_DETECTION_THRESHOLD: ${PII_DETECTION_THRESHOLD:-0.7}
       MAX_EXTRACTION_NESTING_LEVEL: ${MAX_EXTRACTION_NESTING_LEVEL:-8}
@@ -281,6 +306,9 @@ services:
     command:
       [
         "./daprd",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -315,6 +343,8 @@ services:
       - ./infra/dapr/components/workflowstate.yaml:/dapr/components/workflowstate.yaml:ro
       - ./infra/dapr/configuration/:/dapr/configuration/
     environment:
+      # Required on every call to this sidecar's API (the app sends it too)
+      DAPR_API_TOKEN: ${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
       POSTGRES_USER: ${POSTGRES_USER:?}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
@@ -403,6 +433,8 @@ services:
   alerting:
     image: ghcr.io/specterops/nemesis/alerting:latest
     environment:
+      # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
       - DAPR_HTTP_PORT=3508
       - DAPR_GRPC_PORT=50008
       - APPRISE_URLS=${APPRISE_URLS:-}
@@ -425,6 +457,9 @@ services:
     command:
       [
         "./daprd",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -450,8 +485,10 @@ services:
     volumes:
       - ./infra/dapr/components/pubsub/alerting.yaml:/dapr/components/alerting.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
-      - ./infra/dapr/configuration/general_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
+      - ./infra/dapr/configuration/alerting_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
     environment:
+      # Required on every call to this sidecar's API (the app sends it too)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
       - HASURA_ADMIN_SECRET=${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set in .env - tools/nemesis-ctl.sh generates one}
     depends_on:
@@ -463,6 +500,8 @@ services:
   housekeeping:
     image: ghcr.io/specterops/nemesis/housekeeping:latest
     environment:
+      # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
       - APP_ID=housekeeping
       - CLEANUP_SCHEDULE=*/5 * * * * # Every 5 minutes
       - DAPR_GRPC_PORT=50011
@@ -479,6 +518,9 @@ services:
     command:
       [
         "./daprd",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -504,8 +546,10 @@ services:
     volumes:
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
       - ./infra/dapr/components/workflowstate.yaml:/dapr/components/workflowstate.yaml:ro
-      - ./infra/dapr/configuration/general_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
+      - ./infra/dapr/configuration/housekeeping_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
     environment:
+      # Required on every call to this sidecar's API (the app sends it too)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
       - S3_ACCESS_KEY=${S3_ACCESS_KEY:?}
       - S3_SECRET_KEY=${S3_SECRET_KEY:?}
       - POSTGRES_USER=${POSTGRES_USER:?}
@@ -527,6 +571,8 @@ services:
     volumes:
       - ./infra/tika/tika-config${TIKA_USE_OCR:+-tesseract}.json:/tika-config.json:ro
     environment:
+      # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
       - APP_ID=document-conversion
       - DAPR_GRPC_PORT=50002
       - DAPR_HTTP_PORT=3501
@@ -561,6 +607,9 @@ services:
     command:
       [
         "./daprd",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -590,6 +639,8 @@ services:
       - ./infra/dapr/components/workflowstate.yaml:/dapr/components/workflowstate.yaml:ro
       - ./infra/dapr/configuration/:/dapr/configuration/
     environment:
+      # Required on every call to this sidecar's API (the app sends it too)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
       - S3_ACCESS_KEY=${S3_ACCESS_KEY:?}
       - S3_SECRET_KEY=${S3_SECRET_KEY:?}
       - POSTGRES_USER=${POSTGRES_USER:?}
@@ -648,6 +699,9 @@ services:
     command:
       [
         "./daprd",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -673,7 +727,9 @@ services:
     volumes:
       - ./infra/dapr/configuration/general_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
       - empty:/dapr/components:ro
-
+    environment:
+      # Required on every call to this sidecar's API (the app sends it too)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
     depends_on:
       gotenberg: { condition: service_started }
       scheduler: { condition: service_started }
@@ -768,6 +824,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-enrichment}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
       POSTGRES_USER: ${POSTGRES_USER:?}
+      # 03-chatbot-password.sh sets the chatbot's read-only role password from it
+      CHATBOT_DB_PASSWORD: ${CHATBOT_DB_PASSWORD:?CHATBOT_DB_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}
     volumes:
       - ./infra/postgres:/docker-entrypoint-initdb.d:ro
       - postgres_data:/var/lib/postgresql
@@ -1008,7 +1066,7 @@ services:
       - GF_AUTH_ANONYMOUS_ENABLED=true
       # Viewer, not Editor: Explore (ad-hoc Loki/Postgres queries over every container's logs) stays off
       - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
-      # - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-Qwerty12345}
+      # - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?}
       # - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-nemesis}
       - GF_SERVER_DOMAIN=${EXTERNAL_HOST:-https://localhost}
       - GF_SERVER_ROOT_URL=${EXTERNAL_HOST:-https://localhost}/grafana
@@ -1090,6 +1148,8 @@ services:
     profiles: ["llm"]
     image: ghcr.io/specterops/nemesis/agents:latest
     environment:
+      # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
       - DAPR_HTTP_PORT=3509
       - DAPR_GRPC_PORT=50009
       - NEMESIS_URL=${NEMESIS_URL:?}
@@ -1110,7 +1170,7 @@ services:
       - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://otel-collector:4317
       - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT_INSECURE=true
       # Chatbot configuration
-      - CHATBOT_DB_PASSWORD=${CHATBOT_DB_PASSWORD:-chatbot_pass_change_me}
+      - CHATBOT_DB_PASSWORD=${CHATBOT_DB_PASSWORD:?CHATBOT_DB_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}
       - MCP_MAX_RESULTS=${MCP_MAX_RESULTS:-100}
     logging: *logging-config
     depends_on:
@@ -1126,6 +1186,9 @@ services:
     command:
       [
         "./daprd",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -1151,6 +1214,8 @@ services:
       - ./infra/dapr/components/workflowstate.yaml:/dapr/components/workflowstate.yaml:ro
       - ./infra/dapr/configuration/:/dapr/configuration/
     environment:
+      # Required on every call to this sidecar's API (the app sends it too)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
       - POSTGRES_USER=${POSTGRES_USER:?}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)

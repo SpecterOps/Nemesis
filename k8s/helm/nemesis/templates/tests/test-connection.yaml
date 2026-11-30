@@ -5,10 +5,12 @@ metadata:
   namespace: {{ include "nemesis.namespace" . }}
   labels:
     {{- include "nemesis.labels" . | nindent 4 }}
+    {{- include "nemesis.selectorLabels" (dict "name" "test-connection" "context" .) | nindent 4 }}
   annotations:
     "helm.sh/hook": test
     dapr.io/enabled: "false"
 spec:
+  automountServiceAccountToken: false
   restartPolicy: Never
   containers:
     - name: test

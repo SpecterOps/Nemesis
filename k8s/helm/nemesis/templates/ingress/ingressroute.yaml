@@ -76,6 +76,20 @@ spec:
         - name: rabbitmq
           port: 15672
 
+    # The RabbitMQ UI after its login (the RabbitMQ account in the Authorization header): only with the cookie the
+    # UI page sets, so only for a browser that passed the Nemesis login
+    - match: {{ $hostMatch }}PathPrefix(`/rabbitmq`) && HeaderRegexp(`Cookie`, `(^|;\s*)nemesis_rabbitmq_ui={{ include "nemesis.rabbitmqUiGate" . }}\s*(;|$)`)
+      kind: Rule
+      priority: 12
+      middlewares:
+        - name: nemesis-rabbitmq-session-auth
+          namespace: {{ include "nemesis.namespace" . }}
+        - name: nemesis-rabbitmq-credentials
+          namespace: {{ include "nemesis.namespace" . }}
+      services:
+        - name: rabbitmq
+          port: 15672
+
     # The RabbitMQ UI page: also hands the browser the cookie for the two endpoints below
     - match: {{ $hostMatch }}(Path(`/rabbitmq`) || Path(`/rabbitmq/`) || Path(`/rabbitmq/index.html`))
       kind: Rule

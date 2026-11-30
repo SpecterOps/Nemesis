@@ -1,0 +1,255 @@
+{{- /*
+NetworkPolicies: deny all ingress in the namespace, then allow each edge Nemesis actually uses.
+The traffic matrix below is the single source of truth: one entry per receiving workload, each rule
+naming the client workloads (by app.kubernetes.io/name), outside peers and the pod ports they may reach.
+
+Dapr: app <-> its own sidecar is localhost (no policy). Sidecar -> sidecar service invocation and actor
+(workflow) calls use the internal gRPC port (dapr.internalGrpcPort) on the callee pod; sidecars dial the
+control plane (dapr-system) and are never dialed by it. The sidecar API ports (3500, 50001) stay closed.
+*/ -}}
+{{- if .Values.networkPolicies.enabled }}
+{{- $np := .Values.networkPolicies }}
+{{- $v := .Values }}
+{{- $ns := include "nemesis.namespace" . }}
+{{- $mon := .Values.monitoring.enabled }}
+{{- $llm := .Values.llm.enabled }}
+{{- $daprInternal := int $np.dapr.internalGrpcPort }}
+{{- $daprMetrics := int $np.dapr.metricsPort }}
+{{- /* Every Dapr-enabled workload, and the subset whose sidecars load the state store (pgbouncer clients) */ -}}
+{{- $daprApps := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "alerting" "housekeeping" "gotenberg" }}
+{{- if $llm }}{{ $daprApps = append $daprApps "agents" }}{{ end }}
+{{- $stateApps := without $daprApps "gotenberg" }}
+{{- $s3Clients := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "housekeeping" "seaweedfs-init" }}
+{{- if $llm }}{{ $s3Clients = append $s3Clients "agents" }}{{ end }}
+{{- if $mon }}{{ $s3Clients = append $s3Clients "loki" }}{{ end }}
+{{- $amqpClients := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "alerting" "housekeeping" }}
+{{- if $llm }}{{ $amqpClients = append $amqpClients "agents" }}{{ end }}
+{{- $pgDirect := list "pgbouncer" }}
+{{- if $llm }}{{ $pgDirect = concat $pgDirect (list "litellm" "phoenix" "agents") }}{{ end }}
+{{- if $mon }}{{ $pgDirect = concat $pgDirect (list "grafana" "postgres-exporter") }}{{ end }}
+{{- $hasuraClients := list "alerting" }}
+{{- if $llm }}{{ $hasuraClients = append $hasuraClients "agents" }}{{ end }}
+{{- if .Values.jupyter.enabled }}{{ $hasuraClients = append $hasuraClients "jupyter" }}{{ end }}
+{{- $prom := ternary (list "prometheus") (list) $mon }}
+{{- /* Dapr service invocation: callee -> callers (each app also reaches its own replicas for workflow actors) */ -}}
+{{- $invoke := dict
+  "web-api" (list)
+  "file-enrichment" (list "web-api")
+  "document-conversion" (list)
+  "titus-scanner" (list)
+  "dotnet-service" (list)
+  "alerting" (list "web-api")
+  "housekeeping" (list "web-api")
+  "gotenberg" (list "web-api" "file-enrichment" "document-conversion" "agents")
+  "agents" (list "web-api" "alerting" "file-enrichment") }}
+
+{{- $matrix := list
+  (dict "name" "frontend" "rules" (list
+    (dict "traefik" true "ports" (list $v.frontend.port))))
+  (dict "name" "web-api" "rules" (list
+    (dict "traefik" true "ports" (list $v.webApi.port))))
+  (dict "name" "hasura" "rules" (list
+    (dict "traefik" true "from" $hasuraClients "ports" (list 8080))))
+  (dict "name" "rabbitmq" "rules" (list
+    (dict "from" $amqpClients "keda" true "ports" (list 5672))
+    (dict "traefik" true "from" (list "web-api") "ports" (list 15672))
+    (dict "from" $prom "ports" (list 15692))))
+  (dict "name" "pgbouncer" "rules" (list
+    (dict "from" (append $stateApps "hasura") "ports" (list $v.pgbouncer.port))))
+  (dict "name" "postgres" "rules" (list
+    (dict "from" $pgDirect "ports" (list 5432))))
+  (dict "name" "seaweedfs" "rules" (list
+    (dict "from" $s3Clients "ports" (list 8333))
+    (dict "from" $prom "ports" (list 9324))
+    (dict "from" (list "seaweedfs"))))
+}}
+{{- if .Values.jupyter.enabled }}
+{{- $matrix = append $matrix (dict "name" "jupyter" "rules" (list (dict "traefik" true "ports" (list $v.jupyter.port)))) }}
+{{- end }}
+{{- if $llm }}
+{{- $matrix = concat $matrix (list
+  (dict "name" "agents" "rules" (list (dict "traefik" true "ports" (list $v.llm.agents.mcpPort))))
+  (dict "name" "litellm" "rules" (list (dict "traefik" true "from" (list "agents") "ports" (list 4000))))
+  (dict "name" "phoenix" "rules" (list (dict "traefik" true "from" (list "agents") "ports" (list 6006))))) }}
+{{- end }}
+{{- if $mon }}
+{{- $matrix = concat $matrix (list
+  (dict "name" "gotenberg" "rules" (list (dict "from" $prom "ports" (list $v.gotenberg.metricsPort))))
+  (dict "name" "file-enrichment" "rules" (list (dict "from" $prom "ports" (list $v.fileEnrichment.port))))
+  (dict "name" "grafana" "rules" (list (dict "traefik" true "ports" (list 3000))))
+  (dict "name" "prometheus" "rules" (list (dict "traefik" true "from" (list "grafana") "ports" (list 9090))))
+  (dict "name" "jaeger" "rules" (list
+    (dict "traefik" true "ports" (list 16686))
+    (dict "from" (list "otel-collector") "ports" (list 4317))))
+  (dict "name" "loki" "rules" (list (dict "from" (list "alloy" "grafana" "prometheus") "ports" (list 3100))))
+  (dict "name" "otel-collector" "rules" (list
+    (dict "from" $daprApps "ports" (list 4317))
+    (dict "from" $prom "ports" (list 8888))))
+  (dict "name" "node-exporter" "rules" (list (dict "from" $prom "ports" (list 9100))))
+  (dict "name" "postgres-exporter" "rules" (list (dict "from" $prom "ports" (list 9187))))) }}
+{{- end }}
+{{- /* Dapr sidecars: internal gRPC from callers and own replicas, metrics from Prometheus */ -}}
+{{- range $app := $daprApps }}
+{{- $callers := list $app }}
+{{- range $c := index $invoke $app }}{{ if has $c $daprApps }}{{ $callers = append $callers $c }}{{ end }}{{ end }}
+{{- $rules := list (dict "from" $callers "ports" (list $daprInternal)) }}
+{{- if $mon }}{{ $rules = append $rules (dict "from" $prom "ports" (list $daprMetrics)) }}{{ end }}
+{{- $matrix = append $matrix (dict "name" (printf "%s-dapr" $app) "app" $app "rules" $rules) }}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: {{ $ns }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+{{- range $entry := $matrix }}
+{{- $app := $entry.app | default $entry.name }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-{{ $entry.name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "nemesis.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "nemesis.selectorLabels" (dict "name" $app "context" $) | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    {{- range $rule := $entry.rules }}
+    {{- if or $rule.from $rule.traefik $rule.keda }}
+    - from:
+        {{- range $client := $rule.from | default list | uniq }}
+        - podSelector:
+            matchLabels:
+              {{- include "nemesis.selectorLabels" (dict "name" $client "context" $) | nindent 14 }}
+        {{- end }}
+        {{- if $rule.traefik }}
+        - namespaceSelector:
+            {{- toYaml $np.ingressController.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml $np.ingressController.podSelector | nindent 12 }}
+        {{- with $np.extraIngressFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- end }}
+        {{- if $rule.keda }}
+        - namespaceSelector:
+            {{- toYaml $np.keda.namespaceSelector | nindent 12 }}
+        {{- end }}
+      {{- with $rule.ports }}
+      ports:
+        {{- range . }}
+        - protocol: TCP
+          port: {{ int . }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
+    {{- end }}
+{{- end }}
+{{- if $np.allowHelmTest }}
+---
+# `helm test` (templates/tests/test-connection.yaml) probes each Service port directly
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-helm-test
+  namespace: {{ $ns }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "nemesis.selectorLabels" (dict "name" "test-connection" "context" .) | nindent 14 }}
+      ports:
+        {{- $testPorts := list 5432 5672 15672 8333 8080 $v.webApi.port $v.fileEnrichment.port $v.documentConversion.port $v.gotenberg.port $v.frontend.port }}
+        {{- if $mon }}{{ $testPorts = concat $testPorts (list $v.monitoring.prometheus.port $v.monitoring.grafana.port $v.monitoring.loki.port $v.monitoring.jaeger.port) }}{{ end }}
+        {{- if .Values.jupyter.enabled }}{{ $testPorts = append $testPorts $v.jupyter.port }}{{ end }}
+        {{- if $llm }}{{ $testPorts = concat $testPorts (list $v.llm.litellm.port $v.llm.phoenix.port) }}{{ end }}
+        {{- range $p := $testPorts | uniq }}
+        - protocol: TCP
+          port: {{ int $p }}
+        {{- end }}
+{{- end }}
+{{- /*
+Egress: the parser pods (they open attacker-supplied files) may only reach this namespace, the Dapr
+control plane and DNS, plus networkPolicies.egress.extraCidrs / the per-app extra rules. Gotenberg
+renders attacker-influenced documents and gets less: DNS, the Dapr control plane and the trace collector.
+*/ -}}
+{{- if $np.egress.restrict }}
+{{- $parsers := dict "file-enrichment" "fileEnrichment" "document-conversion" "documentConversion" "titus-scanner" "titusScanner" "dotnet-service" "dotnetService" "gotenberg" "gotenberg" }}
+{{- range $app := keys $parsers | sortAlpha }}
+{{- $key := index $parsers $app }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: restrict-egress-{{ $app }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "nemesis.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "nemesis.selectorLabels" (dict "name" $app "context" $) | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    # DNS
+    - to:
+        - namespaceSelector:
+            {{- toYaml $np.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml $np.dns.podSelector | nindent 12 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Dapr control plane (sentry, operator, placement, scheduler)
+    - to:
+        - namespaceSelector:
+            {{- toYaml $np.daprControlPlane.namespaceSelector | nindent 12 }}
+    {{- if eq $app "gotenberg" }}
+    {{- if $mon }}
+    # Sidecar traces
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "nemesis.selectorLabels" (dict "name" "otel-collector" "context" $) | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 4317
+    {{- end }}
+    {{- else }}
+    # Nemesis services (each receiver's ingress policy narrows this further)
+    - to:
+        - podSelector: {}
+    {{- end }}
+    {{- with $np.egress.extraCidrs }}
+    - to:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+    {{- end }}
+    {{- with index $np.egress.extraRules $key }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

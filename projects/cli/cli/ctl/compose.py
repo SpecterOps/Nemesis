@@ -20,7 +20,25 @@ from cli.ctl.config import PROFILES
 ACTIONS = ("start", "stop", "clean")
 
 # Secrets the compose files require (${NAME:?}) that nemesis-ctl generates when unset
-GENERATED_SECRETS = ("HASURA_ADMIN_SECRET", "LITELLM_SALT_KEY", "LITELLM_ADMIN_PASSWORD")
+GENERATED_SECRETS = (
+    "HASURA_ADMIN_SECRET",
+    "LITELLM_SALT_KEY",
+    "LITELLM_ADMIN_PASSWORD",
+    "POSTGRES_PASSWORD",
+    "RABBITMQ_PASSWORD",
+    "S3_SECRET_KEY",
+    "CHATBOT_DB_PASSWORD",
+    "DAPR_API_TOKEN",
+)
+# Credentials generated at start when unset, with the old public defaults that are kept (with a warning) if set
+CREDENTIAL_SECRETS = (
+    ("POSTGRES_PASSWORD", ("Qwerty12345",)),
+    ("RABBITMQ_PASSWORD", ("Qwerty12345",)),
+    ("S3_SECRET_KEY", ("Qwerty12345",)),
+    ("CHATBOT_DB_PASSWORD", ("chatbot_pass_change_me",)),
+    # Authenticates the apps to their Dapr sidecars (DAPR_API_TOKEN on both)
+    ("DAPR_API_TOKEN", ()),
+)
 # Derived at start from NEMESIS_PASSWORD; also required by compose.yaml
 NEMESIS_LOGIN = "NEMESIS_LOGIN_HTPASSWD"
 URL_CREDENTIALS = ("POSTGRES_USER", "POSTGRES_PASSWORD", "RABBITMQ_USER", "RABBITMQ_PASSWORD")
@@ -196,6 +214,8 @@ class Controller:
             self.echo("(dry run: secrets in .env are not generated)")
             return
         envfile.ensure_random_env_secret(self.env_file, "HASURA_ADMIN_SECRET", self.environ, ["pass456"])
+        for name, public_defaults in CREDENTIAL_SECRETS:
+            envfile.ensure_random_env_secret(self.env_file, name, self.environ, public_defaults)
         # The salt must be settled before the admin password: it falls back to the old default only when
         # this deployment already has data that may have been encrypted with it.
         envfile.ensure_litellm_salt_key(self.env_file, self._postgres_data_exists(), self.environ)
