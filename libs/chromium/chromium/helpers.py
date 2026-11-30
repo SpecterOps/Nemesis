@@ -1,15 +1,60 @@
 """Helper functions for Chromium data processing."""
 
+import hashlib
 import re
+import sqlite3
 import struct
 from datetime import UTC, datetime, timedelta
 
 import asyncpg
 from common.logger import get_logger
+from common.untrusted_sqlite import UnexpectedSqliteSchema, require_tables
 from Crypto.Cipher import AES, ChaCha20_Poly1305
 from nemesis_dpapi import Blob
 
 logger = get_logger(__name__)
+
+# Chromium's SQLitePersistentCookieStore schema version 24 ("encrypted values start with the domain hash") made the
+# store prepend SHA-256(host_key) to a cookie's plaintext before os_crypt encrypts it, and check/strip it on read.
+# The migration to 24 re-encrypted existing cookies the same way, so the version in the Cookies DB `meta` table says
+# whether every encrypted value has the prefix (>= 24) or none does (< 24). Saved passwords never have it.
+COOKIE_DOMAIN_HASH_DB_VERSION = 24
+DOMAIN_HASH_LENGTH = hashlib.sha256().digest_size  # 32
+
+
+def read_cookie_db_meta_version(conn: sqlite3.Connection) -> int | None:
+    """Return the Cookies DB schema version from its `meta` table, or None when it is missing or unreadable.
+
+    Runs inside read_untrusted_sqlite: `meta` must be a plain table like every other table read from a collected file.
+    """
+    try:
+        require_tables(conn, "meta")
+        row = conn.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()
+    except (UnexpectedSqliteSchema, sqlite3.Error):
+        return None
+    if row is None or row[0] is None:
+        return None
+    value = row[0].decode("ascii", errors="replace") if isinstance(row[0], bytes) else row[0]
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def cookie_value_from_plaintext(plaintext: bytes, meta_version: int | None, host_key: str | None) -> bytes:
+    """Return a cookie's value from its decrypted os_crypt plaintext, removing the domain hash where Chromium adds one.
+
+    meta_version >= 24: the first 32 bytes are SHA-256(host_key) and are removed. meta_version < 24: the plaintext is
+    the value. Unknown version (an old row or a DB without `meta`): removed only if the prefix matches the hash of
+    host_key, which a real cookie value will not do by chance.
+    """
+    if meta_version is not None:
+        if meta_version >= COOKIE_DOMAIN_HASH_DB_VERSION and len(plaintext) >= DOMAIN_HASH_LENGTH:
+            return plaintext[DOMAIN_HASH_LENGTH:]
+        return plaintext
+    if host_key is not None and plaintext[:DOMAIN_HASH_LENGTH] == hashlib.sha256(host_key.encode()).digest():
+        return plaintext[DOMAIN_HASH_LENGTH:]
+    return plaintext
 
 
 def is_sqlite3(filename):
@@ -242,64 +287,19 @@ async def try_decrypt_with_all_keys(
         if not key_bytes:
             continue
 
-        try:
-            decrypted_bytes = decrypt_chrome_string(encrypted_value, key_bytes, encryption_type)
-            if decrypted_bytes:
-                # Apply offset handling for cookies
-                if encryption_type == "abe" and len(decrypted_bytes) > 32:
-                    # v20 cookies typically have 32-byte offset
-                    test_bytes = decrypted_bytes[32:]
-                elif encryption_type == "key" and len(decrypted_bytes) > 48:
-                    # v10/v11 cookies may have 32-byte prefix + 16-byte suffix
-                    test_bytes = decrypted_bytes[32:-16]
-                elif encryption_type == "key" and len(decrypted_bytes) > 16:
-                    # Or just 16-byte suffix
-                    test_bytes = decrypted_bytes[:-16]
-                else:
-                    test_bytes = decrypted_bytes
-
-                # Check if the result is valid text
-                if is_valid_text(test_bytes):
-                    logger.debug(
-                        "Successfully decrypted with backup key",
-                        state_key_id=state_key["id"],
-                        username=state_key["username"],
-                        browser=state_key["browser"],
-                    )
-                    return decrypted_bytes, state_key["id"]
-        except Exception:
-            # Continue trying other keys
-            continue
+        # v10/v11/v20 values are AES-GCM: only the right key passes the tag check, so the first key that
+        # decrypts is the profile's key. No guessing from whether the plaintext "looks like text".
+        decrypted_bytes = decrypt_chrome_string(encrypted_value, key_bytes, encryption_type)
+        if decrypted_bytes is not None:
+            logger.debug(
+                "Successfully decrypted with backup key",
+                state_key_id=state_key["id"],
+                username=state_key["username"],
+                browser=state_key["browser"],
+            )
+            return decrypted_bytes, state_key["id"]
 
     return None, None
-
-
-def is_valid_text(data: bytes) -> bool:
-    """Check if decrypted bytes represent valid ASCII or UTF-8 text.
-
-    Args:
-        data: Bytes to validate
-
-    Returns:
-        True if data is valid text, False otherwise
-    """
-    if not data:
-        return False
-
-    try:
-        # Try to decode as UTF-8
-        text = data.decode("utf-8")
-        # Check if it contains mostly printable characters
-        printable_chars = sum(1 for c in text if c.isprintable() or c.isspace())
-        return printable_chars / len(text) > 0.8  # At least 80% printable
-    except UnicodeDecodeError:
-        try:
-            # Try ASCII as fallback
-            text = data.decode("ascii")
-            printable_chars = sum(1 for c in text if c in "\x20-\x7e\t\n\r")
-            return printable_chars / len(text) > 0.8
-        except UnicodeDecodeError:
-            return False
 
 
 def byte_xor(ba1, ba2):
@@ -404,27 +404,26 @@ def decrypt_chrome_string(encrypted_data: bytes, key_bytes: bytes, encryption_ty
     if not encrypted_data or len(encrypted_data) < 3:
         return None
 
+    # os_crypt on Windows: "v10" (key from Local State, DPAPI-protected) and "v20" (App-Bound key) values are both
+    # prefix(3) | nonce(12) | AES-256-GCM ciphertext | tag(16). The plaintext is exactly the stored value; cookie
+    # values may additionally start with a domain hash (see cookie_value_from_plaintext), logins never do.
+    # "v11" is accepted with the same layout for compatibility.
     try:
-        if encryption_type == "key" and encrypted_data[:3] in [b"v10", b"v11"]:
-            # Version|IV|ciphertext, 4|12|<var>
-            iv = encrypted_data[3 : 3 + 12]
-            ciphertext = encrypted_data[15:]
-            cipher = AES.new(key_bytes, AES.MODE_GCM, iv)
-            return cipher.decrypt(ciphertext)
-
-        elif encryption_type == "abe" and encrypted_data[:3] == b"v20":
-            # Version|IV|ciphertext|tag, 3|12|<var>|16 bytes
+        if (encryption_type == "key" and encrypted_data[:3] in [b"v10", b"v11"]) or (
+            encryption_type == "abe" and encrypted_data[:3] == b"v20"
+        ):
+            if len(encrypted_data) < 3 + 12 + 16:
+                return None
             iv = encrypted_data[3 : 3 + 12]
             ciphertext = encrypted_data[15:-16]
             tag = encrypted_data[-16:]
             cipher = AES.new(key_bytes, AES.MODE_GCM, iv)
-            decrypted = cipher.decrypt_and_verify(ciphertext, tag)
-            # v20 cookies have 32-byte offset, but this varies by data type
-            return decrypted
+            return cipher.decrypt_and_verify(ciphertext, tag)
         else:
             logger.warning("Unsupported encryption format", prefix=encrypted_data[:3], encryption_type=encryption_type)
             return None
 
     except Exception as e:
-        logger.warning("Failed to decrypt Chrome string", error=str(e))
+        # Expected while trying candidate keys: a wrong key fails the GCM tag check
+        logger.debug("Failed to decrypt Chrome string", error=str(e))
         return None

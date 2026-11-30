@@ -148,16 +148,10 @@ async def _insert_logins(
                                 password_dec_bytes = decrypt_chrome_string(
                                     password_value, state_key_bytes, encryption_type
                                 )
-                                if password_dec_bytes:
-                                    # For passwords, may need to strip offset bytes depending on version
-                                    if encryption_type == "key" and len(password_dec_bytes) > 32:
-                                        # v10/v11 passwords may have 32-byte prefix + 16-byte suffix
-                                        password_dec_bytes = password_dec_bytes[32:-16]
-                                    elif encryption_type == "key" and len(password_dec_bytes) > 16:
-                                        # Or just 16-byte suffix
-                                        password_dec_bytes = password_dec_bytes[:-16]
-                                    # v20 passwords typically don't have offset like cookies
-
+                                # A saved password's plaintext is the password itself, for v10/v11 and v20
+                                # alike: no domain-hash prefix (that is cookie-only) and the GCM tag is already
+                                # removed by decrypt_chrome_string. Nothing to strip.
+                                if password_dec_bytes is not None:
                                     password_value_dec = password_dec_bytes.decode("utf-8", errors="replace")
                                     is_decrypted = True
                             except Exception as e:
@@ -182,18 +176,8 @@ async def _insert_logins(
                         asyncpg_pool,
                         project=file_enriched.project,
                     )
-                    if backup_decrypted_bytes and backup_state_key_id:
-                        # Apply the same offset handling as above
-                        if encryption_type == "abe" and len(backup_decrypted_bytes) > 32:
-                            # v20 cookies typically have 32-byte offset
-                            backup_decrypted_bytes = backup_decrypted_bytes[32:]
-                        elif encryption_type == "key" and len(backup_decrypted_bytes) > 48:
-                            # v10/v11 cookies may have 32-byte prefix + 16-byte suffix
-                            backup_decrypted_bytes = backup_decrypted_bytes[32:-16]
-                        elif encryption_type == "key" and len(backup_decrypted_bytes) > 16:
-                            # Or just 16-byte suffix
-                            backup_decrypted_bytes = backup_decrypted_bytes[:-16]
-
+                    if backup_decrypted_bytes is not None and backup_state_key_id:
+                        # Same as above: the plaintext is the password, whatever the encryption version
                         password_value_dec = backup_decrypted_bytes.decode("utf-8", errors="replace")
                         is_decrypted = True
                         state_key_id = backup_state_key_id

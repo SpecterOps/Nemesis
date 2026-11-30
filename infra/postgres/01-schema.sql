@@ -893,6 +893,7 @@ CREATE TABLE IF NOT EXISTS chromium.cookies (
     is_decrypted BOOLEAN,
     value_enc BYTEA,                                    -- extracted from the Chromium DB `encrypted_value` field
     value_dec TEXT,
+    db_meta_version INTEGER,                            -- Cookies DB `meta` version; >= 24 means decrypted values start with SHA-256(host_key)
 
     FOREIGN KEY (originating_object_id) REFERENCES files_enriched(object_id) ON DELETE CASCADE,
     FOREIGN KEY (state_key_id) REFERENCES chromium.state_keys(id) ON DELETE SET NULL

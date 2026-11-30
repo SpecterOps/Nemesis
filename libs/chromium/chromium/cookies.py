@@ -13,12 +13,14 @@ from nemesis_dpapi import Blob, DpapiManager
 
 from .helpers import (
     convert_chromium_timestamp,
+    cookie_value_from_plaintext,
     decrypt_chrome_string,
     detect_encryption_type,
     get_state_key_bytes,
     get_state_key_id,
     is_sqlite3,
     parse_chromium_file_path,
+    read_cookie_db_meta_version,
     try_decrypt_with_all_keys,
 )
 
@@ -77,15 +79,18 @@ def _translate_samesite(samesite_int: int) -> str:
     return samesite_map.get(samesite_int, "Unknown")
 
 
-def _read_cookie_rows(conn: sqlite3.Connection) -> list[tuple]:
+def _read_cookie_rows(conn: sqlite3.Connection) -> tuple[int | None, list[tuple]]:
+    """Return the DB's `meta` version (decides whether values carry a domain hash) and its cookie rows."""
     conn.text_factory = bytes  # Get raw bytes, we'll handle text decoding manually
     require_tables(conn, "cookies")
-    return conn.execute("""
+    meta_version = read_cookie_db_meta_version(conn)
+    rows = conn.execute("""
         SELECT host_key, name, path, creation_utc, expires_utc, last_access_utc,
                last_update_utc, is_secure, is_httponly, is_persistent, samesite,
                source_port, encrypted_value
         FROM cookies
     """).fetchall()
+    return meta_version, rows
 
 
 async def _insert_cookies(
@@ -99,7 +104,7 @@ async def _insert_cookies(
     """Extract cookies from Cookies database and insert into chromium.cookies table."""
     assert asyncpg_pool is not None, "asyncpg_pool is required"
     try:
-        rows = await read_untrusted_sqlite_async(db_path, _read_cookie_rows)
+        meta_version, rows = await read_untrusted_sqlite_async(db_path, _read_cookie_rows)
 
         if not rows:
             return
@@ -164,18 +169,10 @@ async def _insert_cookies(
                                 value_dec_bytes = decrypt_chrome_string(
                                     encrypted_value, state_key_bytes, encryption_type
                                 )
-                                if value_dec_bytes:
-                                    # For cookies, may need to strip offset bytes depending on version
-                                    if encryption_type == "abe" and len(value_dec_bytes) > 32:
-                                        # v20 cookies typically have 32-byte offset
-                                        value_dec_bytes = value_dec_bytes[32:]
-                                    elif encryption_type == "key" and len(value_dec_bytes) > 48:
-                                        # v10/v11 cookies may have 32-byte prefix + 16-byte suffix
-                                        value_dec_bytes = value_dec_bytes[32:-16]
-                                    elif encryption_type == "key" and len(value_dec_bytes) > 16:
-                                        # Or just 16-byte suffix
-                                        value_dec_bytes = value_dec_bytes[:-16]
-
+                                if value_dec_bytes is not None:
+                                    value_dec_bytes = cookie_value_from_plaintext(
+                                        value_dec_bytes, meta_version, host_key
+                                    )
                                     value_dec = value_dec_bytes.decode("utf-8", errors="replace")
                                     is_decrypted = True
                             except Exception as e:
@@ -200,18 +197,10 @@ async def _insert_cookies(
                         asyncpg_pool,
                         project=file_enriched.project,
                     )
-                    if backup_decrypted_bytes and backup_state_key_id:
-                        # Apply the same offset handling as above
-                        if encryption_type == "abe" and len(backup_decrypted_bytes) > 32:
-                            # v20 cookies typically have 32-byte offset
-                            backup_decrypted_bytes = backup_decrypted_bytes[32:]
-                        elif encryption_type == "key" and len(backup_decrypted_bytes) > 48:
-                            # v10/v11 cookies may have 32-byte prefix + 16-byte suffix
-                            backup_decrypted_bytes = backup_decrypted_bytes[32:-16]
-                        elif encryption_type == "key" and len(backup_decrypted_bytes) > 16:
-                            # Or just 16-byte suffix
-                            backup_decrypted_bytes = backup_decrypted_bytes[:-16]
-
+                    if backup_decrypted_bytes is not None and backup_state_key_id:
+                        backup_decrypted_bytes = cookie_value_from_plaintext(
+                            backup_decrypted_bytes, meta_version, host_key
+                        )
                         value_dec = backup_decrypted_bytes.decode("utf-8", errors="replace")
                         is_decrypted = True
                         state_key_id = backup_state_key_id
@@ -244,6 +233,7 @@ async def _insert_cookies(
                 is_decrypted,
                 encrypted_value,
                 value_dec,
+                meta_version,
             )
             cookies_data.append(cookie_data_tuple)
 
@@ -255,8 +245,8 @@ async def _insert_cookies(
                  host_key, name, path, creation_utc, expires_utc, last_access_utc,
                  last_update_utc, is_secure, is_httponly, is_persistent, samesite,
                  source_port, encryption_type, masterkey_guid, state_key_id,
-                 is_decrypted, value_enc, value_dec)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
+                 is_decrypted, value_enc, value_dec, db_meta_version)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
                 ON CONFLICT (project, source, username, browser, host_key, name, path) WHERE source <> 'unknown://unknown'
                 DO UPDATE SET
                     host_key = EXCLUDED.host_key,
@@ -276,7 +266,8 @@ async def _insert_cookies(
                     state_key_id = EXCLUDED.state_key_id,
                     is_decrypted = EXCLUDED.is_decrypted,
                     value_enc = EXCLUDED.value_enc,
-                    value_dec = EXCLUDED.value_dec
+                    value_dec = EXCLUDED.value_dec,
+                    db_meta_version = EXCLUDED.db_meta_version
             """
 
             await conn.executemany(insert_sql, cookies_data)
