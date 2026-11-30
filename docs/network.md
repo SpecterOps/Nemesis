@@ -83,7 +83,7 @@ g3proxy) as an HTTP forward proxy: `CONNECT` for HTTPS and plain HTTP forwarding
 |------|---------|-------------------|
 | `llm` | LiteLLM (model providers) | nothing |
 | `alerting` | alerting (Apprise notifications) | nothing |
-| `titus` | titus-scanner secret validation | `*` (any public destination), only while `ENABLE_VALIDATION=true` |
+| `titus` | titus-scanner secret validation (only while `ENABLE_VALIDATION=true`) | nothing |
 | `jupyter` | Jupyter (`pip`) | `pypi.org`, `files.pythonhosted.org` |
 
 The passwords (`EGRESS_PROXY_LLM_PASSWORD`, `EGRESS_PROXY_ALERTING_PASSWORD`, `EGRESS_PROXY_TITUS_PASSWORD`,
@@ -168,7 +168,7 @@ egressProxy:
   allow:
     llm: "api.openai.com,api.anthropic.com"
     alerting: "hooks.slack.com"
-    titus: "*"            # only used with titusScanner.env.enableValidation: "true"
+    titus: "api.github.com,slack.com"   # only used with titusScanner.env.enableValidation: "true"
     jupyter: "pypi.org,files.pythonhosted.org"
 ```
 

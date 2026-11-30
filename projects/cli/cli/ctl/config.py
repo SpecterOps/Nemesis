@@ -265,6 +265,6 @@ wait = false
 # llm = ["bedrock-runtime.us-east-1.amazonaws.com"]      # LiteLLM's model providers
 # alerting = ["hooks.slack.com", "*.webhook.office.com"] # Apprise notification services
 # jupyter = ["pypi.org", "files.pythonhosted.org"]
-# titus = ["*"]                                          # secret validation (only with ENABLE_VALIDATION)
+# titus = ["api.github.com"]                             # secret validation (only with ENABLE_VALIDATION)
 # ports = [443, 80]                                      # destination ports for every role
 """

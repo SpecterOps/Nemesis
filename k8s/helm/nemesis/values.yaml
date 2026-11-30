@@ -671,7 +671,7 @@ egressProxy:
     alerting: ""
     # Titus secret validation calls many services' APIs; the titus user exists only with
     # titusScanner.env.enableValidation "true"
-    titus: "*"
+    titus: ""
     # pip in Jupyter
     jupyter: "pypi.org,files.pythonhosted.org"
   # Never reached by the proxy's NetworkPolicy (the proxy refuses these resolved addresses itself as well)

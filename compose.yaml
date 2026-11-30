@@ -1109,7 +1109,7 @@ services:
       EGRESS_PROXY_LLM_ALLOW: ${EGRESS_PROXY_LLM_ALLOW:-}
       EGRESS_PROXY_ALERTING_ALLOW: ${EGRESS_PROXY_ALERTING_ALLOW:-}
       # Titus secret validation calls many services' APIs; the titus user exists only while ENABLE_VALIDATION is on
-      EGRESS_PROXY_TITUS_ALLOW: ${EGRESS_PROXY_TITUS_ALLOW:-*}
+      EGRESS_PROXY_TITUS_ALLOW: ${EGRESS_PROXY_TITUS_ALLOW:-}
       ENABLE_VALIDATION: ${ENABLE_VALIDATION:-false}
       # pip in Jupyter; set it empty to allow nothing
       EGRESS_PROXY_JUPYTER_ALLOW: ${EGRESS_PROXY_JUPYTER_ALLOW-pypi.org,files.pythonhosted.org}

@@ -99,7 +99,7 @@ render() {
   # role:password-variable:allow-variable:default allowlist
   for spec in "llm:EGRESS_PROXY_LLM_PASSWORD:EGRESS_PROXY_LLM_ALLOW:" \
     "alerting:EGRESS_PROXY_ALERTING_PASSWORD:EGRESS_PROXY_ALERTING_ALLOW:" \
-    "titus:EGRESS_PROXY_TITUS_PASSWORD:EGRESS_PROXY_TITUS_ALLOW:*" \
+    "titus:EGRESS_PROXY_TITUS_PASSWORD:EGRESS_PROXY_TITUS_ALLOW:" \
     "jupyter:EGRESS_PROXY_JUPYTER_PASSWORD:EGRESS_PROXY_JUPYTER_ALLOW:pypi.org,files.pythonhosted.org"; do
     IFS=: read -r role pw_var allow_var default_allow <<< "$spec"
     password="${!pw_var:-}"

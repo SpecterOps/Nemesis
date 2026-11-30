@@ -392,3 +392,15 @@ def test_enrichment_replicas_get_the_same_networks(tmp_path):
         assert set(services[f"file-enrichment-{n}"]["networks"]) == set(services["file-enrichment"]["networks"])
         assert services[f"file-enrichment-{n}-dapr"]["network_mode"] == f"service:file-enrichment-{n}"
         assert not services[f"file-enrichment-{n}-dapr"].get("networks")
+
+
+def test_titus_has_no_internet_by_default():
+    """Titus secret validation is off, and even when it is turned on its allowlist starts empty."""
+    root = Path(__file__).resolve().parents[3]
+    compose_text = (root / "compose.yaml").read_text()
+    assert "EGRESS_PROXY_TITUS_ALLOW: ${EGRESS_PROXY_TITUS_ALLOW:-}\n" in compose_text
+    assert "ENABLE_VALIDATION=${ENABLE_VALIDATION:-false}" in compose_text
+    for entrypoint in ("infra/egress-proxy/entrypoint.sh", "k8s/helm/nemesis/files/egress-proxy-entrypoint.sh"):
+        assert '"titus:EGRESS_PROXY_TITUS_PASSWORD:EGRESS_PROXY_TITUS_ALLOW:" \\' in (root / entrypoint).read_text()
+    values = (root / "k8s/helm/nemesis/values.yaml").read_text()
+    assert '    titus: ""\n' in values and 'enableValidation: "false"' in values
