@@ -2,6 +2,7 @@
 import struct
 import tempfile
 import uuid
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -323,6 +324,8 @@ class KDBXAnalyzer(EnrichmentModule):
         """
 
         analysis = parse_kdbx_file(file_path)
+        # keepass2john's hashes are bare (no "<name>:" prefix); the database name is kept as its own field
+        analysis["database_name"] = Path(file_enriched.file_name).stem
 
         enrichment_result = EnrichmentResult(module_name=self.name)
         enrichment_result.results = analysis
@@ -336,6 +339,7 @@ class KDBXAnalyzer(EnrichmentModule):
             summary_parts.append(f"```\n{encryption_hash}\n```\n")
 
             # Add metadata if available
+            summary_parts.append(f"**Database:** {analysis['database_name']}  \n")
             if analysis.get("format"):
                 summary_parts.append(f"**Format:** {analysis['format']}  \n")
             if analysis.get("format_version"):
@@ -362,7 +366,7 @@ class KDBXAnalyzer(EnrichmentModule):
                 origin_name=self.name,
                 object_id=file_enriched.object_id,
                 severity=4,
-                raw_data={"encryption_hash": encryption_hash},
+                raw_data={"encryption_hash": encryption_hash, "database_name": analysis["database_name"]},
                 data=[display_data],
             )
 

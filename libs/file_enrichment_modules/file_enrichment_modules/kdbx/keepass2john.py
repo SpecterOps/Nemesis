@@ -5,6 +5,9 @@ Processes KeePass 1.x and 2.x database files into a format suitable for use with
 
 Original C version by Dhiru Kholia and contributors (https://github.com/openwall/john/blob/bleeding-jumbo/src/keepass2john.c)
     GPL license
+
+Unlike the original, hashes are returned bare ("$keepass$..."), without the "<database name>:" prefix, so they
+can be given to hashcat without --username.
 """
 
 import argparse
@@ -160,14 +163,12 @@ def process_kdbx2_database(fp, filename, keyfile=None):
             warn(f"{filename}: Error in validating datasize.")
             return None
 
-        dbname = get_basename_without_ext(filename)
-
         # Read encrypted data
         fp.seek(124)
         encrypted_data = fp.read(datasize)
 
         # Build hash string
-        result = f"{dbname}:$keepass$*1*{key_transf_rounds}*{algorithm}*"
+        result = f"$keepass$*1*{key_transf_rounds}*{algorithm}*"
         result += bytes_to_hex(final_randomseed) + "*"
         result += bytes_to_hex(transf_randomseed) + "*"
         result += bytes_to_hex(enc_iv) + "*"
@@ -449,7 +450,6 @@ def process_database(filename, keyfile=None):
                 warn(f"{filename}: parsing failed, missing required fields")
                 return None
 
-            dbname = get_basename_without_ext(filename)
             kdbx_ver = version >> 16
 
             result = ""
@@ -461,7 +461,7 @@ def process_database(filename, keyfile=None):
                     warn(f"{filename}: error reading encrypted data!")
                     return None
 
-                result = f"dbname:$keepass$*2*{transform_rounds}*{algorithm}*"
+                result = f"$keepass$*2*{transform_rounds}*{algorithm}*"
                 result += bytes_to_hex(master_seed) + "*"
                 result += bytes_to_hex(transform_seed) + "*"
                 result += bytes_to_hex(initialization_vectors) + "*"
@@ -492,7 +492,7 @@ def process_database(filename, keyfile=None):
                     return None
 
                 result = (
-                    f"{dbname}:$keepass$*{kdbx_ver}*{transform_rounds}*{kdf_uuid:08x}*{argon2_m}*{argon2_v}*{argon2_p}*"
+                    f"$keepass$*{kdbx_ver}*{transform_rounds}*{kdf_uuid:08x}*{argon2_m}*{argon2_v}*{argon2_p}*"
                 )
                 result += bytes_to_hex(master_seed) + "*"
                 result += bytes_to_hex(transform_seed) + "*"

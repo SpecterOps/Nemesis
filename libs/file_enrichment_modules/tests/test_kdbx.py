@@ -112,12 +112,12 @@ class TestParseKdb:
         assert result["transform_seed"] == "04" * 32
         assert result["master_seed"] == "01" * 16
         # the 1.x branch of keepass2john produced the hash
-        assert "$keepass$*1*50000*0*" in result["encryption_hash"]
+        assert result["encryption_hash"].startswith("$keepass$*1*50000*0*")  # bare hash, no "<name>:" prefix (#139)
 
     def test_keepass1_twofish(self, tmp_path):
         result = parse_kdbx_file(write(tmp_path, "tf.kdb", build_kdb(flags=0x8)))
         assert result["encryption_algorithm"] == "Twofish"
-        assert "$keepass$*1*50000*1*" in result["encryption_hash"]
+        assert result["encryption_hash"].startswith("$keepass$*1*50000*1*")  # bare hash, no "<name>:" prefix (#139)
 
     def test_truncated_keepass1_header(self, tmp_path):
         result = parse_kdbx_file(write(tmp_path, "short.kdb", build_kdb()[:40]))
@@ -139,7 +139,7 @@ class TestParseKdbx:
         assert result["compression_algorithm"] == "GZip"
         assert result["kdf_rounds"] == 60_000
         assert result["master_seed"] == "05" * 32
-        assert "$keepass$*2*60000*0*" in result["encryption_hash"]
+        assert result["encryption_hash"].startswith("$keepass$*2*60000*0*")  # bare hash, no "<name>:" prefix (#139)
 
     def test_kdbx4_argon2_header_and_hash(self, tmp_path):
         result = parse_kdbx_file(write(tmp_path, "v4.kdbx", build_kdbx4()))
@@ -149,7 +149,7 @@ class TestParseKdbx:
         assert result["kdf_rounds"] == 10
         assert result["kdf_memory"] == 64 * 1024 * 1024
         assert result["kdf_parallelism"] == 2
-        assert "$keepass$*4*10*ef636ddf*" in result["encryption_hash"]
+        assert result["encryption_hash"].startswith("$keepass$*4*10*ef636ddf*")  # bare hash, no "<name>:" prefix (#139)
 
 
 async def _should_process(tmp_path, data: bytes, magic_type: str, pass_path: bool) -> bool:
@@ -197,8 +197,26 @@ class TestKdbxAnalyzer:
         assert result.results["format"] == "KeePass 1.x (KDB)"
         [finding] = result.findings
         assert finding.finding_name == "encrypted_kdbx"
-        assert "$keepass$*1*" in finding.raw_data["encryption_hash"]
+        assert finding.raw_data["encryption_hash"].startswith("$keepass$*1*")  # bare hash, no "<name>:" prefix (#139)
         assert "KeePass 1.x (KDB)" in finding.data[0].metadata["summary"]
+        assert finding.raw_data["database_name"] == "vault"
+        assert result.results["database_name"] == "vault"
+        assert "**Database:** vault" in finding.data[0].metadata["summary"]
+
+
+@pytest.mark.parametrize("build", [build_kdb, build_kdbx3, build_kdbx4])
+def test_keepass2john_hashes_have_no_name_prefix(tmp_path, build):
+    from file_enrichment_modules.kdbx import keepass2john
+
+    hash_value = keepass2john.process_database(write(tmp_path, "My Vault.kdbx", build()))
+    assert hash_value.startswith("$keepass$*")
+    assert "My Vault" not in hash_value and "dbname" not in hash_value
+
+
+def test_keepass2john_rejects_non_keepass(tmp_path):
+    from file_enrichment_modules.kdbx import keepass2john
+
+    assert keepass2john.process_database(write(tmp_path, "x.kdbx", b"\0" * 64)) is None
 
 
 def test_signature_constants_match_keepass2john():
