@@ -40,6 +40,8 @@ class KeytabAnalyzer(EnrichmentModule):
             16: "DES3-CBC-SHA1-KD",
             17: "AES-128-CTS-HMAC-SHA1-96",
             18: "AES-256-CTS-HMAC-SHA1-96",
+            19: "AES-128-CTS-HMAC-SHA256-128",
+            20: "AES-256-CTS-HMAC-SHA384-192",
             23: "RC4-HMAC",
             24: "RC4-HMAC-EXP",
             25: "CAMELLIA-128-CTS-CMAC",
@@ -90,13 +92,13 @@ rule Keytab_File
             # Number of components (2 bytes)
             if offset + 2 > len(entry_data):
                 return None
-            num_components = unpack(">h", entry_data[offset : offset + 2])[0]
+            num_components = unpack(">H", entry_data[offset : offset + 2])[0]
             offset += 2
 
             # Realm length and value
             if offset + 2 > len(entry_data):
                 return None
-            realm_len = unpack(">h", entry_data[offset : offset + 2])[0]
+            realm_len = unpack(">H", entry_data[offset : offset + 2])[0]
             offset += 2
 
             if offset + realm_len > len(entry_data):
@@ -109,7 +111,7 @@ rule Keytab_File
             for _i in range(num_components):
                 if offset + 2 > len(entry_data):
                     return None
-                comp_len = unpack(">h", entry_data[offset : offset + 2])[0]
+                comp_len = unpack(">H", entry_data[offset : offset + 2])[0]
                 offset += 2
 
                 if offset + comp_len > len(entry_data):
@@ -154,6 +156,14 @@ rule Keytab_File
             if offset + key_length > len(entry_data):
                 return None
             key_data = entry_data[offset : offset + key_length]
+            offset += key_length
+
+            # Optional 32-bit KVNO trailer (krb5 1.6+): when present and non-zero it replaces the 8-bit KVNO,
+            # which wraps at 255
+            if offset + 4 <= len(entry_data):
+                kvno32 = unpack(">I", entry_data[offset : offset + 4])[0]
+                if kvno32:
+                    kvno = kvno32
 
             # Format timestamp
             if timestamp > 0:
@@ -198,8 +208,13 @@ rule Keytab_File
                 if offset + 4 > len(file_data):
                     break
 
-                entry_size = unpack(">I", file_data[offset : offset + 4])[0]
+                # Signed: a negative size marks a hole of -size bytes left by a deleted entry
+                entry_size = unpack(">i", file_data[offset : offset + 4])[0]
                 offset += 4
+
+                if entry_size < 0:
+                    offset += -entry_size
+                    continue
 
                 if entry_size == 0 or offset + entry_size > len(file_data):
                     break
