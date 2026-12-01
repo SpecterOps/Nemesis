@@ -12,9 +12,15 @@ from tests.harness import FileEnrichedFactory, ModuleTestHarness
 DOMAIN = "S-1-5-21-1111111111-2222222222-3333333333"
 
 
-def record(event_id: str, event_data: dict | None = None, user_data: dict | None = None) -> dict:
+def record(
+    event_id: str, event_data: dict | None = None, user_data: dict | None = None, provider: str | None = None
+) -> dict:
+    """An EVTX record; `provider` defaults to the one that defines `event_id` (pass "" for none)."""
+    if provider is None:
+        provider = sorted(evtx_analyzer.EVENT_PROVIDERS.get(event_id, {"Some-Provider"}))[0]
     event = {
         "System": {
+            "Provider": {"#attributes": {"Name": provider}},
             "EventID": event_id,
             "TimeCreated": {"#attributes": {"SystemTime": "2026-01-02T03:04:05Z"}},
             "Computer": "DC01.corp.local",
@@ -281,3 +287,63 @@ class TestScheduledTaskEvents:
         result = await analyze(tmp_path, records)
         (finding,) = [f for f in result.findings if f.finding_name == "evtx_scheduled_task_change"]
         assert finding.raw_data == {"total": 4, "registered": 1, "deleted": 1, "updated": 2}
+
+
+class TestProviderMatching:
+    """Event IDs are only unique per provider (audit #42)."""
+
+    @pytest.mark.parametrize("event_id", ["1", "12", "13"])
+    def test_sysmon_events_are_not_power_events(self, event_id):
+        parsed = parse([record(event_id, {"Image": "x.exe"}, provider="Microsoft-Windows-Sysmon")])
+        assert parsed["power_events"] == []
+        assert parsed["event_counts"] == {event_id: 1}  # still counted
+
+    def test_kernel_general_time_change_is_not_wake(self):
+        # EID 1 from Kernel-General is a system time change, not "Awake"
+        assert parse([record("1", provider="Microsoft-Windows-Kernel-General")])["power_events"] == []
+        assert len(parse([record("1")])["power_events"]) == 1  # Power-Troubleshooter
+
+    def test_log_cleared_only_from_the_event_log_service(self):
+        forged = record("1102", user_data={"LogFileCleared": {"SubjectUserName": "x"}}, provider="EvilApp")
+        assert parse([forged])["log_cleared_events"] == []
+        assert (
+            len(parse([record("1102", user_data={"LogFileCleared": {"SubjectUserName": "x"}})])["log_cleared_events"])
+            == 1
+        )
+
+    @pytest.mark.parametrize(
+        ("event_id", "key", "data"),
+        [
+            ("4624", "logon_events", {"LogonType": "3", "TargetUserName": "bob"}),
+            ("7045", "service_install_events", {"ServiceName": "svc"}),
+            ("106", "task_events", {"TaskName": "\\t"}),
+        ],
+    )
+    def test_forged_provider_is_ignored_and_real_one_is_kept(self, event_id, key, data):
+        assert parse([record(event_id, data, provider="Some-Other-Provider")])[key] == []
+        assert len(parse([record(event_id, data)])[key]) == 1
+
+    def test_script_blocks_only_from_powershell(self):
+        data = {"ScriptBlockId": "id1", "MessageNumber": 1, "MessageTotal": 1, "ScriptBlockText": "iex x"}
+        assert parse([record("4104", data, provider="NotPowerShell")])["script_blocks"] == {}
+        assert "id1" in parse([record("4104", data)])["script_blocks"]
+
+    def test_missing_or_malformed_provider_is_not_trusted(self):
+        data = {"ServiceName": "svc"}
+        assert parse([record("7045", data, provider="")])["service_install_events"] == []
+        rec = json.loads(record("7045", data)["data"])
+        rec["Event"]["System"]["Provider"] = "Service Control Manager"  # not the {"#attributes": ...} shape
+        assert parse([{"data": json.dumps(rec)}])["service_install_events"] == []
+
+    def test_provider_match_ignores_case(self):
+        assert (
+            len(
+                parse([record("7045", {"ServiceName": "s"}, provider="service control manager")])[
+                    "service_install_events"
+                ]
+            )
+            == 1
+        )
+
+    def test_unhandled_event_ids_need_no_provider(self):
+        assert parse([record("9999", provider="")])["event_counts"] == {"9999": 1}

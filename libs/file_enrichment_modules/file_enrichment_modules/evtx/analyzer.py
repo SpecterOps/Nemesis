@@ -76,6 +76,29 @@ TASKSCHEDULER_EVENT_IDS = {
     "140",  # Task updated
 }
 
+# The provider (System/Provider/@Name) each handled event ID must come from. Event IDs are only unique per provider:
+# Sysmon's EID 1/12/13 are process creation and registry events, and any application can write EID 1102 or 4104, so an
+# event from another provider is counted but never treated as a logon, log clear, power event, ... (audit #42).
+SECURITY_AUDITING_PROVIDER = "Microsoft-Windows-Security-Auditing"
+EVENT_PROVIDERS: dict[str, frozenset[str]] = {
+    **{eid: frozenset({SECURITY_AUDITING_PROVIDER}) for eid in SECURITY_EVENT_IDS - {"1102"}},
+    "1102": frozenset({"Microsoft-Windows-Eventlog"}),
+    "1": frozenset({"Microsoft-Windows-Power-Troubleshooter"}),
+    "12": frozenset({"Microsoft-Windows-Kernel-General"}),
+    "13": frozenset({"Microsoft-Windows-Kernel-General"}),
+    "42": frozenset({"Microsoft-Windows-Kernel-Power"}),
+    "6008": frozenset({"EventLog"}),
+    "7036": frozenset({"Service Control Manager"}),
+    "7040": frozenset({"Service Control Manager"}),
+    "7045": frozenset({"Service Control Manager"}),
+    "106": frozenset({"Microsoft-Windows-TaskScheduler"}),
+    "140": frozenset({"Microsoft-Windows-TaskScheduler"}),
+    "141": frozenset({"Microsoft-Windows-TaskScheduler"}),
+    "4103": frozenset({"Microsoft-Windows-PowerShell"}),
+    "4104": frozenset({"Microsoft-Windows-PowerShell"}),
+}
+_EVENT_PROVIDERS_LOWER = {eid: frozenset(p.lower() for p in providers) for eid, providers in EVENT_PROVIDERS.items()}
+
 # Scheduled task events from the Task Scheduler log (106/140/141) and the Security log (4698/4699/4702)
 TASK_CREATED_EVENT_IDS = {"106", "4698"}
 TASK_UPDATED_EVENT_IDS = {"140", "4702"}
@@ -167,6 +190,23 @@ def _normalize_event_id(eid_raw) -> str:
     if isinstance(eid_raw, dict):
         return str(eid_raw.get("#text", ""))
     return str(eid_raw)
+
+
+def _provider_name(sys_block: dict) -> str:
+    """System/Provider/@Name of an event, or "" when missing or malformed."""
+    provider = sys_block.get("Provider")
+    if not isinstance(provider, dict):
+        return ""
+    attributes = provider.get("#attributes")
+    if not isinstance(attributes, dict):
+        return ""
+    return str(attributes.get("Name") or "")
+
+
+def _from_expected_provider(eid: str, provider: str) -> bool:
+    """True when an event with this ID is handled and comes from the provider that defines it."""
+    expected = _EVENT_PROVIDERS_LOWER.get(eid)
+    return expected is None or provider.strip().lower() in expected
 
 
 def _get_system_time(sys_block: dict) -> str | None:
@@ -354,6 +394,10 @@ class EVTXAnalyzer(EnrichmentModule):
                         unique_ips.add(val)
 
                 # --- Per-event-ID processing ---
+
+                if not _from_expected_provider(eid, _provider_name(sys)):
+                    # The same ID from another provider (Sysmon EID 1, an app's 1102): a different event
+                    continue
 
                 if eid == "4624":  # Successful logon
                     logon_type = edata.get("LogonType")
