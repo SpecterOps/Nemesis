@@ -51,6 +51,7 @@ from psycopg import Connection
 from psycopg.rows import TupleRow
 from psycopg_pool import ConnectionPool
 from pydantic import ValidationError
+from web_api import image_preview
 from web_api.container_monitor import get_monitor, start_monitor, stop_monitor
 from web_api.cross_site import CrossSiteRequestBlocker
 from web_api.large_containers import (
@@ -508,6 +509,47 @@ async def download_file(
         raise
     except Exception as e:
         logger.exception(message="Error downloading file")
+        raise HTTPException(status_code=500, detail=str(e)) from e
+
+
+@app.get(
+    "/files/{object_id}/image",
+    tags=["files"],
+    responses={404: {"model": ErrorResponse}, 400: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
+    summary="Show a file as an image",
+    description=(
+        "Serve a file for an image preview. Raster images are served as their image type; anything else is served as "
+        "SVG only to an <img> (Sec-Fetch-Dest: image) and as plain text otherwise, so a preview opened in its own tab "
+        "shows the source instead of running it."
+    ),
+)
+async def view_file_as_image(
+    request: Request,
+    object_id: UUID = Path(..., description="Unique identifier of the file to show"),
+):
+    try:
+        if not await asyncio.to_thread(storage.check_file_exists, object_id):
+            raise HTTPException(status_code=404, detail=f"File {object_id} not found")
+        file_data = await asyncio.to_thread(storage.get_object_stats, object_id)
+        if not file_data or not file_data.size:
+            raise HTTPException(status_code=404, detail=f"File data for {object_id} not retrieved")
+        if file_data.size > DOWNLOAD_SIZE_LIMIT_MB * 1024 * 1024:
+            raise HTTPException(
+                status_code=400,
+                detail=f"File too large to show. Maximum size is {DOWNLOAD_SIZE_LIMIT_MB}MB.",
+            )
+
+        head = await asyncio.to_thread(
+            storage.download_bytes, object_id, 0, min(image_preview.SNIFF_BYTES, file_data.size)
+        )
+        content_type = image_preview.preview_content_type(head, request.headers.get("sec-fetch-dest"))
+        headers = {**image_preview.PREVIEW_HEADERS, "Content-Type": content_type}
+        return StreamingResponse(storage.download_stream(object_id), headers=headers, media_type=content_type)
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(message="Error serving image preview")
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 

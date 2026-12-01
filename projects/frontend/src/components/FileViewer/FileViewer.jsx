@@ -14,7 +14,8 @@ import { Archive, ArrowLeft, Database, Download, Eye, File, FileText, Image } fr
 import { LoadingState } from '@/components/shared/LoadingSpinner';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { BlobFrame, BlobImage } from './blobUrl';
+import { BlobFrame } from './blobUrl';
+import PreviewImage from './PreviewImage';
 import CsvViewer from './CsvViewer';
 import { useLazyFileContent } from './useLazyFileContent';
 import EnrichmentStatusSection from './EnrichmentStatusSection';
@@ -759,10 +760,6 @@ const FileViewer = () => {
     if (['zip-explorer', 'sqlite-explorer'].includes(tabId) && !fullFileContent && !isFullFileLoading) {
       fetchFullFile();
     }
-    if (tabId === 'preview' && !fullFileContent && !isFullFileLoading &&
-      fileData && isDisplayableImage(fileData.file_name, fileData.mime_type)) {
-      fetchFullFile();
-    }
     // Hex tab — fetch preview content (first 10MB) on activation
     if (tabId === 'hex' && !previewContent && !isPreviewLoading) {
       fetchPreviewContent();
@@ -771,7 +768,7 @@ const FileViewer = () => {
     if (transformData[tabId] && !transformData[tabId].content && !transformsLoading[tabId]) {
       fetchTransformContent(tabId);
     }
-  }, [fullFileContent, isFullFileLoading, fileData, fetchFullFile, previewContent, isPreviewLoading, fetchPreviewContent, transformData, transformsLoading, fetchTransformContent, fetchEnrichmentResult]);
+  }, [fullFileContent, isFullFileLoading, fetchFullFile, previewContent, isPreviewLoading, fetchPreviewContent, transformData, transformsLoading, fetchTransformContent, fetchEnrichmentResult]);
 
   // Handler to disable truncation and show full file content in the text view
   const handleShowFullContent = useCallback(async () => {
@@ -826,10 +823,6 @@ const FileViewer = () => {
   useEffect(() => {
     if (!fileData || !tabInitialized) return;
     if (['zip-explorer', 'sqlite-explorer'].includes(activeTab) && !fullFileContent && !isFullFileLoading) {
-      fetchFullFile();
-    }
-    if (activeTab === 'preview' && !fullFileContent && !isFullFileLoading &&
-      isDisplayableImage(fileData.file_name, fileData.mime_type)) {
       fetchFullFile();
     }
     // Hex tab — fetch preview content (first 10MB) on activation
@@ -1062,8 +1055,9 @@ const FileViewer = () => {
     if (transform.type === 'image') {
       return (
         <div className="h-full flex justify-center items-center bg-gray-100 dark:bg-gray-800 rounded-lg p-4">
-          <BlobImage
-            data={transform.content}
+          <PreviewImage
+            key={tabId}
+            objectId={tabId}
             alt={transform.fileName}
             className="max-w-full max-h-full object-contain"
           />
@@ -1166,16 +1160,16 @@ const FileViewer = () => {
   // Per-tab-type render functions — keeps the main render clean
   const renderPreviewTab = () => {
     if (hasPreviewableImage) {
-      return renderFullFileContent('Loading image...', () => (
+      return (
         <div className="h-full w-full flex justify-center items-center bg-gray-100 dark:bg-gray-800 rounded-lg p-4">
-          <BlobImage
-            data={fullFileContent}
-            type={fileData.mime_type}
+          <PreviewImage
+            key={fileData.object_id}
+            objectId={fileData.object_id}
             alt={fileData.file_name}
             className="max-w-full max-h-full object-contain"
           />
         </div>
-      ));
+      );
     }
     return (
       <div className="h-full w-full bg-gray-100 dark:bg-gray-800 rounded-lg">
