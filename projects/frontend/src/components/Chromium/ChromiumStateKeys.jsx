@@ -5,6 +5,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import AutoSizer from 'react-virtualized-auto-sizer';
 import { FixedSizeList as List } from 'react-window';
 import { buildStableOrderBy, csvEscape, exportHasuraTableToCsv, useDebouncedValue, useHasuraTable } from './useHasuraTable';
+import { wildcardToLike } from '@/utils/likePattern';
 
 const ROW_HEIGHT = 48;
 const PAGINATION_THRESHOLD = 10000;
@@ -273,15 +274,15 @@ const ChromiumStateKeys = ({ renderActions }) => {
     const conditions = [];
 
     if (debouncedSourceFilter) {
-      conditions.push({ source: { _ilike: debouncedSourceFilter.replace(/\*/g, '%') } });
+      conditions.push({ source: { _ilike: wildcardToLike(debouncedSourceFilter) } });
     }
 
     if (debouncedUsernameFilter) {
-      conditions.push({ username: { _ilike: debouncedUsernameFilter.replace(/\*/g, '%') } });
+      conditions.push({ username: { _ilike: wildcardToLike(debouncedUsernameFilter) } });
     }
 
     if (debouncedBrowserFilter) {
-      conditions.push({ browser: { _ilike: debouncedBrowserFilter.replace(/\*/g, '%') } });
+      conditions.push({ browser: { _ilike: wildcardToLike(debouncedBrowserFilter) } });
     }
 
     if (keyIsDecryptedFilter === 'true') {

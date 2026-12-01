@@ -1,6 +1,7 @@
 import { AlertTriangle, ChevronDown, FileText, Filter, Loader2, Search } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { wildcardToLike } from '@/utils/likePattern';
 import { hasSearchFilters, readSearchFilters, writeSearchParams } from '@/utils/searchState';
 
 // Bounds on what one search result renders, whatever the size of the matched chunk
@@ -53,13 +54,7 @@ const DocumentSearch = () => {
   const convertWildcardToLike = (pattern) => {
     if (!pattern) return '%';
 
-    // First escape backslashes
-    let sqlPattern = pattern.replace(/\\/g, '\\\\');
-
-    // Then replace wildcards with %
-    sqlPattern = sqlPattern.replace(/\*/g, '%');
-
-    return sqlPattern;
+    return wildcardToLike(pattern);
   };
 
 

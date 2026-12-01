@@ -5,6 +5,7 @@ import { useSearchParams } from 'react-router-dom';
 import AutoSizer from 'react-virtualized-auto-sizer';
 import { FixedSizeList as List } from 'react-window';
 import PaginationControls from '../Chromium/PaginationControls';
+import { filterToLike } from '@/utils/likePattern';
 import { buildStableOrderBy, useDebouncedValue, useHasuraTable } from '../Chromium/useHasuraTable';
 
 const ROW_HEIGHT = 48;
@@ -151,20 +152,11 @@ const DpapiMasterKeys = () => {
     const conditions = [];
 
     if (debouncedProjectFilter) {
-      const hasWildcard = debouncedProjectFilter.includes('*');
-      const pattern = hasWildcard
-        ? debouncedProjectFilter.replace(/\*/g, '%')
-        : `%${debouncedProjectFilter}%`;
-      conditions.push({ project: { _ilike: pattern } });
+      conditions.push({ project: { _ilike: filterToLike(debouncedProjectFilter) } });
     }
 
     if (debouncedGuidFilter) {
-      // If user provided wildcards, use them as-is; otherwise add wildcards around the term
-      const hasWildcard = debouncedGuidFilter.includes('*');
-      const pattern = hasWildcard
-        ? debouncedGuidFilter.replace(/\*/g, '%')
-        : `%${debouncedGuidFilter}%`;
-      conditions.push({ guid: { _ilike: pattern } });
+      conditions.push({ guid: { _ilike: filterToLike(debouncedGuidFilter) } });
     }
 
     if (conditions.length === 0) return {};

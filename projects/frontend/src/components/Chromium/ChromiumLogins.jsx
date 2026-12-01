@@ -5,6 +5,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import AutoSizer from 'react-virtualized-auto-sizer';
 import { FixedSizeList as List } from 'react-window';
 import { buildStableOrderBy, csvEscape, exportHasuraTableToCsv, useDebouncedValue, useHasuraTable } from './useHasuraTable';
+import { wildcardToLike } from '@/utils/likePattern';
 
 const ROW_HEIGHT = 48;
 const PAGINATION_THRESHOLD = 10000;
@@ -311,27 +312,27 @@ const ChromiumLogins = ({ renderActions }) => {
     const conditions = [];
 
     if (debouncedSourceFilter) {
-      conditions.push({ source: { _ilike: debouncedSourceFilter.replace(/\*/g, '%') } });
+      conditions.push({ source: { _ilike: wildcardToLike(debouncedSourceFilter) } });
     }
 
     if (debouncedUsernameFilter) {
-      conditions.push({ username: { _ilike: debouncedUsernameFilter.replace(/\*/g, '%') } });
+      conditions.push({ username: { _ilike: wildcardToLike(debouncedUsernameFilter) } });
     }
 
     if (debouncedBrowserFilter) {
-      conditions.push({ browser: { _ilike: debouncedBrowserFilter.replace(/\*/g, '%') } });
+      conditions.push({ browser: { _ilike: wildcardToLike(debouncedBrowserFilter) } });
     }
 
     if (debouncedOriginUrlFilter) {
-      conditions.push({ origin_url: { _ilike: debouncedOriginUrlFilter.replace(/\*/g, '%') } });
+      conditions.push({ origin_url: { _ilike: wildcardToLike(debouncedOriginUrlFilter) } });
     }
 
     if (debouncedSignonRealmFilter) {
-      conditions.push({ signon_realm: { _ilike: debouncedSignonRealmFilter.replace(/\*/g, '%') } });
+      conditions.push({ signon_realm: { _ilike: wildcardToLike(debouncedSignonRealmFilter) } });
     }
 
     if (debouncedUsernameValueFilter) {
-      conditions.push({ username_value: { _ilike: debouncedUsernameValueFilter.replace(/\*/g, '%') } });
+      conditions.push({ username_value: { _ilike: wildcardToLike(debouncedUsernameValueFilter) } });
     }
 
     return conditions.length > 1 ? { _and: conditions } : conditions[0] || {};

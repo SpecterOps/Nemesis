@@ -1,5 +1,9 @@
 // Server-side (Hasura) filter/sort builders for the Findings list. Plain JS with no React or alias
 // imports so it can be unit-checked from node.
+import { escapeLike } from '../../utils/likePattern.js';
+
+// Escape LIKE metacharacters so the search text matches literally (e.g. "C:\Users", "file_1")
+export { escapeLike };
 
 export const FINDINGS_PAGE_SIZE = 100;
 
@@ -21,9 +25,6 @@ const SEVERITY_RANGES = {
   low: { _gte: 2, _lte: 3 },
   informational: { _lte: 1 },
 };
-
-// Escape LIKE metacharacters so the search text matches literally (e.g. "C:\Users", "file_1")
-export const escapeLike = (s) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
 // findings.triage_id / triage_value / triage_automated always describe the latest triage entry (a
 // database trigger maintains them), so triage filters are plain column conditions, no history joins.

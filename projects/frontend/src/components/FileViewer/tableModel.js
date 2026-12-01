@@ -1,6 +1,7 @@
 // Sorting, filtering and column summaries for the file viewer's data tables.
 // The same rules run in JavaScript (CSV, custom SQL results) and as SQL (SQLite tables, which are sorted and
 // filtered by the database so the result covers the whole table, not just the rows that were loaded).
+import { escapeLike } from '../../utils/likePattern.js';
 import { cellCopyText } from './tableCells.js';
 
 /** @typedef {{id: string, desc: boolean}} SortRule      TanStack sorting entry (id = column index as a string) */
@@ -121,8 +122,6 @@ export const sqlCellText = (column) => {
   return `(CASE WHEN typeof(${c}) = 'blob' THEN hex(${c}) ELSE CAST(${c} AS TEXT) END)`;
 };
 
-/** Escapes LIKE wildcards (ESCAPE '\'). @param {string} text */
-const escapeLike = (text) => text.replace(/[\\%_]/g, (m) => `\\${m}`);
 
 /**
  * WHERE clause (with bound parameters) for a search across all columns plus per-column filters.

@@ -1,13 +1,14 @@
 // Server-side (Hasura) filter/sort builders for the Files list. Plain JS with no React or alias
 // imports so it can be checked from node.
+import { wildcardToLike } from '../../utils/likePattern.js';
 import { CONFIG_FILE_EXTENSIONS, OFFICE_EXTENSIONS, SOURCE_CODE_EXTENSIONS } from './fileExtensions.js';
 
 export const FILES_PAGE_SIZE = 100;
 export const FILE_SORT_COLUMNS = ['agent_id', 'source', 'size', 'timestamp', 'magic_type', 'findings', 'path'];
 
 // User wildcard pattern ("*" = any run of characters) to an ILIKE pattern. Backslashes (Windows
-// paths) are escaped so they match literally instead of acting as the LIKE escape character.
-export const wildcardToIlike = (pattern) => pattern.replace(/\\/g, '\\\\').replace(/\*/g, '%');
+// paths), % and _ are escaped so they match literally.
+export const wildcardToIlike = wildcardToLike;
 
 export const buildFilesWhere = ({ fileType, source, path, objectId, tag, viewState, onlyWithFindings, username }) => {
   /** @type {object[]} Hasura bool_exp conditions, ANDed together */

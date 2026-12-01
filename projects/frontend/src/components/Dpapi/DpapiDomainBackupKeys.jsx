@@ -1,4 +1,5 @@
 import Tooltip from '@/components/shared/Tooltip2';
+import { filterToLike } from '@/utils/likePattern';
 import { AlertTriangle, ChevronDown, ChevronUp, Search } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -148,29 +149,15 @@ const DpapiDomainBackupKeys = () => {
       const conditions = [];
 
       if (guidFilter) {
-        // If user provided wildcards, use them as-is; otherwise add wildcards around the term
-        const hasWildcard = guidFilter.includes('*');
-        const pattern = hasWildcard
-          ? guidFilter.replace(/\*/g, '%')
-          : `%${guidFilter}%`;
-        conditions.push({ guid: { _ilike: pattern } });
+        conditions.push({ guid: { _ilike: filterToLike(guidFilter) } });
       }
 
       if (projectFilter) {
-        const hasWildcard = projectFilter.includes('*');
-        const pattern = hasWildcard
-          ? projectFilter.replace(/\*/g, '%')
-          : `%${projectFilter}%`;
-        conditions.push({ project: { _ilike: pattern } });
+        conditions.push({ project: { _ilike: filterToLike(projectFilter) } });
       }
 
       if (dcFilter) {
-        // If user provided wildcards, use them as-is; otherwise add wildcards around the term
-        const hasWildcard = dcFilter.includes('*');
-        const pattern = hasWildcard
-          ? dcFilter.replace(/\*/g, '%')
-          : `%${dcFilter}%`;
-        conditions.push({ domain_controller: { _ilike: pattern } });
+        conditions.push({ domain_controller: { _ilike: filterToLike(dcFilter) } });
       }
 
       return conditions.length > 1 ? { _and: conditions } : conditions[0] || {};
