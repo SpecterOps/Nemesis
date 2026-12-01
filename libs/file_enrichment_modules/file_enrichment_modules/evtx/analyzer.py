@@ -13,6 +13,7 @@ import json
 import os
 import re
 import tempfile
+import xml.etree.ElementTree as ET
 from collections import defaultdict
 from datetime import datetime, timedelta
 from uuid import UUID
@@ -74,6 +75,11 @@ TASKSCHEDULER_EVENT_IDS = {
     "141",  # Task deleted
     "140",  # Task updated
 }
+
+# Scheduled task events from the Task Scheduler log (106/140/141) and the Security log (4698/4699/4702)
+TASK_CREATED_EVENT_IDS = {"106", "4698"}
+TASK_UPDATED_EVENT_IDS = {"140", "4702"}
+TASK_DELETED_EVENT_IDS = {"141", "4699"}
 
 # Logon types that indicate interactive/network/remote access
 INTERESTING_LOGON_TYPES = {
@@ -175,6 +181,71 @@ def _safe_str(val) -> str:
     if val is None:
         return ""
     return str(val).strip()
+
+
+TASK_XML_MAX_LENGTH = 256 * 1024
+TASK_SUMMARY_MAX_LENGTH = 2000
+
+
+def summarize_task_xml(task_xml: str) -> str:
+    """Summarize a scheduled task definition (the XML in 4698/4702) as one line.
+
+    Lists the actions (Exec command lines and COM handlers), trigger types, the principal and hidden flag. Falls back to
+    a truncated copy of the raw text when it is not parseable task XML.
+    """
+    if not task_xml:
+        return ""
+    text = task_xml.strip()
+    if len(text) > TASK_XML_MAX_LENGTH:
+        return text[:TASK_SUMMARY_MAX_LENGTH]
+    try:
+        # The declaration usually says UTF-16, which no longer matches the already-decoded text: drop it
+        root = ET.fromstring(re.sub(r"^\ufeff?<\?xml[^>]*\?>", "", text))
+    except (ET.ParseError, ValueError):
+        return text[:TASK_SUMMARY_MAX_LENGTH]
+
+    def local(tag: str) -> str:
+        return tag.rsplit("}", 1)[-1]
+
+    def child_text(elem, name: str) -> str:
+        for c in elem:
+            if local(c.tag) == name and c.text:
+                return c.text.strip()
+        return ""
+
+    actions: list[str] = []
+    triggers: list[str] = []
+    run_as = ""
+    run_level = ""
+    hidden = False
+    for elem in root.iter():
+        name = local(elem.tag)
+        if name == "Exec":
+            cmd = child_text(elem, "Command")
+            args = child_text(elem, "Arguments")
+            actions.append(f"Exec: {cmd} {args}".rstrip())
+        elif name == "ComHandler":
+            actions.append(f"COM: {child_text(elem, 'ClassId')}")
+        elif name in ("SendEmail", "ShowMessage"):
+            actions.append(name)
+        elif name == "Triggers":
+            triggers.extend(local(t.tag) for t in elem)
+        elif name == "Principal":
+            run_as = child_text(elem, "UserId") or child_text(elem, "GroupId") or run_as
+            run_level = child_text(elem, "RunLevel") or run_level
+        elif name == "Hidden" and (elem.text or "").strip().lower() == "true":
+            hidden = True
+
+    parts = []
+    if actions:
+        parts.append("; ".join(actions))
+    if triggers:
+        parts.append(f"Triggers: {', '.join(triggers)}")
+    if run_as or run_level:
+        parts.append(f"RunAs: {run_as or '?'}{f' ({run_level})' if run_level else ''}")
+    if hidden:
+        parts.append("Hidden")
+    return " | ".join(parts)[:TASK_SUMMARY_MAX_LENGTH]
 
 
 def _is_noise_user(user: str, sid: str = "") -> bool:
@@ -411,7 +482,7 @@ class EVTXAnalyzer(EnrichmentModule):
                                 "service_name": _safe_str(edata.get("ServiceName")),
                                 "ip_address": _safe_str(edata.get("IpAddress")),
                                 "ticket_options": _safe_str(edata.get("TicketOptions")),
-                                "result_code": _safe_str(edata.get("FailureCode")),
+                                "result_code": _safe_str(edata.get("Status")),
                             }
                         )
 
@@ -450,16 +521,31 @@ class EVTXAnalyzer(EnrichmentModule):
                         }
                     )
 
-                elif eid in ("106", "141", "140"):  # Task registered/deleted/updated
-                    # edata may be nested under #attributes
-                    task_name = _safe_str(edata.get("TaskName", ""))
-                    user_ctx = _safe_str(edata.get("UserContext", ""))
+                elif eid in ("106", "141", "140"):  # Task registered/deleted/updated (Task Scheduler log)
+                    # 106 names the registering account UserContext; 140/141 call it UserName
+                    user_field = "UserContext" if eid == "106" else "UserName"
                     task_events.append(
                         {
                             "time": timestamp,
                             "event_id": eid,
-                            "task_name": task_name,
-                            "user_context": user_ctx,
+                            "task_name": _safe_str(edata.get("TaskName", "")),
+                            "user_context": _safe_str(edata.get(user_field) or edata.get("UserContext") or ""),
+                            "task_content": "",
+                        }
+                    )
+
+                elif eid in ("4698", "4699", "4702"):  # Task created/deleted/updated (Security log)
+                    subject_user = _safe_str(edata.get("SubjectUserName", ""))
+                    subject_domain = _safe_str(edata.get("SubjectDomainName", ""))
+                    # 4698 carries the task XML as TaskContent, 4702 as TaskContentNew
+                    content = edata.get("TaskContentNew") if eid == "4702" else edata.get("TaskContent")
+                    task_events.append(
+                        {
+                            "time": timestamp,
+                            "event_id": eid,
+                            "task_name": _safe_str(edata.get("TaskName", "")),
+                            "user_context": f"{subject_domain}\\{subject_user}" if subject_domain else subject_user,
+                            "task_content": summarize_task_xml(_safe_str(content or "")),
                         }
                     )
 
@@ -595,9 +681,9 @@ class EVTXAnalyzer(EnrichmentModule):
             ]
 
         if parsed["task_events"]:
-            task_registered = sum(1 for e in parsed["task_events"] if e["event_id"] == "106")
-            task_deleted = sum(1 for e in parsed["task_events"] if e["event_id"] == "141")
-            task_updated = sum(1 for e in parsed["task_events"] if e["event_id"] == "140")
+            task_registered = sum(1 for e in parsed["task_events"] if e["event_id"] in TASK_CREATED_EVENT_IDS)
+            task_deleted = sum(1 for e in parsed["task_events"] if e["event_id"] in TASK_DELETED_EVENT_IDS)
+            task_updated = sum(1 for e in parsed["task_events"] if e["event_id"] in TASK_UPDATED_EVENT_IDS)
             # Collect filtered unique user contexts
             seen_users: set[str] = set()
             for e in parsed["task_events"]:
@@ -1007,22 +1093,36 @@ class EVTXAnalyzer(EnrichmentModule):
 
         # Scheduled task changes — finding + downloadable CSV (not inline markdown)
         if parsed["task_events"]:
-            task_registered = [e for e in parsed["task_events"] if e["event_id"] == "106"]
-            task_deleted = [e for e in parsed["task_events"] if e["event_id"] == "141"]
-            task_updated = [e for e in parsed["task_events"] if e["event_id"] == "140"]
+            task_registered = [e for e in parsed["task_events"] if e["event_id"] in TASK_CREATED_EVENT_IDS]
+            task_deleted = [e for e in parsed["task_events"] if e["event_id"] in TASK_DELETED_EVENT_IDS]
+            task_updated = [e for e in parsed["task_events"] if e["event_id"] in TASK_UPDATED_EVENT_IDS]
             summary = (
                 f"{len(task_registered)} task(s) registered, {len(task_deleted)} deleted, {len(task_updated)} updated"
             )
 
-            eid_desc = {"106": "Registered", "141": "Deleted", "140": "Updated"}
+            eid_desc = {
+                "106": "Registered",
+                "141": "Deleted",
+                "140": "Updated",
+                "4698": "Created",
+                "4699": "Deleted",
+                "4702": "Updated",
+            }
             with tempfile.NamedTemporaryFile(
                 mode="w", encoding="utf-8", newline="", suffix=".csv", delete=False
             ) as tmp_csv:
                 writer = csv.writer(tmp_csv)
-                writer.writerow(["time", "action", "task_name", "user_context"])
+                writer.writerow(["time", "event_id", "action", "task_name", "user_context", "task_content"])
                 for e in parsed["task_events"]:
                     writer.writerow(
-                        [e["time"], eid_desc.get(e["event_id"], e["event_id"]), e["task_name"], e["user_context"]]
+                        [
+                            e["time"],
+                            e["event_id"],
+                            eid_desc.get(e["event_id"], e["event_id"]),
+                            e["task_name"],
+                            e["user_context"],
+                            e.get("task_content", ""),
+                        ]
                     )
                 tmp_csv.flush()
                 task_csv_id = self.storage.upload_file(tmp_csv.name)

@@ -180,3 +180,104 @@ class TestLogCleared:
         result = await analyze(tmp_path, [rec])
         (finding,) = [f for f in result.findings if f.finding_name == "evtx_audit_log_cleared"]
         assert "eve@CORP" in finding.data[0].metadata["summary"]
+
+
+TASK_XML = """<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger><TimeTrigger/></Triggers>
+  <Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings><Hidden>true</Hidden></Settings>
+  <Actions Context="Author">
+    <Exec><Command>C:\\Windows\\System32\\cmd.exe</Command><Arguments>/c whoami</Arguments></Exec>
+    <ComHandler><ClassId>{11111111-2222-3333-4444-555555555555}</ClassId></ComHandler>
+  </Actions>
+</Task>"""
+
+
+class TestKerberosServiceTicket:
+    """#131: 4769 reports its result in Status."""
+
+    def test_status_is_the_result_code(self):
+        rec = record("4769", {"TargetUserName": "alice@CORP", "ServiceName": "cifs", "Status": "0x0"})
+        (event,) = parse([rec])["kerberos_st_events"]
+        assert event["result_code"] == "0x0"
+
+    def test_missing_status_is_empty(self):
+        (event,) = parse([record("4769", {"TargetUserName": "alice"})])["kerberos_st_events"]
+        assert event["result_code"] == ""
+
+
+class TestScheduledTaskEvents:
+    """#131: Task Scheduler 140/141 use UserName; Security 4698/4699/4702 are handled."""
+
+    @pytest.mark.parametrize(
+        ("event_id", "field"),
+        [("106", "UserContext"), ("140", "UserName"), ("141", "UserName")],
+    )
+    def test_task_scheduler_user(self, event_id, field):
+        (event,) = parse([record(event_id, {"TaskName": "\\Evil", field: "CORP\\bob"})])["task_events"]
+        assert (event["task_name"], event["user_context"]) == ("\\Evil", "CORP\\bob")
+
+    def test_task_scheduler_missing_user(self):
+        (event,) = parse([record("140", {"TaskName": "\\T"})])["task_events"]
+        assert event["user_context"] == ""
+
+    def test_4698_task_created(self):
+        rec = record(
+            "4698",
+            {"SubjectUserName": "eve", "SubjectDomainName": "CORP", "TaskName": "\\Updater", "TaskContent": TASK_XML},
+        )
+        (event,) = parse([rec])["task_events"]
+        assert event["event_id"] == "4698"
+        assert event["task_name"] == "\\Updater"
+        assert event["user_context"] == "CORP\\eve"
+        assert event["task_content"] == (
+            "Exec: C:\\Windows\\System32\\cmd.exe /c whoami; COM: {11111111-2222-3333-4444-555555555555}"
+            " | Triggers: LogonTrigger, TimeTrigger | RunAs: S-1-5-18 (HighestAvailable) | Hidden"
+        )
+
+    def test_4702_uses_new_content(self):
+        rec = record(
+            "4702",
+            {
+                "SubjectUserName": "eve",
+                "SubjectDomainName": "",
+                "TaskName": "\\Updater",
+                "TaskContentNew": TASK_XML.replace("whoami", "net user"),
+            },
+        )
+        (event,) = parse([rec])["task_events"]
+        assert event["user_context"] == "eve"
+        assert "/c net user" in event["task_content"]
+
+    def test_4699_task_deleted(self):
+        (event,) = parse([record("4699", {"SubjectUserName": "eve", "TaskName": "\\Gone"})])["task_events"]
+        assert (event["task_name"], event["task_content"]) == ("\\Gone", "")
+
+    @pytest.mark.parametrize(
+        ("content", "expected"),
+        [
+            ("", ""),
+            ("not xml at all", "not xml at all"),
+            ("<Task><Actions><Exec><Command>a.exe</Command></Exec></Actions></Task>", "Exec: a.exe"),
+            ("<Task/>", ""),
+        ],
+    )
+    def test_task_xml_summary_edge_cases(self, content, expected):
+        assert evtx_analyzer.summarize_task_xml(content) == expected
+
+    def test_task_xml_summary_is_bounded(self):
+        huge = "<Task>" + "x" * (evtx_analyzer.TASK_XML_MAX_LENGTH + 10) + "</Task>"
+        assert len(evtx_analyzer.summarize_task_xml(huge)) == evtx_analyzer.TASK_SUMMARY_MAX_LENGTH
+
+    @pytest.mark.asyncio
+    async def test_security_task_events_counted_in_finding(self, tmp_path):
+        records = [
+            record("4698", {"SubjectUserName": "eve", "TaskName": "\\A", "TaskContent": TASK_XML}),
+            record("4702", {"SubjectUserName": "eve", "TaskName": "\\A", "TaskContentNew": TASK_XML}),
+            record("4699", {"SubjectUserName": "eve", "TaskName": "\\A"}),
+            record("140", {"TaskName": "\\B", "UserName": "CORP\\bob"}),
+        ]
+        result = await analyze(tmp_path, records)
+        (finding,) = [f for f in result.findings if f.finding_name == "evtx_scheduled_task_change"]
+        assert finding.raw_data == {"total": 4, "registered": 1, "deleted": 1, "updated": 2}
