@@ -470,6 +470,42 @@ def _decode_literal_string(raw: bytes) -> bytes:
     return bytes(out)
 
 
+def _top_level(dict_source: str) -> str:
+    """The text of a dictionary with its nested dictionaries blanked out, so a key lookup can't match e.g. the
+    /Length of /CF << /StdCF << /Length 16 >> >> instead of the top-level /Length. String contents are kept."""
+    out = []
+    depth = 0
+    paren = 0
+    i = 0
+    n = len(dict_source)
+    while i < n:
+        c = dict_source[i]
+        if paren:
+            if c == "\\":
+                if depth <= 1:
+                    out.append(dict_source[i : i + 2])
+                i += 2
+                continue
+            paren += c == "("
+            paren -= c == ")"
+        elif c == "(":
+            paren = 1
+        elif dict_source.startswith("<<", i):
+            depth += 1
+            out.append("<<" if depth == 1 else "")
+            i += 2
+            continue
+        elif dict_source.startswith(">>", i):
+            out.append(">>" if depth == 1 else "")
+            depth -= 1
+            i += 2
+            continue
+        if depth <= 1:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def _get_string_value(encrypt_dict: str, key: str) -> bytes | None:
     """Return the bytes of a hex (<...>) or literal ((...)) string value of ``key`` in a dictionary's source text."""
     m = re.search(rf"/{key}\s*<([0-9A-Fa-f\s]*)>", encrypt_dict)
@@ -508,6 +544,8 @@ def _get_int_value(encrypt_dict: str, key: str) -> int | None:
 
 def _describe_encryption(encrypt_dict: str) -> str | None:
     """Describe the encryption like PyMuPDF's metadata does, e.g. "Standard V4 R4 128-bit AES"."""
+    encrypt_dict_all = encrypt_dict
+    encrypt_dict = _top_level(encrypt_dict)
     filter_match = re.search(r"/Filter\s*/(\w+)", encrypt_dict)
     v = _get_int_value(encrypt_dict, "V")
     r = _get_int_value(encrypt_dict, "R")
@@ -518,9 +556,10 @@ def _describe_encryption(encrypt_dict: str) -> str | None:
     else:
         length = _get_int_value(encrypt_dict, "Length") or 40
         length = max(length, 40)
-    if "/AESV3" in encrypt_dict or (v is not None and v >= 5):
+    # The crypt filter (AESV2/AESV3) is named inside the nested /CF dictionary
+    if "/AESV3" in encrypt_dict_all or (v is not None and v >= 5):
         cipher = "AES"
-    elif "/AESV2" in encrypt_dict:
+    elif "/AESV2" in encrypt_dict_all:
         cipher = "AES"
     else:
         cipher = "RC4"
@@ -539,6 +578,7 @@ def _hash_from_encrypt_dict(doc: fitz.Document, encrypt_dict: str) -> str | None
     Fallback for files pdf2john's byte scanning cannot handle (an inline /Encrypt dictionary, cross-reference streams).
     The layout matches pdf2john: V*R*Length*P*EncryptMetadata*len*ID*len*U*len*O[*len*UE*len*OE].
     """
+    encrypt_dict = _top_level(encrypt_dict)
     if not re.search(r"/Filter\s*/Standard\b", encrypt_dict):
         return None
     v = _get_int_value(encrypt_dict, "V")
@@ -589,23 +629,27 @@ def _extract_encryption_info(doc: fitz.Document, file_path: str, encrypt_dict: s
     }
 
     try:
-        # Extract encryption hash using pdf2john
-        parser = PdfParser(file_path)
-        try:
-            hash_value = parser.parse()
-            if hash_value:
-                encryption_info["encryption_hash"] = hash_value.strip()
-        except Exception as e:
-            logger.debug(f"Failed to extract encryption hash: {e}")
-
         if encrypt_dict is None:
             encrypt_dict = _get_encrypt_dict(doc)
 
-        if not encryption_info["encryption_hash"] and encrypt_dict:
+        # The hash comes from the /Encrypt dictionary and /ID that PyMuPDF resolved from the document's real (last)
+        # trailer. pdf2john scans the raw bytes for the first "trailer ... /ID" and "N 0 obj", so a decoy trailer or
+        # object earlier in the file (an old revision, text inside a stream) gives an uncrackable hash (audit #64); it
+        # is only the fallback for dictionaries this can't read.
+        if encrypt_dict:
             try:
                 encryption_info["encryption_hash"] = _hash_from_encrypt_dict(doc, encrypt_dict)
             except Exception as e:
                 logger.debug(f"Failed to build encryption hash from the /Encrypt dictionary: {e}")
+
+        if not encryption_info["encryption_hash"]:
+            parser = PdfParser(file_path)
+            try:
+                hash_value = parser.parse()
+                if hash_value:
+                    encryption_info["encryption_hash"] = hash_value.strip()
+            except Exception as e:
+                logger.debug(f"Failed to extract encryption hash: {e}")
 
         # Extract encryption method from metadata if available, else describe the /Encrypt dictionary
         if doc.metadata and doc.metadata.get("encryption"):
