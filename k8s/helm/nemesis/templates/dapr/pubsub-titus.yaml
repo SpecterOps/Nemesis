@@ -26,7 +26,7 @@ spec:
     - name: publisherConfirm
       value: "true"
     - name: requeueInFailure
-      value: "true"
+      value: "false"
     - name: enableDeadLetter
       value: "true"
     - name: maxPriority

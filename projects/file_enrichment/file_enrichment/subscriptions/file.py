@@ -35,6 +35,9 @@ logger = get_logger(__name__)
 NUM_WORKERS = int(os.getenv("MAX_PARALLEL_WORKFLOWS", 5))
 SLOT_WAIT_SECONDS = float(os.getenv("WORKFLOW_SLOT_WAIT_SECONDS", 600))
 COMPLETION_RETRY_SECONDS = 2.0  # wait between attempts when the completion wait itself fails
+# Pause before answering RETRY for an error: the files component requeues at once, so without it a failure that
+# persists (database or Dapr down) would redeliver the same message in a tight loop
+ERROR_RETRY_DELAY_SECONDS = float(os.getenv("PUBSUB_ERROR_RETRY_DELAY_SECONDS", 5))
 
 # Dapr pub/sub responses
 SUCCESS = {"status": "SUCCESS"}
@@ -163,6 +166,7 @@ async def _handle_file_event(event: dict[str, Any], span: Span) -> dict[str, str
     except Exception:
         workflow_slots.release()
         logger.exception(message="Error scheduling workflow for file; asking for redelivery", object_id=file.object_id)
+        await asyncio.sleep(ERROR_RETRY_DELAY_SECONDS)
         return RETRY
 
     task = asyncio.create_task(_hold_slot_untraced(instance_id))

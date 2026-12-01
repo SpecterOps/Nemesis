@@ -417,6 +417,12 @@ ingress:
 dapr:
   sidecarImage: "daprio/daprd:1.19.2"
   logLevel: warn
+  # Pubsub delivery retries (templates/dapr/resiliency.yaml): a failing subscriber is retried with exponential backoff
+  # up to maxRetries, capped at maxInterval apart, then the message is dead-lettered (queues named dlq-*), never
+  # requeued forever
+  resiliency:
+    maxRetries: 15
+    maxInterval: 60s
   # Pubsub prefetch counts (per component)
   pubsub:
     files:

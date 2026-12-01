@@ -83,6 +83,7 @@ async def env(monkeypatch):
     monkeypatch.setattr(sub, "NUM_WORKERS", 2)
     monkeypatch.setattr(sub, "SLOT_WAIT_SECONDS", 0.2)
     monkeypatch.setattr(sub, "COMPLETION_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(sub, "ERROR_RETRY_DELAY_SECONDS", 0)
     monkeypatch.setattr(sub, "save_file_message", AsyncMock())
     manager = SimpleNamespace(run_workflow=AsyncMock(side_effect=lambda f: f"wf-{f.object_id}"))
     monkeypatch.setattr(global_vars, "workflow_manager", manager)
@@ -314,3 +315,20 @@ async def test_slot_holder_creates_no_spans(env, tracer, monkeypatch):
     await _settle()
     assert seen["instrumented"] is False
     assert is_instrumentation_enabled()  # only the holder task is suppressed
+
+
+@pytest.mark.asyncio
+async def test_transient_error_pauses_before_retry(env, monkeypatch):
+    # The files component requeues at once; the pause keeps a persistent failure from spinning
+    monkeypatch.setattr(sub, "ERROR_RETRY_DELAY_SECONDS", 7)
+    slept = []
+    real_sleep = asyncio.sleep
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+        await real_sleep(0)
+
+    monkeypatch.setattr(sub.asyncio, "sleep", fake_sleep)
+    env.manager.run_workflow.side_effect = RuntimeError("db down")
+    assert await sub.file_subscription_handler(event()) == sub.RETRY
+    assert 7 in slept

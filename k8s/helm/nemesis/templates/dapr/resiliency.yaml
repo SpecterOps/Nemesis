@@ -1,0 +1,32 @@
+# Delivery retries for every pubsub subscription, then dead-lettering (see infra/dapr/components/resiliency.yaml).
+# Each pubsub component sets requeueInFailure: "false" and enableDeadLetter: "true", so a message that still fails
+# after these retries goes to that queue's dead-letter queue (dlq-*) instead of being redelivered forever.
+# files is not listed: its RETRY is backpressure, so it keeps requeueing (see infra/dapr/components/resiliency.yaml).
+apiVersion: dapr.io/v1alpha1
+kind: Resiliency
+metadata:
+  name: nemesis-pubsub
+  namespace: {{ include "nemesis.namespace" . }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+spec:
+  policies:
+    retries:
+      pubsubDelivery:
+        policy: exponential
+        maxInterval: {{ .Values.dapr.resiliency.maxInterval | quote }}
+        maxRetries: {{ .Values.dapr.resiliency.maxRetries }}
+  targets:
+    components:
+      {{- range list "alerting" "document-conversion" "dotnet" "dpapi" "titus" "workflow-monitor" }}
+      {{ . }}:
+        inbound:
+          retry: pubsubDelivery
+      {{- end }}
+scopes:
+  - alerting
+  - document-conversion
+  - dotnet-service
+  - file-enrichment
+  - titus-scanner
+  - web-api
