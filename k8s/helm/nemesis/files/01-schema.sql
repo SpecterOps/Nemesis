@@ -437,6 +437,28 @@ CREATE TABLE IF NOT EXISTS alert_settings (
 
 
 -----------------------
+-- Symbol stores (PDB symbol servers, SYMSRV layout) the decompiler service queries, one row each, lowest
+-- priority first. Seeded by name from SYMBOL_STORES at decompiler service start; edited on the Settings page.
+-- auth_secret is write-only for the UI (not selectable by the operator role, see Hasura metadata).
+-----------------------
+CREATE TABLE IF NOT EXISTS symbol_stores (
+    name TEXT PRIMARY KEY CHECK (name ~ '^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$'),
+    url TEXT NOT NULL CHECK (url ~ '^https?://[^/?#@]+(/[^?#]*)?$'),
+    enabled BOOLEAN NOT NULL DEFAULT false,
+    priority INTEGER NOT NULL DEFAULT 100 CHECK (priority BETWEEN 0 AND 100000),
+    auth_type TEXT NOT NULL DEFAULT 'none' CHECK (auth_type IN ('none', 'basic', 'bearer')),
+    auth_secret TEXT,
+    -- What the UI sees of the secret: whether one is set
+    has_secret BOOLEAN GENERATED ALWAYS AS (auth_secret IS NOT NULL AND auth_secret <> '') STORED,
+    last_status TEXT CHECK (last_status IN ('found', 'missing', 'error', 'blocked')),
+    last_error TEXT,
+    last_checked_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+
+-----------------------
 -- FILE LINKINGS
 -----------------------
 CREATE TABLE IF NOT EXISTS file_linkings (
@@ -617,6 +639,11 @@ CREATE OR REPLACE TRIGGER update_agent_prompts_updated_at
 
 CREATE OR REPLACE TRIGGER update_alert_settings_updated_at
     BEFORE UPDATE ON alert_settings
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column();
+
+CREATE OR REPLACE TRIGGER update_symbol_stores_updated_at
+    BEFORE UPDATE ON symbol_stores
     FOR EACH ROW
     EXECUTE FUNCTION update_updated_at_column();
 

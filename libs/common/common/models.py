@@ -1,14 +1,16 @@
 # src/common/models.py
+import re
 from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Any, Literal
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from common.data_issues import DataIssueKind, log_data_issue
 from common.helpers import MAX_EXTENSION_LENGTH
 from common.models2.api import AgentId, ProjectName, SecurityInfo, SourceName, UTCDatetime, is_known_source
 from common.models2.base import NemesisModel
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
 from .logger import get_logger
 
@@ -502,7 +504,140 @@ class DotNetEnrichmentResult(NemesisModel):
         )
 
 
-ExternalEnrichmentResult = Annotated[TitusEnrichmentResult | DotNetEnrichmentResult, Field(discriminator="module_name")]
+##########################################
+#
+# Decompilation (decompiler_service) and PDB symbols
+#
+##########################################
+# A PDB file name as a PE's CodeView record names it and symbol stores index it: one path component (no separators,
+# no "..", no control characters), so it is safe to use in a store URL and as a local file name
+PDB_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+ -]{0,250}\.pdb", re.IGNORECASE)
+DECOMPILER_NAME_PATTERN = r"^[a-z][a-z0-9_]{0,31}$"
+SYMBOL_STORE_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$"
+
+
+class CodeViewInfo(NemesisModel):
+    """A PE's PDB fingerprint (CodeView RSDS record), as the pe module stores it in results["codeview"]."""
+
+    guid: Annotated[str, Field(pattern=r"^[0-9A-F]{32}$")]
+    age: int = Field(ge=0, le=0xFFFFFFFF)
+    pdb_name: str
+    symbol_key: str
+
+    @field_validator("pdb_name")
+    @classmethod
+    def _plain_pdb_name(cls, v: str) -> str:
+        if not PDB_NAME_RE.fullmatch(v):
+            raise ValueError("pdb_name must be a single *.pdb file name")
+        return v
+
+    @model_validator(mode="after")
+    def _key_matches(self) -> "CodeViewInfo":
+        if self.symbol_key != f"{self.pdb_name}/{self.guid}{self.age:X}/{self.pdb_name}":
+            raise ValueError("symbol_key does not match pdb_name, guid and age")
+        return self
+
+
+class SymbolStore(NemesisModel):
+    """A SYMSRV-layout HTTP(S) symbol store (one symbol_stores row; the secret is kept out of this model)."""
+
+    name: Annotated[str, Field(pattern=SYMBOL_STORE_NAME_PATTERN)]
+    url: str
+    enabled: bool = False
+    priority: int = Field(default=100, ge=0, le=100000)
+    auth_type: Literal["none", "basic", "bearer"] = "none"
+
+    @field_validator("url")
+    @classmethod
+    def _http_url(cls, v: str) -> str:
+        parts = urlsplit(v.strip())
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("url must be an http(s) URL with a host")
+        if parts.username or parts.password or parts.query or parts.fragment:
+            raise ValueError("url must not carry credentials, a query or a fragment (set the store's secret instead)")
+        return v.strip().rstrip("/")
+
+
+class DecompileRequest(NemesisModel):
+    """web_api -> decompiler_service (decompiler/decompile_request)."""
+
+    object_id: UUID
+    decompiler: Annotated[str, Field(pattern=DECOMPILER_NAME_PATTERN)]
+    resolve_symbols: bool = True
+
+
+class DecompilerSymbols(NemesisModel):
+    """What symbol resolution did for a run."""
+
+    requested: bool
+    store: str | None = None  # the store the PDB came from; "reused" when an earlier run's PDB was used
+    pdb_name: str | None = None
+    guid: str | None = None
+    age: int | None = None
+
+
+class DecompilationMetadata(NemesisModel):
+    """Metadata on every transform of a decompilation run (the frontend reads the run's status from it)."""
+
+    decompiler: Annotated[str, Field(pattern=DECOMPILER_NAME_PATTERN)]
+    status: Literal["completed", "failed"]
+    file_name: str
+    display_title: str
+    offer_as_download: bool = False
+    symbols: DecompilerSymbols | None = None
+    duration_s: float | None = None
+    error: str | None = None
+
+
+class DecompilerTransform(NemesisModel):
+    type: Literal["decompiled_source", "decompiled_header", "disassembly", "decompilation", "pdb"]
+    object_id: UUID
+    metadata: DecompilationMetadata
+
+    def to_transform(self) -> Transform:
+        return Transform(type=self.type, object_id=self.object_id, metadata=self.metadata.model_dump(exclude_none=True))
+
+
+class DecompilerEnrichmentResult(NemesisModel):
+    """decompiler_service's result for one run (decompiler/decompile_output); stored as the run's transforms."""
+
+    object_id: UUID
+    module_name: Literal["decompiler"]
+    decompiler: Annotated[str, Field(pattern=DECOMPILER_NAME_PATTERN)]
+    status: Literal["completed", "failed"]
+    error: str | None = None
+    symbols: DecompilerSymbols | None = None
+    transforms: Annotated[list[DecompilerTransform], Field(min_length=1)]
+
+    @property
+    def findings(self) -> list[Finding]:
+        return []  # a decompilation makes no findings
+
+    @property
+    def has_results(self) -> bool:
+        return True
+
+    @property
+    def storage_module_name(self) -> str:
+        """Each backend keeps its own transforms, so a re-run replaces only that backend's output."""
+        return f"decompiler:{self.decompiler}"
+
+    def to_enrichment_result(self) -> EnrichmentResult:
+        return EnrichmentResult(
+            module_name=self.storage_module_name,
+            results={
+                "decompiler": self.decompiler,
+                "status": self.status,
+                "error": self.error,
+                "symbols": self.symbols.model_dump() if self.symbols else None,
+            },
+            transforms=[transform.to_transform() for transform in self.transforms],
+        )
+
+
+ExternalEnrichmentResult = Annotated[
+    TitusEnrichmentResult | DotNetEnrichmentResult | DecompilerEnrichmentResult, Field(discriminator="module_name")
+]
 
 
 ##########################################

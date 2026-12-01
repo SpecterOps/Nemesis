@@ -1,0 +1,100 @@
+"""Models for decompilation requests/results and symbol stores."""
+
+from uuid import UUID
+
+import pytest
+from common.models import (
+    DecompilerEnrichmentResult,
+    DecompileRequest,
+    ExternalEnrichmentResult,
+    SymbolStore,
+)
+from pydantic import TypeAdapter, ValidationError
+
+OID = "00000000-0000-0000-0000-000000000001"
+
+
+class TestSymbolStore:
+    def test_trailing_slash_is_dropped(self):
+        store = SymbolStore(name="Microsoft", url="https://msdl.microsoft.com/download/symbols/")
+        assert store.url == "https://msdl.microsoft.com/download/symbols"
+        assert (store.enabled, store.auth_type) == (False, "none")  # disabled unless enabled explicitly
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "ftp://symbols.example.com",
+            "file:///etc/passwd",
+            "https://",
+            "https://user:pass@symbols.example.com",
+            "https://symbols.example.com/?token=x",
+            "https://symbols.example.com/#frag",
+            "symbols.example.com",
+        ],
+    )
+    def test_bad_urls_are_rejected(self, url):
+        with pytest.raises(ValidationError):
+            SymbolStore(name="s", url=url)
+
+    @pytest.mark.parametrize("name", ["", " lead", "a/b", "x" * 65, "semi;colon"])
+    def test_bad_names_are_rejected(self, name):
+        with pytest.raises(ValidationError):
+            SymbolStore(name=name, url="https://s.example.com")
+
+    def test_unknown_auth_type_is_rejected(self):
+        with pytest.raises(ValidationError):
+            SymbolStore(name="s", url="https://s.example.com", auth_type="digest")  # pyright: ignore[reportArgumentType]
+
+
+class TestDecompileRequest:
+    def test_defaults_to_resolving_symbols(self):
+        assert DecompileRequest(object_id=UUID(OID), decompiler="kuna").resolve_symbols is True
+
+    @pytest.mark.parametrize("name", ["Kuna", "../kuna", "", "a" * 33, "ida pro"])
+    def test_bad_decompiler_names_are_rejected(self, name):
+        with pytest.raises(ValidationError):
+            DecompileRequest(object_id=UUID(OID), decompiler=name)
+
+
+def _result(**over):
+    meta = {"decompiler": "kuna", "status": "completed", "file_name": "a.c", "display_title": "Decompiled source"}
+    data = {
+        "object_id": OID,
+        "module_name": "decompiler",
+        "decompiler": "kuna",
+        "status": "completed",
+        "transforms": [{"type": "decompiled_source", "object_id": OID, "metadata": meta}],
+    }
+    return data | over
+
+
+class TestDecompilerResult:
+    def test_is_a_member_of_the_external_result_union(self):
+        result = TypeAdapter(ExternalEnrichmentResult).validate_python(_result())
+        assert isinstance(result, DecompilerEnrichmentResult)
+        assert result.findings == [] and result.has_results
+
+    def test_stored_per_backend(self):
+        stored = DecompilerEnrichmentResult.model_validate(_result()).to_enrichment_result()
+        assert stored.module_name == "decompiler:kuna"
+        assert stored.results == {"decompiler": "kuna", "status": "completed", "error": None, "symbols": None}
+        (transform,) = stored.transforms
+        assert transform.type == "decompiled_source"
+        # Optional fields left unset are not stored as nulls
+        assert transform.metadata == {
+            "decompiler": "kuna",
+            "status": "completed",
+            "file_name": "a.c",
+            "display_title": "Decompiled source",
+            "offer_as_download": False,
+        }
+
+    def test_a_run_always_records_at_least_one_transform(self):
+        with pytest.raises(ValidationError):
+            DecompilerEnrichmentResult.model_validate(_result(transforms=[]))
+
+    def test_unknown_transform_type_is_rejected(self):
+        data = _result()
+        data["transforms"][0]["type"] = "screenshot"
+        with pytest.raises(ValidationError):
+            DecompilerEnrichmentResult.model_validate(data)

@@ -2,6 +2,7 @@
 # enrichment_modules/pe_analyzer/analzyer.py
 import asyncio
 import os
+import re
 import shutil
 import signal
 import struct
@@ -17,7 +18,7 @@ import lief
 import yara_x
 from common.helpers import nesting_limit_reached
 from common.logger import get_logger
-from common.models import EnrichmentResult
+from common.models import PDB_NAME_RE, EnrichmentResult
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
 from file_enrichment_modules.module_loader import EnrichmentModule
@@ -203,6 +204,32 @@ def _parse_signature(signature) -> dict[str, Any]:
 #     except Exception as e:
 #         logger.exception(message="Error in process()")
 #         return None
+
+
+def codeview_info(entry: Any) -> dict[str, Any] | None:
+    """The PDB fingerprint of a CodeView (RSDS, PDB 7.0) debug entry, as symbol stores index it; None otherwise.
+
+    Returns {guid, age, pdb_name, symbol_key}: `pdb_name` is the base name of the build path the linker recorded (a
+    name only, never a path to open), and `symbol_key` is the store-relative SYMSRV path
+    `<pdb_name>/<GUID><AGE>/<pdb_name>` (GUID as 32 uppercase hex digits, age in uppercase hex). `pdb_name` and
+    `symbol_key` are None when the recorded name isn't a plain `*.pdb` file name.
+    """
+    if not isinstance(entry, lief.PE.CodeViewPDB) or entry.cv_signature != lief.PE.CodeView.SIGNATURES.PDB_70:
+        return None
+    guid = str(entry.guid).replace("-", "").upper()
+    if len(guid) != 32 or any(c not in "0123456789ABCDEF" for c in guid):
+        return None
+    age = int(entry.age)
+    recorded = str(entry.filename or "")
+    pdb_name: str | None = re.split(r"[\\/]", recorded)[-1].strip() if recorded else None
+    if not pdb_name or not PDB_NAME_RE.fullmatch(pdb_name):
+        pdb_name = None
+    return {
+        "guid": guid,
+        "age": age,
+        "pdb_name": pdb_name,
+        "symbol_key": f"{pdb_name}/{guid}{age:X}/{pdb_name}" if pdb_name else None,
+    }
 
 
 # more selective output but has some lingering issues
@@ -417,6 +444,11 @@ def parse_pe_file(file_path: str) -> dict[str, Any]:
                         "addressof_rawdata ": entry.addressof_rawdata,
                         "pointerto_rawdata ": entry.pointerto_rawdata,
                     }
+                    codeview = codeview_info(entry)
+                    if codeview is not None:
+                        debug_data["codeview"] = codeview
+                        # The first PDB 7.0 record names the PDB that symbol stores index this image by
+                        result.setdefault("codeview", codeview)
                     result["debug"].append(debug_data)
             except Exception as e:
                 logger.warning("Exception parsing debug", e=e)
