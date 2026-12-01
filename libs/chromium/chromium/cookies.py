@@ -149,7 +149,7 @@ async def _insert_cookies(
                     value_dec_bytes = await dpapi_manager.decrypt_blob(
                         Blob.from_bytes(encrypted_value), project=file_enriched.project
                     )
-                    if value_dec_bytes:
+                    if value_dec_bytes is not None:  # an empty value decrypts to b""
                         value_dec = value_dec_bytes.decode("utf-8", errors="replace")
                         is_decrypted = True
                 except Exception:

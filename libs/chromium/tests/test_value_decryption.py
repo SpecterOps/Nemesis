@@ -372,3 +372,59 @@ def test_abe_v3_without_chromekey_needs_the_cng_key():
     with patch.object(helpers.logger, "warning") as warning:
         assert helpers.derive_abe_key(parsed) is None
     assert "Chromekey1" in warning.call_args.args[0]
+
+
+# --- empty values decrypted with DPAPI (pre-v80 Chrome) are decrypted, not retried forever (#193) ---
+
+DPAPI_BLOB = (
+    __import__("pathlib").Path(__file__).resolve().parents[2] / "nemesis_dpapi/tests/fixtures/blob_without_entropy.bin"
+).read_bytes()
+
+
+class EmptyDpapi:
+    """A DPAPI manager whose masterkey is decrypted and whose blob holds an empty value."""
+
+    def __init__(self, plaintext: bytes = b""):
+        self.plaintext = plaintext
+
+    async def decrypt_blob(self, blob, entropy=None, *, project):
+        return self.plaintext
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plaintext", [b"", b"secret"])
+async def test_dpapi_login_with_empty_or_set_password_is_decrypted(tmp_path, primary_key, plaintext):
+    db = logins_db(tmp_path / "Login Data", [DPAPI_BLOB])
+    pool = FakePool()
+    await logins._insert_logins(FILE, USER, BROWSER, db, EmptyDpapi(plaintext), pool)
+    assert pool.inserted[0][16] is True and pool.inserted[0][18] == plaintext.decode()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plaintext", [b"", b"value"])
+async def test_dpapi_cookie_with_empty_or_set_value_is_decrypted(tmp_path, primary_key, plaintext):
+    db = cookies_db(tmp_path / "Cookies", [(HOST, DPAPI_BLOB)])
+    pool = FakePool()
+    await cookies._insert_cookies(FILE, USER, BROWSER, db, EmptyDpapi(plaintext), pool)
+    row = pool.inserted[0]
+    assert True in row and plaintext.decode() in row
+
+
+def _pending_dpapi(row_id, column):
+    guid = str(helpers.Blob.from_bytes(DPAPI_BLOB).masterkey_guid)
+    row = pending_cookie(row_id, b"", None)
+    row.update({"encryption_type": "dpapi", "masterkey_guid": guid, "state_key_id": None})
+    if column == "password_value_enc":
+        del row["value_enc"], row["host_key"], row["db_meta_version"]
+    row[column] = DPAPI_BLOB
+    return row, guid
+
+
+@pytest.mark.asyncio
+async def test_retry_marks_empty_dpapi_values_decrypted():
+    cookie, guid = _pending_dpapi(1, "value_enc")
+    login, _ = _pending_dpapi(2, "password_value_enc")
+    pool = FakePool({"cookies": [cookie], "logins": [login]})
+    result = await retry.retry_decrypt_chromium_data(guid, EmptyDpapi(b""), pool, project=FILE.project)
+    assert (result["cookies_decrypted"], result["logins_decrypted"]) == (1, 1)
+    assert updates(pool, "cookies") == {1: ""} and updates(pool, "logins") == {2: ""}

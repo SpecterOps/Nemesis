@@ -128,7 +128,7 @@ async def _insert_logins(
                     password_dec_bytes = await dpapi_manager.decrypt_blob(
                         Blob.from_bytes(password_value), project=file_enriched.project
                     )
-                    if password_dec_bytes:
+                    if password_dec_bytes is not None:  # an empty password decrypts to b""
                         password_value_dec = password_dec_bytes.decode("utf-8", errors="replace")
                         is_decrypted = True
                 except Exception:

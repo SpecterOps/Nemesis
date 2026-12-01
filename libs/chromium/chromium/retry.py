@@ -284,7 +284,7 @@ async def _retry_decrypt_cookies(
             ):
                 try:
                     value_dec_bytes = await dpapi_manager.decrypt_blob(Blob.from_bytes(value_enc), project=project)
-                    if value_dec_bytes:
+                    if value_dec_bytes is not None:  # an empty value decrypts to b""
                         value_dec = value_dec_bytes.decode("utf-8", errors="replace")
                         decrypted = True
                         logger.debug("Successfully decrypted cookie with DPAPI", cookie_id=cookie_id)
@@ -469,7 +469,7 @@ async def _retry_decrypt_logins(
                     password_dec_bytes = await dpapi_manager.decrypt_blob(
                         Blob.from_bytes(password_value_enc), project=project
                     )
-                    if password_dec_bytes:
+                    if password_dec_bytes is not None:  # an empty password decrypts to b""
                         password_dec = password_dec_bytes.decode("utf-8", errors="replace")
                         decrypted = True
                         logger.debug("Successfully decrypted login with DPAPI", login_id=login_id)
