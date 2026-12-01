@@ -91,3 +91,30 @@ def test_empty_content_is_refused():
 def test_unknown_flag_gives_no_key():
     content = bytes([9]) + flag3_content()[1:]
     assert derive(abe_blob(content), CHROMEKEY) is None
+
+
+# --- several candidate chromekeys for one source (audit #27) ---
+
+
+def test_flag3_finds_the_right_chromekey_among_candidates():
+    wrong = bytes(range(32))
+    parsed, key = helpers.derive_abe_key_with_chromekeys(abe_blob(flag3_content()), [wrong, CHROMEKEY, wrong])
+    assert key == ABE_KEY
+    assert parsed is not None
+
+
+def test_flag3_with_only_wrong_or_no_chromekeys_gives_no_key():
+    blob = abe_blob(flag3_content())
+    assert helpers.derive_abe_key_with_chromekeys(blob, [bytes(range(32))])[1] is None
+    assert helpers.derive_abe_key_with_chromekeys(blob, [])[1] is None
+
+
+@pytest.mark.parametrize("make", [flag1_content, flag2_content])
+def test_flag1_and_flag2_need_no_chromekey(make):
+    blob = abe_blob(make())
+    assert helpers.derive_abe_key_with_chromekeys(blob, [])[1] == ABE_KEY
+    assert helpers.derive_abe_key_with_chromekeys(blob, [bytes(range(32))])[1] == ABE_KEY
+
+
+def test_unparseable_blob_gives_nothing():
+    assert helpers.derive_abe_key_with_chromekeys(b"garbage", [CHROMEKEY]) == (None, None)

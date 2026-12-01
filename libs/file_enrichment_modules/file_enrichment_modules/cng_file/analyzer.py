@@ -30,6 +30,29 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
+# One Chrome key per host (source) and masterkey; a decrypted key is never replaced by one that isn't (audit #27)
+CHROME_KEY_UPSERT_SQL = """
+INSERT INTO chromium.chrome_keys (
+    originating_object_id,
+    agent_id,
+    source,
+    project,
+    key_masterkey_guid,
+    key_bytes_enc,
+    key_bytes_dec,
+    key_is_decrypted
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (project, source, key_masterkey_guid) DO UPDATE SET
+    originating_object_id = EXCLUDED.originating_object_id,
+    agent_id = EXCLUDED.agent_id,
+    key_bytes_enc = EXCLUDED.key_bytes_enc,
+    key_bytes_dec = EXCLUDED.key_bytes_dec,
+    key_is_decrypted = EXCLUDED.key_is_decrypted
+-- One key per host (source); a decrypted key is never replaced by one that isn't (audit #27)
+WHERE chromium.chrome_keys.key_is_decrypted IS NOT TRUE OR EXCLUDED.key_is_decrypted IS TRUE
+"""
+
+
 # Identifies CNG key files (e.g. %ProgramData%\Microsoft\Crypto\SystemKeys\*, Chrome's "Google Chromekey1") by their
 # structure rather than by one key's name length. Header (44 bytes, as in mimikatz's KULL_M_KEY_CNG_BLOB):
 #   DWORD version (1), DWORD unk (0), DWORD name_len (bytes of the UTF-16LE key name), DWORD type,
@@ -236,24 +259,7 @@ class CngFileAnalyzer(EnrichmentModule):
         try:
             async with self.asyncpg_pool.acquire() as conn:
                 await conn.execute(
-                    """
-                    INSERT INTO chromium.chrome_keys (
-                        originating_object_id,
-                        agent_id,
-                        source,
-                        project,
-                        key_masterkey_guid,
-                        key_bytes_enc,
-                        key_bytes_dec,
-                        key_is_decrypted
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                    ON CONFLICT (project, key_masterkey_guid) DO UPDATE SET
-                        originating_object_id = EXCLUDED.originating_object_id,
-                        agent_id = EXCLUDED.agent_id,
-                        key_bytes_enc = EXCLUDED.key_bytes_enc,
-                        key_bytes_dec = EXCLUDED.key_bytes_dec,
-                        key_is_decrypted = EXCLUDED.key_is_decrypted
-                    """,
+                    CHROME_KEY_UPSERT_SQL,
                     file_enriched.object_id,
                     file_enriched.agent_id,
                     file_enriched.source,

@@ -826,7 +826,8 @@ CREATE TABLE chromium.chrome_keys (
     key_is_decrypted BOOLEAN,
 
     FOREIGN KEY (originating_object_id) REFERENCES files_enriched(object_id) ON DELETE CASCADE,
-    UNIQUE (project, key_masterkey_guid)
+    -- Keyed by host too: the same SYSTEM masterkey GUID from another source must not replace this host's key
+    UNIQUE (project, source, key_masterkey_guid)
 );
 
 -- Create indexes for masterkey GUID lookups on state_keys

@@ -261,7 +261,7 @@ def local_state_json() -> str:
 @pytest.fixture
 def local_state_env(monkeypatch):
     monkeypatch.setattr(local_state.Blob, "from_bytes", MagicMock(return_value=SimpleNamespace(masterkey_guid=MK_GUID)))
-    monkeypatch.setattr(local_state, "_get_chromekey_from_source", AsyncMock(return_value=None))
+    monkeypatch.setattr(local_state, "_get_chromekeys_from_source", AsyncMock(return_value=[]))
     monkeypatch.setattr(local_state, "_add_user_masterkey_link", AsyncMock())
     env = SimpleNamespace(
         sweep=AsyncMock(),

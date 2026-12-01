@@ -27,6 +27,40 @@ from .retry import retry_rows_stored_undecrypted
 
 logger = get_logger(__name__)
 
+# Upsert of one row; a re-ingest never replaces a decrypted value with an undecrypted one (audit #26)
+COOKIES_UPSERT_SQL = """
+INSERT INTO chromium.cookies
+(originating_object_id, agent_id, source, project, username, browser,
+ host_key, name, path, creation_utc, expires_utc, last_access_utc,
+ last_update_utc, is_secure, is_httponly, is_persistent, samesite,
+ source_port, encryption_type, masterkey_guid, state_key_id,
+ is_decrypted, value_enc, value_dec, db_meta_version)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+ON CONFLICT (project, source, username, browser, host_key, name, path) WHERE source <> 'unknown://unknown'
+DO UPDATE SET
+    host_key = EXCLUDED.host_key,
+    name = EXCLUDED.name,
+    path = EXCLUDED.path,
+    creation_utc = EXCLUDED.creation_utc,
+    expires_utc = EXCLUDED.expires_utc,
+    last_access_utc = EXCLUDED.last_access_utc,
+    last_update_utc = EXCLUDED.last_update_utc,
+    is_secure = EXCLUDED.is_secure,
+    is_httponly = EXCLUDED.is_httponly,
+    is_persistent = EXCLUDED.is_persistent,
+    samesite = EXCLUDED.samesite,
+    source_port = EXCLUDED.source_port,
+    encryption_type = EXCLUDED.encryption_type,
+    masterkey_guid = EXCLUDED.masterkey_guid,
+    state_key_id = EXCLUDED.state_key_id,
+    is_decrypted = EXCLUDED.is_decrypted,
+    value_enc = EXCLUDED.value_enc,
+    value_dec = EXCLUDED.value_dec,
+    db_meta_version = EXCLUDED.db_meta_version
+-- Never replace a decrypted value with one that isn't (audit #26): keep the stored row instead
+WHERE chromium.cookies.is_decrypted IS NOT TRUE OR EXCLUDED.is_decrypted IS TRUE
+"""
+
 
 async def process_chromium_cookies(
     object_id: UUID,
@@ -243,36 +277,7 @@ async def _insert_cookies(
 
         # Insert into PostgreSQL using asyncpg
         async with asyncpg_pool.acquire() as conn:
-            insert_sql = """
-                INSERT INTO chromium.cookies
-                (originating_object_id, agent_id, source, project, username, browser,
-                 host_key, name, path, creation_utc, expires_utc, last_access_utc,
-                 last_update_utc, is_secure, is_httponly, is_persistent, samesite,
-                 source_port, encryption_type, masterkey_guid, state_key_id,
-                 is_decrypted, value_enc, value_dec, db_meta_version)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
-                ON CONFLICT (project, source, username, browser, host_key, name, path) WHERE source <> 'unknown://unknown'
-                DO UPDATE SET
-                    host_key = EXCLUDED.host_key,
-                    name = EXCLUDED.name,
-                    path = EXCLUDED.path,
-                    creation_utc = EXCLUDED.creation_utc,
-                    expires_utc = EXCLUDED.expires_utc,
-                    last_access_utc = EXCLUDED.last_access_utc,
-                    last_update_utc = EXCLUDED.last_update_utc,
-                    is_secure = EXCLUDED.is_secure,
-                    is_httponly = EXCLUDED.is_httponly,
-                    is_persistent = EXCLUDED.is_persistent,
-                    samesite = EXCLUDED.samesite,
-                    source_port = EXCLUDED.source_port,
-                    encryption_type = EXCLUDED.encryption_type,
-                    masterkey_guid = EXCLUDED.masterkey_guid,
-                    state_key_id = EXCLUDED.state_key_id,
-                    is_decrypted = EXCLUDED.is_decrypted,
-                    value_enc = EXCLUDED.value_enc,
-                    value_dec = EXCLUDED.value_dec,
-                    db_meta_version = EXCLUDED.db_meta_version
-            """
+            insert_sql = COOKIES_UPSERT_SQL
 
             await conn.executemany(insert_sql, cookies_data)
 

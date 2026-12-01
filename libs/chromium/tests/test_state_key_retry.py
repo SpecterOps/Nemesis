@@ -191,7 +191,7 @@ def local_state_json() -> str:
 def local_state_env(monkeypatch):
     blob = SimpleNamespace(masterkey_guid="11111111-2222-3333-4444-555555555555")
     monkeypatch.setattr(local_state.Blob, "from_bytes", MagicMock(return_value=blob))
-    monkeypatch.setattr(local_state, "_get_chromekey_from_source", AsyncMock(return_value=None))
+    monkeypatch.setattr(local_state, "_get_chromekeys_from_source", AsyncMock(return_value=[]))
     retry_mock = AsyncMock()
     monkeypatch.setattr(local_state, "retry_decrypt_chromium_data_for_state_key", retry_mock)
     file_enriched = SimpleNamespace(object_id="obj", agent_id="agent", source=SOURCE, project=PROJECT, path="x")
@@ -270,7 +270,7 @@ async def test_state_key_fallback_lookup_is_project_scoped(monkeypatch):
 
 def test_patch_targets_exist():
     """Guards the monkeypatch targets above against renames."""
-    assert hasattr(local_state, "Blob") and hasattr(local_state, "_get_chromekey_from_source")
+    assert hasattr(local_state, "Blob") and hasattr(local_state, "_get_chromekeys_from_source")
 
 
 # --- DPAPI-encrypted rows (pre-v80 Chromium) retried when their masterkey arrives ---

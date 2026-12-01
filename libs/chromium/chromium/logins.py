@@ -25,6 +25,33 @@ from .retry import retry_rows_stored_undecrypted
 
 logger = get_logger(__name__)
 
+# Upsert of one row; a re-ingest never replaces a decrypted value with an undecrypted one (audit #26)
+LOGINS_UPSERT_SQL = """
+INSERT INTO chromium.logins
+(originating_object_id, agent_id, source, project, username, browser,
+ origin_url, username_value, signon_realm, date_created, date_last_used,
+ date_password_modified, times_used, encryption_type, masterkey_guid,
+ state_key_id, is_decrypted, password_value_enc, password_value_dec)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+ON CONFLICT (project, source, username, browser, origin_url, username_value) WHERE source <> 'unknown://unknown'
+DO UPDATE SET
+    origin_url = EXCLUDED.origin_url,
+    username_value = EXCLUDED.username_value,
+    signon_realm = EXCLUDED.signon_realm,
+    date_created = EXCLUDED.date_created,
+    date_last_used = EXCLUDED.date_last_used,
+    date_password_modified = EXCLUDED.date_password_modified,
+    times_used = EXCLUDED.times_used,
+    encryption_type = EXCLUDED.encryption_type,
+    masterkey_guid = EXCLUDED.masterkey_guid,
+    state_key_id = EXCLUDED.state_key_id,
+    is_decrypted = EXCLUDED.is_decrypted,
+    password_value_enc = EXCLUDED.password_value_enc,
+    password_value_dec = EXCLUDED.password_value_dec
+-- Never replace a decrypted value with one that isn't (audit #26): keep the stored row instead
+WHERE chromium.logins.is_decrypted IS NOT TRUE OR EXCLUDED.is_decrypted IS TRUE
+"""
+
 
 async def process_chromium_logins(
     object_id: UUID,
@@ -214,29 +241,7 @@ async def _insert_logins(
 
         # Insert into PostgreSQL using asyncpg
         async with asyncpg_pool.acquire() as conn:
-            insert_sql = """
-                INSERT INTO chromium.logins
-                (originating_object_id, agent_id, source, project, username, browser,
-                 origin_url, username_value, signon_realm, date_created, date_last_used,
-                 date_password_modified, times_used, encryption_type, masterkey_guid,
-                 state_key_id, is_decrypted, password_value_enc, password_value_dec)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
-                ON CONFLICT (project, source, username, browser, origin_url, username_value) WHERE source <> 'unknown://unknown'
-                DO UPDATE SET
-                    origin_url = EXCLUDED.origin_url,
-                    username_value = EXCLUDED.username_value,
-                    signon_realm = EXCLUDED.signon_realm,
-                    date_created = EXCLUDED.date_created,
-                    date_last_used = EXCLUDED.date_last_used,
-                    date_password_modified = EXCLUDED.date_password_modified,
-                    times_used = EXCLUDED.times_used,
-                    encryption_type = EXCLUDED.encryption_type,
-                    masterkey_guid = EXCLUDED.masterkey_guid,
-                    state_key_id = EXCLUDED.state_key_id,
-                    is_decrypted = EXCLUDED.is_decrypted,
-                    password_value_enc = EXCLUDED.password_value_enc,
-                    password_value_dec = EXCLUDED.password_value_dec
-            """
+            insert_sql = LOGINS_UPSERT_SQL
 
             await conn.executemany(insert_sql, logins_data)
 

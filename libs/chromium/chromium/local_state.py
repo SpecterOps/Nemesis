@@ -17,6 +17,7 @@ from nemesis_dpapi import Blob, DpapiManager, EncryptionFilter, MasterKeyNotDecr
 
 from .helpers import (
     derive_abe_key,
+    derive_abe_key_with_chromekeys,
     detect_encryption_type,
     parse_abe_blob,
     parse_chromium_file_path,
@@ -24,6 +25,51 @@ from .helpers import (
 from .retry import retry_decrypt_chromium_data_for_state_key
 
 logger = get_logger(__name__)
+
+
+def _keep_decrypted(table: str, flag: str, columns: list[str]) -> list[str]:
+    """SET clauses that take the new row's `columns`, unless that would replace a decrypted value (`flag` true in the
+    stored row) with one that isn't (audit #26): a re-ingested or planted file can't wipe out recovered keys."""
+    keep = f"{table}.{flag} IS TRUE AND EXCLUDED.{flag} IS NOT TRUE"
+    return [f"{c} = CASE WHEN {keep} THEN {table}.{c} ELSE EXCLUDED.{c} END" for c in columns]
+
+
+# The DPAPI key (pre v127) and the App-Bound key (v127+) are decrypted independently, so each keeps its own value
+_STATE_KEY_UPDATE = ",\n                    ".join(
+    _keep_decrypted(
+        "chromium.state_keys",
+        "key_is_decrypted",
+        ["key_masterkey_guid", "key_bytes_enc", "key_bytes_dec", "key_is_decrypted"],
+    )
+    + _keep_decrypted(
+        "chromium.state_keys",
+        "app_bound_key_is_decrypted",
+        [
+            "app_bound_key_enc",
+            "app_bound_key_system_masterkey_guid",
+            "app_bound_key_user_masterkey_guid",
+            "app_bound_key_system_dec",
+            "app_bound_key_user_dec",
+            "app_bound_key_dec",
+            "app_bound_key_is_decrypted",
+        ],
+    )
+)
+
+
+# Upsert of one profile's state keys; each decrypted key survives a re-ingest that can't decrypt it (audit #26)
+STATE_KEYS_UPSERT_SQL = f"""
+INSERT INTO chromium.state_keys
+(originating_object_id, agent_id, source, project, username, browser,
+ key_masterkey_guid, key_bytes_enc, key_bytes_dec, key_is_decrypted,
+ app_bound_key_enc, app_bound_key_system_masterkey_guid,
+ app_bound_key_user_masterkey_guid, app_bound_key_system_dec, app_bound_key_user_dec,
+ app_bound_key_dec, app_bound_key_is_decrypted)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+ON CONFLICT (project, source, username, browser) WHERE source <> 'unknown://unknown'
+DO UPDATE SET
+{_STATE_KEY_UPDATE}
+"""
 
 
 async def process_chromium_local_state(
@@ -130,8 +176,11 @@ async def _add_user_masterkey_link(
     )
 
 
-async def _get_chromekey_from_source(source: str, asyncpg_pool: asyncpg.Pool, *, project: str) -> bytes | None:
-    """Get a project's decrypted Chrome key from chrome_keys table by source.
+async def _get_chromekeys_from_source(source: str, asyncpg_pool: asyncpg.Pool, *, project: str) -> list[bytes]:
+    """A project's decrypted Chrome keys for a source, newest first.
+
+    A source can have more than one (its SYSTEM masterkey rotated, or a planted CNG file): callers try each, and the
+    App-Bound key's AES-GCM tag tells the right one apart (see derive_abe_key_with_chromekeys).
 
     Args:
         source: Source value to match
@@ -139,20 +188,21 @@ async def _get_chromekey_from_source(source: str, asyncpg_pool: asyncpg.Pool, *,
         asyncpg_pool: Async Postgres connection pool
 
     Returns:
-        Decrypted key bytes if found and decrypted, None otherwise
+        The decrypted key bytes, possibly empty
     """
     try:
         async with asyncpg_pool.acquire() as conn:
-            result = await conn.fetchrow(
+            rows = await conn.fetch(
                 """SELECT key_bytes_dec FROM chromium.chrome_keys
-                   WHERE project = $1 AND source = $2 AND source <> 'unknown://unknown' AND key_is_decrypted = TRUE""",
+                   WHERE project = $1 AND source = $2 AND source <> 'unknown://unknown' AND key_is_decrypted = TRUE
+                   ORDER BY id DESC""",
                 project,
                 source,
             )
-            return result["key_bytes_dec"] if result else None
+            return [row["key_bytes_dec"] for row in rows if row["key_bytes_dec"]]
     except Exception as e:
         logger.warning("Failed to lookup chrome key from source", error=str(e))
-        return None
+        return []
 
 
 async def _insert_state_keys(
@@ -175,7 +225,7 @@ async def _insert_state_keys(
         state_key_project = file_enriched.project
 
         # Get Chrome key from chrome_keys table if available
-        chromekey = await _get_chromekey_from_source(file_enriched.source, asyncpg_pool, project=state_key_project)
+        chromekeys = await _get_chromekeys_from_source(file_enriched.source, asyncpg_pool, project=state_key_project)
 
         key_bytes_dec = b""
         key_is_decrypted = False
@@ -288,10 +338,10 @@ async def _insert_state_keys(
                             app_bound_key_user_dec = abe_blob_bytes
 
                             # Step 3 - parse and derive the final ABE key (using the Chromekey for v3)
-                            abe_parsed = parse_abe_blob(abe_blob_bytes, chromekey)
+                            abe_parsed, derived = derive_abe_key_with_chromekeys(abe_blob_bytes, chromekeys)
 
                             if abe_parsed:
-                                app_bound_key_dec = derive_abe_key(abe_parsed)
+                                app_bound_key_dec = derived or b""
 
                                 if app_bound_key_dec:
                                     app_bound_key_is_decrypted = True
@@ -356,28 +406,7 @@ async def _insert_state_keys(
         # Insert into PostgreSQL using asyncpg
         state_key_id = None
         async with asyncpg_pool.acquire() as conn:
-            insert_sql = """
-                INSERT INTO chromium.state_keys
-                (originating_object_id, agent_id, source, project, username, browser,
-                 key_masterkey_guid, key_bytes_enc, key_bytes_dec, key_is_decrypted,
-                 app_bound_key_enc, app_bound_key_system_masterkey_guid,
-                 app_bound_key_user_masterkey_guid, app_bound_key_system_dec, app_bound_key_user_dec,
-                 app_bound_key_dec, app_bound_key_is_decrypted)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-                ON CONFLICT (project, source, username, browser) WHERE source <> 'unknown://unknown'
-                DO UPDATE SET
-                    key_masterkey_guid = EXCLUDED.key_masterkey_guid,
-                    key_bytes_enc = EXCLUDED.key_bytes_enc,
-                    key_bytes_dec = EXCLUDED.key_bytes_dec,
-                    key_is_decrypted = EXCLUDED.key_is_decrypted,
-                    app_bound_key_enc = EXCLUDED.app_bound_key_enc,
-                    app_bound_key_system_masterkey_guid = EXCLUDED.app_bound_key_system_masterkey_guid,
-                    app_bound_key_user_masterkey_guid = EXCLUDED.app_bound_key_user_masterkey_guid,
-                    app_bound_key_system_dec = EXCLUDED.app_bound_key_system_dec,
-                    app_bound_key_user_dec = EXCLUDED.app_bound_key_user_dec,
-                    app_bound_key_dec = EXCLUDED.app_bound_key_dec,
-                    app_bound_key_is_decrypted = EXCLUDED.app_bound_key_is_decrypted
-            """
+            insert_sql = STATE_KEYS_UPSERT_SQL
 
             await conn.execute(
                 insert_sql,
@@ -667,13 +696,13 @@ async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager
                         app_bound_key_user_dec = abe_blob_bytes
 
                         # Get chrome_key from database
-                        chromekey = await _get_chromekey_from_source(source, asyncpg_pool, project=state_key_project)
+                        chromekeys = await _get_chromekeys_from_source(source, asyncpg_pool, project=state_key_project)
 
                         # Always attempt to parse the ABE blob (works for v2 without chromekey)
-                        abe_parsed = parse_abe_blob(abe_blob_bytes, chromekey)
+                        abe_parsed, derived = derive_abe_key_with_chromekeys(abe_blob_bytes, chromekeys)
 
                         if abe_parsed:
-                            app_bound_key_dec = derive_abe_key(abe_parsed)
+                            app_bound_key_dec = derived or b""
                             if app_bound_key_dec:
                                 app_bound_key_is_decrypted = True
                                 result["decrypted_abe_stage2"] = True
@@ -718,7 +747,7 @@ async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager
                                     )
                         else:
                             # Parsing failed - likely v3 waiting for chromekey
-                            if chromekey is None:
+                            if not chromekeys:
                                 logger.warning(
                                     "ABE parsing failed, likely v3 waiting for Chrome key",
                                     state_key_id=state_key_id,

@@ -486,6 +486,27 @@ def derive_abe_key(abe_data: dict) -> bytes | None:
         return None
 
 
+def derive_abe_key_with_chromekeys(abe_blob_bytes: bytes, chromekeys: list[bytes]) -> tuple[dict | None, bytes | None]:
+    """Parse an App-Bound blob and derive its key, trying each candidate Chrome key until one verifies.
+
+    v1/v2 blobs need no Chrome key; v3 blobs need the right one, and derive_abe_key's AES-GCM tag check rejects a
+    wrong one, so a source with several Chrome keys (e.g. after its SYSTEM masterkey rotated) is handled safely.
+
+    Returns:
+        (the parsed blob or None, the derived key or None)
+    """
+    parsed_any = None
+    for chromekey in chromekeys or [None]:
+        parsed = parse_abe_blob(abe_blob_bytes, chromekey)
+        if not parsed:
+            continue
+        parsed_any = parsed
+        key = derive_abe_key(parsed)
+        if key:
+            return parsed, key
+    return parsed_any, None
+
+
 def decrypt_chrome_string(encrypted_data: bytes, key_bytes: bytes, encryption_type: str) -> bytes | None:
     """Decrypt Chrome encrypted string using key or ABE encryption.
 
