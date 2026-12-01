@@ -7,6 +7,7 @@ must stay importable without the storage/database stack.
 import codecs
 import datetime
 import io
+import re
 import xml.dom.minidom
 import zipfile
 from typing import Any
@@ -26,6 +27,9 @@ from file_enrichment_modules.office_doc.ole_guard import (
 from oletools.olevba import VBA_Parser
 
 logger = get_logger(__name__)
+
+# One office2john hash: $oldoffice$<type>*<hex>*... or $office$*<version>*<numbers/hex>*...
+OFFICE_HASH_RE = re.compile(r"\$(?:oldoffice\$[0-9]|office\$\*[0-9]{4})(?:\*[0-9A-Fa-f]+)+")
 
 
 def check_encryption(file_path: str) -> tuple[bool, str | None]:
@@ -57,7 +61,7 @@ def check_encryption(file_path: str) -> tuple[bool, str | None]:
     except Exception as e:
         logger.warning("Could not extract an Office encryption hash", error=str(e)[:300], file_path=file_path)
         enc_hash = None
-    if not (isinstance(enc_hash, str) and enc_hash.startswith("$o")):
+    if not (isinstance(enc_hash, str) and OFFICE_HASH_RE.fullmatch(enc_hash)):
         enc_hash = None
     return True, enc_hash
 

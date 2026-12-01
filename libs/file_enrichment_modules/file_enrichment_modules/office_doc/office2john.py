@@ -17,7 +17,7 @@ import os
 import sys
 from contextlib import redirect_stdout
 from io import BytesIO as StringIO
-from struct import unpack
+from struct import unpack, unpack_from
 
 from olefile import OleFileIO, isOleFile
 
@@ -282,49 +282,71 @@ def find_rc4_passinfo_doc(filename, stream, hashcat_format=True):
         sys.stderr.write("%s : Cannot find RC4 pass info, is the document encrypted?\n" % filename)
 
 
+PPT_USER_EDIT_ATOM = 0x0FF5
+PPT_PERSIST_DIRECTORY_ATOM = 0x1772
+# Edits followed back through offsetLastEdit; a file needs one per save, a loop or a long chain means a crafted file
+MAX_PPT_EDITS = 1024
+
+
+def _ppt_record_header(stream):
+    header = stream.read(8)
+    if len(header) < 8:
+        raise ValueError("truncated record header")
+    _ver_inst, rec_type, rec_len = unpack("<HHI", header)
+    return rec_type, rec_len
+
+
+def ppt_encryption_header_offset(stream, offset_current_edit):
+    """Offset of the CryptSession10Container in the "PowerPoint Document" stream, or None if it isn't encrypted.
+
+    Follows the UserEditAtom chain from the current edit and reads each PersistDirectoryAtom, the way PowerPoint
+    resolves a persist ID (MS-PPT 2.3.3-2.3.6): the newest edit that maps encryptSessionPersistIdRef wins. (The
+    previous code read that 4-byte field as a signed 2-byte value, skipped entries without decoding them, and then
+    brute-forced every byte offset of the file - audit #65.)
+    """
+    encrypt_ref = None
+    seen = set()
+    offset = offset_current_edit
+    while offset and offset not in seen and len(seen) < MAX_PPT_EDITS:
+        seen.add(offset)
+        stream.seek(offset, 0)
+        rec_type, rec_len = _ppt_record_header(stream)
+        if rec_type != PPT_USER_EDIT_ATOM or rec_len < 28:
+            return None
+        body = stream.read(min(rec_len, 32))
+        if len(body) < 28:
+            return None
+        offset_last_edit, offset_persist_directory = unpack_from("<II", body, 8)
+        if encrypt_ref is None:
+            # Only the current (newest) edit says whether and how the document is encrypted
+            if len(body) < 32:
+                return None
+            encrypt_ref = unpack_from("<I", body, 28)[0]
+
+        stream.seek(offset_persist_directory, 0)
+        rec_type, rec_len = _ppt_record_header(stream)
+        if rec_type != PPT_PERSIST_DIRECTORY_ATOM:
+            return None
+        directory = stream.read(rec_len)
+        pos = 0
+        while pos + 4 <= len(directory):
+            entry = unpack_from("<I", directory, pos)[0]
+            pos += 4
+            first_id, count = entry & 0xFFFFF, entry >> 20
+            if first_id <= encrypt_ref < first_id + count and pos + 4 * (encrypt_ref - first_id) + 4 <= len(directory):
+                return unpack_from("<I", directory, pos + 4 * (encrypt_ref - first_id))[0]
+            pos += 4 * count
+        offset = offset_last_edit
+    return None
+
+
 def find_rc4_passinfo_ppt(filename, stream, offset, hashcat_format=True):
-    stream.read(offset)  # unused
-    # read UserEditAtom's RecordHeader
-    stream.read(2)  # unused
-    recType = unpack("<h", stream.read(2))[0]
-    recLen = unpack("<L", stream.read(4))[0]
-    if recLen != 32:
-        sys.stderr.write("%s : Document is not encrypted!\n" % (filename))
+    try:
+        persistOffset = ppt_encryption_header_offset(stream, offset)
+    except Exception:
         return False
-    if recType != 0x0FF5:
-        sys.stderr.write("%s : Document is corrupt!\n" % (filename))
+    if persistOffset is None:
         return False
-    # read reset of UserEditAtom
-    unpack("<L", stream.read(4))[0]  # lastSlideRef
-    unpack("<h", stream.read(2))[0]  # version
-    ord(stream.read(1))  # minorVersion
-    ord(stream.read(1))  # majorVersion
-    unpack("<L", stream.read(4))[0]  # offsetLastEdit
-    offsetPersistDirectory = unpack("<L", stream.read(4))[0]
-    unpack("<L", stream.read(4))[0]  # docPersistIdRef
-    unpack("<L", stream.read(4))[0]  # persistIdSeed
-    unpack("<h", stream.read(2))[0]  # lastView
-    unpack("<h", stream.read(2))[0]  # unused
-    encryptSessionPersistIdRef = unpack("<h", stream.read(2))[0]
-    # if( offset.LowPart < userAtom.offsetPersistDirectory ||
-    # userAtom.offsetPersistDirectory < userAtom.offsetLastEdit )
-    # goto CorruptFile;
-    # jump and read RecordHeader
-    stream.seek(offsetPersistDirectory, 0)
-    stream.read(2)  # unused
-    recType = unpack("<h", stream.read(2))[0]
-    recLen = unpack("<L", stream.read(4))[0]
-    # BUGGY: PersistDirectoryAtom and PersistDirectoryEntry processing
-    i = 0
-    stream.read(4)  # unused
-    while i < encryptSessionPersistIdRef:
-        i += 1
-        try:
-            persistOffset = unpack("<L", stream.read(4))[0]
-        except:
-            # sys.stderr.write("%s : Document is corrupt, or %s has a bug\n" % (filename, sys.argv[0]))
-            return False
-    # print persistOffset
     # go to the offset of encryption header
     stream.seek(persistOffset, 0)
     # read RecordHeader
@@ -366,11 +388,13 @@ def find_rc4_passinfo_ppt(filename, stream, offset, hashcat_format=True):
             return False
         # Encryption verifier
         saltSize = unpack("<I", stream.read(4))[0]
-        assert saltSize == 16
+        if saltSize != 16:
+            return False
         salt = stream.read(saltSize)
         encryptedVerifier = stream.read(16)
         verifierHashSize = unpack("<I", stream.read(4))[0]
-        assert verifierHashSize == 20
+        if verifierHashSize != 20:
+            return False
         encryptedVerifierHash = stream.read(verifierHashSize)
 
         second_block_extra = ""
@@ -409,109 +433,6 @@ def find_rc4_passinfo_ppt(filename, stream, offset, hashcat_format=True):
     else:
         # sys.stderr.write("%s : Cannot find RC4 pass info, is the document encrypted?\n" % filename)
         return False
-
-
-def find_rc4_passinfo_ppt_bf(filename, stream, offset, hashcat_format=True):
-    """We don't use stream and offset anymore! The current method is a bit slow for large files."""
-    sys.stderr.write("This can take a while, please wait.\n")
-    f = open(filename, "rb")
-    try:
-        original = f.read()
-    finally:
-        f.close()
-    found = False
-    for i in range(0, len(original)):
-        data = original[i : i + 384]
-        stream = StringIO(data)
-        if len(data) < 128:
-            return
-        major_version = unpack("<h", stream.read(2))[0]
-        minor_version = unpack("<h", stream.read(2))[0]
-        if major_version >= 2 and minor_version == 2:
-            pass
-        else:
-            continue
-        # RC4 CryptoAPI Encryption Header, Section 2.3.5.1 - RC4 CryptoAPI
-        # Encryption Header in [MS-OFFCRYPTO].pdf
-        unpack("<I", stream.read(4))[0]  # encryptionFlags
-        headerLength = unpack("<I", stream.read(4))[0]
-        unpack("<I", stream.read(4))[0]  # skipFlags
-        headerLength -= 4
-        sizeExtra = unpack("<I", stream.read(4))[0]  # sizeExtra
-        headerLength -= 4
-        algId = unpack("<I", stream.read(4))[0]  # algId, 0x00006801 (RC4 encryption)
-        headerLength -= 4
-        algHashId = unpack("<I", stream.read(4))[0]  # algHashId, 0x00008004 (SHA-1)
-        if not type or (sizeExtra != 0) or (algId != 0x6801) or (algHashId != 0x8004):
-            continue
-        headerLength -= 4
-        keySize = unpack("<I", stream.read(4))[0]  # keySize, If set to 0, it MUST be interpreted as 40
-        headerLength -= 4
-        unpack("<I", stream.read(4))[0]  # providerType
-        headerLength -= 4
-        unpack("<I", stream.read(4))[0]  # unused
-        headerLength -= 4
-        unpack("<I", stream.read(4))[0]  # unused
-        headerLength -= 4
-        CSPName = stream.read(headerLength)
-        typ = None
-        if keySize == 128:
-            typ = 4
-        elif keySize == 40:
-            typ = 3
-        elif keySize == 0:
-            typ = 3
-        else:
-            continue
-
-        # Encryption verifier
-        saltSize = unpack("<I", stream.read(4))[0]
-        assert saltSize == 16
-        salt = stream.read(saltSize)
-        encryptedVerifier = stream.read(16)
-        verifierHashSize = unpack("<I", stream.read(4))[0]
-        assert verifierHashSize == 20
-        encryptedVerifierHash = stream.read(verifierHashSize)
-
-        second_block_extra = ""
-        #  TODO: how to test this BF thing?
-        # if typ == 3:
-        #     offset_cur = stream.tell()
-        #     assert(offset_cur < 512)
-        #
-        #     skip = 512 - offset_cur
-        #     stream.read(skip) # ignore remaining bytes of 1st block
-        #
-        #     second_block_bytes = stream.read(32)
-        #     second_block_extra = "*%s" % binascii.hexlify(second_block_bytes).decode("ascii")
-
-        found = True
-        if hashcat_format:
-            sys.stdout.write(
-                "$oldoffice$%s*%s*%s*%s%s\n"
-                % (
-                    typ,
-                    binascii.hexlify(salt).decode("ascii"),
-                    binascii.hexlify(encryptedVerifier).decode("ascii"),
-                    binascii.hexlify(encryptedVerifierHash).decode("ascii"),
-                    second_block_extra,
-                )
-            )
-        else:
-            sys.stdout.write(
-                "%s:$oldoffice$%s*%s*%s*%s%s\n"
-                % (
-                    os.path.basename(filename),
-                    typ,
-                    binascii.hexlify(salt).decode("ascii"),
-                    binascii.hexlify(encryptedVerifier).decode("ascii"),
-                    binascii.hexlify(encryptedVerifierHash).decode("ascii"),
-                    second_block_extra,
-                )
-            )
-
-    if not found:
-        sys.stderr.write("%s : Cannot find RC4 pass info, is document encrypted?\n" % filename)
 
 
 def process_access_2007_older_crypto(filename, hashcat_format=True):
@@ -641,7 +562,9 @@ def process_new_office(filename, hashcat_format=True):
             if major_version == 0x04 and minor_version == 0x04:
                 # Office 2010 and 2013 file detected
                 if encryptionFlags != 0x40:  # fAgile
-                    sys.stderr.write("%s : The encryption flags are not consistent with the encryption type\n" % filename)
+                    sys.stderr.write(
+                        "%s : The encryption flags are not consistent with the encryption type\n" % filename
+                    )
                     return -2
 
                 # rest of the data is in XML format
@@ -945,9 +868,9 @@ def process_file(filename, hashcat_format=True):
 
                 sppt = ole.openstream("PowerPoint Document")
                 try:
-                    ret = find_rc4_passinfo_ppt(filename, sppt, offset)
-                    if not ret:
-                        find_rc4_passinfo_ppt_bf(filename, sppt, offset)
+                    # No brute-force fallback: scanning every byte offset of the file for something shaped like an
+                    # encryption header took minutes per GB and turned planted headers into forged hashes (audit #65)
+                    find_rc4_passinfo_ppt(filename, sppt, offset)
                 finally:
                     sppt.close()
 
@@ -989,9 +912,11 @@ def process_file(filename, hashcat_format=True):
 
 
 def extract_file_encryption_hash(filename, hashcat_format=True):
+    """The file's encryption hash: the first line office2john prints (a file has one encryption header)."""
     with io.StringIO() as buf, redirect_stdout(buf):
         process_file(filename, hashcat_format)
-        return buf.getvalue().strip()
+        output = buf.getvalue()
+    return next((line.strip() for line in output.splitlines() if line.strip()), "")
 
 
 # if __name__ == "__main__":
