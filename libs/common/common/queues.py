@@ -9,6 +9,10 @@ DOCUMENT_CONVERSION_PUBSUB = "document-conversion"
 DOCUMENT_CONVERSION_INPUT_TOPIC = "document_conversion_input"
 DOCUMENT_CONVERSION_OUTPUT_TOPIC = "document_conversion_output"
 
+DECOMPILER_PUBSUB = "decompiler"
+DECOMPILE_REQUEST_TOPIC = "decompile_request"  # web_api -> decompiler_service (DecompileRequest)
+DECOMPILE_OUTPUT_TOPIC = "decompile_output"  # decompiler_service -> file_enrichment (DecompilerEnrichmentResult)
+
 DOTNET_PUBSUB = "dotnet"
 DOTNET_INPUT_TOPIC = "dotnet_input"
 DOTNET_OUTPUT_TOPIC = "dotnet_output"

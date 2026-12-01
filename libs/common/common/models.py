@@ -570,7 +570,8 @@ class DecompilerSymbols(NemesisModel):
     """What symbol resolution did for a run."""
 
     requested: bool
-    store: str | None = None  # the store the PDB came from; "reused" when an earlier run's PDB was used
+    store: str | None = None  # the store the PDB came from
+    reused: bool = False  # the PDB an earlier run resolved was used again (no store queried)
     pdb_name: str | None = None
     guid: str | None = None
     age: int | None = None
