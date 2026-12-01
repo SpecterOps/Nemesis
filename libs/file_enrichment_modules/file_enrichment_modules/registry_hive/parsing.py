@@ -619,6 +619,8 @@ def process_security_hive(security_file: str, system_file: str | None) -> dict:
                                             "domain": str(entry.get("domain", "")),
                                             "username": str(entry.get("username", "")),
                                             "hash_value": hash_hex,
+                                            # 1 = DCC1 / MS-Cache (XP/2003), 2 = DCC2 / MS-Cache v2 (Vista+)
+                                            "version": entry.get("version", 2),
                                             "iteration": entry.get("iteration", 0),
                                             "lastwrite": str(entry.get("lastwrite", "")),
                                         }

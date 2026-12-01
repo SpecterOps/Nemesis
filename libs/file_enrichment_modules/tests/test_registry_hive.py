@@ -16,7 +16,7 @@ import pytest
 from file_enrichment_modules import isolation
 from file_enrichment_modules.isolation import IsolatedCallError
 from file_enrichment_modules.registry_hive import parsing
-from file_enrichment_modules.registry_hive.analyzer import HEX_BLOB_TRUNCATE_CHARS, RegistryHiveAnalyzer
+from file_enrichment_modules.registry_hive.analyzer import HEX_BLOB_TRUNCATE_CHARS, RegistryHiveAnalyzer, dcc_hashes
 from file_enrichment_modules.registry_hive.parsing import (
     EMPTY_LM_HASH,
     EMPTY_NT_HASH,
@@ -726,7 +726,7 @@ class TestFormatLsaSecretsText:
         ]
         lines = analyzer._format_lsa_secrets_text(secrets)
         text = "\n".join(lines)
-        assert "Cached Domain Credentials (DCC2): 2 account(s)" in text
+        assert "Cached Domain Credentials: 2 account(s)" in text
         assert "CORP.LOCAL\\admin" in text
         assert "$DCC2$10240#admin#aabbccdd" in text
         assert "Last Write: 2025-01-01 12:00:00" in text
@@ -881,7 +881,7 @@ class TestFormatLsaSecretsMarkdown:
             }
         ]
         md = analyzer._format_lsa_secrets_markdown(secrets)
-        assert "### Cached Domain Credentials (DCC2)" in md
+        assert "### Cached Domain Credentials" in md
         assert "**1** cached account(s)" in md
         assert "CORP.LOCAL" in md
         assert "`$DCC2$10240#admin#aabbccdd`" in md
@@ -1269,3 +1269,65 @@ class TestLsaSecretInfo:
         assert "_SC_BackupSvc (username: CORP\\svc_backup, service: BackupSvc): Svc-Pass-1" in text
         md = analyzer._format_lsa_secrets_markdown([secret])
         assert "**_SC_BackupSvc (username: CORP\\svc_backup, service: BackupSvc)**: `Svc-Pass-1`" in md
+
+
+# ---------------------------------------------------------------------------
+# DCC1 vs DCC2 hash formats (#127)
+# ---------------------------------------------------------------------------
+
+
+class TestDccHashFormats:
+    def test_dcc1_uses_mscash_formats(self):
+        entry = {"username": "tom", "hash_value": "aabb", "version": 1, "iteration": 10240}
+        assert dcc_hashes(entry) == [
+            ("Hash (DCC1, hashcat -m 1100)", "aabb:tom"),
+            ("Hash (DCC1, john mscash)", "M$tom#aabb"),
+        ]
+
+    def test_dcc2_uses_pbkdf2_format(self):
+        entry = {"username": "tom", "hash_value": "aabb", "version": 2, "iteration": 10240}
+        assert dcc_hashes(entry) == [("Hash (DCC2, hashcat -m 2100)", "$DCC2$10240#tom#aabb")]
+
+    def test_missing_hash_or_iteration(self):
+        assert dcc_hashes({"username": "tom", "hash_value": "", "version": 1}) == []
+        assert dcc_hashes({"username": "tom", "hash_value": "aabb", "version": 2, "iteration": 0}) == [("Hash", "aabb")]
+
+    def test_dcc1_display_is_not_labelled_dcc2(self, analyzer):
+        secrets = [
+            {
+                "name": "dcc",
+                "secret_type": "dcc",
+                "decrypted": True,
+                "entries": [
+                    {"domain": "OLD", "username": "xpuser", "hash_value": "aabb", "version": 1, "iteration": 10240}
+                ],
+            }
+        ]
+        text = "\n".join(analyzer._format_lsa_secrets_text(secrets))
+        md = analyzer._format_lsa_secrets_markdown(secrets)
+        for out in (text, md):
+            assert "$DCC2$" not in out
+            assert "aabb:xpuser" in out
+            assert "M$xpuser#aabb" in out
+
+    def test_parsing_keeps_dcc_version(self):
+        security = MagicMock()
+        security.to_dict.return_value = {
+            "cached_secrets": [],
+            "dcc": [
+                {"version": 1, "domain": "OLD", "username": "xp", "hash_value": b"\xaa", "iteration": 10240},
+                {"version": 2, "domain": "NEW", "username": "w10", "hash_value": b"\xbb", "iteration": 10240},
+            ],
+        }
+        security.cached_creds = []
+        registry = SimpleNamespace(system=SimpleNamespace(bootkey=b"\x09" * 16), security=security)
+        with (
+            patch.object(parsing.OfflineRegistry, "from_files", return_value=registry),
+            patch.object(parsing, "verify_lsa_key", return_value=True),
+        ):
+            results = parsing.process_security_hive(SECURITY_HIVE, SYSTEM_HIVE)
+        [dcc] = [s for s in results["lsa_secrets"] if s["secret_type"] == "dcc"]
+        assert [(e["username"], e["version"], e["hash_value"]) for e in dcc["entries"]] == [
+            ("xp", 1, "aa"),
+            ("w10", 2, "bb"),
+        ]

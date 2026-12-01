@@ -50,6 +50,28 @@ def _parent_dir(path: str | None) -> str | None:
     return normalized.rsplit("/", 1)[0]
 
 
+def dcc_hashes(entry: dict) -> list[tuple[str, str]]:
+    """Crackable forms of a cached domain credential, as (label, hash) pairs.
+
+    DCC1 (MS-Cache, XP/2003) is MD4(NT hash || lowercase UTF-16LE username), salted only by the username: hashcat
+    mode 1100 takes `hash:username` and John's mscash format `M$username#hash`. DCC2 (MS-Cache v2, Vista+) adds
+    PBKDF2 and is `$DCC2$iterations#username#hash` for both hashcat mode 2100 and John's mscash2.
+    """
+    username = entry.get("username", "")
+    hash_value = entry.get("hash_value", "")
+    if not hash_value:
+        return []
+    if entry.get("version") == 1:
+        return [
+            ("Hash (DCC1, hashcat -m 1100)", f"{hash_value}:{username}"),
+            ("Hash (DCC1, john mscash)", f"M${username}#{hash_value}"),
+        ]
+    iteration = entry.get("iteration", 0)
+    if iteration:
+        return [("Hash (DCC2, hashcat -m 2100)", f"$DCC2${iteration}#{username}#{hash_value}")]
+    return [("Hash", hash_value)]
+
+
 def _secret_label(secret: dict) -> str:
     """An LSA secret's key name plus the account and service it belongs to, when known."""
     label = secret.get("name", "Unknown")
@@ -400,18 +422,14 @@ class RegistryHiveAnalyzer(EnrichmentModule):
 
             if secret_type == "dcc":
                 entries = secret.get("entries", [])
-                lines.append(f"\n{indent}Cached Domain Credentials (DCC2): {len(entries)} account(s)")
+                lines.append(f"\n{indent}Cached Domain Credentials: {len(entries)} account(s)")
                 for entry in entries:
                     domain = entry.get("domain", "")
                     username = entry.get("username", "")
-                    hash_value = entry.get("hash_value", "")
-                    iteration = entry.get("iteration", 0)
                     lastwrite = entry.get("lastwrite", "")
                     lines.append(f"{indent}  {domain}\\{username}")
-                    if iteration:
-                        lines.append(f"{indent}    Hash (DCC2): $DCC2${iteration}#{username}#{hash_value}")
-                    elif hash_value:
-                        lines.append(f"{indent}    Hash: {hash_value}")
+                    for label, hash_string in dcc_hashes(entry):
+                        lines.append(f"{indent}    {label}: {hash_string}")
                     if lastwrite:
                         lines.append(f"{indent}    Last Write: {lastwrite}")
 
@@ -458,19 +476,15 @@ class RegistryHiveAnalyzer(EnrichmentModule):
 
             if secret_type == "dcc":
                 entries = secret.get("entries", [])
-                output += "### Cached Domain Credentials (DCC2)\n\n"
+                output += "### Cached Domain Credentials\n\n"
                 output += f"**{len(entries)}** cached account(s):\n\n"
                 for entry in entries:
                     domain = entry.get("domain", "")
                     username = entry.get("username", "")
-                    hash_value = entry.get("hash_value", "")
-                    iteration = entry.get("iteration", 0)
                     lastwrite = entry.get("lastwrite", "")
                     output += f"- **{domain}\\\\{username}**\n"
-                    if iteration:
-                        output += f"  - Hash (DCC2): `$DCC2${iteration}#{username}#{hash_value}`\n"
-                    elif hash_value:
-                        output += f"  - Hash: `{hash_value}`\n"
+                    for label, hash_string in dcc_hashes(entry):
+                        output += f"  - {label}: `{hash_string}`\n"
                     if lastwrite:
                         output += f"  - Last Write: {lastwrite}\n"
                 output += "\n"
