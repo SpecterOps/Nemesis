@@ -4,6 +4,7 @@ import base64
 import hashlib
 import struct
 import uuid
+from unittest.mock import patch
 
 import pytest
 from file_enrichment_modules.kdbx import analyzer
@@ -53,12 +54,16 @@ def _vardict_entry(value_type: int, name: str, value: bytes) -> bytes:
     return struct.pack("<BI", value_type, len(encoded)) + encoded + struct.pack("<I", len(value)) + value
 
 
-def build_kdbx4() -> bytes:
+def build_kdbx4(
+    iterations: tuple[int, bytes] = (0x05, struct.pack("<Q", 10)),
+    memory: tuple[int, bytes] = (0x05, struct.pack("<Q", 64 * 1024 * 1024)),
+    parallelism: tuple[int, bytes] = (0x04, struct.pack("<I", 2)),
+) -> bytes:
     kdf = struct.pack("<H", 0x0100)
     kdf += _vardict_entry(0x42, "$UUID", ARGON2D_UUID)
-    kdf += _vardict_entry(0x05, "I", struct.pack("<Q", 10))
-    kdf += _vardict_entry(0x05, "M", struct.pack("<Q", 64 * 1024 * 1024))
-    kdf += _vardict_entry(0x04, "P", struct.pack("<I", 2))
+    kdf += _vardict_entry(iterations[0], "I", iterations[1])
+    kdf += _vardict_entry(memory[0], "M", memory[1])
+    kdf += _vardict_entry(parallelism[0], "P", parallelism[1])
     kdf += _vardict_entry(0x04, "V", struct.pack("<I", 0x13))
     kdf += _vardict_entry(0x42, "S", b"\x0b" * 32)
     kdf += b"\x00"
@@ -280,3 +285,56 @@ class TestXmlKeyfile:
         path = tmp_path / "other.xml"
         path.write_bytes(content)
         assert keepass2john.process_keyfile_v2(path) == "*1*64*" + hashlib.sha256(content).hexdigest()
+
+
+class TestKdfParameterTypes:
+    """#68: KDF parameters with String/ByteArray variant types must not lose the encrypted_kdbx finding."""
+
+    def test_non_integer_kdf_values_are_text(self, tmp_path):
+        data = build_kdbx4(iterations=(0x18, b"ten"), memory=(0x42, b"\x01\x02"), parallelism=(0x08, b"\x01"))
+        result = parse_kdbx_file(write(tmp_path, "odd.kdbx", data))
+        assert result["kdf_rounds"] == b"ten".hex()  # unknown type 0x18: raw bytes, shown as hex
+        assert result["kdf_memory"] == "0102"
+        assert result["kdf_parallelism"] == "True"
+
+    def test_string_variant_kdf_value(self, tmp_path):
+        result = parse_kdbx_file(write(tmp_path, "s.kdbx", build_kdbx4(iterations=(0x0C, b"1000"))))
+        assert result["kdf_rounds"] == "1000"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("rounds", "memory", "expected_rounds", "expected_memory"),
+        [
+            ("many", "ffffffff", "**KDF Rounds:** many", "**KDF Memory:** ffffffff bytes"),
+            (600_000, 67_108_864, "**KDF Rounds:** 600,000", "**KDF Memory:** 67,108,864 bytes"),
+        ],
+    )
+    async def test_finding_kept_with_non_integer_kdf_values(
+        self, tmp_path, rounds, memory, expected_rounds, expected_memory
+    ):
+        harness = ModuleTestHarness()
+        path = write(tmp_path, "odd.kdbx", build_kdbx4())
+        harness.register_file("kp", path, FileEnrichedFactory.create(file_name="odd.kdbx", magic_type="data"))
+        parsed = {
+            "is_encrypted": True,
+            "encryption_hash": "$keepass$*4*10*ef636ddf*00",
+            "format": "KeePass 2.x (KDBX)",
+            "kdf_rounds": rounds,
+            "kdf_memory": memory,
+        }
+        async with harness.create_module(KDBXAnalyzer) as module:
+            with patch.object(analyzer, "parse_kdbx_file", return_value=parsed):
+                result = await module.process("kp", path)
+        assert result is not None
+        [finding] = result.findings
+        assert finding.finding_name == "encrypted_kdbx"
+        summary = finding.data[0].metadata["summary"]
+        assert expected_rounds in summary
+        assert expected_memory in summary
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [(10, 10), (True, "True"), (b"\x01\x02", "0102"), ("x", "x"), (None, None), (1.5, "1.5")],
+    )
+    def test_kdf_value_normalisation(self, value, expected):
+        assert analyzer._kdf_value(value) == expected

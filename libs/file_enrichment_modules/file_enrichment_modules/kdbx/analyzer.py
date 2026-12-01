@@ -194,13 +194,13 @@ def _parse_kdbx_header(f, parsed_data: dict[str, Any]) -> None:
                     uuid_str = str(uuid.UUID(bytes=kdf_uuid[:16]))
                     parsed_data["kdf_algorithm"] = get_kdf_algorithm_name(uuid_str)
             if "R" in kdf_params:  # AES-KDF rounds
-                parsed_data["kdf_rounds"] = kdf_params["R"]
+                parsed_data["kdf_rounds"] = _kdf_value(kdf_params["R"])
             elif "I" in kdf_params:  # Argon2 iterations
-                parsed_data["kdf_rounds"] = kdf_params["I"]
+                parsed_data["kdf_rounds"] = _kdf_value(kdf_params["I"])
             if "M" in kdf_params:
-                parsed_data["kdf_memory"] = kdf_params["M"]
+                parsed_data["kdf_memory"] = _kdf_value(kdf_params["M"])
             if "P" in kdf_params:
-                parsed_data["kdf_parallelism"] = kdf_params["P"]
+                parsed_data["kdf_parallelism"] = _kdf_value(kdf_params["P"])
             if "S" in kdf_params:
                 parsed_data["transform_seed"] = (
                     kdf_params["S"].hex() if isinstance(kdf_params["S"], bytes) else kdf_params["S"]
@@ -210,6 +210,30 @@ def _parse_kdbx_header(f, parsed_data: dict[str, Any]) -> None:
         elif field_id == 6:  # Transform rounds (KDBX 3.x)
             if len(field_data) >= 8:
                 parsed_data["kdf_rounds"] = struct.unpack("<Q", field_data[:8])[0]
+
+
+def _kdf_value(value: Any) -> int | str | None:
+    """Normalise a KDF parameter from the (attacker-controlled) variant dictionary.
+
+    The spec stores these as UInt32/UInt64, but the dictionary is typed per entry, so a crafted file can supply a
+    String or ByteArray instead. Keep integers as they are and turn anything else into JSON-safe text.
+    """
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).hex()
+    if value is None:
+        return None
+    return str(value)
+
+
+def _format_count(value: Any) -> str:
+    """Format a KDF count with thousands separators when it is an integer, as plain text otherwise."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return f"{value:,}"
+    return str(value)
 
 
 def parse_variant_dictionary(data: bytes) -> dict[str, Any]:
@@ -349,9 +373,9 @@ class KDBXAnalyzer(EnrichmentModule):
             if analysis.get("kdf_algorithm"):
                 summary_parts.append(f"**KDF Algorithm:** {analysis['kdf_algorithm']}  \n")
             if analysis.get("kdf_rounds"):
-                summary_parts.append(f"**KDF Rounds:** {analysis['kdf_rounds']:,}  \n")
+                summary_parts.append(f"**KDF Rounds:** {_format_count(analysis['kdf_rounds'])}  \n")
             if analysis.get("kdf_memory"):
-                summary_parts.append(f"**KDF Memory:** {analysis['kdf_memory']:,} bytes  \n")
+                summary_parts.append(f"**KDF Memory:** {_format_count(analysis['kdf_memory'])} bytes  \n")
             if analysis.get("compression_algorithm"):
                 summary_parts.append(f"**Compression:** {analysis['compression_algorithm']}  \n")
 
