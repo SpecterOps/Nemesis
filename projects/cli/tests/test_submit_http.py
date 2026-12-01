@@ -12,7 +12,6 @@ from cli import submit
 from cli.submit import create_http_client, upload_file, validate_auth
 
 HOST = "nemesis:7443"
-CHUNK_LIMIT = 1024 * 1024  # no single body chunk may come close to the file size
 
 
 class RecordingTransport(httpx.BaseTransport):
@@ -87,11 +86,68 @@ def test_large_file_is_streamed_not_buffered(tmp_path, no_sleep):
     # The body is an iterator over chunks read from disk, not a bytes object holding the whole file
     assert not isinstance(sent["stream"], (bytes, bytearray))
     assert not hasattr(sent["stream"], "_content")
-    assert sent["max_chunk"] <= CHUNK_LIMIT
+    # Read from disk in UPLOAD_CHUNK_SIZE pieces, not httpx's 64 KiB
+    assert sent["max_chunk"] == submit.UPLOAD_CHUNK_SIZE
     assert sent["total"] > size
     # The length is known up front (from the file size), so no chunked transfer encoding is needed
     assert int(sent["content_length"]) == sent["total"]
     assert sent["url"] == f"https://{HOST}/api/files"
+
+
+class BodyTransport(httpx.BaseTransport):
+    """Keeps every body chunk so the upload can be checked byte for byte."""
+
+    def __init__(self):
+        self.chunks: list[bytes] = []
+        self.content_length = None
+
+    def handle_request(self, request):
+        self.content_length = int(request.headers["content-length"])
+        self.chunks = list(request.stream)
+        return httpx.Response(200, request=request)
+
+
+@pytest.mark.parametrize("chunk_size", [1, 1000, 64 * 1024, 4 * 1024 * 1024])
+def test_chunk_size_keeps_the_body_intact(tmp_path, no_sleep, chunk_size):
+    data = os.urandom(300_001)
+    path = tmp_path / "f.bin"
+    path.write_bytes(data)
+    transport = BodyTransport()
+
+    with create_http_client(transport=transport) as client:
+        assert upload_file(path, HOST, client, chunk_size=chunk_size) == (True, None, len(data))
+
+    body = b"".join(transport.chunks)
+    assert len(body) == transport.content_length
+    assert body.count(data) == 1
+    # Reads are never smaller than httpx's own 64 KiB, nor larger than the chosen chunk or what's left
+    file_chunks = [c for c in transport.chunks if len(c) > 1024]
+    assert max(len(c) for c in file_chunks) == min(max(chunk_size, 64 * 1024), len(data))
+
+
+def test_retry_rereads_the_file_from_the_start_with_large_chunks(tmp_path, no_sleep):
+    data = os.urandom(3 * submit.UPLOAD_CHUNK_SIZE + 7)
+    path = tmp_path / "f.bin"
+    path.write_bytes(data)
+    transport = RecordingTransport([503, 200])
+
+    assert _upload(path, transport) == (True, None, len(data))
+    assert [r["total"] for r in transport.requests][0] == transport.requests[1]["total"]
+    assert all(int(r["content_length"]) == r["total"] for r in transport.requests)
+
+
+def test_chunked_file_passes_through_seek_tell_and_eof(tmp_path):
+    path = tmp_path / "f.bin"
+    path.write_bytes(b"abcdef")
+    with path.open("rb") as f:
+        wrapped = submit._ChunkedFile(f, 4)
+        assert wrapped.read(1) == b"abcd"
+        assert wrapped.tell() == 4
+        assert wrapped.read(1) == b"ef"
+        assert wrapped.read(1) == b""
+        assert wrapped.seek(1) == 1
+        assert wrapped.read() == b"bcdef"
+        assert os.fstat(wrapped.fileno()).st_size == 6
 
 
 def test_multipart_carries_file_and_metadata(small_file, no_sleep):

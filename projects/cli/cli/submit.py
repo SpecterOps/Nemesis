@@ -45,6 +45,10 @@ DEFAULT_READ_TIMEOUT = 300.0
 DEFAULT_TIMEOUT = httpx.Timeout(DEFAULT_READ_TIMEOUT, connect=DEFAULT_CONNECT_TIMEOUT, pool=DEFAULT_CONNECT_TIMEOUT)
 AUTH_CHECK_TIMEOUT = httpx.Timeout(30.0, connect=DEFAULT_CONNECT_TIMEOUT)
 
+# Bytes read from disk per write while streaming an upload. httpx reads 64 KiB at a time, which costs a TLS record
+# and a syscall round trip per 64 KiB; larger reads keep the upload fast while memory stays bounded per worker.
+UPLOAD_CHUNK_SIZE = 1024 * 1024
+
 # Upload retries: connection failures, 429 and 5xx are retried with exponential backoff (1s, 2s, 4s, ... capped).
 UPLOAD_MAX_ATTEMPTS = 4
 RETRY_BASE_DELAY = 1.0
@@ -765,6 +769,30 @@ def _is_retryable_status(status_code: int) -> bool:
     return status_code == 429 or status_code >= 500
 
 
+class _ChunkedFile:
+    """Read-only view of an open file whose reads are at least ``chunk_size`` bytes.
+
+    httpx streams a multipart file field with ``read(64 KiB)``; this returns bigger chunks instead. ``fileno`` lets httpx
+    get the size from fstat for Content-Length, and ``seek`` lets it rewind.
+    """
+
+    def __init__(self, f, chunk_size: int):
+        self._f = f
+        self._chunk_size = chunk_size
+
+    def read(self, size: int = -1) -> bytes:
+        return self._f.read(size if size < 0 else max(size, self._chunk_size))
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
+        return self._f.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._f.tell()
+
+    def fileno(self) -> int:
+        return self._f.fileno()
+
+
 def upload_file(
     file_path: Path,
     host_port: str,
@@ -778,6 +806,7 @@ def upload_file(
     base_paths: list[Path] | None = None,
     folder: str | None = None,
     max_attempts: int = UPLOAD_MAX_ATTEMPTS,
+    chunk_size: int = UPLOAD_CHUNK_SIZE,
 ) -> tuple[bool, str | None, int]:
     """
     Upload one file, streaming it from disk (the multipart body is never built in memory).
@@ -811,9 +840,9 @@ def upload_file(
         try:
             with open(file_path, "rb") as f:
                 file_size = os.fstat(f.fileno()).st_size
-                # httpx reads the file object in chunks while sending, so memory use doesn't grow with file size
+                # httpx reads the file in chunks while sending, so memory use doesn't grow with file size
                 files = {
-                    "file": (file_path.name, f, "application/octet-stream"),
+                    "file": (file_path.name, _ChunkedFile(f, chunk_size), "application/octet-stream"),
                     "metadata": (None, metadata_json, "application/json"),
                 }
                 response = client.post(url, files=files, auth=auth)
