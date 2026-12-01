@@ -165,3 +165,60 @@ async def test_workflow_within_its_time_is_left_running():
 
     assert await purger._handle_running_workflow("test.wf-1") == (False, None)
     assert client.terminated == [] and conn.executed == []
+
+
+# --- on_timeout hook ---
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("update_result", "expected_calls"), [("UPDATE 1", ["test.wf-1"]), ("UPDATE 0", [])])
+async def test_on_timeout_runs_only_for_the_purger_that_marked_the_workflow(update_result, expected_calls):
+    """The hook (file_enrichment reports timed-out container children with it) must fire once per workflow: not when
+    another replica already marked it or the workflow finished meanwhile."""
+    calls = []
+
+    async def on_timeout(wf_id):
+        calls.append(wf_id)
+
+    purger = WorkflowPurger(
+        "test",
+        _Pool(_Conn(runtime_seconds=900, update_result=update_result)),
+        _TerminatingClient(),
+        max_execution_time=300,
+        on_timeout=on_timeout,
+    )
+
+    assert await purger._handle_running_workflow("test.wf-1") == (True, "test.wf-1")
+    assert calls == expected_calls
+
+
+@pytest.mark.asyncio
+async def test_on_timeout_is_not_called_for_a_workflow_within_its_time():
+    calls = []
+
+    async def on_timeout(wf_id):
+        calls.append(wf_id)
+
+    purger = WorkflowPurger(
+        "test", _Pool(_Conn(runtime_seconds=10, update_result="UPDATE 1")), _TerminatingClient(), on_timeout=on_timeout
+    )
+
+    assert await purger._handle_running_workflow("test.wf-1") == (False, None)
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_on_timeout_error_does_not_stop_the_purge():
+    async def failing(wf_id):
+        raise RuntimeError("pubsub down")
+
+    purger = WorkflowPurger(
+        "test",
+        _Pool(_Conn(runtime_seconds=900, update_result="UPDATE 1")),
+        _TerminatingClient(),
+        max_execution_time=300,
+        on_timeout=failing,
+    )
+
+    # Still counted as terminated, so the purge goes on
+    assert await purger._handle_running_workflow("test.wf-1") == (True, "test.wf-1")

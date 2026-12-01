@@ -297,6 +297,20 @@ async def send_postgres_notify(channel: str, payload: str = ""):
         raise
 
 
+async def reset_workflows() -> int:
+    """Delete every workflow tracking row (all services'); returns how many were deleted. Part of a full wipe."""
+
+    def delete_all() -> int:
+        with get_db_pool().connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM workflows")
+                return cur.rowcount
+
+    deleted = await asyncio.to_thread(delete_all)
+    logger.info("Reset workflows", deleted=deleted)
+    return deleted
+
+
 def is_valid_uri(uri):
     try:
         result = urlparse(uri)
@@ -1309,17 +1323,13 @@ async def trigger_cleanup(request: CleanupRequest = Body(default=None, descripti
                 results["queues"] = await monitor.purge_all_rabbitmq_queues()
 
             try:
-                logger.info("Sending PostgreSQL NOTIFY for workflow reset")
-                await send_postgres_notify("nemesis_workflow_reset", "reset")
-                results["file_enrichment"] = {
-                    "status": "success",
-                    "message": "Workflow reset notification sent to all workers/replicas",
-                }
+                deleted = await reset_workflows()
+                results["workflows"] = {"status": "success", "message": f"Deleted {deleted} workflow rows"}
             except Exception as reset_error:
-                logger.exception("Error sending workflow reset notification", error=str(reset_error))
-                results["file_enrichment"] = {
+                logger.exception("Error resetting workflows", error=str(reset_error))
+                results["workflows"] = {
                     "status": "error",
-                    "message": f"Error sending workflow reset notification: {str(reset_error)}",
+                    "message": f"Error resetting workflows: {str(reset_error)}",
                 }
 
         # Return combined results

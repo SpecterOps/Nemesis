@@ -89,11 +89,11 @@ async def env(monkeypatch):
     monkeypatch.setattr(global_vars, "workflow_manager", manager)
     client = FakeWorkflowClient()
     monkeypatch.setattr(global_vars, "async_workflow_client", client)
-    sub.start_workers()
+    sub.start_workflow_slots()
     try:
         yield SimpleNamespace(manager=manager, client=client)
     finally:
-        await sub.stop_workers()
+        await sub.stop_workflow_slots()
 
 
 async def _settle():
@@ -223,10 +223,10 @@ async def test_slot_freed_without_polling_delay(env, monkeypatch):
 @pytest.mark.asyncio
 async def test_stop_releases_waiters(env):
     await sub.file_subscription_handler(event())
-    await sub.stop_workers()
+    await sub.stop_workflow_slots()
     assert sub.slot_holders == set()
     assert sub.workflow_slots is None
-    sub.start_workers()  # so the fixture's stop has something to stop
+    sub.start_workflow_slots()  # so the fixture's stop has something to stop
 
 
 # --- WorkflowManager.run_workflow ---

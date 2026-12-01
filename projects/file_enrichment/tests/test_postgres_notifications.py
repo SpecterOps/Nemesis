@@ -58,7 +58,7 @@ async def test_connection_error_unlistens_before_release(monkeypatch):
     broken = _Conn(listen_error=OSError("connection lost"))
     pool = _Pool(broken)
 
-    task = asyncio.create_task(notifications.postgres_notify_listener(pool, MagicMock()))
+    task = asyncio.create_task(notifications.postgres_notify_listener(pool))
     for _ in range(20):
         await _real_sleep(0)
         if pool.released:
@@ -74,10 +74,10 @@ async def test_cancelled_listener_unlistens_before_release():
     conn = _Conn()
     pool = _Pool(conn)
 
-    task = asyncio.create_task(notifications.postgres_notify_listener(pool, MagicMock()))
+    task = asyncio.create_task(notifications.postgres_notify_listener(pool))
     for _ in range(20):
         await _real_sleep(0)
-        if "listen nemesis_workflow_reset" in conn.calls:
+        if "listen nemesis_yara_reload" in conn.calls:
             break
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
@@ -97,7 +97,7 @@ async def test_unlisten_failure_still_releases(monkeypatch):
     conn.execute = failing_execute
     pool = _Pool(conn)
 
-    task = asyncio.create_task(notifications.postgres_notify_listener(pool, MagicMock()))
+    task = asyncio.create_task(notifications.postgres_notify_listener(pool))
     for _ in range(20):
         await _real_sleep(0)
         if pool.released:

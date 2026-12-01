@@ -6,7 +6,7 @@ with Dapr's workflow_client, and purges them to free up resources.
 """
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -17,6 +17,9 @@ from common.logger import get_logger
 from dapr.ext.workflow.workflow_state import WorkflowStatus as DaprWorkflowStatus
 
 logger = get_logger(__name__)
+
+# Called with the instance ID of each workflow the purger marked TIMEOUT (once per workflow, across replicas)
+OnTimeout = Callable[[str], Awaitable[None]]
 
 
 def _is_missing_instance_error(error: grpc.RpcError) -> bool:
@@ -41,6 +44,7 @@ class WorkflowPurger:
         batch_size=50,
         interval_seconds=5,
         purge_grace_seconds=60,
+        on_timeout: OnTimeout | None = None,
     ):
         """Initialize the workflow purger.
 
@@ -49,6 +53,8 @@ class WorkflowPurger:
             db_pool: asyncpg connection pool for database operations
             workflow_client: Dapr workflow client for querying and purging workflows
             max_execution_time: Maximum time (in seconds) until a workflow is considered timed out (default: 300)
+            on_timeout: Awaited after this purger marks a workflow TIMEOUT (not when another replica or the workflow
+                itself got there first); errors are logged and do not stop the purge
         """
         self._workflow_name = workflow_name
         self._db_pool = db_pool
@@ -58,6 +64,7 @@ class WorkflowPurger:
         self._batch_size = batch_size
         self._interval_seconds = interval_seconds
         self._purge_grace_seconds = purge_grace_seconds
+        self._on_timeout = on_timeout
 
     def _is_ready_for_purge(self, record: Mapping[str, Any], now: datetime | None = None) -> bool:
         """Return true when a workflow is old enough to purge from Dapr state."""
@@ -153,6 +160,11 @@ class WorkflowPurger:
                     "Marked timed-out workflow as TIMEOUT in database",
                     wf_id=wf_id,
                 )
+                if self._on_timeout is not None:
+                    try:
+                        await self._on_timeout(wf_id)
+                    except Exception:
+                        logger.exception(message="Error in workflow timeout callback", wf_id=wf_id)
 
             # Return success to mark as purged (workflow is terminated)
             return (True, wf_id)

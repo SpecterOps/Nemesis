@@ -1,4 +1,4 @@
-"""Storing a module's transforms so that running it again replaces them instead of adding duplicates.
+"""Storing a module's results (enrichment row, transforms, findings); its transforms replace what it stored before.
 
 A module uploads its transforms (CSV, markdown, decompiled sources, ...) under fresh object IDs every time it runs. A
 replayed workflow activity, a redelivered dotnet result, a manual or bulk re-run all run it again for the same file,
@@ -14,12 +14,26 @@ from uuid import UUID
 import asyncpg
 import common.helpers as helpers
 from common.logger import get_logger
+from common.models import EnrichmentResult
 
 logger = get_logger(__name__)
 
 _DELETE_MODULE_TRANSFORMS = """
     DELETE FROM transforms WHERE object_id = $1 AND module_name = $2
     RETURNING transform_object_id
+"""
+_UPSERT_ENRICHMENT = """
+    INSERT INTO enrichments (object_id, module_name, result_data)
+    VALUES ($1, $2, $3)
+    ON CONFLICT (object_id, module_name)
+    DO UPDATE SET result_data = EXCLUDED.result_data, updated_at = CURRENT_TIMESTAMP
+"""
+_INSERT_FINDING = """
+    INSERT INTO findings (
+        finding_name, category, severity, object_id,
+        origin_type, origin_name, raw_data, data
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    ON CONFLICT DO NOTHING
 """
 _INSERT_TRANSFORM = """
     INSERT INTO transforms (object_id, type, transform_object_id, metadata, module_name)
@@ -65,6 +79,45 @@ async def replace_module_transforms(
         )
     kept = {transform.object_id for transform in transforms}
     return [oid for oid in previous if oid not in kept]
+
+
+async def store_enrichment_result(
+    conn: asyncpg.Connection, object_id: UUID, module_name: str, result: EnrichmentResult
+) -> list[UUID]:
+    """Store a module's result for a file: the enrichment row, its transforms (replacing the ones it stored before) and
+    its findings. Call inside a transaction; the one place results are written, whatever produced them.
+
+    Returns:
+        Replaced transforms' object IDs, for delete_unused_transform_files once the transaction has committed.
+    """
+    await conn.execute(
+        _UPSERT_ENRICHMENT,
+        object_id,
+        module_name,
+        helpers.jsonb_dumps(result, column="enrichments.result_data", object_id=object_id, module=module_name),
+    )
+    replaced_files = await replace_module_transforms(conn, object_id, module_name, result.transforms or [])
+    for finding in result.findings or []:
+        await conn.execute(
+            _INSERT_FINDING,
+            finding.finding_name,
+            finding.category,
+            finding.severity,
+            object_id,
+            finding.origin_type,
+            finding.origin_name,
+            helpers.jsonb_dumps(
+                finding.raw_data, column="findings.raw_data", object_id=object_id, finding_name=finding.finding_name
+            ),
+            # findings.data is an array of objects (one per FileObject)
+            helpers.jsonb_dumps(
+                [obj.model_dump(mode="json") for obj in finding.data],
+                column="findings.data",
+                object_id=object_id,
+                finding_name=finding.finding_name,
+            ),
+        )
+    return replaced_files
 
 
 async def delete_unused_transform_files(pool: asyncpg.Pool, storage, object_ids: Iterable[UUID]) -> None:

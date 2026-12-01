@@ -18,7 +18,7 @@ from file_enrichment.module_runner import (
     ModuleRunner,
     ModuleTimeoutError,
 )
-from file_enrichment.transforms_store import delete_unused_transform_files, replace_module_transforms
+from file_enrichment.transforms_store import delete_unused_transform_files, store_enrichment_result
 
 logger = get_logger(__name__)
 
@@ -372,56 +372,7 @@ async def store_enrichment_results(object_id: UUID, module_name: str, result: En
     assert global_vars.asyncpg_pool is not None
     async with global_vars.asyncpg_pool.acquire() as conn:
         async with conn.transaction():
-            # Store enrichment
-            results_escaped = helpers.jsonb_dumps(
-                result, column="enrichments.result_data", object_id=object_id, module=module_name
-            )
-            await conn.execute(
-                """
-                INSERT INTO enrichments (object_id, module_name, result_data)
-                VALUES ($1, $2, $3)
-                ON CONFLICT (object_id, module_name)
-                DO UPDATE SET result_data = EXCLUDED.result_data, updated_at = CURRENT_TIMESTAMP
-            """,
-                object_id,
-                module_name,
-                results_escaped,
-            )
-
-            # Store the module's transforms in place of what an earlier run (or replay) of it stored
-            replaced_files = await replace_module_transforms(conn, object_id, module_name, result.transforms or [])
-
-            # Store any findings
-            if result.findings:
-                for finding in result.findings:
-                    await conn.execute(
-                        """
-                        INSERT INTO findings (
-                            finding_name, category, severity, object_id,
-                            origin_type, origin_name, raw_data, data
-                        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                        ON CONFLICT DO NOTHING
-                    """,
-                        finding.finding_name,
-                        finding.category,
-                        finding.severity,
-                        object_id,
-                        finding.origin_type,
-                        finding.origin_name,
-                        helpers.jsonb_dumps(
-                            finding.raw_data,
-                            column="findings.raw_data",
-                            object_id=object_id,
-                            finding_name=finding.finding_name,
-                        ),
-                        # findings.data is an array of objects (one per FileObject)
-                        helpers.jsonb_dumps(
-                            [obj.model_dump(mode="json") for obj in finding.data],
-                            column="findings.data",
-                            object_id=object_id,
-                            finding_name=finding.finding_name,
-                        ),
-                    )
+            replaced_files = await store_enrichment_result(conn, object_id, module_name, result)
 
     # Outside the transaction: the rows are committed, so a failed delete only leaves a file behind
     await delete_unused_transform_files(global_vars.asyncpg_pool, global_vars.storage, replaced_files)

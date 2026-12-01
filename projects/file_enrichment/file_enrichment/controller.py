@@ -37,9 +37,10 @@ from .routes.enrichments import router as enrichments_router
 from .routes.health import router as health_router
 from .subscriptions.bulk_enrichment import bulk_enrichment_subscription_handler
 from .subscriptions.dotnet import dotnet_subscription_handler
-from .subscriptions.file import file_subscription_handler, start_workers, stop_workers
+from .subscriptions.file import file_subscription_handler, start_workflow_slots, stop_workflow_slots
 from .subscriptions.titus import titus_subscription_handler
 from .workflow import initialize_enrichment_modules
+from .workflow_completion import publish_workflow_completion
 from .workflow_manager import WorkflowManager
 
 logger = get_logger(__name__)
@@ -94,6 +95,11 @@ def terminate_workflow_safe(workflow_id: str, workflow_name: str) -> None:
 # Initialize FastAPI app with lifespan manager
 g_loop = asyncio.get_event_loop()
 set_workflow_runtime_loop(g_loop)
+
+
+async def report_timed_out_workflow(instance_id: str) -> None:
+    """Report a workflow the purger timed out as finished-but-failed (for container progress tracking)."""
+    await publish_workflow_completion(instance_id, completed=False)
 
 
 @asynccontextmanager
@@ -155,9 +161,7 @@ async def lifespan(app: FastAPI):
         global_vars.workflow_manager = wf_manager
 
         try:
-            postgres_notify_listener_task = asyncio.create_task(
-                postgres_notify_listener(global_vars.asyncpg_pool, global_vars.workflow_manager)
-            )
+            postgres_notify_listener_task = asyncio.create_task(postgres_notify_listener(global_vars.asyncpg_pool))
 
             background_dpapi_task = asyncio.create_task(dpapi_background_monitor(app.state.dpapi_manager))
 
@@ -169,6 +173,8 @@ async def lifespan(app: FastAPI):
                 batch_size=50,
                 interval_seconds=workflow_purge_interval,
                 purge_grace_seconds=workflow_purge_grace_seconds,
+                # A timed-out container child still counts toward its container's progress (web_api)
+                on_timeout=report_timed_out_workflow,
             )
             cleanup_dapr_workflow_state_task = asyncio.create_task(purger.run())
 
@@ -176,9 +182,7 @@ async def lifespan(app: FastAPI):
                 pool_stats_logger(global_vars.asyncpg_pool, logger, interval=30)
             )
 
-            # Start file processing workers
-            start_workers()
-            logger.info("Started file processing workers")
+            start_workflow_slots()
 
             logger.info(
                 "Workflow runtime initialized",
@@ -193,9 +197,7 @@ async def lifespan(app: FastAPI):
         finally:
             logger.info("FastAPI lifespan is shutting down...")
 
-            # Stop file processing workers
-            logger.info("Stopping file processing workers")
-            await stop_workers()
+            await stop_workflow_slots()
 
             # Cancel background tasks
             await cancel_task(background_dpapi_task, "masterkey watcher task")

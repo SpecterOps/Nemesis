@@ -56,7 +56,7 @@ workflow_slots: asyncio.Semaphore | None = None
 slot_holders: set[asyncio.Task] = set()
 
 
-def start_workers():
+def start_workflow_slots():
     """Create the workflow slots (one per allowed parallel workflow)."""
     global workflow_slots
 
@@ -68,7 +68,7 @@ def start_workers():
     logger.info("Created workflow slots", max_parallel_workflows=NUM_WORKERS)
 
 
-async def stop_workers():
+async def stop_workflow_slots():
     """Stop waiting on running workflows and drop the slots."""
     global workflow_slots
 
