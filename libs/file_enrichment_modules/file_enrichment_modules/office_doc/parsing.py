@@ -28,10 +28,13 @@ logger = get_logger(__name__)
 
 
 def check_encryption(file_path: str) -> tuple[bool, str | None]:
-    """Check if an Office file is encrypted and return its hash if present."""
+    """Check if an Office file is encrypted and return its hash if one can be extracted.
+
+    msoffcrypto decides whether the file is encrypted. office2john cannot produce a hash for every scheme
+    (SHA-256/SHA-384 agile encryption, XOR obfuscation), so an encrypted file can come back with no hash.
+    """
 
     is_encrypted = False
-    enc_hash = None
 
     # Only OLE containers can be encrypted (an encrypted OOXML file is an OLE wrapper); skip zips so
     # msoffcrypto does not read their members, and skip OLE files with a malformed header.
@@ -41,15 +44,21 @@ def check_encryption(file_path: str) -> tuple[bool, str | None]:
     with open(file_path, "rb") as f:
         try:
             office_file = msoffcrypto.OfficeFile(f)
-            is_encrypted = office_file.is_encrypted()
+            is_encrypted = bool(office_file.is_encrypted())
         except Exception:
             pass
 
-    if is_encrypted:
-        enc_hash = extract_file_encryption_hash(file_path)
-        is_encrypted = bool(enc_hash and enc_hash.startswith("$o"))
+    if not is_encrypted:
+        return False, None
 
-    return is_encrypted, enc_hash if is_encrypted else None
+    try:
+        enc_hash = extract_file_encryption_hash(file_path)
+    except Exception as e:
+        logger.warning("Could not extract an Office encryption hash", error=str(e)[:300], file_path=file_path)
+        enc_hash = None
+    if not (isinstance(enc_hash, str) and enc_hash.startswith("$o")):
+        enc_hash = None
+    return True, enc_hash
 
 
 def check_rms_protected(file_path):

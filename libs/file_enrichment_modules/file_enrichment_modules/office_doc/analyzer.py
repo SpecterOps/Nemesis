@@ -25,14 +25,25 @@ OFFICE_MAGIC_RE = re.compile(
 )
 
 
-def create_encryption_finding(file_enriched, encryption_hash: str, module_name: str) -> Finding:
-    """Create a standardized finding for encrypted Office documents."""
-    summary_markdown = f"""
+def create_encryption_finding(file_enriched, encryption_hash: str | None, module_name: str) -> Finding:
+    """Create a standardized finding for encrypted Office documents.
+
+    `encryption_hash` is None when the document is encrypted with a scheme office2john cannot extract a hash
+    for (SHA-256/SHA-384 agile encryption, XOR obfuscation).
+    """
+    if encryption_hash:
+        summary_markdown = f"""
 # Encrypted Document
 The document is encrypted. Attempt to crack it using the following hash:
 ```
 {encryption_hash}
 ```
+"""
+    else:
+        summary_markdown = """
+# Encrypted Document
+The document is encrypted, but no crackable hash could be extracted (hash unavailable). The encryption scheme
+is not supported by office2john, e.g. agile encryption with SHA-256/SHA-384 or XOR obfuscation.
 """
     display_data = FileObject(type="finding_summary", metadata={"summary": summary_markdown})
 
@@ -43,7 +54,7 @@ The document is encrypted. Attempt to crack it using the following hash:
         origin_name=module_name,
         object_id=file_enriched.object_id,
         severity=5,
-        raw_data={"encryption_hash": encryption_hash},
+        raw_data={"encryption_hash": encryption_hash, "hash_available": bool(encryption_hash)},
         data=[display_data],
     )
 
@@ -150,8 +161,8 @@ class OfficeAnalyzer(EnrichmentModule):
             # transforms = []
 
             # Create finding if document is encrypted
-            if analysis.get("encryption_hash"):
-                finding = create_encryption_finding(file_enriched, analysis["encryption_hash"], self.name)
+            if analysis.get("is_encrypted"):
+                finding = create_encryption_finding(file_enriched, analysis.get("encryption_hash"), self.name)
                 findings.append(finding)
 
             if analysis.get("is_rms_protected"):
