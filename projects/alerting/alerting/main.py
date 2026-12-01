@@ -686,7 +686,9 @@ async def send_alert_with_retries(alert) -> str:
         title = f"[{alert.service}] {alert.title}"
     title = neutralize_mentions(title)
 
-    kwargs = {"body": neutralize_mentions(alert.body), "title": title, "notify_type": apprise.NotifyType.WARNING}
+    # Our own "View ... in Nemesis" links are kept; any other markup in the body is defused
+    body = neutralize_mentions(alert.body, trusted_link_prefix=nemesis_url)
+    kwargs = {"body": body, "title": title, "notify_type": apprise.NotifyType.WARNING}
 
     if alert.tag:
         kwargs["tag"] = alert.tag

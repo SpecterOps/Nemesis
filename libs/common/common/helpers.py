@@ -145,6 +145,10 @@ def is_plaintext(data: bytes, sample_size: int = 1024) -> bool:
         return False
 
 
+# An extension shown unmasked by sanitize_file_path: short, letters and digits only
+_VISIBLE_EXTENSION = re.compile(r"[A-Za-z0-9]{1,10}")
+
+
 def sanitize_file_path(file_path: str, num_chars=5):
     """
     Replaces all but the first `num_chars` characters of a file path string with *'s,
@@ -162,6 +166,11 @@ def sanitize_file_path(file_path: str, num_chars=5):
 
     # Split the path into name and extension
     base_name, *extension = file_path.rsplit(".", 1)
+
+    # Only a real extension stays visible: everything after the last "." of a collected name is attacker-chosen, and
+    # used to carry chat markup into alerts unmasked (audit #195)
+    if extension and not _VISIBLE_EXTENSION.fullmatch(extension[0]):
+        base_name, extension = file_path, []
 
     # Sanitize the base name
     sanitized_base = base_name[0:num_chars] + len(base_name[num_chars:]) * "*"
