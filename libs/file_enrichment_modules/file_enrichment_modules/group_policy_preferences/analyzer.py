@@ -16,6 +16,19 @@ from file_enrichment_modules.module_loader import EnrichmentModule
 
 logger = get_logger(__name__)
 
+# Account attribute names by GPP item type: Groups/Drives/Printers (userName), DataSources (username),
+# ScheduledTasks (runAs) and Services (accountName)
+USERNAME_ATTRIBUTES = ("userName", "username", "runAs", "accountName")
+
+
+def gpp_username(properties: ET.Element) -> str:
+    """Return the account a GPP <Properties> element stores a cpassword for."""
+    for attribute in USERNAME_ATTRIBUTES:
+        value = properties.get(attribute)
+        if value:
+            return value
+    return ""
+
 
 class GroupPolicyPreferencesParser(EnrichmentModule):
     name: str = "group_policy_preferences_parser"
@@ -39,25 +52,14 @@ rule Detect_GPP_CPassword_XML {
         author = "Nemesis"
 
     strings:
-        // Basic structure identifiers
-        $xml_header = "<?xml" nocase
-
         // The critical cpassword field
         $cpassword = "cpassword=" nocase
 
-        // Common GPP file structures
+        // Every GPP item (Groups, Services, ScheduledTasks, DataSources, Drives, Printers) keeps it in <Properties>
         $properties = "<Properties" nocase
-        $user = "<User" nocase
-        $groups = "<Groups" nocase
-
-        // Common attributes that appear with cpassword
-        $username = "userName=" nocase
 
     condition:
-        $xml_header and
-        $cpassword and
-        $properties and
-        ($user or $groups or $username)
+        $cpassword and $properties
 }
         """)
 
@@ -125,16 +127,22 @@ rule Detect_GPP_CPassword_XML {
         try:
             root = ET.fromstring(xml_content)
 
-            # Look for Properties elements that contain cpassword
-            for properties in root.iter("Properties"):
+            parents = {child: parent for parent in root.iter() for child in parent}
+
+            # Look for elements that carry a cpassword: normally <Properties>, whose parent is the item
+            # (<User>, <NTService>, <Task>, <DataSource>...); otherwise the element is the item itself
+            for properties in root.iter():
                 try:
                     cpassword = properties.get("cpassword", "")
 
                     if cpassword:
+                        parent = parents.get(properties) if properties.tag == "Properties" else properties
                         entry = {
-                            "username": properties.get("userName", ""),
+                            "username": gpp_username(properties),
                             "cpassword": cpassword,
                             "password": "",
+                            "item_type": parent.tag if parent is not None else "",
+                            "item_name": parent.get("name", "") if parent is not None else "",
                             "action": properties.get("action", ""),
                             "description": properties.get("description", ""),
                             "full_name": properties.get("fullName", ""),
@@ -162,12 +170,6 @@ rule Detect_GPP_CPassword_XML {
                             entry["no_change"] = bool(int(properties.get("noChange", "0")))
 
                         # Get changed timestamp from parent node if available
-                        parent = None
-                        for elem in root.iter():
-                            if properties in elem:
-                                parent = elem
-                                break
-
                         if parent is not None and parent.get("changed"):
                             entry["changed"] = parent.get("changed", "")
 
@@ -193,6 +195,8 @@ rule Detect_GPP_CPassword_XML {
 
         for cred in credentials:
             summary += "## Credential Entry\n"
+            if cred.get("item_type"):
+                summary += f"* **Item**: `{cred['item_type']}` `{cred.get('item_name', '')}`\n"
             summary += f"* **Username**: `{cred['username']}`\n"
             summary += f"* **Password**: `{cred['password']}`\n"
 
@@ -256,6 +260,8 @@ rule Detect_GPP_CPassword_XML {
                     display += "=================================\n\n"
 
                     for cred in credentials:
+                        if cred.get("item_type"):
+                            display += f"Item: {cred['item_type']} {cred.get('item_name', '')}\n"
                         display += f"Username: {cred['username']}\n"
                         display += f"Password: {cred['password']}\n"
 
