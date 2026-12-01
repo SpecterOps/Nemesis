@@ -1,8 +1,8 @@
 # enrichment_modules/gitcredentials/analyzer.py
-import re
 import tempfile
 import textwrap
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 from uuid import UUID
 
 from common.logger import get_logger
@@ -42,27 +42,38 @@ class GitCredentialsParser(EnrichmentModule):
         return should_run
 
     def _parse_credentials(self, content: str) -> list[dict]:
-        """Parse Git credentials from file content."""
+        """Parse Git credentials from file content.
+
+        git-credential-store writes one `scheme://user:password@host[:port][/path]` URL per line, with the user and
+        password percent-encoded.
+        """
         credentials = []
-        pattern = re.compile(r"https://([^:]+):([^@]+)@(.*)")
 
         for line in content.splitlines():
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
 
-            match = pattern.match(line)
-            if match:
-                username, token, target_url = match.groups()
-                target_server = target_url.split("/")[0]
+            try:
+                url = urlsplit(line)
+            except ValueError:
+                continue
+            if not url.scheme or "@" not in url.netloc or url.password is None:
+                continue
 
-                credential = {
-                    "username": username,
-                    "token": token,
-                    "target_url": target_url,
-                    "target_server": target_server,
+            host = url.netloc.rpartition("@")[2]
+            if not host:
+                continue
+
+            credentials.append(
+                {
+                    "username": unquote(url.username or ""),
+                    "token": unquote(url.password),
+                    "scheme": url.scheme,
+                    "target_url": host + url.path,
+                    "target_server": host,
                 }
-                credentials.append(credential)
+            )
 
         return credentials
 
