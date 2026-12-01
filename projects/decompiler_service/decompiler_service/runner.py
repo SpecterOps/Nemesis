@@ -34,6 +34,7 @@ from common.models import (
     DecompileRequest,
     DecompilerSymbols,
     DecompilerTransform,
+    DerivedFile,
 )
 from pydantic import ValidationError
 
@@ -160,6 +161,12 @@ class Runner:
                     symbols_info,
                     time.monotonic() - started,
                 )
+            # The zip also becomes a file of its own, so it can be browsed in the File Viewer (ZIP Explorer)
+            derived = [
+                DerivedFile(object_id=t.object_id, path_suffix=t.metadata.file_name)
+                for t in transforms
+                if t.type == "decompilation"
+            ]
             if pdb_transform is not None:
                 transforms.append(pdb_transform)
             return DecompilerEnrichmentResult(
@@ -169,6 +176,7 @@ class Runner:
                 status="completed",
                 symbols=symbols_info,
                 transforms=transforms,
+                derived_files=derived,
             )
 
     def _download(self, object_id: UUID, dest: Path) -> None:

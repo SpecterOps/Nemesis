@@ -329,3 +329,30 @@ async def test_decompilation_is_stored_per_backend_without_workflow_tracking(env
     env.tracking.update_enrichment_results_by_object_id.assert_not_awaited()
     env.dapr.publish_event.assert_not_awaited()
     env.alerts.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_decompilation_zip_is_submitted_as_a_derived_file(env):
+    zip_id = "5a6b7c8d-0d1e-5f60-8a7b-9c0d1e2f3a4b"
+    data = _decompiler_result()
+    meta = data["transforms"][0]["metadata"] | {"file_name": "a.dll.kuna.zip", "offer_as_download": True}
+    data["transforms"].append({"type": "decompilation", "object_id": zip_id, "metadata": meta})
+    data["derived_files"] = [{"object_id": zip_id, "path_suffix": "a.dll.kuna.zip"}]
+
+    assert await external.external_result_subscription_handler(event(data, "decompile_output")) == external.SUCCESS
+    assert len(_inserted(env.conn, "transforms")) == 2  # the zip stays a transform too (its View button)
+    (call,) = env.dapr.publish_event.await_args_list
+    assert (call.kwargs["pubsub_name"], call.kwargs["topic_name"]) == ("files", "new_file")
+    submitted = json.loads(call.kwargs["data"])
+    assert submitted["object_id"] == zip_id
+    assert submitted["path"] == "/c/GadgetLib.dll/a.dll.kuna.zip"
+    assert (submitted["originating_object_id"], submitted["nesting_level"]) == (str(OBJECT_ID), 1)
+    env.tracking.update_enrichment_results_by_object_id.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_decompilation_zip_is_not_submitted_at_the_nesting_limit(env, monkeypatch):
+    monkeypatch.setattr(external, "nesting_limit_reached", lambda level: True)
+    data = _decompiler_result() | {"derived_files": [{"object_id": str(OBJECT_ID), "path_suffix": "a.zip"}]}
+    assert await external.external_result_subscription_handler(event(data, "decompile_output")) == external.SUCCESS
+    env.dapr.publish_event.assert_not_awaited()

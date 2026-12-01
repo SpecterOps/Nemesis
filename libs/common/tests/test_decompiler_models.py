@@ -150,3 +150,13 @@ class TestRunInProgress:
         raw = '{"phase": "decompiling", "functions_done": 62, "functions_total": 310}'
         progress = DecompilationProgress.model_validate_json(raw)
         assert json.loads(progress.model_dump_json(exclude_none=True)) == json.loads(raw)
+
+
+def test_a_result_carries_its_zip_as_a_derived_file():
+    data = _result(derived_files=[{"object_id": OID, "path_suffix": "a.exe.kuna.zip"}])
+    assert DecompilerEnrichmentResult.model_validate(data).derived_files[0].path_suffix == "a.exe.kuna.zip"
+    assert DecompilerEnrichmentResult.model_validate(_result()).derived_files == []
+    with pytest.raises(ValidationError):
+        DecompilerEnrichmentResult.model_validate(
+            _result(derived_files=[{"object_id": OID, "path_suffix": "../x.zip"}])
+        )

@@ -3,7 +3,7 @@ dotnet_output, decompiler_service on decompile_output).
 
 The services build the findings, summaries and transforms themselves; this handler only stores what they send (with
 the same writer as the enrichment modules), records the module's outcome on the workflow, submits derived files (the
-decompiled sources) for enrichment, and alerts on the new findings. A failure raises, so Dapr redelivers the result
+decompiled sources' zips) for enrichment, and alerts on the new findings. A failure raises, so Dapr redelivers the result
 instead of it being lost; a payload that can never be stored is dropped with a log.
 """
 
@@ -89,7 +89,7 @@ async def store_external_result(
             object_id=object_id, success_list=[module_name]
         )
 
-    if isinstance(result, DotNetEnrichmentResult) and result.derived_files:
+    if isinstance(result, DotNetEnrichmentResult | DecompilerEnrichmentResult) and result.derived_files:
         parent = await get_file_enriched_async(object_id, pool)
         for derived in result.derived_files:
             await submit_derived_file(parent, derived)

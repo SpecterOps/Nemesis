@@ -2,9 +2,11 @@
 storage, symbol stores and backend)."""
 
 import asyncio
+import io
 import json
 import tempfile
 import uuid
+import zipfile
 from pathlib import Path
 from uuid import UUID
 
@@ -318,3 +320,27 @@ async def test_unsupported_requests_write_no_progress(store):
     run, _, _ = make(pool)
     assert (await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))).status == "failed"
     assert pool.heartbeats == []
+
+
+@pytest.mark.asyncio
+async def test_the_zip_is_submitted_as_a_file_of_its_own(store):
+    run, storage, _ = make(FakePool(magic="ELF 64-bit LSB executable, x86-64"))
+    result = await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
+    (derived,) = result.derived_files
+    archive = by_type(result)["decompilation"]
+    assert derived.object_id == archive.object_id  # the transform's View button opens the file's page
+    assert derived.path_suffix == archive.metadata.file_name == "Gadget_Lib.dll.kuna.zip"
+    with zipfile.ZipFile(io.BytesIO(storage.objects[derived.object_id])) as zf:
+        assert sorted(zf.namelist()) == [
+            "Gadget_Lib.dll.kuna/Gadget_Lib.dll.asm",
+            "Gadget_Lib.dll.kuna/Gadget_Lib.dll.c",
+            "Gadget_Lib.dll.kuna/Gadget_Lib.dll.h",
+            "Gadget_Lib.dll.kuna/README.md",
+        ]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_run_submits_no_file(store):
+    run, _, _ = make(backend=FakeBackend(fail=True))
+    result = await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
+    assert result.status == "failed" and result.derived_files == []

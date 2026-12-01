@@ -17,7 +17,7 @@ Transforms on the file, under module `decompiler:<backend>` (a re-run replaces t
 | Transform | Content |
 |---|---|
 | `decompiled_source`, `decompiled_header`, `disassembly` | the `.c`, `.h` and `.asm` (viewable in the file page) |
-| `decompilation` | a zip of the whole project folder (download) |
+| `decompilation` | a zip of the whole project folder, also submitted as a file derived from the binary: its **View** button opens it in the File Viewer's ZIP Explorer |
 | `pdb` | the PDB used, kept for later runs (download) |
 
 Every transform's metadata carries the run's status (`completed`/`failed`), the decompiler, its duration and what

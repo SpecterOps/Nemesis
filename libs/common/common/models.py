@@ -660,6 +660,8 @@ class DecompilerEnrichmentResult(NemesisModel):
     error: str | None = None
     symbols: DecompilerSymbols | None = None
     transforms: Annotated[list[DecompilerTransform], Field(min_length=1)]
+    # The run's zip, submitted as a file derived from the binary (browsable in the File Viewer's ZIP Explorer)
+    derived_files: list[DerivedFile] = []
 
     @model_validator(mode="after")
     def _finished_transforms(self) -> "DecompilerEnrichmentResult":
