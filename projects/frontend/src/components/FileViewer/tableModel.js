@@ -54,9 +54,13 @@ export const compareCells = (a, b) => {
 };
 
 /**
+ * `topScope`/`topBase` are set when the most common values were counted over fewer rows than the rest of the
+ * summary (e.g. only the loaded page of a server-paged table): `topScope` says which (shown after "Most common")
+ * and `topBase` is how many rows that was, for the percentages.
  * @typedef {{rows: number, empty: number, distinct: number, distinctCapped: boolean,
  *   top: Array<{value: string, count: number}>,
- *   numeric: {min: number, max: number, avg: number, count: number} | null}} ColumnSummary
+ *   numeric: {min: number, max: number, avg: number, count: number} | null,
+ *   topScope?: string, topBase?: number}} ColumnSummary
  */
 
 const MAX_DISTINCT_TRACKED = 100000;

@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
+import { summarizeColumn } from '../FileViewer/tableModel.js';
+import {
+  andWhere, buildHasuraWhere, columnCondition, displayedValues, emptyCondition,
+} from './hasuraTableQuery.js';
 
-// Shared data helpers for the large Chromium / DPAPI tables. These tables can hold
-// millions of rows, so everything here is server-side: filtered/sorted/paginated in
-// Postgres via Hasura, with stale responses discarded and exports streamed in chunks.
+// Data helpers for the large Chromium / DPAPI tables. These tables can hold millions of rows, so everything
+// here is server-side: filtered/sorted/paged in Postgres via Hasura, with stale responses discarded, exports
+// streamed in chunks and column summaries counted by the database.
 
-const FILTER_DEBOUNCE_MS = 300;
 const EXPORT_CHUNK_SIZE = 10000;
+/** Most common values shown in a column summary */
+const SUMMARY_TOP_N = 10;
+/** Columns with at most this many distinct values get exact table-wide top values (one count per value) */
+const SUMMARY_EXACT_DISTINCT = 100;
 
 export async function hasuraQuery(query, variables, signal) {
   const response = await fetch('/hasura/v1/graphql', {
@@ -26,40 +33,13 @@ export async function hasuraQuery(query, variables, signal) {
   return result.data;
 }
 
-// Returns `value` once it has stopped changing for `delay` ms (empty values apply immediately
-// so clearing a filter feels instant).
-export function useDebouncedValue(value, delay = FILTER_DEBOUNCE_MS) {
-  const [debounced, setDebounced] = useState(value);
-  const isEmpty = value === '' || value === null || value === undefined;
-  // Empty values apply immediately: adjust the state during render instead of in the effect
-  if (isEmpty && debounced !== value) setDebounced(value);
-  useEffect(() => {
-    if (isEmpty) return undefined;
-    const t = setTimeout(() => setDebounced(value), delay);
-    return () => clearTimeout(t);
-  }, [value, delay, isEmpty]);
-  return debounced;
-}
-
-// Build a deterministic order_by: the user's sort column plus the primary key as a tiebreaker
-// (same direction, so a (column, id) btree index can serve it), which keeps offset paging stable
-// when the sort column has many duplicate values.
-export function buildStableOrderBy(sortColumn, sortDirection, tiebreaker = 'id') {
-  const orderBy = [{ [sortColumn]: sortDirection }];
-  if (tiebreaker && sortColumn !== tiebreaker) {
-    orderBy.push({ [tiebreaker]: sortDirection });
-  }
-  return orderBy;
-}
-
 /**
- * Fetch one page of `table` plus its total count in a single round-trip.
- * If the filtered total is <= `threshold` the whole (bounded) set is loaded instead so the
- * caller can show it in a virtualized list; otherwise only `pageSize` rows are loaded.
- * The count is only re-queried when the filter changes (not on page/sort changes).
+ * Fetch one page of `table` plus its total count in a single round-trip. The count is only re-queried when the
+ * filter changes (not on page/sort changes). Rows of the previous page stay until the new ones arrive.
+ * @param {{table: string, fields: string, where: object, orderBy: object[], currentPage: number, pageSize: number}} args
  */
-export function useHasuraTable({ table, fields, where, orderBy, currentPage, pageSize, threshold = 0 }) {
-  const [state, setState] = useState({ records: [], totalCount: 0, isPaginated: false, isLoading: true, error: null });
+export function useHasuraTable({ table, fields, where, orderBy, currentPage, pageSize }) {
+  const [state, setState] = useState({ records: [], totalCount: 0, isLoading: true, error: null });
   const countCache = useRef({ key: null, count: 0 });
 
   const whereKey = JSON.stringify(where);
@@ -73,12 +53,6 @@ export function useHasuraTable({ table, fields, where, orderBy, currentPage, pag
 
     const run = async () => {
       const needCount = countCache.current.key !== whereKey;
-      const knownCount = needCount ? null : countCache.current.count;
-      // If we already know the set is small, load it whole in one request.
-      const loadAll = knownCount !== null && knownCount <= threshold;
-      const limit = loadAll ? threshold : pageSize;
-      const offset = loadAll ? 0 : (currentPage - 1) * pageSize;
-
       const query = `
         query PagedTable($where: ${table}_bool_exp, $order_by: [${table}_order_by!], $limit: Int!, $offset: Int!) {
           rows: ${table}(where: $where, order_by: $order_by, limit: $limit, offset: $offset) {
@@ -87,27 +61,14 @@ export function useHasuraTable({ table, fields, where, orderBy, currentPage, pag
           ${needCount ? `agg: ${table}_aggregate(where: $where) { aggregate { count } }` : ''}
         }
       `;
-      const data = await hasuraQuery(query, { where, order_by: orderBy, limit, offset }, controller.signal);
-      let rows = data.rows;
-      const count = needCount ? data.agg.aggregate.count : knownCount;
+      const variables = { where, order_by: orderBy, limit: pageSize, offset: (currentPage - 1) * pageSize };
+      const data = await hasuraQuery(query, variables, controller.signal);
+      const count = needCount ? data.agg.aggregate.count : countCache.current.count;
       if (needCount) {
         countCache.current = { key: whereKey, count };
       }
-
-      const paginated = count > threshold;
-      if (!paginated && !loadAll && count > rows.length) {
-        // Small result set: fetch it whole for the virtualized view.
-        const all = await hasuraQuery(
-          `query AllRows($where: ${table}_bool_exp, $order_by: [${table}_order_by!], $limit: Int!) {
-            rows: ${table}(where: $where, order_by: $order_by, limit: $limit) { ${fields} }
-          }`,
-          { where, order_by: orderBy, limit: threshold },
-          controller.signal
-        );
-        rows = all.rows;
-      }
       if (!cancelled) {
-        setState({ records: rows, totalCount: count, isPaginated: paginated, isLoading: false, error: null });
+        setState({ records: data.rows, totalCount: count, isLoading: false, error: null });
       }
     };
 
@@ -125,9 +86,82 @@ export function useHasuraTable({ table, fields, where, orderBy, currentPage, pag
     };
     // where/orderBy are new objects every render; their JSON keys stand in for them
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [table, fields, whereKey, orderKey, currentPage, pageSize, threshold]);
+  }, [table, fields, whereKey, orderKey, currentPage, pageSize]);
 
   return state;
+}
+
+/** @typedef {import('./hasuraTableQuery').QueryColumn} QueryColumn */
+/** @typedef {import('./hasuraTableQuery').TableQuery} TableQuery */
+
+/**
+ * Summary of one column over every row matching the table query, counted by the database: rows, empty cells,
+ * distinct values, min/max/average for integer columns and the most common values. Hasura can't GROUP BY, so
+ * the most common values are counted exactly (one aggregate per value) when the column has at most
+ * SUMMARY_EXACT_DISTINCT distinct matching values; otherwise they are counted over `pageRows` (the loaded page)
+ * and the summary says so.
+ * @param {{table: string, columns: QueryColumn[], colIndex: number, query: TableQuery, keyField?: string,
+ *   pageRows: unknown[][]}} args
+ * @returns {Promise<import('../FileViewer/tableModel').ColumnSummary>}
+ */
+export async function summarizeHasuraColumn({ table, columns, colIndex, query, keyField = 'id', pageRows }) {
+  const column = columns[colIndex];
+  const f = column.field;
+  const where = buildHasuraWhere(columns, query, keyField);
+  const empty = emptyCondition(column);
+  const isInt = column.type === 'int';
+  const data = await hasuraQuery(
+    `query ColumnSummary($where: ${table}_bool_exp!, ${empty ? `$empty: ${table}_bool_exp!, ` : ''}$limit: Int!) {
+      all: ${table}_aggregate(where: $where) {
+        aggregate { count ${isInt ? `min { ${f} } max { ${f} } avg { ${f} }` : ''} }
+      }
+      ${empty ? `empty: ${table}_aggregate(where: $empty) { aggregate { count } }` : ''}
+      distinct: ${table}_aggregate(where: $where) { aggregate { count(columns: [${f}], distinct: true) } }
+      values: ${table}(where: $where, distinct_on: [${f}], order_by: [{ ${f}: asc }], limit: $limit) { ${f} }
+    }`,
+    {
+      where,
+      ...(empty ? { empty: andWhere(where, empty) } : {}),
+      limit: SUMMARY_EXACT_DISTINCT + 1,
+    },
+  );
+  const agg = data.all.aggregate;
+  const rows = agg.count;
+  const emptyCount = empty ? data.empty.aggregate.count : 0;
+  const numericCount = rows - emptyCount;
+  const numeric = isInt && numericCount > 0 && agg.min?.[f] !== null && agg.min?.[f] !== undefined
+    ? { min: Number(agg.min[f]), max: Number(agg.max[f]), avg: Number(agg.avg[f]), count: numericCount }
+    : null;
+
+  const base = { rows, empty: emptyCount, distinctCapped: false, numeric };
+  if (data.values.length <= SUMMARY_EXACT_DISTINCT) {
+    // Few enough values: count each one as the table shows it (the same condition its filter uses)
+    const values = displayedValues(column, data.values.map(r => r[f]));
+    let counts = [];
+    if (values.length) {
+      const counted = await hasuraQuery(
+        `query ValueCounts(${values.map((_, i) => `$w${i}: ${table}_bool_exp!`).join(', ')}) {
+          ${values.map((_, i) => `c${i}: ${table}_aggregate(where: $w${i}) { aggregate { count } }`).join('\n')}
+        }`,
+        Object.fromEntries(values.map((v, i) => [`w${i}`, andWhere(where, columnCondition(column, `=${v}`))])),
+      );
+      counts = values.map((value, i) => ({ value, count: counted[`c${i}`].aggregate.count }));
+    }
+    const top = counts
+      .filter(c => c.count > 0)
+      .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value, undefined, { numeric: true }))
+      .slice(0, SUMMARY_TOP_N);
+    return { ...base, distinct: values.length, top };
+  }
+  // Too many values to count one by one: the most common values on the loaded page only
+  const page = summarizeColumn(pageRows, colIndex, SUMMARY_TOP_N);
+  return {
+    ...base,
+    distinct: data.distinct.aggregate.count,
+    top: page.top,
+    topScope: `on this page only (${pageRows.length.toLocaleString()} rows; too many distinct values to count them all)`,
+    topBase: pageRows.length,
+  };
 }
 
 const csvEscape = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;

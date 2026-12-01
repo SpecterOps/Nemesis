@@ -4,7 +4,8 @@ import {
   globalFilteringFeature, rowSortingFeature, tableFeatures, useTable,
 } from '@tanstack/react-table';
 import {
-  ArrowUpDown, BarChart3, Check, ChevronDown, ChevronUp, Columns, Copy, Filter, Search, X,
+  ArrowUpDown, BarChart3, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ChevronUp, Columns,
+  Copy, Filter, Search, X,
 } from 'lucide-react';
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -81,13 +82,15 @@ const ResizeHandle = ({ column, width, onResize, onFit }) => {
   );
 };
 
+/** @typedef {(value: unknown, colIndex: number, row: unknown[]) => import('react').ReactNode} CellRenderer */
+
 /**
  * One body row; re-renders only when its own data or selection changes (not while columns are resized).
  * @param {{row: unknown[], rowId: string, cols: number[], activeCol: number, copied: boolean,
  *   onSelect: (rowId: string, c: number) => void, onCopy: (value: unknown) => void,
- *   className?: string, onRowClick?: (rowId: string) => void}} props
+ *   className?: string, onRowClick?: (rowId: string) => void, renderCell?: CellRenderer}} props
  */
-function RowCells({ row, rowId, cols, activeCol, copied, onSelect, onCopy, className = '', onRowClick }) {
+function RowCells({ row, rowId, cols, activeCol, copied, onSelect, onCopy, className = '', onRowClick, renderCell }) {
   return (
     // Row click (when the owner wants one) has a keyboard equivalent: Enter on the focused table
     <tr
@@ -96,7 +99,9 @@ function RowCells({ row, rowId, cols, activeCol, copied, onSelect, onCopy, class
     >
       {cols.map((colIndex) => {
         const cell = row[colIndex];
-        const d = cellDisplay(cell);
+        // An owner's renderer (a link, a badge) replaces the text; undefined keeps the default
+        const custom = renderCell ? renderCell(cell, colIndex, row) : undefined;
+        const d = custom === undefined ? cellDisplay(cell) : null;
         const active = colIndex === activeCol;
         return (
           // Click selects the cell; Ctrl/Cmd+C on the focused table copies it
@@ -108,10 +113,11 @@ function RowCells({ row, rowId, cols, activeCol, copied, onSelect, onCopy, class
             className={`relative px-3 py-1.5 overflow-hidden text-ellipsis whitespace-nowrap select-text text-gray-700 dark:text-gray-300 ${
               active ? 'outline outline-2 -outline-offset-2 outline-blue-500 bg-blue-50 dark:bg-blue-900/30' : ''}`}
           >
-            {d.isNull
+            {!d && custom}
+            {d && (d.isNull
               ? <span className="text-gray-400 italic">NULL</span>
-              : <span className={cell instanceof Uint8Array ? 'font-mono text-xs' : undefined}>{d.text}</span>}
-            {d.note && <span className="ml-2 text-xs text-gray-400">{d.note}</span>}
+              : <span className={cell instanceof Uint8Array ? 'font-mono text-xs' : undefined}>{d.text}</span>)}
+            {d?.note && <span className="ml-2 text-xs text-gray-400">{d.note}</span>}
             {active && (
               <button
                 type="button"
@@ -160,6 +166,7 @@ const usePopoverClose = (open, close) => {
  */
 const SummaryPanel = ({ column, summary, error, scope, onFilter, onClose }) => {
   const fmt = (n) => (Number.isInteger(n) ? n.toLocaleString() : n.toLocaleString(undefined, { maximumFractionDigits: 4 }));
+  const topBase = summary?.topBase ?? summary?.rows;
   return (
     <div className="border-b dark:border-gray-700 bg-gray-50 dark:bg-gray-900 px-3 py-2 text-sm" role="region" aria-label={`Summary of ${column}`}>
       <div className="flex items-center justify-between mb-1">
@@ -190,7 +197,9 @@ const SummaryPanel = ({ column, summary, error, scope, onFilter, onClose }) => {
           </dl>
           {summary.top.length > 0 && (
             <div className="min-w-0 flex-1">
-              <p className="text-xs text-gray-500 dark:text-gray-400 mb-0.5">Most common (click to filter)</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mb-0.5">
+                Most common{summary.topScope ? ` ${summary.topScope}` : ''} (click to filter)
+              </p>
               <ul className="space-y-0.5">
                 {summary.top.map(({ value, count }) => (
                   <li key={value} className="flex items-center gap-2 min-w-0">
@@ -203,7 +212,7 @@ const SummaryPanel = ({ column, summary, error, scope, onFilter, onClose }) => {
                       {value.length > 200 ? `${value.slice(0, 200)}…` : value}
                     </button>
                     <span className="shrink-0 text-xs text-gray-500 dark:text-gray-400">
-                      {fmt(count)} ({summary.rows ? Math.round((count / summary.rows) * 100) : 0}%)
+                      {fmt(count)} ({topBase ? Math.round((count / topBase) * 100) : 0}%)
                     </span>
                   </li>
                 ))}
@@ -213,6 +222,72 @@ const SummaryPanel = ({ column, summary, error, scope, onFilter, onClose }) => {
         </div>
       )}
     </div>
+  );
+};
+
+const PAGER_BUTTON = 'p-1 rounded text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-40 disabled:hover:bg-transparent';
+
+/**
+ * Page controls for manual mode: first/previous/next/last, a page number to jump to, and the page size.
+ * @param {{page: number, pageSize: number, totalRows: number, onPageChange: (page: number) => void,
+ *   pageSizes?: number[], onPageSizeChange?: (size: number) => void}} props
+ */
+const Pager = ({ page, pageSize, totalRows, onPageChange, pageSizes, onPageSizeChange }) => {
+  const pages = Math.max(1, Math.ceil(totalRows / pageSize));
+  const current = Math.min(Math.max(1, page), pages);
+  const [draft, setDraft] = useState(/** @type {string | null} */ (null));
+  const go = (p) => onPageChange(Math.min(Math.max(1, p), pages));
+  const first = (current - 1) * pageSize + 1;
+  const last = Math.min(current * pageSize, totalRows);
+  return (
+    <nav aria-label="Pagination" className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-t dark:border-gray-700 text-sm text-gray-600 dark:text-gray-300">
+      <span>
+        Rows {first.toLocaleString()}–{last.toLocaleString()} of {totalRows.toLocaleString()}
+      </span>
+      <div className="flex items-center gap-1">
+        {pageSizes && onPageSizeChange && (
+          <label className="mr-2 flex items-center gap-1 text-xs">
+            Rows per page
+            <select
+              value={pageSize}
+              onChange={(e) => onPageSizeChange(Number(e.target.value))}
+              className="rounded border dark:border-gray-600 bg-white dark:bg-gray-900 px-1 py-0.5"
+            >
+              {pageSizes.map(n => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </label>
+        )}
+        <button type="button" className={PAGER_BUTTON} onClick={() => go(1)} disabled={current <= 1} aria-label="First page" title="First page">
+          <ChevronsLeft className="w-4 h-4" />
+        </button>
+        <button type="button" className={PAGER_BUTTON} onClick={() => go(current - 1)} disabled={current <= 1} aria-label="Previous page" title="Previous page">
+          <ChevronLeft className="w-4 h-4" />
+        </button>
+        <span className="flex items-center gap-1 text-xs">
+          Page
+          <input
+            type="text"
+            inputMode="numeric"
+            aria-label="Page number"
+            value={draft ?? String(current)}
+            onChange={(e) => setDraft(e.target.value.replace(/\D/g, ''))}
+            onBlur={() => { if (draft) go(Number(draft)); setDraft(null); }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && draft) { go(Number(draft)); setDraft(null); }
+              if (e.key === 'Escape') setDraft(null);
+            }}
+            className="w-14 rounded border dark:border-gray-600 bg-white dark:bg-gray-900 px-1 py-0.5 text-center"
+          />
+          of {pages.toLocaleString()}
+        </span>
+        <button type="button" className={PAGER_BUTTON} onClick={() => go(current + 1)} disabled={current >= pages} aria-label="Next page" title="Next page">
+          <ChevronRight className="w-4 h-4" />
+        </button>
+        <button type="button" className={PAGER_BUTTON} onClick={() => go(pages)} disabled={current >= pages} aria-label="Last page" title="Last page">
+          <ChevronsRight className="w-4 h-4" />
+        </button>
+      </div>
+    </nav>
   );
 };
 
@@ -249,7 +324,7 @@ const CellTooltip = ({ tip }) => {
 };
 
 /**
- * Data table for the file viewer (SQLite, CSV): search and per-column filters, sorting, column
+ * Data table for the file viewer (SQLite, CSV) and the server-paged Chromium/DPAPI lists: search and per-column filters, sorting, column
  * show/hide, resizable columns, per-column summaries and cell copy.
  *
  * `note` is appended to the row count (e.g. "only the first 1,000 rows are loaded").
@@ -261,28 +336,38 @@ const CellTooltip = ({ tip }) => {
  *
  * Copying: click a cell, then Ctrl/Cmd+C (or its copy button) copies the full value (BLOBs as hex);
  * dragging across text still selects and copies it as usual.
+ *
+ * Optional extras (for server-paged owners such as the Chromium/DPAPI tables):
+ * - `initialQuery`: sorting/search/filters to start with (e.g. from the page URL); read on mount only.
+ * - `initialWidths`: starting width per column index (undefined entries are sized from the content).
+ * - `renderCell(value, colIndex, row)`: what a cell shows (a link, a badge); return undefined for the default.
+ *   Copying, the hover tooltip, filters and summaries still use the cell's value.
+ * - `pagination` (manual mode): page controls below the table over `manual.totalRows`; the owner loads the page.
  * @param {{columns: string[], rows: unknown[][], emptyMessage?: string, stickyHeader?: boolean,
  *   uppercaseHeaders?: boolean, label?: string, toolbar?: boolean, note?: string, className?: string,
  *   toolbarExtra?: any, defaultHidden?: number[], rowClassName?: (rowId: string) => string,
  *   onRowClick?: (rowId: string) => void,
  *   manual?: {totalRows: number, loading?: boolean,
  *     onQueryChange: (q: TableQuery) => void,
- *     summarize: (colIndex: number, q: TableQuery) => Promise<ColumnSummary>}}} props
+ *     summarize: (colIndex: number, q: TableQuery) => Promise<ColumnSummary>},
+ *   initialQuery?: Partial<TableQuery>, initialWidths?: Array<number | undefined>, renderCell?: CellRenderer,
+ *   pagination?: {page: number, pageSize: number, onPageChange: (page: number) => void,
+ *     pageSizes?: number[], onPageSizeChange?: (size: number) => void}}} props
  */
 const DataTable = ({
   columns, rows, emptyMessage = 'No data available', stickyHeader = false, uppercaseHeaders = true,
   label = 'Query results', toolbar = true, note, className = '', toolbarExtra = null, manual,
-  defaultHidden, rowClassName, onRowClick,
+  defaultHidden, rowClassName, onRowClick, initialQuery, initialWidths, renderCell, pagination,
 }) => {
   // Row ids are indexes into `rows` (TanStack's default); owners map them back to their own records
   const initialVisibility = () => Object.fromEntries((defaultHidden ?? []).map(i => [String(i), false]));
   const isManual = Boolean(manual);
-  const [sorting, setSorting] = useState(/** @type {SortRule[]} */ ([]));
-  const [globalFilter, setGlobalFilter] = useState('');
-  const [columnFilters, setColumnFilters] = useState(/** @type {ColumnFilter[]} */ ([]));
+  const [sorting, setSorting] = useState(/** @type {SortRule[]} */ (initialQuery?.sorting ?? []));
+  const [globalFilter, setGlobalFilter] = useState(initialQuery?.globalFilter ?? '');
+  const [columnFilters, setColumnFilters] = useState(/** @type {ColumnFilter[]} */ (initialQuery?.columnFilters ?? []));
   const [columnVisibility, setColumnVisibility] = useState(/** @type {() => Record<string, boolean>} */ (initialVisibility));
   const [columnSizing, setColumnSizing] = useState(/** @type {Record<string, number>} */ ({}));
-  const [showFilters, setShowFilters] = useState(false);
+  const [showFilters, setShowFilters] = useState(() => (initialQuery?.columnFilters ?? []).some(f => f.value));
   const [columnsMenuOpen, setColumnsMenuOpen] = useState(false);
   const [summaryCol, setSummaryCol] = useState(/** @type {number | null} */ (null));
   const [summary, setSummary] = useState(/** @type {{key?: string, summary: ColumnSummary | null, error?: string}} */ ({ summary: null }));
@@ -292,6 +377,7 @@ const DataTable = ({
   const [tip, setTip] = useState(/** @type {{text: string, mono: boolean, rect: {left: number, top: number, bottom: number}} | null} */ (null));
   const tipTimer = useRef(/** @type {ReturnType<typeof setTimeout> | undefined} */ (undefined));
   const tipCell = useRef(/** @type {Element | null} */ (null));
+  const scrollRef = useRef(/** @type {HTMLDivElement | null} */ (null));
 
   const headerExtra = 40; // sort and summary icons
   const autoWidths = useMemo(() => initialColumnWidths(columns, rows, headerExtra), [columns]); // eslint-disable-line react-hooks/exhaustive-deps -- sized once per column set, from the first rows
@@ -325,13 +411,13 @@ const DataTable = ({
     header: name,
     // Empty cells read as undefined so they sort last in both directions (sortUndefined)
     accessorFn: (/** @type {unknown[]} */ row) => (row[i] === null || row[i] === '' ? undefined : row[i]),
-    size: autoWidths[i],
+    size: initialWidths?.[i] ?? autoWidths[i],
     minSize: MIN_COLUMN_WIDTH,
     maxSize: MAX_COLUMN_WIDTH,
     sortUndefined: /** @type {'last'} */ ('last'),
     sortFn: (a, b, id) => compareCells(a.getValue(id), b.getValue(id)),
     filterFn: (row, id, value) => matchesFilter(row.original[Number(id)], parseFilter(value)),
-  })), [columns, autoWidths]);
+  })), [columns, autoWidths, initialWidths]);
 
   const table = useTable({
     features: isManual ? MANUAL_FEATURES : CLIENT_FEATURES,
@@ -397,6 +483,12 @@ const DataTable = ({
     return () => { cancelled = true; clearTimeout(t); };
   }, [summarize, summaryCol, globalFilter, columnFilters, summaryKey]);
   const manualSummary = summary.key === summaryKey ? summary : { summary: null };
+
+  // Another page: start at its top
+  const page = pagination?.page;
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [page]);
 
   useEffect(() => {
     if (!copied) return undefined;
@@ -575,7 +667,7 @@ const DataTable = ({
 
       {/* Focusable so Ctrl/Cmd+C reaches it after a cell is clicked */}
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex, jsx-a11y/no-noninteractive-element-interactions */}
-      <div tabIndex={0} onKeyDown={onKeyDown} onScroll={tip ? hideTip : undefined} className="min-h-0 flex-1 overflow-auto focus:outline-none" role="region" aria-label={label}>
+      <div ref={scrollRef} tabIndex={0} onKeyDown={onKeyDown} onScroll={tip ? hideTip : undefined} className="min-h-0 flex-1 overflow-auto focus:outline-none" role="region" aria-label={label}>
         <table className="text-sm table-fixed border-collapse" style={tableStyle}>
           <colgroup>
             {widths.map((w, i) => <col key={visibleColumns[i].id} style={{ width: w }} />)}
@@ -669,6 +761,7 @@ const DataTable = ({
                 onCopy={copy}
                 className={rowClassName ? rowClassName(r.id) : ''}
                 onRowClick={onRowClick}
+                renderCell={renderCell}
               />
             )) : (
               <tr>
@@ -682,6 +775,10 @@ const DataTable = ({
       </div>
 
       {tip && <CellTooltip tip={tip} />}
+
+      {isManual && pagination && manual.totalRows > 0 && (
+        <Pager {...pagination} totalRows={manual.totalRows} />
+      )}
 
       {!isManual && modelRows.length > shownRows.length && (
         <div className="flex items-center justify-between px-3 py-2 text-sm text-gray-500 dark:text-gray-400">
