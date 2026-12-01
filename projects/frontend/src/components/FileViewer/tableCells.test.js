@@ -3,7 +3,7 @@ import test from 'node:test';
 import {
   cellCopyText, cellDisplay, clampColumnWidth, fitColumnWidth, initialColumnWidths, MAX_AUTO_COLUMN_WIDTH,
   MAX_COLUMN_WIDTH, MAX_DISPLAY_BYTES, MAX_DISPLAY_CHARS, MIN_COLUMN_WIDTH, toHex,
-} from './sqliteCells.js';
+} from './tableCells.js';
 
 test('BLOBs show as bounded hex with their size and copy as full hex', () => {
   const small = new Uint8Array([0x76, 0x31, 0x30, 0x0a]);

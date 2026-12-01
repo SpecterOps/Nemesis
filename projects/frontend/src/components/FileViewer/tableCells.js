@@ -1,4 +1,4 @@
-// Cell formatting and column sizing for the SQLite viewer's result tables.
+// Cell formatting and column sizing for the file viewer's data tables (SQLite results, CSV).
 // sql.js returns BLOB columns as Uint8Array; everything else is string, number or null.
 
 /** Characters of a string cell rendered in the table (the copy action always takes the full value) */
@@ -64,15 +64,16 @@ export const clampColumnWidth = (width) =>
  * @param {unknown[][]} rows
  * @param {number} index
  * @param {number} [max]
+ * @param {number} [headerExtraPx] room for something next to the header text (a sort icon)
  */
-export const fitColumnWidth = (column, rows, index, max = MAX_AUTO_COLUMN_WIDTH) => {
+export const fitColumnWidth = (column, rows, index, max = MAX_AUTO_COLUMN_WIDTH, headerExtraPx = 0) => {
   let chars = 0;
   const n = Math.min(rows.length, SAMPLE_ROWS);
   for (let r = 0; r < n; r++) {
     const d = cellDisplay(rows[r]?.[index]);
     chars = Math.max(chars, d.text.length + (d.note ? d.note.length + 2 : 0));
   }
-  const width = Math.max(String(column).length * HEADER_CHAR_PX, chars * CHAR_PX) + CELL_PADDING_PX;
+  const width = Math.max(String(column).length * HEADER_CHAR_PX + headerExtraPx, chars * CHAR_PX) + CELL_PADDING_PX;
   return Math.min(max, clampColumnWidth(width));
 };
 
@@ -80,6 +81,8 @@ export const fitColumnWidth = (column, rows, index, max = MAX_AUTO_COLUMN_WIDTH)
  * Starting widths for every column.
  * @param {string[]} columns
  * @param {unknown[][]} rows
+ * @param {number} [headerExtraPx]
  */
-export const initialColumnWidths = (columns, rows) => columns.map((c, i) => fitColumnWidth(c, rows, i));
+export const initialColumnWidths = (columns, rows, headerExtraPx = 0) =>
+  columns.map((c, i) => fitColumnWidth(c, rows, i, MAX_AUTO_COLUMN_WIDTH, headerExtraPx));
 
