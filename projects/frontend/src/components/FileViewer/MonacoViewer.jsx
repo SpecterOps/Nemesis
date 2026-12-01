@@ -1,7 +1,7 @@
 import { useTheme } from '@/components/ThemeProvider';
-import Tooltip from '@/components/shared/Tooltip';
 import Editor from "@monaco-editor/react";
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { StatusButton, StatusSelect } from './StatusBar';
 
 const LoadingComponent = () => (
   <div className="flex items-center justify-center h-full bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 transition-colors">
@@ -12,16 +12,36 @@ const LoadingComponent = () => (
   </div>
 );
 
-const MonacoContentViewer = ({ content, language, onLanguageChange, showLanguageSelect = true, isTruncated = false, onShowFullContent = null, isLoadingFullContent = false }) => {
+/**
+ * Read-only Monaco editor that fills its parent, with a VS Code-style status bar at the bottom: cursor
+ * position and line count on the left; `statusItems` (e.g. the text encoding), word wrap, language and, for
+ * truncated content, "load full file" on the right.
+ * @param {{content: string, language: string, onLanguageChange: (lang: string) => void, showLanguageSelect?: boolean,
+ *   isTruncated?: boolean, onShowFullContent?: (() => void) | null, isLoadingFullContent?: boolean,
+ *   statusItems?: any}} props
+ */
+const MonacoContentViewer = ({
+  content, language, onLanguageChange, showLanguageSelect = true, isTruncated = false, onShowFullContent = null,
+  isLoadingFullContent = false, statusItems = null,
+}) => {
   const { isDark } = useTheme();
   const editorRef = useRef(null);
   const mountCleanupRef = useRef(null);
   const [wordWrapEnabled, setWordWrapEnabled] = useState(false);
-  // Several viewers can be mounted at once (one per tab), so the checkbox id must be unique
-  const wordWrapId = useId();
+  const [cursor, setCursor] = useState({ line: 1, column: 1 });
+  const [lineCount, setLineCount] = useState(/** @type {number | null} */ (null));
+  // Language picked in the status bar; viewers that pass a fixed language (transform tabs) still follow it.
+  // A new language from the owner (another file) replaces the pick.
+  const [pickedLanguage, setPickedLanguage] = useState(/** @type {string | null} */ (null));
+  const [ownerLanguage, setOwnerLanguage] = useState(language);
+  if (ownerLanguage !== language) {
+    setOwnerLanguage(language);
+    setPickedLanguage(null);
+  }
+  const effectiveLanguage = pickedLanguage ?? language;
 
   const availableLanguages = [
-    'abap', 'apex', 'azcli', 'bat', 'bicep', 'cameligo', 'clojure', 'coffeescript',
+    'plaintext', 'abap', 'apex', 'azcli', 'bat', 'bicep', 'cameligo', 'clojure', 'coffeescript',
     'c', 'cpp', 'csharp', 'css', 'cypher', 'dart', 'dockerfile', 'elixir', 'flow9',
     'fsharp', 'go', 'graphql', 'handlebars', 'hcl', 'html', 'ini', 'java', 'javascript',
     'julia', 'kotlin', 'less', 'lexon', 'liquid', 'lua', 'm3', 'markdown', 'mdx',
@@ -79,69 +99,9 @@ const MonacoContentViewer = ({ content, language, onLanguageChange, showLanguage
   useEffect(() => () => mountCleanupRef.current?.(), []);
 
   return (
-    <div className="relative">
-      <div className="w-full h-[600px] rounded-lg overflow-hidden border dark:border-gray-700 transition-colors">
-        <div className="absolute top-2 right-2 z-10 flex items-center gap-3">
-          {/* Word wrap toggle checkbox */}
-          <div className="flex items-center gap-2 px-3 py-1 border dark:border-gray-700 rounded-md bg-white dark:bg-gray-800 text-sm">
-            <input
-              type="checkbox"
-              id={wordWrapId}
-              checked={wordWrapEnabled}
-              onChange={() => setWordWrapEnabled(!wordWrapEnabled)}
-              className="rounded border-gray-300 dark:border-gray-600 text-blue-600 dark:text-blue-500 focus:ring-blue-500 dark:focus:ring-blue-400"
-            />
-            <label htmlFor={wordWrapId} className="text-gray-900 dark:text-gray-100 select-none">
-              Word Wrap
-            </label>
-          </div>
-
-          {/* Content size selector - only when content is truncated */}
-          {isTruncated && onShowFullContent && (
-            <Tooltip content="Content is truncated to 10 MB for performance. Showing the full file may cause the UI to freeze or crash for very large files.">
-              <select
-                value="truncated"
-                disabled={isLoadingFullContent}
-                onChange={(e) => { if (e.target.value === 'full') onShowFullContent(); }}
-                className="px-3 py-1 border dark:border-gray-700 rounded-md text-sm
-                         bg-white dark:bg-gray-800
-                         text-gray-900 dark:text-gray-100
-                         focus:ring-2 focus:ring-blue-500 dark:focus:ring-blue-400
-                         focus:border-blue-500 dark:focus:border-blue-400
-                         transition-colors"
-              >
-                <option value="truncated">
-                  {isLoadingFullContent ? 'Loading full file...' : 'Truncated (10 MB)'}
-                </option>
-                <option value="full">Full File (may freeze UI)</option>
-              </select>
-            </Tooltip>
-          )}
-
-          {/* Language selector */}
-          {showLanguageSelect && (
-            <select
-              value={language}
-              onChange={(e) => onLanguageChange(e.target.value)}
-              className="px-3 py-1 border dark:border-gray-700 rounded-md text-sm
-                       bg-white dark:bg-gray-800
-                       text-gray-900 dark:text-gray-100
-                       focus:ring-2 focus:ring-blue-500 dark:focus:ring-blue-400
-                       focus:border-blue-500 dark:focus:border-blue-400
-                       transition-colors"
-            >
-              {availableLanguages.map((lang) => (
-                <option
-                  key={lang}
-                  value={lang}
-                  className="bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
-                >
-                  {lang}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
+    // Fills its parent's height (the file viewer's tab frame, a ZIP explorer pane)
+    <div className="h-full flex flex-col rounded-lg overflow-hidden border dark:border-gray-700 transition-colors">
+      <div className="relative flex-1 min-h-0">
         {isLoadingFullContent && (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-white/60 dark:bg-gray-900/60 backdrop-blur-sm">
             <div className="flex flex-col items-center space-y-3">
@@ -152,7 +112,7 @@ const MonacoContentViewer = ({ content, language, onLanguageChange, showLanguage
         )}
         <Editor
           height="100%"
-          language={language}
+          language={effectiveLanguage}
           value={content}
           theme={isDark ? "vs-dark" : "light"}
           loading={<LoadingComponent />}
@@ -175,6 +135,14 @@ const MonacoContentViewer = ({ content, language, onLanguageChange, showLanguage
           onMount={(editor) => {
             // Store editor reference
             editorRef.current = editor;
+
+            // Status bar: cursor position and line count
+            const cursorSub = editor.onDidChangeCursorPosition((e) => {
+              setCursor({ line: e.position.lineNumber, column: e.position.column });
+            });
+            setLineCount(editor.getModel()?.getLineCount() ?? null);
+            const modelSub = editor.onDidChangeModelContent(() => setLineCount(editor.getModel()?.getLineCount() ?? null));
+            const disposeStatus = () => { cursorSub.dispose(); modelSub.dispose(); };
 
             // Initial layout
             setTimeout(() => editor.layout(), 100);
@@ -208,15 +176,58 @@ const MonacoContentViewer = ({ content, language, onLanguageChange, showLanguage
               mountCleanupRef.current = () => {
                 window.removeEventListener('resize', handleResize);
                 resizeObserver.disconnect();
+                disposeStatus();
               };
             } else {
               // Fallback for browsers without ResizeObserver
               mountCleanupRef.current = () => {
                 window.removeEventListener('resize', handleResize);
+                disposeStatus();
               };
             }
           }}
         />
+      </div>
+
+      {/* Status bar */}
+      <div className="h-6 shrink-0 flex items-stretch justify-between border-t dark:border-gray-700 bg-gray-100 dark:bg-gray-800 text-xs text-gray-600 dark:text-gray-400 select-none">
+        <div className="flex items-center gap-3 px-2 min-w-0">
+          <span aria-live="off">Ln {cursor.line}, Col {cursor.column}</span>
+          {lineCount !== null && <span>{lineCount.toLocaleString()} lines</span>}
+          {isTruncated && <span className="text-amber-700 dark:text-amber-400 truncate">Showing the first 10 MB</span>}
+        </div>
+        <div className="flex items-stretch min-w-0">
+          {isTruncated && onShowFullContent && (
+            <StatusButton
+              onClick={onShowFullContent}
+              disabled={isLoadingFullContent}
+              title="Content is truncated to 10 MB for performance. Loading the full file may freeze or crash the UI for very large files."
+            >
+              {isLoadingFullContent ? 'Loading full file…' : 'Load full file'}
+            </StatusButton>
+          )}
+          {statusItems}
+          <StatusButton
+            onClick={() => setWordWrapEnabled(v => !v)}
+            pressed={wordWrapEnabled}
+            title="Toggle word wrap"
+          >
+            Wrap: {wordWrapEnabled ? 'On' : 'Off'}
+          </StatusButton>
+          {showLanguageSelect ? (
+            <StatusSelect
+              label="Language"
+              title="Syntax highlighting language"
+              value={effectiveLanguage}
+              options={availableLanguages.includes(effectiveLanguage) || !effectiveLanguage
+                ? availableLanguages.map(l => ({ value: l, label: l }))
+                : [{ value: effectiveLanguage, label: effectiveLanguage }, ...availableLanguages.map(l => ({ value: l, label: l }))]}
+              onChange={(lang) => { setPickedLanguage(lang); onLanguageChange(lang); }}
+            />
+          ) : (
+            effectiveLanguage && <span className="px-2 inline-flex items-center">{effectiveLanguage}</span>
+          )}
+        </div>
       </div>
     </div>
   );

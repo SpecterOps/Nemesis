@@ -10,7 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useUser } from '@/contexts/UserContext';
 import { cachedFetch } from '@/utils/fileCache';
 import { createClient } from 'graphql-ws';
-import { Archive, ArrowLeft, ChevronDown, Database, Download, Eye, File, FileText, Image } from 'lucide-react';
+import { Archive, ArrowLeft, Database, Download, Eye, File, FileText, Image } from 'lucide-react';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
@@ -27,6 +27,7 @@ import SQLiteViewer from './SQLiteViewer';
 import ZipFileViewer from './ZipFileViewer';
 import { createEnrichmentTabs, enrichmentIdFromTab } from './enrichmentTabs';
 import { initialFileTab } from './initialFileTab';
+import { EncodingSelect } from './StatusBar';
 import { searchReturnPath } from '@/utils/searchState';
 import { fileViewerKeyAction, isDialogOpen } from './keyboardNavigation';
 
@@ -220,65 +221,6 @@ const isDisplayableImage = (fileName, mimeType) => {
     displayableImageTypes.mimeTypes.has(mimeType);
 };
 
-const EncodingSelector = ({ onEncodingChange, initialEncoding }) => {
-  const [isOpen, setIsOpen] = useState(false);
-  const [selectedEncoding, setSelectedEncoding] = useState(initialEncoding || 'utf-8');
-
-  const encodings = [
-    { value: 'utf-8', label: 'UTF-8' },
-    { value: 'utf-16le', label: 'UTF-16LE' },
-    { value: 'utf-16be', label: 'UTF-16BE' },
-    { value: 'iso-8859-1', label: 'ISO-8859-1' },
-    { value: 'ascii', label: 'ASCII' }
-  ];
-
-  const handleEncodingChange = (encoding) => {
-    setSelectedEncoding(encoding);
-    onEncodingChange(encoding);
-    setIsOpen(false);
-  };
-
-  return (
-    <div className="relative">
-      <button
-        onClick={() => setIsOpen(!isOpen)}
-        className="flex items-center gap-1 px-3 h-9 bg-gray-800 dark:bg-gray-800 text-gray-300 text-sm rounded hover:bg-gray-700 dark:hover:bg-gray-700 border border-gray-700 dark:border-gray-700"
-      >
-        {encodings.find(e => e.value === selectedEncoding)?.label}
-        <ChevronDown className="w-4 h-4 opacity-50" />
-      </button>
-
-      {isOpen && (
-        <>
-          {/* Click-outside catcher (mouse only; the toggle button and options stay keyboard accessible) */}
-          <div
-            role="presentation"
-            className="fixed inset-0"
-            onClick={() => setIsOpen(false)}
-          />
-          <div className="absolute z-50 mt-1 w-40 rounded-md shadow-lg bg-gray-800 border border-gray-700">
-            <div className="py-1">
-              {encodings.map((encoding) => (
-                <button
-                  key={encoding.value}
-                  onClick={() => handleEncodingChange(encoding.value)}
-                  className={`w-full text-left px-4 py-2 text-sm ${selectedEncoding === encoding.value
-                    ? 'bg-gray-700 text-white'
-                    : 'text-gray-300 hover:bg-gray-700'
-                    }`}
-                >
-                  {encoding.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        </>
-      )}
-    </div>
-  );
-};
-
-
 const FileViewer = () => {
   // main File viewing functionality
   const { objectId } = useParams();
@@ -311,6 +253,9 @@ const FileViewer = () => {
   const isFromFindings = location.state?.from === 'findings';
 
   const [detectedEncoding, setDetectedEncoding] = useState('utf-8');
+  // Encoding picked in the Text view's status bar (null: the detected one)
+  const [chosenEncoding, setChosenEncoding] = useState(/** @type {string | null} */ (null));
+  const textEncoding = chosenEncoding ?? detectedEncoding;
 
   const {
     previewContent, fullFileContent, previewError, fullFileError,
@@ -828,24 +773,31 @@ const FileViewer = () => {
   const handleShowFullContent = useCallback(async () => {
     if (fullFileContent) {
       // Already have full content, just re-decode
-      const decoder = new TextDecoder(detectedEncoding);
+      const decoder = new TextDecoder(textEncoding);
       setTextContent(decoder.decode(fullFileContent));
       setIsContentTruncated(false);
       return;
     }
     // Need to fetch full file first
     await fetchFullFile();
-  }, [fullFileContent, detectedEncoding, fetchFullFile]);
+  }, [fullFileContent, textEncoding, fetchFullFile]);
 
   // When fullFileContent becomes available after handleShowFullContent triggered a fetch,
   // update textContent if it was truncated
   useEffect(() => {
     if (fullFileContent && isContentTruncated && fileData?.is_plaintext) {
-      const decoder = new TextDecoder(detectedEncoding);
+      const decoder = new TextDecoder(textEncoding);
       setTextContent(decoder.decode(fullFileContent));
       setIsContentTruncated(false);
     }
-  }, [fullFileContent, isContentTruncated, detectedEncoding, fileData]);
+  }, [fullFileContent, isContentTruncated, textEncoding, fileData]);
+
+  // Re-decode the text (full file if loaded, else the 10 MB preview) with the encoding picked in the status bar
+  const changeTextEncoding = useCallback((encoding) => {
+    setChosenEncoding(encoding);
+    const source = !isContentTruncated && fullFileContent ? fullFileContent : previewContent?.slice(0, MAX_VIEW_SIZE);
+    if (source) setTextContent(new TextDecoder(encoding).decode(source));
+  }, [isContentTruncated, fullFileContent, previewContent]);
 
   // Set the initial tab based on transform metadata and fallback order
   useEffect(() => {
@@ -1245,6 +1197,8 @@ const FileViewer = () => {
     </div>
   ));
 
+  const encodingSelect = <EncodingSelect value={textEncoding} onChange={changeTextEncoding} />;
+
   const renderTextTab = () => {
     if (fileData?.mime_type === 'application/json') {
       let content;
@@ -1262,11 +1216,12 @@ const FileViewer = () => {
           isTruncated={isContentTruncated}
           onShowFullContent={handleShowFullContent}
           isLoadingFullContent={isFullFileLoading}
+          statusItems={encodingSelect}
         />
       );
     }
     if (fileData?.mime_type === 'text/csv' || fileData?.file_name.endsWith('.csv')) {
-      return <CsvViewer content={getTextContent('No CSV content available')} />;
+      return <CsvViewer content={getTextContent('No CSV content available')} toolbarExtra={encodingSelect} />;
     }
     return (
       <MonacoContentViewer
@@ -1276,6 +1231,7 @@ const FileViewer = () => {
         isTruncated={isContentTruncated}
         onShowFullContent={handleShowFullContent}
         isLoadingFullContent={isFullFileLoading}
+        statusItems={encodingSelect}
       />
     );
   };
@@ -1658,17 +1614,6 @@ const FileViewer = () => {
                 <Download className="w-4 h-4" />
                 <span>Download</span>
               </button>
-              {activeTab === 'text' && (
-                <EncodingSelector
-                  initialEncoding={detectedEncoding}
-                  onEncodingChange={(encoding) => {
-                    if (previewContent) {
-                      const decoder = new TextDecoder(encoding);
-                      setTextContent(decoder.decode(previewContent.slice(0, MAX_VIEW_SIZE)));
-                    }
-                  }}
-                />
-              )}
               <button
                 onClick={() => navigate(`/findings?object_id=${fileData.object_id}`, { state: { fromFile: fileData.object_id } })}
                 className={`${(fileData.findingsByObjectId_aggregate?.aggregate?.count || 0) > 0
