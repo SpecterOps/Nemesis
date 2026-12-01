@@ -1182,3 +1182,90 @@ def test_security_hive_secrets_are_read_once(tmp_path):
     assert len(dpapi) == 1
     assert dpapi[0]["machine_key"] == ("01" * 20) and dpapi[0]["user_key"] == ("02" * 20)
     assert results["bootkey"] == "03" * 16
+
+
+# ---------------------------------------------------------------------------
+# LSA secret naming and value rendering (#125)
+# ---------------------------------------------------------------------------
+
+
+class TestLsaSecretInfo:
+    def test_service_secret_keeps_key_name_username_and_service(self):
+        info = parsing.lsa_secret_info(
+            3,
+            {
+                "type": "LSASecretService",
+                "key_name": "_SC_BackupSvc",
+                "history": False,
+                "username": "CORP\\svc_backup",
+                "secret": "Svc-Pass-1",
+                "service": "BackupSvc",
+            },
+        )
+        assert info["name"] == "_SC_BackupSvc"
+        assert info["value"] == "Svc-Pass-1"
+        assert info["username"] == "CORP\\svc_backup"
+        assert info["service"] == "BackupSvc"
+        assert info["lsa_type"] == "LSASecretService"
+        assert "history" not in info
+
+    def test_default_password_keeps_username(self):
+        info = parsing.lsa_secret_info(
+            0, {"type": "LSASecretDefaultPassword", "key_name": "DefaultPassword", "username": "kiosk", "secret": "pw"}
+        )
+        assert (info["name"], info["username"], info["value"]) == ("DefaultPassword", "kiosk", "pw")
+
+    def test_machine_account_bytes_secret_is_hex(self):
+        nt_hash = bytes(range(16))
+        info = parsing.lsa_secret_info(
+            1,
+            {
+                "type": "LSASecretMachineAccount",
+                "key_name": "$MACHINE.ACC",
+                "history": True,
+                "username": "HOST$",
+                "secret": nt_hash,
+                "kerberos_password": b"x",
+            },
+        )
+        assert info["name"] == "$MACHINE.ACC"
+        assert info["value"] == nt_hash.hex()
+        assert info["username"] == "HOST$"
+        assert info["history"] is True
+
+    def test_raw_secret_is_hex_blob(self):
+        info = parsing.lsa_secret_info(2, {"type": "LSASecret", "key_name": "NL$KM", "raw_secret": b"\x01\x02"})
+        assert (info["name"], info["secret_type"], info["value"]) == ("NL$KM", "hex_blob", "0102")
+
+    def test_missing_key_name_falls_back_to_index(self):
+        info = parsing.lsa_secret_info(7, {"secret": "x"})
+        assert info["name"] == "cached_secret_7"
+
+    def test_non_dict_and_empty_entries(self):
+        assert parsing.lsa_secret_info(0, b"\xff")["value"] == "ff"
+        assert parsing.lsa_secret_info(1, None)["value"] is None
+
+    def test_dpapi_system_with_bad_lengths_is_generic_hex(self):
+        info = parsing.lsa_secret_info(0, {"key_name": "DPAPI_SYSTEM", "machine_key": b"\x01", "user_key": b"\x02"})
+        assert info["secret_type"] == "generic"
+        assert "b'" not in info["value"] and "01" in info["value"]
+
+    def test_fixture_service_secret_named_after_key(self):
+        results = parsing.process_security_hive(SECURITY_HIVE, SYSTEM_HIVE)
+        names = [s["name"] for s in results["lsa_secrets"]]
+        assert "_SC_OPENSSHD" in names
+        assert not any(n.startswith("cached_secret_") for n in names)
+
+    def test_generic_secret_display_shows_account_and_service(self, analyzer):
+        secret = {
+            "name": "_SC_BackupSvc",
+            "secret_type": "generic",
+            "decrypted": True,
+            "value": "Svc-Pass-1",
+            "username": "CORP\\svc_backup",
+            "service": "BackupSvc",
+        }
+        text = "\n".join(analyzer._format_lsa_secrets_text([secret]))
+        assert "_SC_BackupSvc (username: CORP\\svc_backup, service: BackupSvc): Svc-Pass-1" in text
+        md = analyzer._format_lsa_secrets_markdown([secret])
+        assert "**_SC_BackupSvc (username: CORP\\svc_backup, service: BackupSvc)**: `Svc-Pass-1`" in md

@@ -50,6 +50,15 @@ def _parent_dir(path: str | None) -> str | None:
     return normalized.rsplit("/", 1)[0]
 
 
+def _secret_label(secret: dict) -> str:
+    """An LSA secret's key name plus the account and service it belongs to, when known."""
+    label = secret.get("name", "Unknown")
+    details = [f"{field}: {secret[field]}" for field in ("username", "service") if secret.get(field)]
+    if secret.get("history"):
+        details.append("previous value")
+    return f"{label} ({', '.join(details)})" if details else label
+
+
 class RegistryHiveAnalyzer(EnrichmentModule):
     name: str = "registry_hive"
     dependencies: list[str] = []
@@ -427,6 +436,7 @@ class RegistryHiveAnalyzer(EnrichmentModule):
             else:
                 # Generic secret
                 value = secret.get("value", "")
+                name = _secret_label(secret)
                 if not secret.get("decrypted", False):
                     lines.append(f"\n{indent}{name}: (encrypted)")
                 elif value and len(value) > GENERIC_SECRET_TRUNCATE_CHARS:
@@ -485,6 +495,7 @@ class RegistryHiveAnalyzer(EnrichmentModule):
             else:
                 # Generic secret
                 value = secret.get("value", "")
+                name = _secret_label(secret)
                 if not secret.get("decrypted", False):
                     output += f"- **{name}**: *(encrypted)*\n"
                 elif value and len(value) > GENERIC_SECRET_TRUNCATE_CHARS:

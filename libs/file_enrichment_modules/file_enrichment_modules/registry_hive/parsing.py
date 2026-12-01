@@ -437,6 +437,82 @@ def process_sam_hive(sam_file: str, system_file: str | None) -> dict:
     return results
 
 
+# Fields of pypykatz's LSASecret.to_dict() that describe a secret rather than hold it
+_LSA_SECRET_METADATA_FIELDS = ("type", "name", "id", "index", "key_name", "history", "username", "service")
+# Fields that hold the secret itself, in order of preference
+_LSA_SECRET_VALUE_FIELDS = ("secret", "data", "value", "cleartext", "plaintext", "decrypted")
+
+
+def _secret_to_str(value: object) -> str:
+    """Render a secret value: bytes as hex, dicts with their bytes values as hex."""
+    if isinstance(value, bytes | bytearray):
+        return bytes(value).hex()
+    if isinstance(value, dict):
+        return str({k: _secret_to_str(v) if isinstance(v, bytes | bytearray) else v for k, v in value.items()})
+    return str(value)
+
+
+def lsa_secret_info(index: int, secret_data: object) -> dict:
+    """Describe one entry of pypykatz's SECURITY `cached_secrets` list.
+
+    The entry is named after its registry key (`_SC_<service>`, `DefaultPassword`, `$MACHINE.ACC`, `DPAPI_SYSTEM`,
+    `NL$KM`...), and keeps the account and service the secret belongs to.
+    """
+    if not isinstance(secret_data, dict):
+        return {
+            "name": f"cached_secret_{index}",
+            "secret_type": "generic",
+            "decrypted": True,
+            "value": _secret_to_str(secret_data) if secret_data else None,
+            "bootkey_available": True,
+        }
+
+    secret_name = str(secret_data.get("key_name") or f"cached_secret_{index}")
+    secret_type = "generic"
+    secret_value: object = None
+
+    for key in _LSA_SECRET_VALUE_FIELDS:
+        if secret_data.get(key):
+            secret_value = secret_data[key]
+            break
+
+    machine_key = secret_data.get("machine_key")
+    user_key = secret_data.get("user_key")
+    if secret_value is None and machine_key is not None and user_key is not None:
+        # DPAPI_SYSTEM is version(4) | machine key(20) | user key(20)
+        if isinstance(machine_key, bytes) and isinstance(user_key, bytes) and len(machine_key) == len(user_key) == 20:
+            secret_value = {"machine_key": machine_key.hex(), "user_key": user_key.hex()}
+            secret_type = "dpapi_system"
+    elif secret_value is None and isinstance(secret_data.get("raw_secret"), bytes):
+        # NL$KM and secrets pypykatz has no specific parser for
+        secret_value = secret_data["raw_secret"]
+        secret_type = "hex_blob"
+    elif secret_value is None:
+        for key, value in secret_data.items():
+            if key not in _LSA_SECRET_METADATA_FIELDS and value:
+                secret_value = value
+                break
+
+    secret_info: dict = {
+        "name": secret_name,
+        "secret_type": secret_type,
+        "decrypted": True,
+        "value": _secret_to_str(secret_value if secret_value is not None else secret_data),
+        "bootkey_available": True,
+    }
+    if secret_data.get("type"):
+        secret_info["lsa_type"] = str(secret_data["type"])
+    if secret_data.get("history"):
+        secret_info["history"] = True
+    for field in ("username", "service"):
+        if secret_data.get(field):
+            secret_info[field] = str(secret_data[field])
+    if secret_type == "dpapi_system" and isinstance(secret_value, dict):
+        secret_info["machine_key"] = secret_value["machine_key"]
+        secret_info["user_key"] = secret_value["user_key"]
+    return secret_info
+
+
 def process_security_hive(security_file: str, system_file: str | None) -> dict:
     """Process SECURITY hive to extract LSA secrets using pypykatz.
 
@@ -507,94 +583,7 @@ def process_security_hive(security_file: str, system_file: str | None) -> dict:
                     if isinstance(cached_secrets, list):
                         # cached_secrets is a list of secret objects
                         for i, secret_data in enumerate(cached_secrets):
-                            # If it's a dict, inspect its keys to find the actual secret data
-                            if isinstance(secret_data, dict):
-                                # Look for common secret data keys
-                                secret_value = None
-                                secret_name = f"cached_secret_{i}"
-                                secret_type = "generic"
-
-                                # First try common secret keys
-                                for key in [
-                                    "secret",
-                                    "data",
-                                    "value",
-                                    "cleartext",
-                                    "plaintext",
-                                    "decrypted",
-                                ]:
-                                    if key in secret_data:
-                                        secret_value = secret_data[key]
-                                        break
-
-                                # For DPAPI secrets, extract machine_key and user_key
-                                if not secret_value and "machine_key" in secret_data and "user_key" in secret_data:
-                                    machine_key = secret_data["machine_key"]
-                                    user_key = secret_data["user_key"]
-                                    # DPAPI_SYSTEM is version(4) | machine key(20) | user key(20)
-                                    if (
-                                        isinstance(machine_key, bytes)
-                                        and isinstance(user_key, bytes)
-                                        and len(machine_key) == 20
-                                        and len(user_key) == 20
-                                    ):
-                                        secret_value = {
-                                            "machine_key": machine_key.hex(),
-                                            "user_key": user_key.hex(),
-                                        }
-                                        secret_name = secret_data.get("key_name", f"cached_secret_{i}")
-                                        secret_type = "dpapi_system"
-
-                                        logger.debug(
-                                            f"Found DPAPI keys - machine_key: {len(machine_key)} bytes, user_key: {len(user_key)} bytes"
-                                        )
-
-                                # For NL$KM secrets, extract raw_secret
-                                elif not secret_value and "raw_secret" in secret_data:
-                                    raw_secret = secret_data["raw_secret"]
-                                    if isinstance(raw_secret, bytes):
-                                        secret_value = raw_secret.hex()
-                                        secret_name = secret_data.get("key_name", f"cached_secret_{i}")
-                                        secret_type = "hex_blob"
-
-                                # If still no specific key found, try to get the first non-metadata value
-                                elif not secret_value:
-                                    for key, value in secret_data.items():
-                                        if (
-                                            key
-                                            not in [
-                                                "type",
-                                                "name",
-                                                "id",
-                                                "index",
-                                                "key_name",
-                                                "history",
-                                            ]
-                                            and value
-                                        ):
-                                            secret_value = value
-                                            break
-
-                                secret_info: dict = {
-                                    "name": secret_name,
-                                    "secret_type": secret_type,
-                                    "decrypted": True,
-                                    "value": str(secret_value) if secret_value else str(secret_data),
-                                    "bootkey_available": True,
-                                }
-                                # Store structured DPAPI keys for proper formatting
-                                if secret_type == "dpapi_system" and isinstance(secret_value, dict):
-                                    secret_info["machine_key"] = secret_value["machine_key"]
-                                    secret_info["user_key"] = secret_value["user_key"]
-                            else:
-                                secret_info = {
-                                    "name": f"cached_secret_{i}",
-                                    "secret_type": "generic",
-                                    "decrypted": True,
-                                    "value": str(secret_data) if secret_data else None,
-                                    "bootkey_available": True,
-                                }
-                            results["lsa_secrets"].append(secret_info)
+                            results["lsa_secrets"].append(lsa_secret_info(i, secret_data))
                     elif isinstance(cached_secrets, dict):
                         # cached_secrets is a dictionary
                         for secret_name, secret_data in cached_secrets.items():
