@@ -154,9 +154,12 @@ const SettingsPage = () => {
 
   // Version information state
   const [versionInfo, setVersionInfo] = useState(null);
+  // Set once the fetch finished without usable version info (e.g. a dev server without a generated version.json)
+  const [versionUnavailable, setVersionUnavailable] = useState(false);
 
   // Alert information state
   const [alertInfo, setAlertInfo] = useState(null);
+  const [alertInfoError, setAlertInfoError] = useState(false);
 
   // Alert settings state
   // minimum_severity holds the raw <input> string while editing; it is parsed to an int on save
@@ -189,12 +192,17 @@ const SettingsPage = () => {
     const fetchVersionInfo = async () => {
       try {
         const response = await fetch('/version.json', { cache: 'no-store' });
-        if (!response.ok || !(response.headers.get('content-type') || '').includes('json')) return;
+        if (!response.ok || !(response.headers.get('content-type') || '').includes('json')) {
+          setVersionUnavailable(true);
+          return;
+        }
         const data = await response.json();
         // Only show it when it has the expected shape (a hand-made or partial file is ignored)
         if (data?.git && data?.build) setVersionInfo(data);
+        else setVersionUnavailable(true);
       } catch {
         // Version info is optional (e.g. a dev server without a generated version.json)
+        setVersionUnavailable(true);
       }
     };
 
@@ -206,14 +214,14 @@ const SettingsPage = () => {
     const fetchAlertInfo = async () => {
       try {
         const response = await fetch('/api/system/apprise-info');
-        if (response.ok) {
-          const data = await response.json();
-          if (data.channels && data.channels.length > 0) {
-            setAlertInfo(data);
-          }
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        if (data.channels && data.channels.length > 0) {
+          setAlertInfo(data);
         }
       } catch (error) {
         console.error('Failed to fetch alert info:', error);
+        setAlertInfoError(true);
       }
     };
 
@@ -1166,7 +1174,14 @@ const SettingsPage = () => {
           </div>
         </SettingsSection>
 
-        {/* Alert Information section - only shown if alert info is available */}
+        {/* Alert Information section - shown when alert channels are configured, or when they couldn't be read */}
+        {alertInfoError && (
+          <SettingsSection icon={Bell} title="Alert Information">
+            <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
+              Alert channel information is unavailable (the request to the API failed).
+            </p>
+          </SettingsSection>
+        )}
         {alertInfo && alertInfo.channels && alertInfo.channels.length > 0 && (
           <SettingsSection
             icon={Bell}
@@ -1244,7 +1259,9 @@ const SettingsPage = () => {
               </>
             ) : (
               <div className="text-gray-500 dark:text-gray-400">
-                Loading version information...
+                {versionUnavailable
+                  ? 'Version information is unavailable (this build has no version.json).'
+                  : 'Loading version information...'}
               </div>
             )}
           </div>
