@@ -13,7 +13,7 @@ from common.logger import get_logger
 from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.serialization import pkcs12
+from cryptography.hazmat.primitives.serialization import pkcs7, pkcs12
 from file_enrichment_modules.certificate.kdf_limits import check_kdf_limits
 
 logger = get_logger(__name__)
@@ -40,6 +40,48 @@ COMMON_PASSWORDS = (
     "secret",
     "123123",
 )
+
+
+# Extensions that only ever hold certificates, so failing to find one is worth reporting
+CERTIFICATE_ONLY_EXTENSIONS = frozenset({".cer", ".crt", ".der", ".p7b", ".p7c"})
+
+_PEM_CERTIFICATE_MARKERS = (b"-----BEGIN CERTIFICATE-----", b"-----BEGIN X509 CERTIFICATE-----")
+_PEM_PKCS7_MARKERS = (b"-----BEGIN PKCS7-----", b"-----BEGIN CERTIFICATE CHAIN-----")
+
+
+def load_certificates(data: bytes) -> tuple[list[x509.Certificate], str | None]:
+    """Load every certificate in PEM (bundles included), DER or PKCS#7 data.
+
+    Returns the certificates (duplicates removed, file order kept) and an error message when none were found.
+    """
+    certificates: list[x509.Certificate] = []
+    errors: list[str] = []
+
+    def attempt(label: str, loader) -> None:
+        try:
+            loaded = loader(data)
+        except Exception as e:
+            errors.append(f"{label}: {e}")
+            return
+        certificates.extend(loaded if isinstance(loaded, list) else [loaded])
+
+    if any(marker in data for marker in _PEM_CERTIFICATE_MARKERS):
+        attempt("PEM certificate parsing error", x509.load_pem_x509_certificates)
+    if any(marker in data for marker in _PEM_PKCS7_MARKERS):
+        attempt("PEM PKCS#7 parsing error", pkcs7.load_pem_pkcs7_certificates)
+    if not certificates and data[:1] == b"\x30":  # DER SEQUENCE: a bare certificate or a PKCS#7 ContentInfo
+        attempt("DER certificate parsing error", x509.load_der_x509_certificate)
+        if not certificates:
+            attempt("DER PKCS#7 parsing error", pkcs7.load_der_pkcs7_certificates)
+
+    unique: list[x509.Certificate] = []
+    for cert in certificates:
+        if cert not in unique:
+            unique.append(cert)
+
+    if unique:
+        return unique, None
+    return [], "; ".join(errors) if errors else "No certificate found (not PEM, DER or PKCS#7)"
 
 
 def try_decrypt_with_passwords(data: bytes, file_extension: str) -> dict:
@@ -218,22 +260,13 @@ def parse_certificate_data(data: bytes, file_extension: str) -> dict:
             except Exception as e:
                 result["errors"].append(f"PKCS#12 parsing error: {str(e)}")
 
-        # Try DER format
-        elif file_extension == ".der":
-            try:
-                cert = x509.load_der_x509_certificate(data)
-                result["certificates"].append(extract_certificate_info(cert))
-            except Exception as e:
-                result["errors"].append(f"DER certificate parsing error: {str(e)}")
-
-        # Try PEM format (default for most text-based formats)
+        # Certificates: PEM bundles, DER, and PKCS#7 (.p7b/.p7c) in either encoding
         else:
-            # Try to load as certificate
-            try:
-                cert = x509.load_pem_x509_certificate(data)
+            certificates, cert_error = load_certificates(data)
+            for cert in certificates:
                 result["certificates"].append(extract_certificate_info(cert))
-            except Exception:
-                pass
+            if cert_error and file_extension in CERTIFICATE_ONLY_EXTENSIONS:
+                result["errors"].append(cert_error)
 
             # Try to load as private key
             password = None
