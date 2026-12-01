@@ -44,7 +44,6 @@ import SourceReportPage from './components/Reporting/SourceReportPage';
 import SystemReportPage from './components/Reporting/SystemReportPage';
 import DocumentSearch from './components/Search/DocumentSearch';
 import SettingsPage from './components/Settings/SettingsPage';
-import ThemeToggle from './components/ThemeToggle';
 import YaraRulesManager from './components/Yara/YaraManager';
 
 // Assets
@@ -301,9 +300,6 @@ const Sidebar = ({ onCollapse }) => {
           {utilityItems.map(item => (
             <NavItem key={item.id} item={item} />
           ))}
-          <div className="relative group">
-            <ThemeToggle isCollapsed={isCollapsed} />
-          </div>
         </div>
       </nav>
     </aside>

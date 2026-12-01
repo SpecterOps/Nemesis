@@ -2,6 +2,7 @@ import { useUser } from '@/contexts/UserContext';
 import { AlertTriangle, Bell, Bot, Calendar, Database, Edit3, Save, Trash2, User, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import Dialog from '../ui/dialog';
+import ThemeToggle from '@/components/ThemeToggle';
 
 // SettingsSection component remains the same
 const SettingsSection = ({ icon: Icon, title, description = null, children }) => (
@@ -734,6 +735,13 @@ const SettingsPage = () => {
               </button>
             </div>
           </form>
+          <div className="mt-6 pt-4 border-t dark:border-gray-700 flex items-center justify-between gap-4">
+            <div>
+              <p className="text-sm font-medium text-gray-700 dark:text-gray-300">Theme</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400">Saved in this browser</p>
+            </div>
+            <ThemeToggle />
+          </div>
         </SettingsSection>
 
         {/* Alert Settings section */}

@@ -1,46 +1,22 @@
-import Tooltip from '@/components/shared/Tooltip2';
 import { Moon, Sun } from 'lucide-react';
 import { useTheme } from './ThemeProvider';
 
-const ThemeToggle = ({ isCollapsed }) => {
+/** Switches between light and dark mode (Settings → User Settings). */
+const ThemeToggle = () => {
   const { isDark, toggleTheme } = useTheme();
-
-  const button = (
+  const label = isDark ? 'Switch to light mode' : 'Switch to dark mode';
+  return (
     <button
+      type="button"
       onClick={toggleTheme}
-      className={`w-full flex items-center ${isCollapsed ? 'justify-center px-2' : 'px-3'} py-3 text-left transition-colors
-        text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800`}
-      aria-label="Toggle theme"
+      aria-label={label}
+      title={label}
+      className="inline-flex items-center gap-2 px-3 py-2 rounded-md border dark:border-gray-600 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
     >
-      {isDark ? (
-        <Sun className={`w-5 h-5 ${isCollapsed ? '' : 'mr-3'}`} />
-      ) : (
-        <Moon className={`w-5 h-5 ${isCollapsed ? '' : 'mr-3'}`} />
-      )}
-      {!isCollapsed && (
-        <span className="text-sm font-medium min-w-0 truncate">
-          {isDark ? 'Light Mode' : 'Dark Mode'}
-        </span>
-      )}
+      {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+      {isDark ? 'Light mode' : 'Dark mode'}
     </button>
   );
-
-  if (isCollapsed) {
-    return (
-      <div className="w-full flex justify-center">
-        <Tooltip
-          content={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-          side="right"
-          align="center"
-          sideOffset={12}
-        >
-          {button}
-        </Tooltip>
-      </div>
-    );
-  }
-
-  return button;
 };
 
 export default ThemeToggle;
