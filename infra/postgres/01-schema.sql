@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS files_enriched (
     timestamp TIMESTAMP WITH TIME ZONE NOT NULL,
     expiration TIMESTAMP WITH TIME ZONE NOT NULL,
     path TEXT NOT NULL,
-    file_name VARCHAR(255) NOT NULL,
+    file_name TEXT NOT NULL,                       -- archive member names have no length limit (audit #78)
     extension VARCHAR(50),
     size BIGINT NOT NULL,
     magic_type TEXT NOT NULL,

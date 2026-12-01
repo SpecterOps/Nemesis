@@ -1,8 +1,12 @@
-"""A path with an over-long suffix is enriched with no extension instead of failing the files_enriched insert."""
+"""Over-long suffixes and file names don't fail the files_enriched insert (audit #78)."""
 
+import os
+import re
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
+import pytest
 from common import data_issues
 
 with patch("common.storage.StorageS3", MagicMock()):
@@ -27,3 +31,50 @@ def test_normal_extension_kept(tmp_path):
     sample = tmp_path / "sample"
     sample.write_text("hello\n")
     assert process_basic_analysis(str(sample), {"object_id": str(uuid4()), "path": "/a/b.txt"})["extension"] == ".txt"
+
+
+# --- long file names (audit #78) ---
+
+SCHEMAS = [
+    Path(__file__).resolve().parents[3] / "infra/postgres/01-schema.sql",
+    Path(__file__).resolve().parents[3] / "k8s/helm/nemesis/files/01-schema.sql",
+]
+LONG_NAME = "n" * 300 + ".txt"  # archive members can have any name length
+
+
+def test_long_file_name_is_kept_whole(tmp_path):
+    sample = tmp_path / "sample"
+    sample.write_text("hello\n")
+    result = process_basic_analysis(str(sample), {"object_id": str(uuid4()), "path": "/zip/" + LONG_NAME})
+    assert result["file_name"] == LONG_NAME
+
+
+@pytest.mark.parametrize("path", SCHEMAS, ids=lambda p: p.parent.name)
+def test_file_name_column_has_no_length_limit(path):
+    table = re.search(r"CREATE TABLE IF NOT EXISTS files_enriched \((.*?)\n\);", path.read_text(), re.S).group(1)
+    assert re.search(r"^\s*file_name TEXT NOT NULL", table, re.M)
+
+
+@pytest.mark.skipif(not os.getenv("NEMESIS_TEST_POSTGRES_DSN"), reason="NEMESIS_TEST_POSTGRES_DSN not set")
+@pytest.mark.asyncio
+async def test_long_file_name_inserts_into_postgres():
+    import asyncpg
+
+    conn = await asyncpg.connect(os.environ["NEMESIS_TEST_POSTGRES_DSN"])
+    try:
+        object_id = uuid4()
+        await conn.execute(
+            "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, expiration, path, file_name,"
+            " size, magic_type, mime_type, is_plaintext, is_container, hashes)"
+            " VALUES ($1, 'a', 'host://x', 'long-names', now(), now(), $2, $3, 1, 'text', 'text/plain', true, false,"
+            " '{}')",
+            object_id,
+            "/zip/" + LONG_NAME,
+            LONG_NAME,
+        )
+        assert (
+            await conn.fetchval("SELECT length(file_name) FROM files_enriched WHERE object_id = $1", object_id) == 304
+        )
+        await conn.execute("DELETE FROM files_enriched WHERE object_id = $1", object_id)
+    finally:
+        await conn.close()
