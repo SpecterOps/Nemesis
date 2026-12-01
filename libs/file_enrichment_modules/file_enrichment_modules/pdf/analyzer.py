@@ -60,7 +60,11 @@ class PDFAnalyzer(EnrichmentModule):
             enrichment_result = EnrichmentResult(module_name=self.name)
             enrichment_result.results = analysis
 
-            if "encryption_hash" in enrichment_result.results and enrichment_result.results["encryption_hash"]:
+            # An owner-password-only PDF still reports its hash in the results, but opens without a password, so there
+            # is nothing worth cracking to read it.
+            if enrichment_result.results.get("encryption_hash") and enrichment_result.results.get(
+                "user_password_required", True
+            ):
                 encryption_hash = enrichment_result.results["encryption_hash"]
                 summary_markdown = f"""
 # Encrypted PDF

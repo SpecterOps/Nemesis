@@ -4,6 +4,7 @@ Everything here runs in a resource-limited child process (see PDFAnalyzer._analy
 importable without the storage/database stack and must return JSON-serializable data.
 """
 
+import re
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from typing import Any
@@ -382,12 +383,166 @@ def _detect_signatures(doc: fitz.Document) -> bool:
     return False
 
 
-def _extract_encryption_info(doc: fitz.Document, file_path: str) -> dict[str, Any]:
+def _get_encrypt_dict(doc: fitz.Document) -> str | None:
+    """Return the trailer's /Encrypt dictionary as PDF source text, or None if the trailer has none.
+
+    PyMuPDF only reports ``is_encrypted`` when a password is needed, so a PDF with an empty user password (owner/
+    permissions password only) looks unencrypted. The trailer's /Encrypt entry is present either way, inline or as an
+    indirect reference, and PyMuPDF can read it even from a locked document.
+    """
+    try:
+        kind, value = doc.xref_get_key(-1, "Encrypt")
+        if kind == "dict":
+            return value
+        if kind == "xref":
+            return doc.xref_object(int(value.split()[0]), compressed=True)
+    except Exception as e:
+        logger.debug(f"Error reading /Encrypt from the trailer: {e}")
+    return None
+
+
+_PDF_ESCAPES = {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"b": b"\b", b"f": b"\f"}
+
+
+def _decode_literal_string(raw: bytes) -> bytes:
+    """Decode the body of a PDF literal string (without the outer parentheses)."""
+    out = bytearray()
+    i = 0
+    while i < len(raw):
+        c = raw[i : i + 1]
+        if c != b"\\":
+            out += c
+            i += 1
+            continue
+        nxt = raw[i + 1 : i + 2]
+        if nxt in _PDF_ESCAPES:
+            out += _PDF_ESCAPES[nxt]
+            i += 2
+        elif nxt.isdigit():
+            j = i + 1
+            while j < len(raw) and j < i + 4 and raw[j : j + 1] in b"01234567":
+                j += 1
+            out.append(int(raw[i + 1 : j], 8) & 0xFF)
+            i = j
+        elif nxt in (b"\r", b"\n"):  # line continuation
+            i += 2
+            if nxt == b"\r" and raw[i : i + 1] == b"\n":
+                i += 1
+        else:
+            out += nxt
+            i += 2
+    return bytes(out)
+
+
+def _get_string_value(encrypt_dict: str, key: str) -> bytes | None:
+    """Return the bytes of a hex (<...>) or literal ((...)) string value of ``key`` in a dictionary's source text."""
+    m = re.search(rf"/{key}\s*<([0-9A-Fa-f\s]*)>", encrypt_dict)
+    if m:
+        hex_digits = re.sub(r"\s", "", m.group(1))
+        if len(hex_digits) % 2:
+            hex_digits += "0"
+        return bytes.fromhex(hex_digits)
+    m = re.search(rf"/{key}\s*\(", encrypt_dict)
+    if not m:
+        return None
+    # Find the matching close parenthesis (balanced, honouring escapes)
+    raw = encrypt_dict.encode("latin-1", errors="replace")
+    start = m.end()
+    depth = 1
+    i = start
+    while i < len(raw):
+        c = raw[i]
+        if c == 0x5C:  # backslash
+            i += 2
+            continue
+        if c == 0x28:
+            depth += 1
+        elif c == 0x29:
+            depth -= 1
+            if depth == 0:
+                return _decode_literal_string(raw[start:i])
+        i += 1
+    return None
+
+
+def _get_int_value(encrypt_dict: str, key: str) -> int | None:
+    m = re.search(rf"/{key}\s+(-?\d+)", encrypt_dict)
+    return int(m.group(1)) if m else None
+
+
+def _describe_encryption(encrypt_dict: str) -> str | None:
+    """Describe the encryption like PyMuPDF's metadata does, e.g. "Standard V4 R4 128-bit AES"."""
+    filter_match = re.search(r"/Filter\s*/(\w+)", encrypt_dict)
+    v = _get_int_value(encrypt_dict, "V")
+    r = _get_int_value(encrypt_dict, "R")
+    if not filter_match and v is None:
+        return None
+    if v is not None and v >= 5:
+        length = 256
+    else:
+        length = _get_int_value(encrypt_dict, "Length") or 40
+        length = max(length, 40)
+    if "/AESV3" in encrypt_dict or (v is not None and v >= 5):
+        cipher = "AES"
+    elif "/AESV2" in encrypt_dict:
+        cipher = "AES"
+    else:
+        cipher = "RC4"
+    parts = [filter_match.group(1) if filter_match else "Unknown"]
+    if v is not None:
+        parts.append(f"V{v}")
+    if r is not None:
+        parts.append(f"R{r}")
+    parts.append(f"{length}-bit {cipher}")
+    return " ".join(parts)
+
+
+def _hash_from_encrypt_dict(doc: fitz.Document, encrypt_dict: str) -> str | None:
+    """Build a John the Ripper ``$pdf$`` hash from the /Encrypt dictionary and the trailer /ID.
+
+    Fallback for files pdf2john's byte scanning cannot handle (an inline /Encrypt dictionary, cross-reference streams).
+    The layout matches pdf2john: V*R*Length*P*EncryptMetadata*len*ID*len*U*len*O[*len*UE*len*OE].
+    """
+    if not re.search(r"/Filter\s*/Standard\b", encrypt_dict):
+        return None
+    v = _get_int_value(encrypt_dict, "V")
+    r = _get_int_value(encrypt_dict, "R")
+    p = _get_int_value(encrypt_dict, "P")
+    u = _get_string_value(encrypt_dict, "U")
+    o = _get_string_value(encrypt_dict, "O")
+    if v is None or r is None or p is None or u is None or o is None:
+        return None
+    length = _get_int_value(encrypt_dict, "Length") or 40
+    meta = "0" if re.search(r"/EncryptMetadata\s*false", encrypt_dict) else "1"
+
+    try:
+        kind, value = doc.xref_get_key(-1, "ID")
+    except Exception:
+        kind, value = "null", ""
+    first_id = b""
+    if kind == "array":
+        id_match = re.match(r"\[\s*<([0-9A-Fa-f]*)>", value)
+        if id_match:
+            first_id = bytes.fromhex(id_match.group(1))
+
+    fields = [str(v), str(r), str(length), str(p), meta, str(len(first_id)), first_id.hex()]
+    for value_bytes in (u, o):
+        fields += [str(len(value_bytes)), value_bytes.hex()]
+    if r >= 5:
+        ue = _get_string_value(encrypt_dict, "UE")
+        oe = _get_string_value(encrypt_dict, "OE")
+        if ue is not None and oe is not None:
+            fields += [str(len(ue)), ue.hex(), str(len(oe)), oe.hex()]
+    return "$pdf$" + "*".join(fields)
+
+
+def _extract_encryption_info(doc: fitz.Document, file_path: str, encrypt_dict: str | None = None) -> dict[str, Any]:
     """Extract encryption hash for encrypted PDFs.
 
     Args:
         doc: PyMuPDF document object
         file_path: Path to the PDF file
+        encrypt_dict: The trailer's /Encrypt dictionary source text, if known
 
     Returns:
         Dictionary with encryption_hash and encryption_method
@@ -407,9 +562,20 @@ def _extract_encryption_info(doc: fitz.Document, file_path: str) -> dict[str, An
         except Exception as e:
             logger.debug(f"Failed to extract encryption hash: {e}")
 
-        # Extract encryption method from metadata if available
+        if encrypt_dict is None:
+            encrypt_dict = _get_encrypt_dict(doc)
+
+        if not encryption_info["encryption_hash"] and encrypt_dict:
+            try:
+                encryption_info["encryption_hash"] = _hash_from_encrypt_dict(doc, encrypt_dict)
+            except Exception as e:
+                logger.debug(f"Failed to build encryption hash from the /Encrypt dictionary: {e}")
+
+        # Extract encryption method from metadata if available, else describe the /Encrypt dictionary
         if doc.metadata and doc.metadata.get("encryption"):
             encryption_info["encryption_method"] = doc.metadata["encryption"]
+        elif encrypt_dict:
+            encryption_info["encryption_method"] = _describe_encryption(encrypt_dict)
 
     except Exception as e:
         logger.debug(f"Error extracting encryption info: {e}")
@@ -434,6 +600,8 @@ def parse_pdf_file(file_path: str) -> dict[str, Any]:
     # Initialize return dictionary with default values so we always have these keys present
     parsed_data = {
         "is_encrypted": False,
+        # False for owner-password-only PDFs: encrypted, but they open with an empty user password
+        "user_password_required": False,
         "encryption_hash": None,
         "num_pages": None,
         "pdf_version": None,
@@ -487,6 +655,7 @@ def parse_pdf_file(file_path: str) -> dict[str, Any]:
         # Extract basic information (works for both encrypted and unencrypted)
         try:
             parsed_data["is_encrypted"] = doc.is_encrypted
+            parsed_data["user_password_required"] = bool(doc.needs_pass)
             parsed_data["num_pages"] = doc.page_count
             parsed_data["pdf_version"] = _get_pdf_version(doc, file_path)
             parsed_data["is_linearized"] = bool(doc.is_fast_webaccess)
@@ -509,14 +678,24 @@ def parse_pdf_file(file_path: str) -> dict[str, Any]:
         # Extract embedded files (works for both encrypted and unencrypted)
         parsed_data["embedded_files"] = _extract_embedded_files(doc)
 
+        # PyMuPDF's is_encrypted only covers documents that still need a password. An owner-password-only PDF
+        # (empty user password) is opened transparently, so check the trailer for /Encrypt as well.
+        encrypt_dict = _get_encrypt_dict(doc)
+        if encrypt_dict:
+            parsed_data["is_encrypted"] = True
+
         if parsed_data["is_encrypted"]:
-            # Handle encrypted PDFs
-            encryption_info = _extract_encryption_info(doc, file_path)
+            encryption_info = _extract_encryption_info(doc, file_path, encrypt_dict)
             parsed_data["encryption_hash"] = encryption_info["encryption_hash"]
+
+        if parsed_data["is_encrypted"] and parsed_data["user_password_required"]:
+            # Locked document: only the encryption details are readable
             parsed_data["metadata"]["encryption_method"] = encryption_info["encryption_method"]
         else:
-            # Handle unencrypted PDFs - extract detailed metadata
+            # Unencrypted, or encrypted with an empty user password - extract detailed metadata
             parsed_data["metadata"] = _extract_basic_metadata(doc)
+            if parsed_data["is_encrypted"] and not parsed_data["metadata"].get("encryption_method"):
+                parsed_data["metadata"]["encryption_method"] = encryption_info["encryption_method"]
 
             # Extract page information
             page_info = _extract_page_info(doc)

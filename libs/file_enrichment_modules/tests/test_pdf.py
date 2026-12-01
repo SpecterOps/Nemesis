@@ -286,14 +286,20 @@ class TestEncryptionHashDefault:
     """#63: an encrypted PDF whose hash cannot be extracted must report None, not a type object."""
 
     def test_pdf2john_failure_gives_none(self):
-        with patch.object(parsing.PdfParser, "parse", side_effect=KeyError("octal escape")):
+        with (
+            patch.object(parsing.PdfParser, "parse", side_effect=KeyError("octal escape")),
+            patch.object(parsing, "_hash_from_encrypt_dict", side_effect=ValueError("bad")),
+        ):
             result = parse_pdf_file(os.path.join(FIXTURES_DIR, "enc_pdf_test.pdf"))
         assert result["is_encrypted"] is True
         assert result["encryption_hash"] is None
         json.dumps(result)
 
     def test_pdf2john_no_hash_gives_none(self):
-        with patch.object(parsing.PdfParser, "parse", return_value=None):
+        with (
+            patch.object(parsing.PdfParser, "parse", return_value=None),
+            patch.object(parsing, "_hash_from_encrypt_dict", return_value=None),
+        ):
             result = parse_pdf_file(os.path.join(FIXTURES_DIR, "enc_pdf_test.pdf"))
         assert result["encryption_hash"] is None
 
@@ -419,3 +425,99 @@ class TestSignatureDetection:
 
     def test_plain_pdf_is_not_signed(self):
         assert parse_pdf_file(os.path.join(FIXTURES_DIR, "pdf_test.pdf"))["has_signatures"] is False
+
+
+def _owner_only_pdf(path, encryption: int) -> str:
+    """Encrypted with an owner password and an empty user password: opens without prompting."""
+    import fitz
+
+    doc = fitz.open()
+    doc.new_page()
+    doc.set_metadata({"title": "Owner only"})
+    doc.save(str(path), encryption=encryption, owner_pw="owner-secret", user_pw="")
+    doc.close()
+    return str(path)
+
+
+class TestOwnerPasswordOnlyPdf:
+    """#141: a PDF with only an owner password is still encrypted."""
+
+    @pytest.mark.parametrize(
+        ("encryption", "method", "prefix"),
+        [
+            ("PDF_ENCRYPT_RC4_40", "Standard V1 R2 40-bit RC4", "$pdf$1*2*40*-4*1*16*"),
+            ("PDF_ENCRYPT_RC4_128", "Standard V2 R3 128-bit RC4", "$pdf$2*3*128*-4*1*16*"),
+            ("PDF_ENCRYPT_AES_128", "Standard V4 R4 128-bit AES", "$pdf$4*4*128*-4*1*16*"),
+            ("PDF_ENCRYPT_AES_256", "Standard V5 R6 256-bit AES", "$pdf$5*6*256*-4*1*16*"),
+        ],
+    )
+    def test_reported_encrypted_with_method_and_hash(self, tmp_path, encryption, method, prefix):
+        import fitz
+
+        result = parse_pdf_file(_owner_only_pdf(tmp_path / "owner.pdf", getattr(fitz, encryption)))
+        assert result["is_encrypted"] is True
+        assert result["user_password_required"] is False
+        assert result["metadata"]["encryption_method"] == method
+        # Readable without a password, so the regular metadata is still extracted
+        assert result["metadata"]["title"] == "Owner only"
+        assert result["encryption_hash"].startswith(prefix)
+        if "AES_256" in encryption:
+            # R6 hashes carry the 48-byte U/O plus 32-byte UE/OE values
+            assert result["encryption_hash"].count("*") == 14
+
+    def test_rc4_40_hash_verifies_empty_user_password(self, tmp_path):
+        """The generated hash fields are the real ones: the empty user password reproduces /U (Algorithm 4)."""
+        import hashlib
+        import struct
+
+        import fitz
+        from Crypto.Cipher import ARC4
+
+        result = parse_pdf_file(_owner_only_pdf(tmp_path / "owner.pdf", fitz.PDF_ENCRYPT_RC4_40))
+        fields = result["encryption_hash"][len("$pdf$") :].split("*")
+        file_id, u, o = bytes.fromhex(fields[6]), bytes.fromhex(fields[8]), bytes.fromhex(fields[10])
+        pad = bytes.fromhex("28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A")
+        key = hashlib.md5(pad + o + struct.pack("<i", int(fields[3])) + file_id).digest()[:5]
+        assert ARC4.new(key).encrypt(pad) == u
+
+    def test_unencrypted_pdf_stays_unencrypted(self):
+        result = parse_pdf_file(os.path.join(FIXTURES_DIR, "pdf_test.pdf"))
+        assert result["is_encrypted"] is False
+        assert result["encryption_hash"] is None
+        assert result["metadata"]["encryption_method"] is None
+
+    def test_locked_pdf_requires_user_password(self):
+        result = parse_pdf_file(os.path.join(FIXTURES_DIR, "enc_pdf_test.pdf"))
+        assert result["is_encrypted"] is True
+        assert result["user_password_required"] is True
+
+    def test_fallback_hash_matches_pdf2john(self):
+        """When pdf2john cannot parse the file, the /Encrypt-dictionary hash is the same string it would produce."""
+        path = os.path.join(FIXTURES_DIR, "enc_pdf_test.pdf")
+        expected = PdfParser(path).parse()
+        with patch.object(parsing.PdfParser, "parse", side_effect=RuntimeError("Could not find object id")):
+            assert parse_pdf_file(path)["encryption_hash"] == expected
+
+    def test_non_standard_security_handler_has_no_hash(self):
+        assert parsing._hash_from_encrypt_dict(None, "<</Filter/Adobe.PubSec/V 4/R 4/P -4>>") is None
+
+    def test_incomplete_encrypt_dict_has_no_hash(self):
+        assert parsing._hash_from_encrypt_dict(None, "<</Filter/Standard/V 2/R 3/P -4>>") is None
+
+    def test_literal_strings_are_decoded(self):
+        encrypt_dict = r"<</Filter/Standard/V 1/R 2/P -4/U(a\)b\\c\101(x))/O<0A0B>>>"
+        assert parsing._get_string_value(encrypt_dict, "U") == b"a)b\\cA(x)"
+        assert parsing._get_string_value(encrypt_dict, "O") == b"\n\x0b"
+        assert parsing._get_string_value(encrypt_dict, "UE") is None
+
+    @pytest.mark.asyncio
+    async def test_owner_only_pdf_has_no_crack_finding(self, tmp_path):
+        import fitz
+
+        path = _owner_only_pdf(tmp_path / "owner.pdf", fitz.PDF_ENCRYPT_AES_128)
+        harness = ModuleTestHarness()
+        harness.register_file("pdf", path, FileEnrichedFactory.create_pdf_file(file_name="owner.pdf"))
+        result = await process(harness)
+        assert result.results["is_encrypted"] is True
+        assert result.results["encryption_hash"].startswith("$pdf$")
+        assert not result.findings
