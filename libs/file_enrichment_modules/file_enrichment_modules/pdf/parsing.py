@@ -6,7 +6,7 @@ importable without the storage/database stack and must return JSON-serializable 
 
 import re
 import xml.etree.ElementTree as ET
-from datetime import datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import fitz  # PyMuPDF
@@ -156,6 +156,43 @@ def _get_pdf_version(doc: fitz.Document, file_path: str) -> str | None:
     return None
 
 
+_PDF_DATE_RE = re.compile(
+    r"^(?:D:)?(\d{4})(\d{2})?(\d{2})?(\d{2})?(\d{2})?(\d{2})?"
+    r"(?:\s*(Z|[+-])\s*(?:(\d{2})'?\s*(?:(\d{2})'?)?)?)?"
+)
+
+
+def _parse_pdf_date(value: str | None) -> str | None:
+    """Convert a PDF date string (D:YYYYMMDDHHmmSSOHH'mm') to ISO 8601, keeping its UTC offset.
+
+    Dates without an offset stay naive (the spec says the offset is unknown, not UTC). Unparseable values are
+    returned unchanged so nothing is lost.
+    """
+    if not value:
+        return None
+    m = _PDF_DATE_RE.match(value.strip())
+    if not m:
+        return value
+    year, month, day, hour, minute, second, sign, tz_hour, tz_minute = m.groups()
+    try:
+        dt = datetime(
+            int(year),
+            int(month or 1),
+            int(day or 1),
+            int(hour or 0),
+            int(minute or 0),
+            int(second or 0),
+        )
+        if sign == "Z":
+            dt = dt.replace(tzinfo=UTC)
+        elif sign in ("+", "-"):
+            offset = timedelta(hours=int(tz_hour or 0), minutes=int(tz_minute or 0))
+            dt = dt.replace(tzinfo=timezone(offset if sign == "+" else -offset))
+    except ValueError:
+        return value
+    return dt.isoformat()
+
+
 def _extract_basic_metadata(doc: fitz.Document) -> dict[str, Any]:
     """Extract basic metadata from unencrypted PDF.
 
@@ -192,31 +229,8 @@ def _extract_basic_metadata(doc: fitz.Document) -> dict[str, Any]:
         metadata["trapped"] = meta.get("trapped", None) or None
         metadata["encryption_method"] = meta.get("encryption", None)
 
-        # Handle creation date
-        if "creationDate" in meta and meta["creationDate"]:
-            try:
-                date_str = meta["creationDate"]
-                if date_str.startswith("D:"):
-                    date_str = date_str[2:]
-                if len(date_str) >= 14:
-                    metadata["created"] = datetime.strptime(date_str[:14], "%Y%m%d%H%M%S").isoformat()
-                else:
-                    metadata["created"] = date_str
-            except Exception:
-                metadata["created"] = meta["creationDate"]
-
-        # Handle modification date
-        if "modDate" in meta and meta["modDate"]:
-            try:
-                date_str = meta["modDate"]
-                if date_str.startswith("D:"):
-                    date_str = date_str[2:]
-                if len(date_str) >= 14:
-                    metadata["modified"] = datetime.strptime(date_str[:14], "%Y%m%d%H%M%S").isoformat()
-                else:
-                    metadata["modified"] = date_str
-            except Exception:
-                metadata["modified"] = meta["modDate"]
+        metadata["created"] = _parse_pdf_date(meta.get("creationDate"))
+        metadata["modified"] = _parse_pdf_date(meta.get("modDate"))
 
     except Exception as e:
         logger.debug(f"Error extracting basic metadata: {e}")
@@ -247,6 +261,26 @@ def _extract_page_info(doc: fitz.Document) -> dict[str, Any]:
     return page_info
 
 
+PDFA_ID_NAMESPACE = "{http://www.aiim.org/pdfa/ns/id/}"
+
+
+def _xmp_declares_pdf_a(xmp: str) -> bool:
+    """True if the XMP packet carries a pdfaid:part identification (attribute or element form)."""
+    part_tag = PDFA_ID_NAMESPACE + "part"
+    try:
+        root = ET.fromstring(xmp.strip().encode("utf-8"))
+    except ET.ParseError:
+        # Malformed XMP: fall back to a textual check for the usual prefix
+        return re.search(r"pdfaid:part\s*(?:=\s*[\"']\s*\d|>\s*\d)", xmp) is not None
+    for elem in root.iter():
+        value = elem.attrib.get(part_tag)
+        if value is None and elem.tag == part_tag:
+            value = elem.text
+        if value and value.strip().isdigit():
+            return True
+    return False
+
+
 def _detect_pdf_a(doc: fitz.Document) -> bool:
     """Detect if PDF is PDF/A compliant.
 
@@ -256,10 +290,12 @@ def _detect_pdf_a(doc: fitz.Document) -> bool:
     Returns:
         True if PDF/A compliant, False otherwise
     """
+    # PDF/A conformance is declared by pdfaid:part in the XMP stream that the document catalog's /Metadata points
+    # to (as an attribute or as an element), not at any fixed object number.
     try:
-        xref_stream = doc.xref_stream(1)
-        if xref_stream and b"PDF/A" in xref_stream:
-            return True
+        xmp = doc.get_xml_metadata()
+        if xmp:
+            return _xmp_declares_pdf_a(xmp)
     except Exception as e:
         logger.debug(f"Error detecting PDF/A: {e}")
 
@@ -348,7 +384,7 @@ def _extract_embedded_files(doc: fitz.Document) -> list[dict[str, Any]]:
                             "name": name,
                             "filename": info.get("filename"),
                             "ufilename": info.get("ufilename"),
-                            "description": info.get("desc"),
+                            "description": info.get("description"),
                             "size": info.get("size"),
                             "creation_date": info.get("creationDate"),
                             "modification_date": info.get("modDate"),

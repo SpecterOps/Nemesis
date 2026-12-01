@@ -521,3 +521,96 @@ class TestOwnerPasswordOnlyPdf:
         assert result.results["is_encrypted"] is True
         assert result.results["encryption_hash"].startswith("$pdf$")
         assert not result.findings
+
+
+PDFA_XMP_ATTRIBUTE = """<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" pdfaid:part="2" pdfaid:conformance="B"/>
+</rdf:RDF></x:xmpmeta><?xpacket end="w"?>"""
+
+PDFA_XMP_ELEMENT_OTHER_PREFIX = """<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:id="http://www.aiim.org/pdfa/ns/id/"><id:part>1</id:part></rdf:Description>
+</rdf:RDF></x:xmpmeta>"""
+
+NON_PDFA_XMP = """<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:format>PDF/A mention</dc:format>
+</rdf:Description></rdf:RDF></x:xmpmeta>"""
+
+
+def _pdf_with_xmp(path, xmp: str | None, padding_objects: int = 0) -> str:
+    import fitz
+
+    doc = fitz.open()
+    doc.new_page()
+    for _ in range(padding_objects):  # push the metadata stream away from object 1
+        doc.update_object(doc.get_new_xref(), "<<>>")
+    if xmp is not None:
+        doc.set_xml_metadata(xmp)
+    doc.save(str(path))
+    doc.close()
+    return str(path)
+
+
+class TestPdfMetadataFixes:
+    """#140: embedded file description, PDF/A detection, and date offsets."""
+
+    @pytest.mark.parametrize(
+        ("xmp", "expected"),
+        [(PDFA_XMP_ATTRIBUTE, True), (PDFA_XMP_ELEMENT_OTHER_PREFIX, True), (NON_PDFA_XMP, False), (None, False)],
+        ids=["attribute", "element-other-prefix", "not-pdfa", "no-xmp"],
+    )
+    def test_pdf_a_detected_from_catalog_metadata(self, tmp_path, xmp, expected):
+        result = parse_pdf_file(_pdf_with_xmp(tmp_path / "a.pdf", xmp, padding_objects=5))
+        assert result["is_pdf_a"] is expected
+
+    def test_malformed_xmp_falls_back_to_text_match(self):
+        assert parsing._xmp_declares_pdf_a('<broken pdfaid:part="3"') is True
+        assert parsing._xmp_declares_pdf_a("<broken PDF/A") is False
+
+    def test_embedded_file_description(self, tmp_path):
+        import fitz
+
+        doc = fitz.open()
+        doc.new_page()
+        doc.embfile_add("notes", b"hello", filename="notes.txt", desc="meeting notes")
+        path = tmp_path / "emb.pdf"
+        doc.save(str(path))
+        doc.close()
+
+        result = parse_pdf_file(str(path))
+        assert result["has_embedded_files"] is True
+        assert result["embedded_files"][0]["description"] == "meeting notes"
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("D:20230324203902+02'00'", "2023-03-24T20:39:02+02:00"),
+            ("D:20230324203902-05'30'", "2023-03-24T20:39:02-05:30"),
+            ("D:20230324203902-0800", "2023-03-24T20:39:02-08:00"),
+            ("D:20230324203902Z00'00'", "2023-03-24T20:39:02+00:00"),
+            ("D:20230324203902Z", "2023-03-24T20:39:02+00:00"),
+            ("D:20230324203902", "2023-03-24T20:39:02"),
+            ("20230324203902+01'00'", "2023-03-24T20:39:02+01:00"),
+            ("D:2023", "2023-01-01T00:00:00"),
+            ("D:20231399000000", "D:20231399000000"),  # invalid month kept verbatim
+            ("garbage", "garbage"),
+            ("", None),
+            (None, None),
+        ],
+    )
+    def test_pdf_date_keeps_offset(self, raw, expected):
+        assert parsing._parse_pdf_date(raw) == expected
+
+    def test_document_dates_keep_offset(self, tmp_path):
+        import fitz
+
+        doc = fitz.open()
+        doc.new_page()
+        doc.set_metadata({"creationDate": "D:20240102030405+02'00'", "modDate": "D:20240102040506-07'00'"})
+        path = tmp_path / "dates.pdf"
+        doc.save(str(path))
+        doc.close()
+
+        metadata = parse_pdf_file(str(path))["metadata"]
+        assert metadata["created"] == "2024-01-02T03:04:05+02:00"
+        assert metadata["modified"] == "2024-01-02T04:05:06-07:00"
