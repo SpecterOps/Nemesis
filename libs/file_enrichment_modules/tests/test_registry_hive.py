@@ -171,11 +171,27 @@ class TestGetSamUserMetadata:
         assert admin["account_expires"] is None
 
     def test_v_value_extracts_full_name_and_comment(self, analyzer):
+        # The V value is longer than regipy's 128-byte trim, so it must be read untrimmed (#124)
         metadata = parsing.get_sam_user_metadata(SAM_HIVE)
-        # Check that full_name and comment keys exist (may be empty strings)
-        admin = metadata[500]
-        assert "full_name" in admin
-        assert "comment" in admin
+        assert metadata[500]["comment"] == "Built-in account for administering the computer/domain"
+        assert metadata[1000]["full_name"] == "IEUser"
+        assert metadata[1007]["full_name"] == "John Doe"
+        assert metadata[1001]["full_name"] == "sshd privsep"
+
+    def test_truncated_v_value_leaves_names_unset(self, analyzer):
+        value = SimpleNamespace(name="V", value=b"\xff" * 64)
+        user_key = MagicMock()
+        user_key.name = "000003E8"
+        user_key.iter_values.return_value = [value]
+        users = MagicMock()
+        users.iter_subkeys.return_value = [user_key]
+        hive = MagicMock()
+        hive.get_key.side_effect = lambda path: users if path.endswith("Users") else MagicMock()
+        with patch.object(parsing, "RegistryHive", return_value=hive):
+            metadata = parsing.get_sam_user_metadata("unused")
+        assert not metadata[1000].get("full_name")
+        assert not metadata[1000].get("comment")
+        user_key.iter_values.assert_called_once_with(trim_values=False)
 
     def test_handles_nonexistent_file_gracefully(self, analyzer):
         metadata = parsing.get_sam_user_metadata("/nonexistent/path/SAM")

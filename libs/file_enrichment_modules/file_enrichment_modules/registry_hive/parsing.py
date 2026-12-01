@@ -279,7 +279,7 @@ def get_sam_user_metadata(sam_file: str) -> dict[int, dict]:
         # Read domain-level F value for password policy (max_pw_age)
         try:
             domain_key = hive.get_key("\\SAM\\Domains\\Account")
-            for value in domain_key.iter_values():
+            for value in domain_key.iter_values(trim_values=False):
                 if value.name == "F":
                     f_raw = _regipy_value_to_bytes(value.value)
                     if f_raw and len(f_raw) >= 0x28:
@@ -302,7 +302,7 @@ def get_sam_user_metadata(sam_file: str) -> dict[int, dict]:
 
                 user_meta: dict = {}
 
-                for value in subkey.iter_values():
+                for value in subkey.iter_values(trim_values=False):
                     # regipy returns REG_BINARY values as hex strings
                     raw = _regipy_value_to_bytes(value.value)
                     if raw is None:
