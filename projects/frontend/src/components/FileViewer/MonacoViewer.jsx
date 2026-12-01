@@ -1,6 +1,7 @@
 import { useTheme } from '@/components/ThemeProvider';
 import Editor from "@monaco-editor/react";
 import { useEffect, useRef, useState } from 'react';
+import { createEditorLayoutLifecycle } from './editorLayoutLifecycle';
 import { StatusButton, StatusSelect } from './StatusBar';
 
 const LoadingComponent = () => (
@@ -26,7 +27,9 @@ const MonacoContentViewer = ({
 }) => {
   const { isDark } = useTheme();
   const editorRef = useRef(null);
-  const mountCleanupRef = useRef(null);
+  const mountCleanupRef = useRef(/** @type {(() => void) | null} */ (null));
+  // Layout lifecycle of the mounted editor (resize listener + observers + one coalesced delayed layout)
+  const layoutRef = useRef(/** @type {{schedule: () => void, dispose: () => void} | null} */ (null));
   const [wordWrapEnabled, setWordWrapEnabled] = useState(false);
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
   const [lineCount, setLineCount] = useState(/** @type {number | null} */ (null));
@@ -52,14 +55,9 @@ const MonacoContentViewer = ({
     'tcl', 'twig', 'typescript', 'vb', 'verilog', 'xml', 'yaml'
   ].sort();
 
-  // Force layout updates when content changes
+  // Lay out again shortly after the content changes (coalesced; cancelled if the editor goes away)
   useEffect(() => {
-    if (editorRef.current) {
-      // Small delay to ensure content is loaded before resizing
-      setTimeout(() => {
-        editorRef.current.layout();
-      }, 100);
-    }
+    layoutRef.current?.schedule();
   }, [content]);
 
   // Update word wrap setting when toggled
@@ -71,31 +69,7 @@ const MonacoContentViewer = ({
     }
   }, [wordWrapEnabled]);
 
-  // Force layout updates when the component is visible
-  useEffect(() => {
-    // Create MutationObserver to detect visibility changes
-    if (typeof MutationObserver !== 'undefined' && editorRef.current) {
-      const observer = new MutationObserver(() => {
-        if (editorRef.current) {
-          editorRef.current.layout();
-        }
-      });
-
-      // Start observing the editor's parent elements for attribute changes
-      const editorElement = editorRef.current.getDomNode()?.parentElement;
-      if (editorElement) {
-        observer.observe(editorElement.parentElement, {
-          attributes: true,
-          childList: false,
-          subtree: false
-        });
-      }
-
-      return () => observer.disconnect();
-    }
-  }, []);
-
-  // Remove the resize listener/observer registered in onMount when the viewer unmounts
+  // Release what onMount registered (its return value is ignored by @monaco-editor/react) when the viewer unmounts
   useEffect(() => () => mountCleanupRef.current?.(), []);
 
   return (
@@ -144,47 +118,15 @@ const MonacoContentViewer = ({
             const modelSub = editor.onDidChangeModelContent(() => setLineCount(editor.getModel()?.getLineCount() ?? null));
             const disposeStatus = () => { cursorSub.dispose(); modelSub.dispose(); };
 
-            // Initial layout
-            setTimeout(() => editor.layout(), 100);
-
-            // Create proper resize handler function for consistent reference
-            const handleResize = () => {
-              editor.layout();
+            // Window resize, container size/visibility changes and a first delayed layout; all released on
+            // unmount or when Monaco disposes the editor
+            const layout = createEditorLayoutLifecycle(editor);
+            layoutRef.current = layout;
+            mountCleanupRef.current = () => {
+              layout.dispose();
+              layoutRef.current = null;
+              disposeStatus();
             };
-
-            // Add event listener for window resize
-            window.addEventListener('resize', handleResize);
-
-            // Create an observer for parent element size changes
-            if (typeof ResizeObserver !== 'undefined') {
-              const resizeObserver = new ResizeObserver(() => {
-                editor.layout();
-              });
-
-              // Observe the parent container for size changes
-              const container = editor.getDomNode()?.parentElement;
-              if (container) {
-                resizeObserver.observe(container);
-
-                // Also observe parent's parent for tab changes
-                if (container.parentElement) {
-                  resizeObserver.observe(container.parentElement);
-                }
-              }
-
-              // Cleanup (onMount's return value is ignored by @monaco-editor/react, so run it on unmount)
-              mountCleanupRef.current = () => {
-                window.removeEventListener('resize', handleResize);
-                resizeObserver.disconnect();
-                disposeStatus();
-              };
-            } else {
-              // Fallback for browsers without ResizeObserver
-              mountCleanupRef.current = () => {
-                window.removeEventListener('resize', handleResize);
-                disposeStatus();
-              };
-            }
           }}
         />
       </div>
