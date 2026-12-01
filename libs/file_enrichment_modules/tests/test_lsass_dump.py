@@ -279,3 +279,48 @@ class TestLsassFindingSeverity:
     def test_nothing_extracted_has_no_severity(self):
         assert lsass_analyzer.credential_severity([bare_session()], [], 0, []) is None
         assert lsass_analyzer.credential_severity([], [], 0, []) is None
+
+
+@pytest.fixture
+def local_timezone(monkeypatch):
+    """Switch the process's local timezone (TZ + tzset) and restore it afterwards."""
+    import time
+
+    def set_tz(tz: str):
+        monkeypatch.setenv("TZ", tz)
+        time.tzset()
+
+    yield set_tz
+    monkeypatch.undo()
+    time.tzset()
+
+
+class TestTicketExpiryUtc:
+    """#96: pypykatz EndTime is naive UTC and must be compared with UTC, not local time."""
+
+    def test_naive_expired_ticket_dropped_west_of_utc(self, local_timezone):
+        local_timezone("Etc/GMT+10")  # UTC-10: naive local time is 10h behind UTC
+        end_time = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=1)
+        assert [c["ssp"] for c in parse_fake(tgt_end_time=end_time)["credentials"]] == ["msv_creds", "dpapi"]
+
+    def test_naive_valid_ticket_kept_east_of_utc(self, local_timezone):
+        local_timezone("Etc/GMT-10")  # UTC+10: naive local time is 10h ahead of UTC
+        end_time = datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=1)
+        assert [c["ssp"] for c in parse_fake(tgt_end_time=end_time)["credentials"]] == [
+            "msv_creds",
+            "dpapi",
+            "kerberos",
+        ]
+
+    @pytest.mark.parametrize(
+        ("end_time", "expected"),
+        [
+            (None, False),
+            (datetime.now(UTC) + timedelta(minutes=5), True),
+            (datetime.now(UTC) - timedelta(minutes=5), False),
+            (datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=5), True),
+            (datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=5), False),
+        ],
+    )
+    def test_ticket_still_valid(self, end_time, expected):
+        assert parsing._ticket_still_valid(end_time) is expected

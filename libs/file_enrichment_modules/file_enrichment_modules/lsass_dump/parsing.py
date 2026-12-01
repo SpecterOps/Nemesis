@@ -4,9 +4,23 @@ Everything here runs in a resource-limited child process (see LsassDumpParser._p
 must stay importable without the storage/database/DPAPI stack and must return JSON-serializable data.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from pypykatz.pypykatz import pypykatz
+
+
+def _ticket_still_valid(end_time: datetime | None) -> bool:
+    """True if a Kerberos ticket's EndTime is in the future.
+
+    pypykatz returns EndTime as a naive datetime in UTC (converted from a FILETIME), so compare it with the current UTC
+    time, never with naive local time.
+    """
+    if end_time is None:
+        return False
+    if end_time.tzinfo is None:
+        return end_time > datetime.now(UTC).replace(tzinfo=None)
+    return end_time > datetime.now(UTC)
+
 
 SSPS = [
     "msv_creds",
@@ -240,7 +254,7 @@ def parse_lsass_dump(dump_file_path: str, target_hostname: str = "unknown") -> d
                 else:
                     target_domain = ticket.DomainName
                 # Keep only valid tickets
-                if ticket.EndTime > datetime.now(ticket.EndTime.tzinfo):
+                if _ticket_still_valid(ticket.EndTime):
                     credentials.append(
                         _credential(
                             target_hostname,
