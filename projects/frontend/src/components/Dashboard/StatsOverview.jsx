@@ -13,7 +13,7 @@ import {
   Server,
   X
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -25,6 +25,7 @@ import {
   XAxis,
   YAxis
 } from 'recharts';
+import { buildQueueRows } from './queueRows';
 
 // Custom tooltip component that can be reused
 // Custom tooltip component with dynamic positioning
@@ -576,6 +577,7 @@ const StatsOverview = () => {
   usePolling(fetchFailedWorkflows, POLL_INTERVAL);
   usePolling(fetchTimeSeriesData, TIME_SERIES_POLL_INTERVAL);
   usePolling(fetchQueueStats, POLL_INTERVAL);
+  const queueRows = useMemo(() => buildQueueRows(queueStats?.queue_details), [queueStats]);
 
   // Processing time breakdown data
   const processingTimeData = enrichmentStats?.metrics?.processing_times && [
@@ -802,42 +804,27 @@ const StatsOverview = () => {
                 <div className="flex justify-center py-4">
                   <div className="animate-spin h-6 w-6 border-2 border-blue-500 rounded-full border-t-transparent" />
                 </div>
-              ) : queueStats?.queue_details ? (() => {
-                // Define the queues we want to display and their friendly names (in display order)
-                const queueDisplayConfig = [
-                  { topic: 'new_file', displayName: 'Files Queued for Processing' },
-                  { topic: 'document_conversion_input', displayName: 'Document Conversion' },
-                  { topic: 'titus_input', displayName: 'Titus' },
-                  { topic: 'dotnet_input', displayName: 'Dotnet Analysis' },
-                  { topic: 'bulk_enrichment_task', displayName: 'Bulk Enrichment Tasks' },
-                ];
-
-                // Filter and map the queue details in the specified order
-                const filteredQueues = queueDisplayConfig
-                  .filter(({ topic }) => queueStats.queue_details[topic])
-                  .map(({ topic, displayName }) => ({
-                    topic,
-                    displayName,
-                    metrics: queueStats.queue_details[topic]
-                  }));
-
-                if (filteredQueues.length === 0) {
-                  return (
-                    <div className="text-center py-4 text-gray-500 dark:text-gray-400 text-sm">
-                      No queue data available
-                    </div>
-                  );
-                }
-
-                return filteredQueues.map(({ topic, displayName, metrics }) => (
-                  <div key={topic} className="flex items-center justify-between px-3 py-1 bg-white dark:bg-gray-700 rounded shadow-sm">
-                    <span className="text-base font-medium text-gray-700 dark:text-gray-300">{displayName}</span>
-                    <span className="text-base font-bold text-blue-600 dark:text-blue-400">
-                      {metrics.total_messages.toLocaleString()}
-                    </span>
+              ) : queueRows.length > 0 ? (
+                queueRows.map((row) => (
+                  <div key={row.topic} className="flex items-center justify-between gap-3 px-3 py-1 bg-white dark:bg-gray-700 rounded shadow-sm">
+                    <span className="min-w-0 truncate text-base font-medium text-gray-700 dark:text-gray-300" title={row.topic}>{row.label}</span>
+                    {row.status === 'ok' ? (
+                      <span
+                        className="shrink-0 text-sm text-gray-600 dark:text-gray-300"
+                        title={`${row.ready.toLocaleString()} waiting, ${row.inFlight.toLocaleString()} being processed, ${row.consumers} consumer${row.consumers === 1 ? '' : 's'}`}
+                      >
+                        <span className="text-base font-bold text-blue-600 dark:text-blue-400">{row.ready.toLocaleString()}</span> ready
+                        <span className="mx-1 text-gray-400">·</span>
+                        <span className="font-semibold">{row.inFlight.toLocaleString()}</span> in-flight
+                      </span>
+                    ) : (
+                      <span className="shrink-0 text-sm font-medium text-amber-700 dark:text-amber-400" title={row.error ?? undefined}>
+                        {row.status === 'missing' ? 'Queue not created yet' : 'Unavailable'}
+                      </span>
+                    )}
                   </div>
-                ));
-              })() : (
+                ))
+              ) : (
                 <div className="text-center py-4 text-gray-500 dark:text-gray-400 text-sm">
                   No queue data available
                 </div>
