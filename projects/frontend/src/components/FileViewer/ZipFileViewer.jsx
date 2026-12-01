@@ -4,8 +4,7 @@ import { AlertCircle, ChevronDown, ChevronRight, FileText, Folder, Search, X } f
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import MonacoContentViewer from './MonacoViewer';
 import { getMonacoLanguage } from './languageMap';
-
-const MAX_DISPLAYABLE_SIZE = 2 * 1024 * 1024; // 2MB text file display limit
+import { entryText } from './zipEntryText.js';
 // Archives can hold 100k+ entries; render at most this many children per folder at a time
 const CHILDREN_PAGE_SIZE = 500;
 
@@ -43,6 +42,9 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
     const [openFiles, setOpenFiles] = useState([]);
     const [activeTab, setActiveTab] = useState(null);
     const [fileContents, setFileContents] = useState({});
+    // Entries shown on their first 10 MB: path -> {canLoadFull}
+    const [truncatedFiles, setTruncatedFiles] = useState({});
+    const [loadingFull, setLoadingFull] = useState(null);
     const [loading, setLoading] = useState(true);
     const [extracting, setExtracting] = useState(false);
     const [searchTerm, setSearchTerm] = useState('');
@@ -223,21 +225,20 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
             setOpenFiles([...openFiles, file]);
         }
         setActiveTab(file.path);
-        if (!fileContents[file.path]) {
+        if (!(file.path in fileContents)) {
             try {
                 setExtracting(true);
                 const zipObject = file.zipObject;
-                if (file.size > MAX_DISPLAYABLE_SIZE) {
-                    setFileContents(prev => ({ ...prev, [file.path]: `File is too large to display (${formatFileSize(file.size)}). Maximum size is ${formatFileSize(MAX_DISPLAYABLE_SIZE)}.` }));
-                    setExtracting(false);
-                    return;
-                }
                 const isBinary = isLikelyBinaryFile(file.name);
                 if (isBinary) {
                     setFileContents(prev => ({ ...prev, [file.path]: `Binary file content cannot be displayed. File size: ${formatFileSize(file.size)}` }));
                 } else {
-                    const content = await zipObject.async('string');
-                    setFileContents(prev => ({ ...prev, [file.path]: content }));
+                    // Large entries open on their first 10 MB ("Load full file" in the status bar shows the rest)
+                    const shown = entryText(await zipObject.async('uint8array'));
+                    setFileContents(prev => ({ ...prev, [file.path]: shown.text }));
+                    if (shown.truncated) {
+                        setTruncatedFiles(prev => ({ ...prev, [file.path]: { canLoadFull: shown.canLoadFull } }));
+                    }
                 }
                 setExtracting(false);
             } catch (err) {
@@ -245,6 +246,23 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
                 setFileContents(prev => ({ ...prev, [file.path]: `Error loading file: ${err.message}` }));
                 setExtracting(false);
             }
+        }
+    };
+    const loadFullFile = async (file) => {
+        if (loadingFull) return;
+        setLoadingFull(file.path);
+        try {
+            const shown = entryText(await file.zipObject.async('uint8array'), true);
+            setFileContents(prev => ({ ...prev, [file.path]: shown.text }));
+            setTruncatedFiles(prev => {
+                const next = { ...prev };
+                delete next[file.path];
+                return next;
+            });
+        } catch (err) {
+            console.error('Error extracting file:', err);
+        } finally {
+            setLoadingFull(null);
         }
     };
     const closeTab = (path, e) => {
@@ -446,11 +464,14 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
                                                 }}
                                             >
                                                 <MonacoContentViewer
-                                                    content={fileContents[file.path] || 'Loading file content...'}
+                                                    content={fileContents[file.path] ?? 'Loading file content...'}
                                                     language={getMonacoLanguage(file.name || '')}
                                                     onLanguageChange={() => { }}
                                                     showLanguageSelect={false}
-                                                    key={`${file.path}-${!!fileContents[file.path]}`}
+                                                    isTruncated={!!truncatedFiles[file.path]}
+                                                    onShowFullContent={truncatedFiles[file.path]?.canLoadFull ? () => loadFullFile(file) : null}
+                                                    isLoadingFullContent={loadingFull === file.path}
+                                                    key={`${file.path}-${file.path in fileContents}`}
                                                 />
                                             </div>
                                         ))}
