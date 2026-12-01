@@ -25,12 +25,15 @@ logger = get_logger(__name__)
 def _read_report_data(conn: sqlite3.Connection) -> dict:
     conn.text_factory = lambda x: x.decode("utf-8", errors="replace")
     require_tables(conn, "cookies")
-    now_chromium = int((datetime.now(UTC).timestamp() - 11644473600) * 1000000)
+    # Chromium timestamps count microseconds from 1601-01-01, which is 11644473600 s before the Unix epoch
+    now_chromium = int((datetime.now(UTC).timestamp() + 11644473600) * 1000000)
     return {
         "cookie_count": conn.execute("SELECT COUNT(*) FROM cookies").fetchone()[0],
-        # Count of non-expired cookies at time of processing
+        # Count of non-expired cookies at time of processing. Session cookies store expires_utc = 0 (no expiry), so
+        # they count as live, not expired.
         "non_expired_count": conn.execute(
-            "SELECT COUNT(*) FROM cookies WHERE expires_utc IS NULL OR expires_utc > ?", (now_chromium,)
+            "SELECT COUNT(*) FROM cookies WHERE expires_utc IS NULL OR expires_utc = 0 OR expires_utc > ?",
+            (now_chromium,),
         ).fetchone()[0],
         "recent": conn.execute("""
             SELECT host_key, name, last_access_utc
