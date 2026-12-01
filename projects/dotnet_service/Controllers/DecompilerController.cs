@@ -64,12 +64,13 @@ namespace ILSpyDecompilerService.Controllers
 
             try
             {
-                _logger.LogInformation("Processing decompilation request for object ID: {ObjectId}", inputMessage.ObjectId);
+                _logger.LogInformation("Processing decompilation request for object ID: {ObjectId}", inputMessage?.ObjectId);
 
-                if (string.IsNullOrEmpty(inputMessage.ObjectId))
+                if (string.IsNullOrEmpty(inputMessage?.ObjectId))
                 {
-                    _logger.LogError("Invalid input message - ObjectId is null or empty");
-                    return BadRequest("ObjectId is required");
+                    // Can never succeed: drop it rather than have Dapr retry a 400
+                    _logger.LogError("Invalid input message - ObjectId is null or empty; dropping it");
+                    return Ok(DeliveryPolicy.Drop);
                 }
 
                 var objectId = inputMessage.ObjectId;
@@ -93,7 +94,8 @@ namespace ILSpyDecompilerService.Controllers
                     _logger.LogDebug("File decompiled to: {outputDirectory}", outputDirectory);
 
                     // Create ZIP file
-                    decompilationObjectId = Guid.NewGuid().ToString();
+                    // Stable per input object, so a retried request overwrites its own zip instead of orphaning one
+                    decompilationObjectId = DeliveryPolicy.DecompilationObjectId(objectId);
                     zipFilePath = Path.Combine(Path.GetTempPath(), decompilationObjectId);
                     await _decompilerEngine.CreateZipFromDirectoryAsync(outputDirectory, zipFilePath);
 
@@ -121,8 +123,14 @@ namespace ILSpyDecompilerService.Controllers
 
                 return Ok(new { success = true, outputId = decompilationObjectId, analysisResult = analysisResult });
             }
+            catch (Exception ex) when (DeliveryPolicy.IsPermanent(ex))
+            {
+                _logger.LogWarning(ex, "Object {ObjectId} no longer exists; dropping the request", inputMessage?.ObjectId);
+                return Ok(DeliveryPolicy.Drop);
+            }
             catch (Exception ex)
             {
+                // Transient (storage or Dapr unavailable): Dapr retries it, a bounded number of times
                 _logger.LogError(ex, "Failed to process decompilation request for object ID: {ObjectId}", inputMessage?.ObjectId);
                 return StatusCode(500, new { success = false, error = ex.Message });
             }

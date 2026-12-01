@@ -10,6 +10,13 @@
     <ManageCentralPackageVersionsAutomatically>false</ManageCentralPackageVersionsAutomatically>
   </PropertyGroup>
 
+  <!-- The test project lives in tests/ and builds separately -->
+  <ItemGroup>
+    <Compile Remove="tests/**" />
+    <Content Remove="tests/**" />
+    <None Remove="tests/**" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Dapr.AspNetCore" Version="1.19.1" />
     <PackageReference Include="Dapr.Client" Version="1.19.1" />
