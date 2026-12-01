@@ -9,6 +9,13 @@ networks:
   dev-host: {}
 
 services:
+  traefik:
+    environment:
+      # The Vite dev server (frontend below) serves each source module and dependency chunk as its own request,
+      # several hundred on the first page load, far over the production per-client limit (infra/traefik/config/auth.yml)
+      - TRAEFIK_RATE_LIMIT_AVERAGE=2000
+      - TRAEFIK_RATE_LIMIT_BURST=5000
+
   web-api:
     image: !reset null
     build:

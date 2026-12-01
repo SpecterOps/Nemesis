@@ -15,8 +15,9 @@ http:
 {{- end }}
 {{- end }}
     # Applied to the whole websecure entry point: a per-client cap far above what the UI or the CLI needs,
-    # so the login can't be guessed at full speed (failed logins are in the access log)
+    # so the login can't be guessed at full speed (failed logins are in the access log). The dev override
+    # (compose.override.yaml) raises it: the Vite dev server serves every module as its own request.
     rate-limit:
       rateLimit:
-        average: 100
-        burst: 200
+        average: {{ env "TRAEFIK_RATE_LIMIT_AVERAGE" | default "100" }}
+        burst: {{ env "TRAEFIK_RATE_LIMIT_BURST" | default "200" }}
