@@ -95,7 +95,6 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
           {store.last_status && (
             <span className={`text-xs ${statusStyle[store.last_status] || ''}`} title={store.last_checked_at || ''}>
               last lookup: {store.last_status}
-              {store.last_error ? ` (${store.last_error})` : ''}
             </span>
           )}
         </div>
@@ -120,6 +119,9 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
           </button>
         )}
       </div>
+      {store.last_error && (
+        <p className={`text-xs break-words ${statusStyle[store.last_status] || ''}`}>{store.last_error}</p>
+      )}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
         <div className="md:col-span-6">
           <input className={INPUT} value={draft.url} aria-label="URL" onChange={(e) => setDraft({ ...draft, url: e.target.value })} />
