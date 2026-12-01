@@ -14,6 +14,7 @@ import (
 
 	"github.com/specterops/nemesis/titus-scanner/internal/config"
 	"github.com/specterops/nemesis/titus-scanner/internal/models"
+	s3client "github.com/specterops/nemesis/titus-scanner/internal/s3client"
 )
 
 // --- mock implementations ---
@@ -288,8 +289,8 @@ func TestBulk_MixedResults(t *testing.T) {
 	resp := doBulk(t, h, bulkBody(
 		entry("e1", "ok"),
 		entry("e2", "fail-dl"),
-		entry("e3", ""),         // empty object_id
-		entry("e1", "ok-dupe"),  // duplicate entryId
+		entry("e3", ""),        // empty object_id
+		entry("e1", "ok-dupe"), // duplicate entryId
 	))
 
 	want := []string{"SUCCESS", "RETRY", "DROP", "DROP"}
@@ -344,5 +345,76 @@ func TestBulk_PreservesEntryOrder(t *testing.T) {
 		if resp.Statuses[i].EntryID != want {
 			t.Errorf("[%d] entryId = %q, want %q", i, resp.Statuses[i].EntryID, want)
 		}
+	}
+}
+
+// testHandlerCounting is testHandler with a Dapr publish endpoint that answers `status` and counts publishes.
+func testHandlerCounting(t *testing.T, dl *mockDownloader, sc *mockScanner, status int) (*Handler, *atomic.Int32) {
+	t.Helper()
+	var count atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		count.Add(1)
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(srv.Close)
+	cfg := &config.Config{
+		MaxFileSizeMB:      200,
+		DaprHTTPPort:       srv.URL[strings.LastIndex(srv.URL, ":")+1:],
+		PubsubName:         "titus",
+		OutputTopic:        "titus_output",
+		MaxConcurrentFiles: sc.size,
+		BulkMaxMessages:    100,
+	}
+	return newHandler(cfg, sc, dl), &count
+}
+
+func failingDownloader(err error) *mockDownloader {
+	return &mockDownloader{fn: func(_ context.Context, _ string, _ int64) (string, int64, error) { return "", 0, err }}
+}
+
+func TestBulk_PermanentDownloadErrors_ReportOnceAndSucceed(t *testing.T) {
+	for _, err := range []error{
+		fmt.Errorf("stat: %w", s3client.ErrTooLarge),
+		fmt.Errorf("stat: %w: NoSuchKey", s3client.ErrNotFound),
+	} {
+		h, published := testHandlerCounting(t, failingDownloader(err), okScanner(2), http.StatusNoContent)
+		resp := doBulk(t, h, bulkBody(entry("e1", "obj-1")))
+		if resp.Statuses[0].Status != "SUCCESS" {
+			t.Errorf("%v: status = %s, want SUCCESS (retrying can't help)", err, resp.Statuses[0].Status)
+		}
+		if published.Load() != 1 {
+			t.Errorf("%v: published %d results, want 1 error result", err, published.Load())
+		}
+	}
+}
+
+func TestBulk_PermanentDownloadError_RetriesWhenTheReportCantBePublished(t *testing.T) {
+	h, _ := testHandlerCounting(t, failingDownloader(s3client.ErrTooLarge), okScanner(2), http.StatusInternalServerError)
+	resp := doBulk(t, h, bulkBody(entry("e1", "obj-1")))
+	if resp.Statuses[0].Status != "RETRY" {
+		t.Errorf("status = %s, want RETRY", resp.Statuses[0].Status)
+	}
+}
+
+func TestBulk_TransientDownloadError_RetriesWithoutPublishing(t *testing.T) {
+	h, published := testHandlerCounting(t, failingDownloader(fmt.Errorf("minio down")), okScanner(2), http.StatusNoContent)
+	resp := doBulk(t, h, bulkBody(entry("e1", "obj-1")))
+	if resp.Statuses[0].Status != "RETRY" {
+		t.Errorf("status = %s, want RETRY", resp.Statuses[0].Status)
+	}
+	if published.Load() != 0 {
+		t.Errorf("published %d results on a transient error, want 0 (each retry used to flood titus_output)", published.Load())
+	}
+}
+
+func TestBulk_ScanFailure_RetriesWhenTheReportCantBePublished(t *testing.T) {
+	sc := &mockScanner{
+		fn:   func(_ context.Context, _, _ string) (*models.ScanResult, error) { return nil, fmt.Errorf("corrupt") },
+		size: 2,
+	}
+	h, _ := testHandlerCounting(t, okDownloader(), sc, http.StatusInternalServerError)
+	resp := doBulk(t, h, bulkBody(entry("e1", "obj-1")))
+	if resp.Statuses[0].Status != "RETRY" {
+		t.Errorf("status = %s, want RETRY", resp.Statuses[0].Status)
 	}
 }

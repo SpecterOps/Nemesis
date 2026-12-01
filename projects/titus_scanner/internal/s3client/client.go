@@ -2,6 +2,7 @@ package s3client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,6 +12,12 @@ import (
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
+)
+
+// Errors that retrying can't fix: the object is gone, or bigger than the scan limit.
+var (
+	ErrNotFound = errors.New("object not found")
+	ErrTooLarge = errors.New("object exceeds the size limit")
 )
 
 // Options holds configuration for connecting to S3-compatible storage.
@@ -70,6 +77,9 @@ func (c *Client) Download(ctx context.Context, objectID string, maxSizeBytes int
 	// Get object metadata to check size
 	info, err := c.client.StatObject(ctx, c.bucket, objectID, minio.StatObjectOptions{})
 	if err != nil {
+		if minio.ToErrorResponse(err).Code == "NoSuchKey" {
+			return "", 0, fmt.Errorf("failed to stat object %s: %w: %w", objectID, ErrNotFound, err)
+		}
 		return "", 0, fmt.Errorf("failed to stat object %s: %w", objectID, err)
 	}
 
@@ -82,8 +92,8 @@ func (c *Client) Download(ctx context.Context, objectID string, maxSizeBytes int
 
 	if maxSizeBytes > 0 && objectSize > maxSizeBytes {
 		return "", objectSize, fmt.Errorf(
-			"object %s size %d bytes (%d MB) exceeds limit %d bytes (%d MB)",
-			objectID, objectSize, objectSize/(1024*1024),
+			"%w: object %s size %d bytes (%d MB) exceeds limit %d bytes (%d MB)",
+			ErrTooLarge, objectID, objectSize, objectSize/(1024*1024),
 			maxSizeBytes, maxSizeBytes/(1024*1024),
 		)
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,8 +14,8 @@ import (
 	"time"
 
 	"github.com/specterops/nemesis/titus-scanner/internal/config"
-	s3client "github.com/specterops/nemesis/titus-scanner/internal/s3client"
 	"github.com/specterops/nemesis/titus-scanner/internal/models"
+	s3client "github.com/specterops/nemesis/titus-scanner/internal/s3client"
 	"github.com/specterops/nemesis/titus-scanner/internal/scanner"
 )
 
@@ -185,11 +186,22 @@ func (h *Handler) processEvent(ctx context.Context, input models.TitusInput) err
 	// Download the file from S3 storage to a temporary location
 	tmpPath, fileSize, err := h.storage.Download(ctx, input.ObjectID, int64(h.cfg.MaxFileSizeMB)*1024*1024)
 	if err != nil {
+		if errors.Is(err, s3client.ErrTooLarge) || errors.Is(err, s3client.ErrNotFound) {
+			// Retrying can't help: report the failed scan once and finish the message
+			slog.Warn("File cannot be scanned; reporting it and not retrying",
+				"object_id", input.ObjectID,
+				"error", err,
+			)
+			if pubErr := h.publishEmptyResult(input, startTime, err.Error()); pubErr != nil {
+				return fmt.Errorf("publish failed: %w", pubErr)
+			}
+			return nil
+		}
+		// Transient (storage unavailable): retried by the pubsub policy, so no result is published for this attempt
 		slog.Error("Failed to download file from storage",
 			"object_id", input.ObjectID,
 			"error", err,
 		)
-		h.publishEmptyResult(input, startTime, err.Error())
 		return fmt.Errorf("s3 download failed: %w", err)
 	}
 	defer cleanupTempFile(tmpPath)
@@ -208,9 +220,11 @@ func (h *Handler) processEvent(ctx context.Context, input models.TitusInput) err
 			"object_id", input.ObjectID,
 			"error", err,
 		)
-		h.publishEmptyResult(input, startTime, err.Error())
 		// Scan errors are typically permanent (corrupt file, unsupported format).
-		// Publish empty result so the workflow can proceed; don't retry.
+		// Publish empty result so the workflow can proceed; don't retry unless that publish fails.
+		if pubErr := h.publishEmptyResult(input, startTime, err.Error()); pubErr != nil {
+			return fmt.Errorf("publish failed: %w", pubErr)
+		}
 		return nil
 	}
 
@@ -298,7 +312,7 @@ func (h *Handler) publishResult(ctx context.Context, output models.TitusOutput) 
 
 // publishEmptyResult sends an empty scan result when processing fails,
 // so that downstream consumers know the scan was attempted but failed.
-func (h *Handler) publishEmptyResult(input models.TitusInput, startTime time.Time, errMsg string) {
+func (h *Handler) publishEmptyResult(input models.TitusInput, startTime time.Time, errMsg string) error {
 	duration := time.Since(startTime)
 	output := models.TitusOutput{
 		ObjectID:   input.ObjectID,
@@ -328,7 +342,9 @@ func (h *Handler) publishEmptyResult(input models.TitusInput, startTime time.Tim
 			"object_id", input.ObjectID,
 			"error", err,
 		)
+		return err
 	}
+	return nil
 }
 
 // cleanupTempFile removes a temporary file or directory, logging any error.
