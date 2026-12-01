@@ -19,6 +19,12 @@ logger = get_logger(__name__)
 #   License: BSD 3-clause
 
 
+PUTTY_SESSION_HEADER = re.compile(
+    r"^\[(?:HKEY_CURRENT_USER|HKEY_USERS\\[^\\\]]+)\\Software\\SimonTatham\\PuTTY\\Sessions\\([^\\\]]+)\]$",
+    re.IGNORECASE,
+)
+
+
 class PuttyParser(EnrichmentModule):
     name: str = "putty_parser"
     dependencies: list[str] = []
@@ -37,10 +43,12 @@ class PuttyParser(EnrichmentModule):
 rule has_putty_reg
 {
     strings:
-        // regedit exports are UTF-16LE ("Windows Registry Editor Version 5.00"), REGEDIT4 files are ANSI
-        $putty_header = "HKEY_CURRENT_USER\\\\Software\\\\SimonTatham\\\\PuTTY" nocase ascii wide
+        // regedit exports are UTF-16LE ("Windows Registry Editor Version 5.00"), REGEDIT4 files are ANSI.
+        // Exports of another user's hive (or from an offline hive loaded by an admin) use HKEY_USERS\\<SID>.
+        $putty_hkcu = "HKEY_CURRENT_USER\\\\Software\\\\SimonTatham\\\\PuTTY" nocase ascii wide
+        $putty_hku = /\\[HKEY_USERS\\\\[^\\\\\\]\\r\\n]{1,256}\\\\Software\\\\SimonTatham\\\\PuTTY/ nocase ascii wide
     condition:
-        $putty_header
+        $putty_hkcu or $putty_hku
 }
         """)
 
@@ -103,8 +111,9 @@ rule has_putty_reg
                 if current_session and current_data:
                     sessions.append({"session_name": current_session, **current_data})
 
-                # Start new session; keys outside a PuTTY session are ignored
-                match = re.search(r"Sessions\\(.+?)\]", line)
+                # Every header ends the previous key. Only PuTTY session keys (under HKEY_CURRENT_USER or
+                # HKEY_USERS\<SID>) start a new session; SshHostKeys, deletions ("[-...]") etc. are ignored.
+                match = PUTTY_SESSION_HEADER.match(line)
                 current_session = match.group(1) if match else None
                 current_data = {}
                 continue

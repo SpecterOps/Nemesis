@@ -93,3 +93,49 @@ async def test_end_to_end(tmp_path, encoding):
 async def test_non_putty_reg_not_processed(tmp_path):
     should, _ = await run(b'REGEDIT4\n\n[HKEY_CURRENT_USER\\Software\\Other]\n"a"="b"\n', tmp_path)
     assert should is False
+
+
+HKU_REG = """Windows Registry Editor Version 5.00
+
+[HKEY_USERS\\S-1-5-21-1111-2222-3333-1001\\Software\\SimonTatham\\PuTTY\\Sessions\\backup]
+"HostName"="backup.example"
+"UserName"="svc"
+
+[HKEY_USERS\\S-1-5-21-1111-2222-3333-1001\\Software\\SimonTatham\\PuTTY\\SshHostKeys]
+"ssh-ed25519@22:backup.example"="0xabcd"
+
+[HKEY_USERS\\S-1-5-21-1111-2222-3333-1001\\Software\\SimonTatham\\PuTTY\\Sessions\\backup\\Extra]
+"HostName"="not-a-session"
+
+[HKEY_CURRENT_USER\\Software\\Other\\Sessions\\fake]
+"HostName"="other.example"
+
+[-HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\deleted]
+"""
+
+
+def test_every_header_ends_the_session(parser):
+    """#118: a non-session header (SshHostKeys) must not merge its values into the previous session."""
+    sessions = parser._parse_putty_reg(REG)
+    assert [s["session_name"] for s in sessions] == ["prod%20db", "jump"]
+    assert "ssh-ed25519@22:db.example" not in sessions[0]
+
+
+def test_hkey_users_sessions_parsed(parser):
+    sessions = parser._parse_putty_reg(HKU_REG)
+    assert sessions == [{"session_name": "backup", "HostName": "backup.example", "UserName": "svc"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-8"])
+async def test_hkey_users_export_processed(tmp_path, encoding):
+    should, result = await run(HKU_REG.encode(encoding), tmp_path)
+    assert should is True
+    assert [s["HostName"] for s in result.results["sessions"]] == ["backup.example"]
+
+
+@pytest.mark.asyncio
+async def test_hkey_users_non_putty_not_processed(tmp_path):
+    data = b'REGEDIT4\n\n[HKEY_USERS\\S-1-5-21-1-2-3-1001\\Software\\Other]\n"a"="b"\n'
+    should, _ = await run(data, tmp_path)
+    assert should is False
