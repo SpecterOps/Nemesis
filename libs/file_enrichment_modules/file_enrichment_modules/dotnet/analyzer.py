@@ -146,7 +146,7 @@ class DotNetAnalyzer(EnrichmentModule):
             file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
 
             # publish a `dotnet-input` message for the process-heavy decompilation and InspectAssembly analysis in `dotnet_service`
-            dotnet_input = DotNetInput(object_id=object_id)
+            dotnet_input = DotNetInput(object_id=object_id, file_name=file_enriched.file_name)
             async with DaprClient() as client:
                 await client.publish_event(
                     pubsub_name=DOTNET_PUBSUB,

@@ -98,6 +98,7 @@ class Alert(NemesisModel):
 
 class DotNetInput(NemesisModel):
     object_id: UUID
+    file_name: str  # names the decompiled sources' zip
 
 
 class DotNetMethodInfo(BaseModel):
@@ -417,6 +418,150 @@ class FileEnriched(File):
     mime_type: str
     is_plaintext: bool
     is_container: bool
+
+
+##########################################
+#
+# Results published by external analysis services (titus_scanner, dotnet_service), stored by file_enrichment
+#
+##########################################
+class FindingSummaryMetadata(NemesisModel):
+    summary: str
+
+
+class FindingSummaryObject(NemesisModel):
+    """A finding's markdown summary display object (a FileObject of type "finding_summary")."""
+
+    type: Literal["finding_summary"]
+    metadata: FindingSummaryMetadata
+
+    def to_file_object(self) -> FileObject:
+        return FileObject(type=self.type, metadata=self.metadata.model_dump())
+
+
+class _ExternalFinding(NemesisModel):
+    category: FindingCategory
+    finding_name: str
+    origin_type: FindingOrigin
+    origin_name: str
+    object_id: UUID
+    severity: int = Field(ge=0, le=10)
+    data: list[FindingSummaryObject]
+
+    def _raw_data(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def to_finding(self) -> Finding:
+        return Finding(
+            category=self.category,
+            finding_name=self.finding_name,
+            origin_type=self.origin_type,
+            origin_name=self.origin_name,
+            object_id=self.object_id,
+            severity=self.severity,
+            raw_data=self._raw_data(),
+            data=[obj.to_file_object() for obj in self.data],
+        )
+
+
+class TitusFindingRawData(BaseModel):
+    match: MatchInfo
+
+
+class TitusFinding(_ExternalFinding):
+    raw_data: TitusFindingRawData
+
+    def _raw_data(self) -> dict[str, Any]:
+        return {"match": self.raw_data.match.model_dump()}
+
+
+class DotNetFinding(_ExternalFinding):
+    raw_data: DotNetAssemblyAnalysis
+
+    def _raw_data(self) -> dict[str, Any]:
+        return self.raw_data.model_dump()
+
+
+class TitusResults(BaseModel):
+    matches: list[MatchInfo]
+    stats: ScanStats
+
+
+class DotNetResults(BaseModel):
+    inspect_assembly: DotNetAssemblyAnalysis
+
+
+class DecompilationTransformMetadata(NemesisModel):
+    file_name: str
+    offer_as_download: bool
+    display_title: str
+
+
+class DecompilationTransform(NemesisModel):
+    type: Literal["decompilation"]
+    object_id: UUID
+    metadata: DecompilationTransformMetadata
+
+    def to_transform(self) -> Transform:
+        return Transform(type=self.type, object_id=self.object_id, metadata=self.metadata.model_dump())
+
+
+class DerivedFile(NemesisModel):
+    """An output file to submit as a new file derived from the analyzed one (inherits its metadata)."""
+
+    object_id: UUID
+    path_suffix: Annotated[str, Field(min_length=1, pattern=r"^[^/\\]+$")]  # one file name, appended to the parent path
+
+
+class TitusEnrichmentResult(NemesisModel):
+    """titus_scanner's result for one scanned file (titus/titus_output)."""
+
+    object_id: UUID
+    module_name: Literal["titus"]
+    workflow_id: str  # the file_enrichment workflow that submitted the scan
+    results: TitusResults
+    findings: list[TitusFinding] = []
+
+    @property
+    def has_results(self) -> bool:
+        """A scan without matches stores nothing (it only counts as a successful module)."""
+        return bool(self.results.matches)
+
+    def to_enrichment_result(self) -> EnrichmentResult:
+        return EnrichmentResult(
+            module_name=self.module_name,
+            results={
+                "matches": [match.model_dump() for match in self.results.matches],
+                "stats": self.results.stats.model_dump(),
+            },
+            findings=[finding.to_finding() for finding in self.findings],
+        )
+
+
+class DotNetEnrichmentResult(NemesisModel):
+    """dotnet_service's result for one processed assembly (dotnet/dotnet_output)."""
+
+    object_id: UUID
+    module_name: Literal["dotnet_service"]
+    results: DotNetResults | None = None
+    findings: list[DotNetFinding] = []
+    transforms: list[DecompilationTransform] = []
+    derived_files: list[DerivedFile] = []
+
+    @property
+    def has_results(self) -> bool:
+        return True
+
+    def to_enrichment_result(self) -> EnrichmentResult:
+        return EnrichmentResult(
+            module_name=self.module_name,
+            results={"inspect_assembly": self.results.inspect_assembly.model_dump()} if self.results else {},
+            transforms=[transform.to_transform() for transform in self.transforms],
+            findings=[finding.to_finding() for finding in self.findings],
+        )
+
+
+ExternalEnrichmentResult = Annotated[TitusEnrichmentResult | DotNetEnrichmentResult, Field(discriminator="module_name")]
 
 
 ##########################################

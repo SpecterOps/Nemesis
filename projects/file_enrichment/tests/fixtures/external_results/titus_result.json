@@ -1,0 +1,136 @@
+{
+  "object_id": "8c4ad9b5-3c1a-4c55-9f5e-1f8f2a6e0c11",
+  "module_name": "titus",
+  "workflow_id": "file_enrichment.8c4ad9b5",
+  "results": {
+    "matches": [
+      {
+        "rule_name": "AWS API Credentials",
+        "rule_id": "np.aws.6",
+        "rule_type": "secret",
+        "matched_content": "AKIAEXAMPLE",
+        "location": {
+          "line": 2,
+          "column": 21
+        },
+        "snippet": "aws_access_key_id = AKIAEXAMPLE",
+        "file_path": "config/aws.ini",
+        "git_commit": null,
+        "validation_result": {
+          "status": "invalid",
+          "confidence": 0.9,
+          "message": "rejected",
+          "validated_at": "2026-01-01T00:00:00Z",
+          "details": {
+            "account": "unknown"
+          }
+        }
+      },
+      {
+        "rule_name": "Generic Password",
+        "rule_id": "np.generic.5",
+        "rule_type": "secret",
+        "matched_content": "hunter2",
+        "location": {
+          "line": 5,
+          "column": 1
+        },
+        "snippet": "password = \"hunter2\"",
+        "file_path": null,
+        "git_commit": {
+          "commit_id": "abc",
+          "author": "Dev",
+          "author_email": "dev@example.com",
+          "commit_date": "1753487005 -0700",
+          "message": "add config"
+        }
+      }
+    ],
+    "stats": {
+      "blobs_seen": 1,
+      "blobs_scanned": 1,
+      "bytes_seen": 100,
+      "bytes_scanned": 100,
+      "matches_found": 2
+    }
+  },
+  "findings": [
+    {
+      "category": "credential",
+      "finding_name": "titus_secret",
+      "origin_type": "enrichment_module",
+      "origin_name": "titus",
+      "object_id": "8c4ad9b5-3c1a-4c55-9f5e-1f8f2a6e0c11",
+      "severity": 4,
+      "raw_data": {
+        "match": {
+          "rule_name": "AWS API Credentials",
+          "rule_id": "np.aws.6",
+          "rule_type": "secret",
+          "matched_content": "AKIAEXAMPLE",
+          "location": {
+            "line": 2,
+            "column": 21
+          },
+          "snippet": "aws_access_key_id = AKIAEXAMPLE",
+          "file_path": "config/aws.ini",
+          "git_commit": null,
+          "validation_result": {
+            "status": "invalid",
+            "confidence": 0.9,
+            "message": "rejected",
+            "validated_at": "2026-01-01T00:00:00Z",
+            "details": {
+              "account": "unknown"
+            }
+          }
+        }
+      },
+      "data": [
+        {
+          "type": "finding_summary",
+          "metadata": {
+            "summary": "# AWS API Credentials\n\n### Metadata\n* **Finding ID**: 00000000-0000-4000-8000-000000000000\n* **Rule Type**: secret\n* **Rule ID**: `np.aws.6`\n* **File Path**: `config/aws.ini`\n\n### Detected Match\n\n**Location**: Line 2, Column 21\n\n**Match**:\n```\nAKIAEXAMPLE\n```\n**Context**:\n```\naws_access_key_id = AKIAEXAMPLE\n```\n\n### Validation Result\n\n* **Status**: INACTIVE\n* **Confidence**: 90%\n* **Message**: rejected\n\n**Details**:\n\n  - account: unknown\n"
+          }
+        }
+      ]
+    },
+    {
+      "category": "credential",
+      "finding_name": "titus_secret",
+      "origin_type": "enrichment_module",
+      "origin_name": "titus",
+      "object_id": "8c4ad9b5-3c1a-4c55-9f5e-1f8f2a6e0c11",
+      "severity": 7,
+      "raw_data": {
+        "match": {
+          "rule_name": "Generic Password",
+          "rule_id": "np.generic.5",
+          "rule_type": "secret",
+          "matched_content": "hunter2",
+          "location": {
+            "line": 5,
+            "column": 1
+          },
+          "snippet": "password = \"hunter2\"",
+          "file_path": null,
+          "git_commit": {
+            "commit_id": "abc",
+            "author": "Dev",
+            "author_email": "dev@example.com",
+            "commit_date": "1753487005 -0700",
+            "message": "add config"
+          }
+        }
+      },
+      "data": [
+        {
+          "type": "finding_summary",
+          "metadata": {
+            "summary": "# Generic Password\n\n### Metadata\n* **Finding ID**: 00000000-0000-4000-8000-000000000000\n* **Rule Type**: secret\n* **Rule ID**: `np.generic.5`\n* **Git Commit**: `abc`\n* **Author**: Dev (dev@example.com)\n* **Commit Date**: 2025-07-25 23:43:25 -0700\n* **Commit Message**: add config\n\n### Detected Match\n\n**Location**: Line 5, Column 1\n\n**Match**:\n```\nhunter2\n```\n**Context**:\n```\npassword = \"hunter2\"\n```\n"
+          }
+        }
+      ]
+    }
+  ]
+}

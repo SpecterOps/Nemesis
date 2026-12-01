@@ -98,7 +98,8 @@ namespace ILSpyDecompilerService.Services
             _logger = logger;
         }
 
-        public string AnalyzeAssembly(string assemblyPath)
+        /// <summary>Analyzes an assembly; a file that isn't one, or a failed analysis, comes back with Error set.</summary>
+        public AssemblyAnalysis AnalyzeAssembly(string assemblyPath)
         {
             try
             {
@@ -111,37 +112,34 @@ namespace ILSpyDecompilerService.Services
                 }
                 catch
                 {
-                    var errorResult = new AssemblyAnalysis
+                    return new AssemblyAnalysis
                     {
                         AssemblyName = Path.GetFileName(assemblyPath),
                         Error = $"file path {assemblyPath} is not an assembly"
                     };
-                    return JsonConvert.SerializeObject(errorResult);
                 }
 
                 var result = AnalyzeAssemblyInternal(assemblyPath);
-                var json = JsonConvert.SerializeObject(result);
 
                 _logger.LogInformation($"Analysis completed for assembly: {assemblyPath}");
-                return json;
+                return result;
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, $"Failed to analyze assembly: {assemblyPath}");
-                var errorResult = new AssemblyAnalysis
+                return new AssemblyAnalysis
                 {
                     AssemblyName = Path.GetFileName(assemblyPath),
                     Error = ex.Message
                 };
-                return JsonConvert.SerializeObject(errorResult);
             }
         }
 
         /// <summary>"Namespace.Type::Method" for a called method, with the generic arity removed from the type name
         /// (ChannelFactory`1&lt;IFoo&gt; becomes ChannelFactory).</summary>
-        private static string CallKey(MethodReference method)
+        private static string? CallKey(MethodReference method)
         {
-            TypeReference type = method.DeclaringType?.GetElementType();
+            TypeReference? type = method.DeclaringType?.GetElementType();
             if (type == null)
                 return null;
             string typeName = type.FullName;
@@ -216,7 +214,7 @@ namespace ILSpyDecompilerService.Services
                     if ((code != Code.Call && code != Code.Callvirt) || instruction.Operand is not MethodReference called)
                         continue;
 
-                    string key = CallKey(called);
+                    string? key = CallKey(called);
                     if (key == null)
                         continue;
 
@@ -264,7 +262,7 @@ namespace ILSpyDecompilerService.Services
             }
 
             // Report the assembly's own name: the file on disk is a downloaded temp file (tmpXXXX.tmp)
-            string assemblyName = assembly.Name?.Name;
+            string? assemblyName = assembly.Name?.Name;
             if (string.IsNullOrEmpty(assemblyName))
                 assemblyName = Path.GetFileName(assemblyPath);
 

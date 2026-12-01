@@ -112,7 +112,7 @@ namespace ILSpyDecompilerService.Tests
             Environment.SetEnvironmentVariable("S3_ACCESS_KEY", "a");
             Environment.SetEnvironmentVariable("S3_SECRET_KEY", "b");
             Environment.SetEnvironmentVariable("S3_BUCKET", "files");
-            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string>()).Build();
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>()).Build();
             return new DecompilerController(
                 NullLogger<DecompilerController>.Instance,
                 new DaprClientBuilder().Build(),

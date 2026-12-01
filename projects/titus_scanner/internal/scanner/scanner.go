@@ -477,7 +477,7 @@ func convertValidationResult(vr *types.ValidationResult) *models.ValidationInfo 
 		return nil
 	}
 	return &models.ValidationInfo{
-		Status:      string(vr.Status),
+		Status:      models.ValidationStatus(vr.Status),
 		Confidence:  vr.Confidence,
 		Message:     vr.Message,
 		ValidatedAt: vr.ValidatedAt.Format(time.RFC3339),

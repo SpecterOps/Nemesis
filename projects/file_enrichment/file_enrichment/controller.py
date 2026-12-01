@@ -36,9 +36,8 @@ from .routes.dpapi import dpapi_background_monitor, dpapi_router
 from .routes.enrichments import router as enrichments_router
 from .routes.health import router as health_router
 from .subscriptions.bulk_enrichment import bulk_enrichment_subscription_handler
-from .subscriptions.dotnet import dotnet_subscription_handler
+from .subscriptions.external_results import external_result_subscription_handler
 from .subscriptions.file import file_subscription_handler, start_workflow_slots, stop_workflow_slots
-from .subscriptions.titus import titus_subscription_handler
 from .workflow import initialize_enrichment_modules
 from .workflow_completion import publish_workflow_completion
 from .workflow_manager import WorkflowManager
@@ -216,8 +215,9 @@ dapr_app = DaprApp(app)
 # Register subscriptions
 dapr_app.subscribe(pubsub=FILES_PUBSUB, topic=FILES_NEW_FILE_TOPIC)(file_subscription_handler)
 dapr_app.subscribe(pubsub=FILES_PUBSUB, topic=FILES_BULK_ENRICHMENT_TASK_TOPIC)(bulk_enrichment_subscription_handler)
-dapr_app.subscribe(pubsub=TITUS_PUBSUB, topic=TITUS_OUTPUT_TOPIC)(titus_subscription_handler)
-dapr_app.subscribe(pubsub=DOTNET_PUBSUB, topic=DOTNET_OUTPUT_TOPIC)(dotnet_subscription_handler)
+# Results of the external analysis services (they build the findings; one handler stores both)
+dapr_app.subscribe(pubsub=TITUS_PUBSUB, topic=TITUS_OUTPUT_TOPIC)(external_result_subscription_handler)
+dapr_app.subscribe(pubsub=DOTNET_PUBSUB, topic=DOTNET_OUTPUT_TOPIC)(external_result_subscription_handler)
 
 # region API Routers/Endpoints
 app.include_router(dpapi_router)

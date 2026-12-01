@@ -58,9 +58,9 @@ namespace ILSpyDecompilerService.Controllers
             // Wait for semaphore to limit concurrent processing
             await _processingSemaphore.WaitAsync();
             
-            string downloadedFilePath = null;
-            string outputDirectory = null;
-            string zipFilePath = null;
+            string? downloadedFilePath = null;
+            string? outputDirectory = null;
+            string? zipFilePath = null;
 
             try
             {
@@ -86,7 +86,7 @@ namespace ILSpyDecompilerService.Controllers
 
                 // Attempt decompilation - this can fail for obfuscated assemblies with
                 // illegal path characters in type/namespace names, so we handle it gracefully
-                string decompilationObjectId = null;
+                string? decompilationObjectId = null;
                 try
                 {
                     outputDirectory = Path.Combine(Path.GetTempPath(), $"{objectId}_source");
@@ -109,19 +109,16 @@ namespace ILSpyDecompilerService.Controllers
                     decompilationObjectId = null;
                 }
 
-                // Publish result with analysis data (and decompilation if it succeeded)
-                var outputMessage = new OutputMessage
-                {
-                    ObjectId = objectId,
-                    Decompilation = decompilationObjectId,
-                    Analysis = analysisResult
-                };
+                // Publish the result file-enrichment stores as is: the analysis, its finding (if it found anything),
+                // and the decompiled sources (if decompilation succeeded) as a transform and a file to enrich
+                var fileName = string.IsNullOrEmpty(inputMessage.FileName) ? objectId : inputMessage.FileName;
+                var result = FindingBuilder.Build(objectId, fileName, analysisResult, decompilationObjectId);
 
-                await _daprClient.PublishEventAsync(PubSubName, OutputTopicName, outputMessage);
+                await _daprClient.PublishEventAsync(PubSubName, OutputTopicName, result);
 
                 _logger.LogInformation("Successfully processed request for object ID: {ObjectId}, decompilation: {DecompilationSuccess}", objectId, decompilationObjectId != null);
 
-                return Ok(new { success = true, outputId = decompilationObjectId, analysisResult = analysisResult });
+                return Ok(new { success = true, outputId = decompilationObjectId, findings = result.Findings.Count });
             }
             catch (Exception ex) when (DeliveryPolicy.IsPermanent(ex))
             {
