@@ -103,6 +103,14 @@ class TestLlmTriageGate:
         assert await finding_alerts.left_to_llm_triage(finding(category="credential")) is expected
 
 
+def _loaded():
+    import asyncio
+
+    event = asyncio.Event()
+    event.set()
+    return event
+
+
 def _event(f: FindingAlert) -> CloudEvent[FindingAlert]:
     return CloudEvent[FindingAlert](
         data=f,
@@ -125,6 +133,7 @@ class TestHandleFindingAlert:
         self.send = AsyncMock(return_value="sent")
         monkeypatch.setattr(alerting_main, "send_alert_with_retries", self.send)
         monkeypatch.setattr(alerting_main, "nemesis_url", URL)
+        monkeypatch.setattr(alerting_main, "settings_loaded", _loaded())
 
     @pytest.mark.asyncio
     async def test_sends_the_built_alert(self, monkeypatch):

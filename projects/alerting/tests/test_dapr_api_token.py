@@ -12,7 +12,9 @@ _mock_dapr.__enter__ = MagicMock(return_value=_mock_dapr)
 _mock_dapr.__exit__ = MagicMock(return_value=False)
 
 with patch("dapr.clients.DaprClient", return_value=_mock_dapr):
-    import alerting.main as alerting_main  # noqa: E402
+    import alerting.main as alerting_main  # noqa: E402,F401  (importable with the mocked client)
+
+import alerting.finding_alerts as finding_alerts  # noqa: E402
 
 
 class _Response:
@@ -47,8 +49,8 @@ def _session_factory(expected_token, seen):
 async def test_agents_probe_sends_the_token(monkeypatch):
     seen = []
     monkeypatch.setenv("DAPR_API_TOKEN", "tok-123")
-    monkeypatch.setattr(alerting_main.aiohttp, "ClientSession", _session_factory("tok-123", seen))
-    assert await alerting_main.check_llm_enabled() is True
+    monkeypatch.setattr(finding_alerts.aiohttp, "ClientSession", _session_factory("tok-123", seen))
+    assert await finding_alerts.probe_agents() is True
     assert seen == [{"dapr-api-token": "tok-123"}]
 
 
@@ -56,11 +58,6 @@ async def test_agents_probe_sends_the_token(monkeypatch):
 async def test_agents_probe_without_token_is_refused(monkeypatch):
     seen = []
     monkeypatch.delenv("DAPR_API_TOKEN", raising=False)
-    monkeypatch.setattr(alerting_main.aiohttp, "ClientSession", _session_factory("tok-123", seen))
-
-    async def no_sleep(_):
-        return None
-
-    monkeypatch.setattr(alerting_main.asyncio, "sleep", no_sleep)
-    assert await alerting_main.check_llm_enabled() is False
+    monkeypatch.setattr(finding_alerts.aiohttp, "ClientSession", _session_factory("tok-123", seen))
+    assert await finding_alerts.probe_agents() is False
     assert seen and all("dapr-api-token" not in h for h in seen)
