@@ -93,8 +93,6 @@ async def test_rerun_replaces_the_enrichment_and_adds_only_new_findings(pool, ob
 def alert_env(monkeypatch):
     client = SimpleNamespace(publish_event=AsyncMock())
     monkeypatch.setattr(global_vars, "get_dapr_client", lambda: client)
-    monkeypatch.setattr(global_vars, "nemesis_url", "https://nemesis/")
-    monkeypatch.setattr(publish_findings, "is_llm_enabled", AsyncMock(return_value=False))
     return client
 
 

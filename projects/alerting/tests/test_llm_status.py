@@ -1,18 +1,15 @@
-"""Tests for the cached LLM (agents service) availability check in publish_findings."""
+"""Tests for the cached LLM (agents service) availability check that gates finding alerts (moved from file_enrichment)."""
 
 import asyncio
-from unittest.mock import MagicMock, patch
 
+import alerting.finding_alerts as finding_alerts
 import pytest
 
-with patch("common.storage.StorageS3", MagicMock()):
-    import file_enrichment.activities.publish_findings as publish_findings
-
-_LlmStatus = publish_findings._LlmStatus
+_LlmStatus = finding_alerts.LlmStatus
 
 
 class FakeProbe:
-    """Stands in for check_llm_enabled: returns queued results and counts calls."""
+    """Stands in for probe_agents: returns queued results and counts calls."""
 
     def __init__(self, *results: bool, delay: float = 0.0, error: Exception | None = None):
         self.results = list(results)
@@ -33,7 +30,7 @@ class FakeProbe:
 def probe(monkeypatch):
     def install(*results, **kwargs):
         fake = FakeProbe(*results, **kwargs)
-        monkeypatch.setattr(publish_findings, "check_llm_enabled", fake)
+        monkeypatch.setattr(finding_alerts, "probe_agents", fake)
         return fake
 
     return install
@@ -61,7 +58,7 @@ async def test_disabled_result_is_cached_within_ttl(probe, clock):
     fake = probe(False)
     status = make_status(clock)
     assert await status.get() is False
-    clock["t"] += publish_findings.LLM_STATUS_TTL_SECONDS - 1
+    clock["t"] += finding_alerts.LLM_STATUS_TTL_SECONDS - 1
     assert await status.get() is False
     assert fake.calls == 1
 
@@ -82,7 +79,7 @@ async def test_stale_value_is_served_immediately_and_refreshed_in_background(pro
     status = make_status(clock)
     assert await status.get() is False
 
-    clock["t"] += publish_findings.LLM_STATUS_TTL_SECONDS
+    clock["t"] += finding_alerts.LLM_STATUS_TTL_SECONDS
     # Returns the cached value at once, even though the refresh probe takes 50ms
     assert await asyncio.wait_for(status.get(), timeout=0.01) is False
     await status._probe
@@ -95,7 +92,7 @@ async def test_agents_going_away_is_detected(probe, clock):
     probe(True, False)
     status = make_status(clock)
     assert await status.get() is True
-    clock["t"] += publish_findings.LLM_STATUS_TTL_SECONDS
+    clock["t"] += finding_alerts.LLM_STATUS_TTL_SECONDS
     await status.get()
     await status._probe
     assert await status.get() is False
@@ -106,7 +103,7 @@ async def test_only_one_background_refresh_at_a_time(probe, clock):
     fake = probe(False, delay=0.05)
     status = make_status(clock)
     await status.get()
-    clock["t"] += publish_findings.LLM_STATUS_TTL_SECONDS
+    clock["t"] += finding_alerts.LLM_STATUS_TTL_SECONDS
     await asyncio.gather(*(status.get() for _ in range(5)))
     await status._probe
     assert fake.calls == 2
@@ -126,7 +123,7 @@ async def test_cancelled_first_caller_does_not_cancel_the_shared_probe(probe, cl
 @pytest.mark.asyncio
 async def test_check_reports_disabled_when_agents_unreachable(monkeypatch):
     monkeypatch.setenv("DAPR_HTTP_PORT", "1")  # nothing listens on port 1
-    assert await publish_findings.check_llm_enabled() is False
+    assert await finding_alerts.probe_agents() is False
 
 
 @pytest.mark.asyncio
@@ -157,10 +154,10 @@ async def test_check_reports_status_of_health_endpoint(monkeypatch):
             assert url.endswith("/v1.0/invoke/agents/method/healthz")
             return Response(Session.status)
 
-    monkeypatch.setattr(publish_findings.aiohttp, "ClientSession", Session)
-    assert await publish_findings.check_llm_enabled() is True
+    monkeypatch.setattr(finding_alerts.aiohttp, "ClientSession", Session)
+    assert await finding_alerts.probe_agents() is True
     Session.status = 500
-    assert await publish_findings.check_llm_enabled() is False
+    assert await finding_alerts.probe_agents() is False
 
 
 class _FakeResponse:
@@ -197,8 +194,8 @@ class _FakeSession:
 async def test_probe_sends_the_dapr_api_token(monkeypatch):
     seen = []
     monkeypatch.setenv("DAPR_API_TOKEN", "tok-123")
-    monkeypatch.setattr(publish_findings.aiohttp, "ClientSession", lambda: _FakeSession("tok-123", seen))
-    assert await publish_findings.check_llm_enabled() is True
+    monkeypatch.setattr(finding_alerts.aiohttp, "ClientSession", lambda: _FakeSession("tok-123", seen))
+    assert await finding_alerts.probe_agents() is True
     assert seen[0][0].endswith("/v1.0/invoke/agents/method/healthz")
     assert seen[0][1]["dapr-api-token"] == "tok-123"
 
@@ -207,6 +204,6 @@ async def test_probe_sends_the_dapr_api_token(monkeypatch):
 async def test_probe_without_token_is_refused(monkeypatch):
     seen = []
     monkeypatch.delenv("DAPR_API_TOKEN", raising=False)
-    monkeypatch.setattr(publish_findings.aiohttp, "ClientSession", lambda: _FakeSession("tok-123", seen))
-    assert await publish_findings.check_llm_enabled() is False
+    monkeypatch.setattr(finding_alerts.aiohttp, "ClientSession", lambda: _FakeSession("tok-123", seen))
+    assert await finding_alerts.probe_agents() is False
     assert "dapr-api-token" not in seen[0][1]

@@ -1,0 +1,115 @@
+"""Alerts for new findings: the message built from a FindingAlert, and whether LLM triage takes the finding instead.
+
+file_enrichment claims each new finding once (findings.alerted_at) and publishes a FindingAlert; this module turns it
+into the Alert the Apprise path sends, unless the agents service (LLM triage) is up and handles that category (triage
+then alerts through the findings_triage_history subscription).
+"""
+
+import asyncio
+import os
+import time
+from collections.abc import Callable
+
+import aiohttp
+from common.dapr_auth import dapr_api_headers
+from common.helpers import sanitize_file_path
+from common.logger import get_logger
+from common.models import Alert, FindingAlert, FindingCategory
+
+logger = get_logger(__name__)
+
+# Categories LLM triage never handles: they are always alerted right away
+LLM_EXCLUDED_CATEGORIES = frozenset(
+    {FindingCategory.EXTRACTED_HASH, FindingCategory.YARA_MATCH, FindingCategory.EXTRACTED_DATA}
+)
+# How long a known LLM status is trusted before it is re-probed (in the background, so no caller waits)
+LLM_STATUS_TTL_SECONDS = 30.0
+LLM_PROBE_TIMEOUT_SECONDS = 2.0
+
+VALIDATION_LABELS = {"valid": "CONFIRMED ACTIVE", "invalid": "INACTIVE", "undetermined": "UNVERIFIED"}
+SEPARATOR = "⎯" * 38
+
+
+def build_finding_alert(finding: FindingAlert, nemesis_url: str) -> Alert:
+    """The alert for a new finding. `nemesis_url` ends with "/"."""
+    lines = [f"- *Category:* {finding.category} / *Severity:* {finding.severity}\n"]
+    if finding.rule_name is not None:
+        rule_id_suffix = f" (`{finding.rule_id}`)" if finding.rule_id else ""
+        lines.append(f"- *Rule name:* {finding.rule_name}{rule_id_suffix}\n")
+    if finding.validation_status is not None:
+        lines.append(f"- *Validation:* {VALIDATION_LABELS[finding.validation_status]}\n")
+    lines.append(f"- *File Path:* {sanitize_file_path(finding.file_path)}\n")
+    lines.append(f"*<{nemesis_url}findings?object_id={finding.object_id}|View Finding in Nemesis>* / ")
+    lines.append(f"*<{nemesis_url}files?object_id={finding.object_id}|View File in Nemesis>*\n")
+    lines.append(SEPARATOR)
+    return Alert(
+        title=finding.finding_name,
+        body="".join(lines),
+        service=finding.origin_name,
+        category=finding.category,
+        severity=finding.severity,
+        file_path=finding.file_path,
+    )
+
+
+async def probe_agents() -> bool:
+    """Probe the agents service once via Dapr; True means LLM functionality is enabled."""
+    dapr_port = os.getenv("DAPR_HTTP_PORT", "3500")
+    url = f"http://localhost:{dapr_port}/v1.0/invoke/agents/method/healthz"
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                url, headers=dapr_api_headers(), timeout=aiohttp.ClientTimeout(total=LLM_PROBE_TIMEOUT_SECONDS)
+            ) as response:
+                return response.status == 200
+    except Exception as e:
+        logger.debug("Agents service not reachable", error=str(e))
+        return False
+
+
+class LlmStatus:
+    """Cached agents-service availability.
+
+    The first caller waits for one probe (~1s when agents is absent). Afterwards the cached value is returned at once
+    and refreshed in the background once it is older than LLM_STATUS_TTL_SECONDS, so an agents service that starts
+    later (or stops) is picked up without stalling alerts.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self.enabled: bool | None = None
+        self.checked_at = 0.0
+        self._probe: asyncio.Task | None = None
+
+    def _start_probe(self) -> asyncio.Task:
+        if self._probe is None or self._probe.done():
+            self._probe = asyncio.create_task(self._run_probe())
+        return self._probe
+
+    async def _run_probe(self) -> bool:
+        enabled = await probe_agents()
+        if enabled != self.enabled:
+            logger.info(f"LLM functionality: {'enabled' if enabled else 'disabled'}")
+        self.enabled = enabled
+        self.checked_at = self._clock()
+        return enabled
+
+    async def get(self) -> bool:
+        if self.enabled is None:
+            return await asyncio.shield(self._start_probe())
+        if self._clock() - self.checked_at >= LLM_STATUS_TTL_SECONDS:
+            self._start_probe()
+        return self.enabled
+
+
+_llm_status = LlmStatus()
+
+
+async def is_llm_enabled() -> bool:
+    """Whether the agents service (LLM triage) is available; never waits on more than one probe."""
+    return await _llm_status.get()
+
+
+async def left_to_llm_triage(finding: FindingAlert) -> bool:
+    """True when LLM triage will handle the finding, so no immediate alert is sent."""
+    return finding.category not in LLM_EXCLUDED_CATEGORIES and await is_llm_enabled()

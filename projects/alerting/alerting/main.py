@@ -6,12 +6,14 @@ from contextlib import asynccontextmanager
 import aiohttp
 import apprise
 import common.helpers as helpers
+from alerting.finding_alerts import build_finding_alert, left_to_llm_triage
 from alerting.mentions import neutralize_mentions
 from common.dapr_auth import dapr_api_headers
 from common.log_safety import mask
 from common.logger import get_logger
-from common.models import Alert, CloudEvent
+from common.models import Alert, CloudEvent, FindingAlert
 from common.queues import (
+    ALERTING_FINDING_ALERT_TOPIC,
     ALERTING_NEW_ALERT_TOPIC,
     ALERTING_PUBSUB,
 )
@@ -742,6 +744,28 @@ async def handle_alert(event: CloudEvent[Alert]):
     except Exception:
         logger.exception(message="Error processing alert event")
         raise
+
+
+async def handle_finding_alert(event: CloudEvent[FindingAlert]):
+    """Handler for new findings: alert on them, unless LLM triage handles the finding (it alerts after triage)."""
+    finding = event.data
+    try:
+        if await left_to_llm_triage(finding):
+            logger.debug("Leaving finding to LLM triage", finding_id=finding.finding_id, category=str(finding.category))
+            return {}
+
+        result = await send_alert_with_retries(build_finding_alert(finding, nemesis_url))
+        if result == "failed":
+            logger.error("Finding alert could not be delivered after maximum retries", finding_id=finding.finding_id)
+        return {}
+
+    except Exception:
+        logger.exception(message="Error processing finding alert event", finding_id=finding.finding_id)
+        raise
+
+
+# Registered without the decorator, which returns None (the handler stays callable, e.g. in tests)
+dapr_app.subscribe(pubsub=ALERTING_PUBSUB, topic=ALERTING_FINDING_ALERT_TOPIC)(handle_finding_alert)
 
 
 @app.get("/apprise-info")

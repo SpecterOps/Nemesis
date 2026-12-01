@@ -1,7 +1,7 @@
 # src/common/models.py
 from datetime import datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 from uuid import UUID
 
 from common.data_issues import DataIssueKind, log_data_issue
@@ -62,6 +62,23 @@ class Finding(NemesisModel):
 # Used for publishing alerts
 #
 ##########################################
+class FindingAlert(NemesisModel):
+    """A new finding to alert on (file_enrichment -> alerting). Alerting builds the message from it and leaves the
+    finding to LLM triage instead when that is enabled for its category."""
+
+    finding_id: int
+    finding_name: str
+    category: FindingCategory
+    severity: int = Field(ge=0, le=10)
+    origin_name: str
+    object_id: UUID
+    file_path: str  # "UNKNOWN" when the file has no path
+    # Secret-scanner (Titus) findings: the rule that matched and the validation outcome, when there was one
+    rule_name: str | None = None
+    rule_id: str | None = None
+    validation_status: Literal["valid", "invalid", "undetermined"] | None = None
+
+
 class Alert(NemesisModel):
     body: str
     title: str | None = None  # title is optional, will have a default

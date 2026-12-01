@@ -1,20 +1,17 @@
-"""Publish findings and alerts activity."""
+"""Publish findings alerts activity.
 
-import asyncio
+Each new finding is claimed once (findings.alerted_at) and handed to the alerting service as a FindingAlert; alerting
+builds the message and decides whether LLM triage takes the finding instead.
+"""
+
 import json
-import os
-import time
-from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal, get_args
 from uuid import UUID
 
-import aiohttp
-import common.helpers as helpers
-from common.dapr_auth import dapr_api_headers
 from common.helpers import as_uuid
 from common.logger import get_logger
-from common.models import Alert
-from common.queues import ALERTING_NEW_ALERT_TOPIC, ALERTING_PUBSUB
+from common.models import FindingAlert
+from common.queues import ALERTING_FINDING_ALERT_TOPIC, ALERTING_PUBSUB
 from common.state_helpers import get_file_enriched_async
 from common.workflows.setup import workflow_activity
 from dapr.ext.workflow.workflow_activity_context import WorkflowActivityContext
@@ -23,78 +20,54 @@ from .. import global_vars
 
 logger = get_logger(__name__)
 
-# Categories that are excluded from LLM triage (always alert immediately)
-LLM_EXCLUDED_CATEGORIES = ["extracted_hash", "yara_match", "extracted_data"]
+ValidationStatus = Literal["valid", "invalid", "undetermined"]
 
 
-# How long a known LLM status is trusted before it is re-probed (in the background, so no caller waits)
-LLM_STATUS_TTL_SECONDS = 30.0
-LLM_PROBE_TIMEOUT_SECONDS = 2.0
+def _titus_details(raw_data: Any) -> tuple[str | None, str | None, ValidationStatus | None]:
+    """(rule name, rule ID, validation status) from a Titus finding's raw_data ({"match": MatchInfo}); Nones when absent.
+    An unrecognized validation status counts as undetermined."""
+    if isinstance(raw_data, str):
+        try:
+            raw_data = json.loads(raw_data)
+        except json.JSONDecodeError:
+            return None, None, None
+    match = raw_data.get("match") if isinstance(raw_data, dict) else None
+    if not isinstance(match, dict):
+        return None, None, None
+    rule_name = match.get("rule_name")
+    rule_id = match.get("rule_id") or None
+    validation = match.get("validation_result")
+    status: ValidationStatus | None = None
+    if isinstance(validation, dict) and validation:
+        raw_status = validation.get("status", "undetermined")
+        status = raw_status if raw_status in get_args(ValidationStatus) else "undetermined"
+    return (str(rule_name) if rule_name is not None else None), (str(rule_id) if rule_id else None), status
 
 
-async def check_llm_enabled() -> bool:
-    """Probe the agents service once via Dapr; True means LLM functionality is enabled."""
-    dapr_port = os.getenv("DAPR_HTTP_PORT", "3503")
-    url = f"http://localhost:{dapr_port}/v1.0/invoke/agents/method/healthz"
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(
-                url, headers=dapr_api_headers(), timeout=aiohttp.ClientTimeout(total=LLM_PROBE_TIMEOUT_SECONDS)
-            ) as response:
-                return response.status == 200
-    except Exception as e:
-        logger.debug("Agents service not reachable", error=str(e))
-        return False
-
-
-class _LlmStatus:
-    """Cached agents-service availability.
-
-    The first caller waits for one probe (~1s when agents is absent). Afterwards the cached value is returned at once
-    and refreshed in the background once it is older than LLM_STATUS_TTL_SECONDS, so an agents service that starts
-    later (or stops) is picked up without stalling activities on retries.
-    """
-
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
-        self._clock = clock
-        self.enabled: bool | None = None
-        self.checked_at = 0.0
-        self._probe: asyncio.Task | None = None
-
-    def _start_probe(self) -> asyncio.Task:
-        if self._probe is None or self._probe.done():
-            self._probe = asyncio.create_task(self._run_probe())
-        return self._probe
-
-    async def _run_probe(self) -> bool:
-        enabled = await check_llm_enabled()
-        if enabled != self.enabled:
-            logger.info(f"LLM functionality: {'enabled' if enabled else 'disabled'}")
-        self.enabled = enabled
-        self.checked_at = self._clock()
-        return enabled
-
-    async def get(self) -> bool:
-        if self.enabled is None:
-            return await asyncio.shield(self._start_probe())
-        if self._clock() - self.checked_at >= LLM_STATUS_TTL_SECONDS:
-            self._start_probe()
-        return self.enabled
-
-
-_llm_status = _LlmStatus()
-
-
-async def is_llm_enabled() -> bool:
-    """Whether the agents service (LLM triage) is available; never waits on more than one probe."""
-    return await _llm_status.get()
+def finding_alert(row: Any, object_id: UUID, file_path: str) -> FindingAlert:
+    """The FindingAlert for a claimed findings row."""
+    rule_name = rule_id = validation_status = None
+    if row["finding_name"].startswith("titus_"):
+        rule_name, rule_id, validation_status = _titus_details(row["raw_data"])
+    return FindingAlert(
+        finding_id=row["finding_id"],
+        finding_name=row["finding_name"],
+        category=row["category"],
+        severity=row["severity"],
+        origin_name=row["origin_name"],
+        object_id=object_id,
+        file_path=file_path,
+        rule_name=rule_name,
+        rule_id=rule_id,
+        validation_status=validation_status,
+    )
 
 
 async def publish_alerts_for_findings(
     object_id: UUID, origin_include: list[str] | None = None, origin_exclude: list[str] | None = None
 ) -> None:
     """
-    Core function to publish alerts for findings with optional origin filtering.
+    Claim the file's findings not alerted yet and publish a FindingAlert for each, with optional origin filtering.
 
     Args:
         object_id: The object_id to fetch findings for
@@ -106,7 +79,6 @@ async def publish_alerts_for_findings(
     # Build SQL query with origin filters
     where_clauses = ["object_id = $1"]
     params: list[Any] = [object_id]
-
     if origin_include:
         where_clauses.append("origin_name = ANY($2)")
         params.append(origin_include)
@@ -124,7 +96,6 @@ async def publish_alerts_for_findings(
     """
 
     assert global_vars.asyncpg_pool is not None
-    # Release the connection before the LLM check and publishing: the first LLM check waits for a probe
     async with global_vars.asyncpg_pool.acquire() as conn:
         findings = await conn.fetch(query, *params)
 
@@ -133,90 +104,26 @@ async def publish_alerts_for_findings(
         origin_include=origin_include,
         origin_exclude=origin_exclude,
     )
+    if not findings:
+        return
 
-    if findings:
-        client = global_vars.get_dapr_client()
-        if file_enriched.path:
-            file_path = file_enriched.path
-        else:
-            file_path = "UNKNOWN"
-
-        llm_enabled = await is_llm_enabled()
-        logger.debug(f"[publish_alerts_for_findings] llm_enabled: {llm_enabled}")
-
-        for finding in findings:
-            finding_name = finding["finding_name"]
-            category = finding["category"]
-            severity = finding["severity"]
-            origin_name = finding["origin_name"]
-            raw_data = finding["raw_data"]
-            if isinstance(raw_data, str):
-                raw_data = json.loads(raw_data)
-
-            # If LLM is enabled and this category will be triaged, skip immediate alert
-            if llm_enabled and category not in LLM_EXCLUDED_CATEGORIES:
-                logger.debug(
-                    "Skipping immediate alert for finding - LLM triage will handle it",
-                    finding_name=finding_name,
-                    category=category,
-                    object_id=object_id,
-                )
-                continue
-
-            finding_message = f"- *Category:* {category} / *Severity:* {severity}\n"
-            file_message = f"- *File Path:* {helpers.sanitize_file_path(file_path)}\n"
-            nemesis_finding_url = f"{global_vars.nemesis_url}findings?object_id={file_enriched.object_id}"
-            nemesis_file_url = f"{global_vars.nemesis_url}files?object_id={file_enriched.object_id}"
-            nemesis_footer_finding = f"*<{nemesis_finding_url}|View Finding in Nemesis>* / "
-            nemesis_footer_file = f"*<{nemesis_file_url}|View File in Nemesis>*\n"
-            separator = "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯"
-
-            rule_message = ""
-            validation_message = ""
-            try:
-                if raw_data and finding_name.startswith("titus_"):
-                    if "match" in raw_data and "rule_name" in raw_data["match"]:
-                        rule_name = raw_data["match"]["rule_name"]
-                        rule_id = raw_data["match"].get("rule_id", "")
-                        rule_id_suffix = f" (`{rule_id}`)" if rule_id else ""
-                        rule_message = f"- *Rule name:* {rule_name}{rule_id_suffix}\n"
-                    if "match" in raw_data and raw_data["match"].get("validation_result"):
-                        vr = raw_data["match"]["validation_result"]
-                        status = vr.get("status", "undetermined")
-                        status_label = {
-                            "valid": "CONFIRMED ACTIVE",
-                            "invalid": "INACTIVE",
-                            "undetermined": "UNVERIFIED",
-                        }.get(status, "UNVERIFIED")
-                        validation_message = f"- *Validation:* {status_label}\n"
-            except (json.JSONDecodeError, KeyError, TypeError) as e:
-                logger.warning("Error processing raw_data for titus finding", error=str(e))
-
-            body = f"{finding_message}{rule_message}{validation_message}{file_message}{nemesis_footer_finding}{nemesis_footer_file}{separator}"
-
-            alert = Alert(
-                title=finding_name,
-                body=body,
-                service=origin_name,
-                category=category,
-                severity=severity,
-                file_path=file_path,
+    client = global_vars.get_dapr_client()
+    file_path = file_enriched.path or "UNKNOWN"
+    for row in findings:
+        alert = finding_alert(row, file_enriched.object_id, file_path)
+        try:
+            await client.publish_event(
+                pubsub_name=ALERTING_PUBSUB,
+                topic_name=ALERTING_FINDING_ALERT_TOPIC,
+                data=alert.model_dump_json(),
+                data_content_type="application/json",
             )
-            try:
-                await client.publish_event(
-                    pubsub_name=ALERTING_PUBSUB,
-                    topic_name=ALERTING_NEW_ALERT_TOPIC,
-                    data=json.dumps(alert.model_dump(exclude_unset=True)),
-                    data_content_type="application/json",
-                )
-            except Exception:
-                # Not sent: release the claim so the next run (a retry of this activity) alerts it
-                async with global_vars.asyncpg_pool.acquire() as conn:
-                    await conn.execute(
-                        "UPDATE findings SET alerted_at = NULL WHERE finding_id = $1", finding["finding_id"]
-                    )
-                raise
-            logger.debug("Published alert", alert=alert)
+        except Exception:
+            # Not sent: release the claim so the next run (a retry of this activity) alerts it
+            async with global_vars.asyncpg_pool.acquire() as conn:
+                await conn.execute("UPDATE findings SET alerted_at = NULL WHERE finding_id = $1", row["finding_id"])
+            raise
+        logger.debug("Published finding alert", finding_id=alert.finding_id, finding_name=alert.finding_name)
 
 
 @workflow_activity

@@ -3,6 +3,7 @@
 
 ALERTING_PUBSUB = "alerting"
 ALERTING_NEW_ALERT_TOPIC = "new_alert"
+ALERTING_FINDING_ALERT_TOPIC = "finding_alert"  # A new finding to alert on (alerting builds the message)
 
 DOCUMENT_CONVERSION_PUBSUB = "document-conversion"
 DOCUMENT_CONVERSION_INPUT_TOPIC = "document_conversion_input"
