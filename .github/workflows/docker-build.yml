@@ -36,6 +36,9 @@ jobs:
           - name: cli
             context: .
             dockerfile: ./projects/cli/Dockerfile
+          - name: decompiler-service
+            context: .
+            dockerfile: ./projects/decompiler_service/Dockerfile
           - name: document-conversion
             context: .
             dockerfile: ./projects/document_conversion/Dockerfile
@@ -155,6 +158,7 @@ jobs:
         service:
           - web-api
           - dotnet-service
+          - decompiler-service
           - file-enrichment
           - frontend
           - jupyter

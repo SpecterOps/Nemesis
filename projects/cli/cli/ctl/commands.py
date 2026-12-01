@@ -277,6 +277,12 @@ def config_show(config_path, project_dir):
             click.echo(f"egress.{role:<9} = (not set: .env EGRESS_PROXY_{role.upper()}_ALLOW)")
     if cfg.egress_ports is not None:
         click.echo(f"egress.ports     = {', '.join(str(p) for p in cfg.egress_ports)}")
+    if cfg.symbol_stores is None:
+        click.echo("symbols.stores  = (not set: .env SYMBOL_STORES)")
+    else:
+        for store in cfg.symbol_stores:
+            state = "enabled" if store.get("enabled", False) else "disabled"
+            click.echo(f"symbols.stores  = {store['name']}: {store['url']} ({state})")
 
 
 @config_group.command("init")

@@ -1,0 +1,35 @@
+apiVersion: dapr.io/v1alpha1
+kind: Component
+# Decompilation requests (web_api -> decompiler-service) and results (decompiler-service -> file-enrichment)
+metadata:
+  name: decompiler
+spec:
+  type: pubsub.rabbitmq
+  version: v1
+  metadata:
+    - name: connectionString
+      secretKeyRef:
+        name: RABBITMQ_CONNECTION_STRING
+        key: RABBITMQ_CONNECTION_STRING
+    - name: consumerID
+      value: decompiler         # Fixed consumerID means messages will be load balanced across all consumers (NOT broadcast). Results in a single RabbitMQ queue.
+    - name: durable
+      value: true
+    - name: deletedWhenUnused    # Ensure the queue remains if the workers all die (controls RabbitMQ auto-delete)
+      value: false
+    - name: autoAck             # Workers need to ack that work is completed
+      value: false
+    - name: deliveryMode
+      value: 2                  # 1=transient messages(messages stay in-memory), 2=Persistent messages(use in conjunction with durable queues)
+    - name: publisherConfirm
+      value: true
+    - name: requeueInFailure    # false: a message that still fails after the resiliency.yaml retries is dead-lettered, not requeued forever
+      value: false
+    - name: enableDeadLetter    # Enable forwarding Messages that cannot be handled to a dead-letter topic
+      value: true
+    - name: maxPriority   # set so we can prioritize some messages if wanted
+      value: "3"
+    - name: prefetchCount # one at a time: a run takes up to DECOMPILER_TIMEOUT_SECONDS (20 min), and a prefetched
+      value: "1"          # message waiting behind it would exceed RabbitMQ's 30-minute consumer_timeout
+auth:
+  secretStore: nemesis-secret-store

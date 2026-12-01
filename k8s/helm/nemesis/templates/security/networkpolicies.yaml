@@ -16,13 +16,13 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
 {{- $daprInternal := int $np.dapr.internalGrpcPort }}
 {{- $daprMetrics := int $np.dapr.metricsPort }}
 {{- /* Every Dapr-enabled workload, and the subset whose sidecars load the state store (pgbouncer clients) */ -}}
-{{- $daprApps := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "alerting" "housekeeping" "gotenberg" }}
+{{- $daprApps := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" "gotenberg" }}
 {{- if $llm }}{{ $daprApps = append $daprApps "agents" }}{{ end }}
 {{- $stateApps := without $daprApps "gotenberg" }}
-{{- $s3Clients := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "housekeeping" "seaweedfs-init" }}
+{{- $s3Clients := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "housekeeping" "seaweedfs-init" }}
 {{- if $llm }}{{ $s3Clients = append $s3Clients "agents" }}{{ end }}
 {{- if $mon }}{{ $s3Clients = append $s3Clients "loki" }}{{ end }}
-{{- $amqpClients := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "alerting" "housekeeping" }}
+{{- $amqpClients := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" }}
 {{- if $llm }}{{ $amqpClients = append $amqpClients "agents" }}{{ end }}
 {{- $pgDirect := list "pgbouncer" }}
 {{- if $llm }}{{ $pgDirect = concat $pgDirect (list "litellm" "phoenix" "agents") }}{{ end }}
@@ -38,6 +38,7 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
   "document-conversion" (list)
   "titus-scanner" (list)
   "dotnet-service" (list)
+  "decompiler-service" (list "web-api")
   "alerting" (list "web-api")
   "housekeeping" (list "web-api")
   "gotenberg" (list "web-api" "file-enrichment" "document-conversion" "agents")
@@ -67,7 +68,7 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
 {{- $matrix = append $matrix (dict "name" "jupyter" "rules" (list (dict "traefik" true "ports" (list $v.jupyter.port)))) }}
 {{- end }}
 {{- /* The egress proxy: only its clients (each authenticates as its own role) */ -}}
-{{- $proxyClients := list "alerting" "titus-scanner" }}
+{{- $proxyClients := list "alerting" "titus-scanner" "decompiler-service" }}
 {{- if $llm }}{{ $proxyClients = append $proxyClients "litellm" }}{{ end }}
 {{- if .Values.jupyter.enabled }}{{ $proxyClients = append $proxyClients "jupyter" }}{{ end }}
 {{- if $v.egressProxy.enabled }}
@@ -201,7 +202,7 @@ With the egress proxy, the pods that used to reach the internet directly (alerti
 agents) get the parsers' rules too, and only the egress proxy reaches the internet (never the private ranges).
 */ -}}
 {{- if $np.egress.restrict }}
-{{- $parsers := dict "file-enrichment" "fileEnrichment" "document-conversion" "documentConversion" "titus-scanner" "titusScanner" "dotnet-service" "dotnetService" "gotenberg" "gotenberg" }}
+{{- $parsers := dict "file-enrichment" "fileEnrichment" "document-conversion" "documentConversion" "titus-scanner" "titusScanner" "dotnet-service" "dotnetService" "decompiler-service" "decompilerService" "gotenberg" "gotenberg" }}
 {{- if $v.egressProxy.enabled }}
 {{- $_ := set $parsers "alerting" "alerting" }}
 {{- if .Values.jupyter.enabled }}{{ $_ := set $parsers "jupyter" "jupyter" }}{{ end }}
@@ -329,7 +330,7 @@ the egress proxy (and the cluster's own components) query kube-dns. Port ranges 
 */ -}}
 {{- $restricted := list "egress-proxy" "nemesis-dns" }}
 {{- if $np.egress.restrict }}
-{{- $restricted = concat $restricted (list "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "gotenberg") }}
+{{- $restricted = concat $restricted (list "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "gotenberg") }}
 {{- if $v.egressProxy.enabled }}
 {{- $restricted = append $restricted "alerting" }}
 {{- if .Values.jupyter.enabled }}{{ $restricted = append $restricted "jupyter" }}{{ end }}

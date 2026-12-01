@@ -25,6 +25,7 @@ SERVICES=(
     "document-conversion:projects/document_conversion/Dockerfile:."
     "titus-scanner:projects/titus_scanner/Dockerfile:."
     "dotnet-service:projects/dotnet_service/Dockerfile:."
+    "decompiler-service:projects/decompiler_service/Dockerfile:."
     "alerting:projects/alerting/Dockerfile:."
     "housekeeping:projects/housekeeping/Dockerfile:."
     "frontend:projects/frontend/Dockerfile:projects/frontend"

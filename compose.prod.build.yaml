@@ -17,6 +17,13 @@ services:
       dockerfile: ./projects/titus_scanner/Dockerfile
       target: prod
 
+  decompiler-service:
+    image: !reset null
+    build:
+      context: .
+      dockerfile: ./projects/decompiler_service/Dockerfile
+      target: prod
+
   dotnet-service:
     image: !reset null
     build:

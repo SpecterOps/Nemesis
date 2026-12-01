@@ -44,6 +44,20 @@ services:
     environment:
       - LOG_LEVEL=debug
 
+  decompiler-service:
+    image: !reset null
+    build:
+      context: .
+      dockerfile: ./projects/decompiler_service/Dockerfile
+      target: dev
+    volumes:
+      - ./libs/:/src/libs/
+      - ./projects/decompiler_service/decompiler_service:/src/projects/decompiler_service/decompiler_service
+      - /src/projects/decompiler_service/.venv
+      - /src/libs/common/.venv
+    environment:
+      - LOG_LEVEL=${LOG_LEVEL:-DEBUG}
+
   dotnet-service:
     image: !reset null
     build:

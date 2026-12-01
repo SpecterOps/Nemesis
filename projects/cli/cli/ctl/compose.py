@@ -25,6 +25,7 @@ EGRESS_PROXY_PASSWORDS = (
     "EGRESS_PROXY_ALERTING_PASSWORD",
     "EGRESS_PROXY_TITUS_PASSWORD",
     "EGRESS_PROXY_JUPYTER_PASSWORD",
+    "EGRESS_PROXY_SYMBOLS_PASSWORD",
 )
 
 # Secrets the compose files require (${NAME:?}) that nemesis-ctl generates when unset

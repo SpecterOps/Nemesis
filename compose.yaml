@@ -25,10 +25,11 @@ networks:
 # Egress proxy clients (egress-proxy below): one user per role, its password generated in .env by nemesis-ctl.
 # NO_PROXY keeps loopback (each app's Dapr sidecar, gRPC included) and every Nemesis service off the proxy.
 x-egress-proxy:
-  no-proxy: &egress-no-proxy "localhost,127.0.0.1,::1,egress-proxy,web-api,file-enrichment,document-conversion,titus-scanner,dotnet-service,alerting,housekeeping,gotenberg,frontend,jupyter,agents,litellm,phoenix,hasura,postgres,pgbouncer,rabbitmq,seaweedfs,scheduler,traefik,otel-collector,jaeger,loki,alloy,grafana,prometheus,node-exporter,cadvisor,postgres-exporter"
+  no-proxy: &egress-no-proxy "localhost,127.0.0.1,::1,egress-proxy,web-api,file-enrichment,document-conversion,titus-scanner,dotnet-service,decompiler-service,alerting,housekeeping,gotenberg,frontend,jupyter,agents,litellm,phoenix,hasura,postgres,pgbouncer,rabbitmq,seaweedfs,scheduler,traefik,otel-collector,jaeger,loki,alloy,grafana,prometheus,node-exporter,cadvisor,postgres-exporter"
   llm: &egress-proxy-llm "http://llm:${EGRESS_PROXY_LLM_PASSWORD_URLENC:-${EGRESS_PROXY_LLM_PASSWORD:?EGRESS_PROXY_LLM_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}}@egress-proxy:3128"
   alerting: &egress-proxy-alerting "http://alerting:${EGRESS_PROXY_ALERTING_PASSWORD_URLENC:-${EGRESS_PROXY_ALERTING_PASSWORD:?EGRESS_PROXY_ALERTING_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}}@egress-proxy:3128"
   jupyter: &egress-proxy-jupyter "http://jupyter:${EGRESS_PROXY_JUPYTER_PASSWORD_URLENC:-${EGRESS_PROXY_JUPYTER_PASSWORD:?EGRESS_PROXY_JUPYTER_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}}@egress-proxy:3128"
+  symbols: &egress-proxy-symbols "http://symbols:${EGRESS_PROXY_SYMBOLS_PASSWORD_URLENC:-${EGRESS_PROXY_SYMBOLS_PASSWORD:?EGRESS_PROXY_SYMBOLS_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}}@egress-proxy:3128"
 
 volumes:
   grafana_data:
@@ -112,6 +113,7 @@ services:
         "5",
       ]
     volumes:
+      - ./infra/dapr/components/pubsub/decompiler.yaml:/dapr/components/decompiler.yaml:ro
       - ./infra/dapr/components/pubsub/files.yaml:/dapr/components/files.yaml:ro
       - ./infra/dapr/components/pubsub/workflow_monitor.yaml:/dapr/components/workflow_monitor.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
@@ -303,6 +305,99 @@ services:
     depends_on: [dotnet-service]
     network_mode: "service:dotnet-service"
 
+  # On-demand decompilation (the Decompile button): resolves PDBs from the symbol stores (through egress-proxy, role
+  # symbols), runs the decompiler (kuna), and returns the output as the file's transforms. See
+  # projects/decompiler_service/README.md
+  decompiler-service:
+    logging: *logging-config
+    image: ghcr.io/specterops/nemesis/decompiler-service:latest
+    networks: [internal]
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8000/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      postgres: { condition: service_started }
+      seaweedfs: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      egress-proxy: { condition: service_started }
+    environment:
+      DAPR_API_TOKEN: ${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
+      DAPR_GRPC_PORT: 50016
+      DAPR_HTTP_PORT: 3516
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DECOMPILERS: ${DECOMPILERS:-kuna}
+      DECOMPILER_MAX_CONCURRENT: ${DECOMPILER_MAX_CONCURRENT:-1}
+      DECOMPILER_TIMEOUT_SECONDS: ${DECOMPILER_TIMEOUT_SECONDS:-1200}
+      DECOMPILER_JOBS: ${DECOMPILER_JOBS:-2}
+      DECOMPILER_MAX_FUNCTION_SECONDS: ${DECOMPILER_MAX_FUNCTION_SECONDS:-60}
+      # JSON list of symbol stores to add at startup (existing rows, edited on the Settings page, are kept)
+      SYMBOL_STORES: ${SYMBOL_STORES:-}
+      SYMBOL_MAX_PDB_MB: ${SYMBOL_MAX_PDB_MB:-1024}
+      # Symbol stores are reached only through egress-proxy (role symbols, EGRESS_PROXY_SYMBOLS_ALLOW)
+      HTTPS_PROXY: *egress-proxy-symbols
+      HTTP_PROXY: *egress-proxy-symbols
+      https_proxy: *egress-proxy-symbols
+      http_proxy: *egress-proxy-symbols
+      NO_PROXY: *egress-no-proxy
+      no_proxy: *egress-no-proxy
+    deploy:
+      resources:
+        limits:
+          cpus: "${DECOMPILER_CPUS:-2}"
+          memory: "${DECOMPILER_MEMORY:-4g}"
+  decompiler-service-dapr:
+    logging: *logging-config
+    image: "daprio/daprd:1.19.2"
+    command:
+      [
+        "./daprd",
+        "--dapr-listen-addresses",
+        "127.0.0.1",
+        "--dapr-internal-grpc-port",
+        "50050",
+        "--max-body-size",
+        "1Gi",
+        "--app-id",
+        "decompiler-service",
+        "--app-port",
+        "8000",
+        "--dapr-http-port",
+        "3516",
+        "--dapr-grpc-port",
+        "50016",
+        "--resources-path",
+        "/dapr/components",
+        "--log-level",
+        "${DAPR_LOG_LEVEL:-info}",
+        "--config",
+        "/dapr/configuration/config.yaml",
+        "--app-max-concurrency",
+        "1",
+        "--enable-metrics",
+        "--dapr-graceful-shutdown-seconds",
+        "5",
+      ]
+    environment:
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?}
+      - S3_SECRET_KEY=${S3_SECRET_KEY:?}
+      - POSTGRES_USER=${POSTGRES_USER:?}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?}
+      - POSTGRES_HOST=${POSTGRES_HOST:-postgres}
+      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
+      - POSTGRES_DB=${POSTGRES_DB:-enrichment}
+      - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:-sslmode=disable}
+      - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
+    volumes:
+      - ./infra/dapr/components/pubsub/decompiler.yaml:/dapr/components/decompiler.yaml:ro
+      - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
+      - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
+      - ./infra/dapr/configuration/decompiler_service_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
+    depends_on: [decompiler-service]
+    network_mode: "service:decompiler-service"
+
   file-enrichment: &file-enrichment-template
     image: ghcr.io/specterops/nemesis/file-enrichment:latest
     networks: [internal]
@@ -377,6 +472,7 @@ services:
       ]
     volumes: &file-enrichment-dapr-volumes
       - ./infra/dapr/components/pubsub/alerting.yaml:/dapr/components/alerting.yaml:ro
+      - ./infra/dapr/components/pubsub/decompiler.yaml:/dapr/components/decompiler.yaml:ro
       - ./infra/dapr/components/pubsub/document_conversion.yaml:/dapr/components/document_conversion.yaml:ro
       - ./infra/dapr/components/pubsub/dotnet.yaml:/dapr/components/dotnet.yaml:ro
       - ./infra/dapr/components/pubsub/dpapi.yaml:/dapr/components/dpapi.yaml:ro
@@ -1131,6 +1227,7 @@ services:
       EGRESS_PROXY_ALERTING_PASSWORD: ${EGRESS_PROXY_ALERTING_PASSWORD:?EGRESS_PROXY_ALERTING_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}
       EGRESS_PROXY_TITUS_PASSWORD: ${EGRESS_PROXY_TITUS_PASSWORD:?EGRESS_PROXY_TITUS_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}
       EGRESS_PROXY_JUPYTER_PASSWORD: ${EGRESS_PROXY_JUPYTER_PASSWORD:?EGRESS_PROXY_JUPYTER_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}
+      EGRESS_PROXY_SYMBOLS_PASSWORD: ${EGRESS_PROXY_SYMBOLS_PASSWORD:?EGRESS_PROXY_SYMBOLS_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}
       # Destinations per role: comma-separated host names, *.domain (the domain and its subdomains) or * (anything
       # public). LiteLLM's model providers and Apprise's notification services must be listed (none by default).
       EGRESS_PROXY_LLM_ALLOW: ${EGRESS_PROXY_LLM_ALLOW:-}
@@ -1140,6 +1237,8 @@ services:
       ENABLE_VALIDATION: ${ENABLE_VALIDATION:-false}
       # pip in Jupyter; set it empty to allow nothing
       EGRESS_PROXY_JUPYTER_ALLOW: ${EGRESS_PROXY_JUPYTER_ALLOW-pypi.org,files.pythonhosted.org}
+      # Symbol stores the decompiler service queries for PDBs (their hosts, plus the hosts they redirect downloads to)
+      EGRESS_PROXY_SYMBOLS_ALLOW: ${EGRESS_PROXY_SYMBOLS_ALLOW:-}
       EGRESS_PROXY_ALLOWED_PORTS: ${EGRESS_PROXY_ALLOWED_PORTS:-443,80}
     healthcheck:
       test: ["CMD", "vey-proxy-ctl", "-C", "/run/vey-proxy", "-G", "egress", "-p", "1", "version"]

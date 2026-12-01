@@ -30,10 +30,10 @@ EDGE = {"traefik", "egress-proxy"}  # the only containers on the routed network
 PARSERS = {"file-enrichment", "document-conversion", "titus-scanner", "dotnet-service"}
 PROXY_VARS = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
 # Containers allowed to use the egress proxy, and their role (the proxy user in their HTTPS_PROXY URL)
-PROXY_CLIENTS = {"litellm": "llm", "alerting": "alerting", "jupyter": "jupyter"}
+PROXY_CLIENTS = {"litellm": "llm", "alerting": "alerting", "jupyter": "jupyter", "decompiler-service": "symbols"}
 # Dapr service invocation (caller app -> callee apps), as in the Helm chart's NetworkPolicies ($invoke)
 INVOKES = {
-    "web-api": {"file-enrichment", "alerting", "housekeeping", "gotenberg", "agents"},
+    "web-api": {"file-enrichment", "alerting", "housekeeping", "gotenberg", "agents", "decompiler-service"},
     "file-enrichment": {"gotenberg", "agents"},
     "document-conversion": {"gotenberg"},
     "agents": {"gotenberg"},
@@ -379,6 +379,7 @@ PLACEHOLDERS = {
     "EGRESS_PROXY_ALERTING_PASSWORD": "pa",
     "EGRESS_PROXY_TITUS_PASSWORD": "pt",
     "EGRESS_PROXY_JUPYTER_PASSWORD": "pj",
+    "EGRESS_PROXY_SYMBOLS_PASSWORD": "ps",
 }
 
 

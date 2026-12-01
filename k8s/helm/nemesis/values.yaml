@@ -60,6 +60,7 @@ credentials:
     alertingPassword: ""
     titusPassword: ""
     jupyterPassword: ""
+    symbolsPassword: ""
 
 # ============================================
 # Nemesis settings
@@ -435,6 +436,10 @@ dapr:
     documentConversion:
       # About 2x documentConversion workers; more would wait past RabbitMQ's consumer_timeout behind slow conversions
       prefetchCount: "10"
+    decompiler:
+      # One at a time: a decompilation takes up to decompilerService.env.timeoutSeconds (20 min), and a prefetched
+      # message waiting behind it would exceed RabbitMQ's 30-minute consumer_timeout
+      prefetchCount: "1"
     dotnet:
       # dotnet-service runs one assembly at a time (maxConcurrency 1): one running, one ready
       prefetchCount: "2"
@@ -599,6 +604,38 @@ dotnetService:
       cpu: "1"
       memory: 1Gi
 
+# On-demand decompilation (projects/decompiler_service): symbols from the symbol stores through the egress proxy (role
+# symbols), then kuna
+decompilerService:
+  image:
+    registry: ""
+    repository: decompiler-service
+    tag: latest
+  replicas: 1
+  port: 8000
+  dapr:
+    appId: decompiler-service
+    config: decompiler-service-config
+    maxConcurrency: "1"
+  env:
+    decompilers: "kuna"
+    maxConcurrent: "1"
+    timeoutSeconds: "1200"
+    jobs: "2"
+    maxFunctionSeconds: "60"
+    # JSON list of symbol stores to add at startup, e.g.
+    # '[{"name": "Microsoft", "url": "https://msdl.microsoft.com/download/symbols", "enabled": true, "priority": 10}]'
+    # (also allow their hosts in egressProxy.allow.symbols)
+    symbolStores: ""
+    symbolMaxPdbMb: "1024"
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+
 alerting:
   image:
     registry: ""
@@ -691,6 +728,9 @@ egressProxy:
     titus: ""
     # pip in Jupyter
     jupyter: "pypi.org,files.pythonhosted.org"
+    # Symbol stores the decompiler service queries for PDBs (decompilerService.env.symbolStores and the Settings
+    # page): their hosts and the hosts they redirect downloads to
+    symbols: ""
   # Never reached by the proxy's NetworkPolicy (the proxy refuses these resolved addresses itself as well)
   blockedCidrs:
     - 0.0.0.0/8
@@ -905,6 +945,7 @@ networkPolicies:
       documentConversion: []
       titusScanner: []
       dotnetService: []
+      decompilerService: []
       gotenberg: []
       alerting: []
       jupyter: []

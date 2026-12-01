@@ -489,7 +489,7 @@ secrets:
 
 {{/*
 Password of an egress proxy role (credentials.egressProxy.<role>Password; generated when empty), in the
-nemesis-egress-proxy Secret. dict: context, role (llm, alerting, titus, jupyter)
+nemesis-egress-proxy Secret. dict: context, role (llm, alerting, titus, jupyter, symbols)
 */}}
 {{- define "nemesis.egressProxyPassword" -}}
 {{- $creds := .context.Values.credentials.egressProxy | default dict -}}
@@ -507,7 +507,7 @@ Hosts never sent through the egress proxy: loopback (each app's Dapr sidecar, gR
 every Nemesis service
 */}}
 {{- define "nemesis.noProxy" -}}
-{{- $names := list "localhost" "127.0.0.1" "::1" ".svc" ".cluster.local" "egress-proxy" "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "alerting" "housekeeping" "gotenberg" "frontend" "jupyter" "agents" "litellm" "phoenix" "hasura" "postgres" "pgbouncer" "rabbitmq" "seaweedfs" "otel-collector" "jaeger" "loki" "alloy" "grafana" "prometheus" "node-exporter" "postgres-exporter" -}}
+{{- $names := list "localhost" "127.0.0.1" "::1" ".svc" ".cluster.local" "egress-proxy" "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" "gotenberg" "frontend" "jupyter" "agents" "litellm" "phoenix" "hasura" "postgres" "pgbouncer" "rabbitmq" "seaweedfs" "otel-collector" "jaeger" "loki" "alloy" "grafana" "prometheus" "node-exporter" "postgres-exporter" -}}
 {{- join "," $names -}}
 {{- end }}
 

@@ -8,11 +8,13 @@ Lookup order for the config file (the first one found is used, files are not mer
 Command-line flags always win over the file.
 """
 
+import json
 import os
 import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from cli.ctl.sizing import SizingError, parse_replicas
 
@@ -39,7 +41,7 @@ _DEPLOY_KEYS = {
 
 # [egress]: destinations each egress-proxy role may reach (infra/egress-proxy/entrypoint.sh), passed to Compose as
 # EGRESS_PROXY_<ROLE>_ALLOW / EGRESS_PROXY_ALLOWED_PORTS
-EGRESS_ROLES = ("llm", "alerting", "titus", "jupyter")
+EGRESS_ROLES = ("llm", "alerting", "titus", "jupyter", "symbols")
 _EGRESS_KEYS = {*EGRESS_ROLES, "ports"}
 # The entrypoint's HOST_RE: a host name, "*.domain" (the domain and its subdomains) or "*" (every public destination)
 _LABEL = r"[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?"
@@ -65,6 +67,8 @@ class DeployConfig:
     # [egress]: role -> allowed destinations, and the allowed destination ports (None: not set in the file)
     egress_allow: dict[str, list[str]] = field(default_factory=dict)
     egress_ports: list[int] | None = None
+    # [symbols] stores: symbol stores the decompiler service adds at startup (SYMBOL_STORES); None: not set
+    symbol_stores: list[dict[str, object]] | None = None
     source: Path | None = None  # file this was loaded from
 
 
@@ -132,6 +136,7 @@ def load_config(path: Path) -> DeployConfig:
         # Relative paths are relative to the config file
         cfg.project_dir = (path.parent / Path(deploy["project_dir"]).expanduser()).resolve()
     _load_egress(data.get("egress", {}), cfg, path)
+    _load_symbols(data.get("symbols", {}), cfg, path)
     return cfg
 
 
@@ -166,10 +171,80 @@ def _load_egress(egress: object, cfg: DeployConfig, path: Path) -> None:
         cfg.egress_ports = ports
 
 
+_STORE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$")
+_STORE_KEYS = {"name", "url", "enabled", "priority", "auth_type", "secret"}
+
+
+def _load_symbols(symbols: object, cfg: DeployConfig, path: Path) -> None:
+    """The [symbols] table: `stores`, a list of symbol stores (validated like the decompiler service does)."""
+    if not isinstance(symbols, dict):
+        raise ConfigError(f"{path}: [symbols] must be a table")
+    if unknown := sorted(set(symbols) - {"stores"}):
+        raise ConfigError(f"{path}: unknown key(s) in [symbols]: {', '.join(unknown)} (stores)")
+    if "stores" not in symbols:
+        return
+    stores = symbols["stores"]
+    if not isinstance(stores, list):
+        raise ConfigError(f"{path}: symbols.stores must be a list of tables")
+    names: set[str] = set()
+    for i, store in enumerate(stores):
+        where = f"{path}: symbols.stores[{i}]"
+        if not isinstance(store, dict):
+            raise ConfigError(f"{where} must be a table")
+        if unknown := sorted(set(store) - _STORE_KEYS):
+            raise ConfigError(f"{where}: unknown key(s) {', '.join(unknown)} ({', '.join(sorted(_STORE_KEYS))})")
+        name, url = store.get("name"), store.get("url")
+        if not isinstance(name, str) or not _STORE_NAME_RE.match(name):
+            raise ConfigError(
+                f"{where}: name must be letters, digits, spaces, '.', '_' or '-' (up to 64), got {name!r}"
+            )
+        if name in names:
+            raise ConfigError(f"{where}: duplicate store name {name!r}")
+        names.add(name)
+        parts = urlsplit(url) if isinstance(url, str) else None
+        if (
+            parts is None
+            or parts.scheme not in ("http", "https")
+            or not parts.hostname
+            or parts.username
+            or parts.password
+            or parts.query
+            or parts.fragment
+        ):
+            raise ConfigError(
+                f"{where}: url must be an http(s) URL with a host and no credentials or query, got {url!r}"
+            )
+        if not isinstance(store.get("enabled", False), bool):
+            raise ConfigError(f"{where}: enabled must be true or false")
+        priority = store.get("priority", 100)
+        if isinstance(priority, bool) or not isinstance(priority, int) or not 0 <= priority <= 100000:
+            raise ConfigError(f"{where}: priority must be a number from 0 to 100000, got {priority!r}")
+        if store.get("auth_type", "none") not in ("none", "basic", "bearer"):
+            raise ConfigError(f"{where}: auth_type must be none, basic or bearer")
+        if "secret" in store and not isinstance(store["secret"], str):
+            raise ConfigError(f"{where}: secret must be a string")
+    cfg.symbol_stores = stores
+
+
+def symbol_store_hosts(cfg: DeployConfig) -> list[str]:
+    """The hosts of the enabled [symbols] stores: the default symbols egress allowlist."""
+    hosts = {
+        urlsplit(str(store["url"])).hostname or "" for store in cfg.symbol_stores or [] if store.get("enabled", False)
+    }
+    return sorted(h.lower() for h in hosts if h)
+
+
 def egress_environment(cfg: DeployConfig, environ: dict[str, str] | os._Environ) -> dict[str, str]:
-    """EGRESS_PROXY_* values for Compose from [egress]. A variable already set in the environment wins (as with
-    PHOENIX_ENABLED); either one wins over .env, which Compose reads last."""
+    """EGRESS_PROXY_* values for Compose from [egress], and SYMBOL_STORES from [symbols]. A variable already set in
+    the environment wins (as with PHOENIX_ENABLED); either one wins over .env, which Compose reads last.
+
+    Without an [egress] symbols list, the enabled [symbols] stores' hosts become the symbols role's allowlist (a store
+    that redirects downloads elsewhere also needs those hosts in [egress] symbols)."""
     env = {f"EGRESS_PROXY_{role.upper()}_ALLOW": ",".join(hosts) for role, hosts in cfg.egress_allow.items()}
+    if cfg.symbol_stores is not None:
+        env["SYMBOL_STORES"] = json.dumps(cfg.symbol_stores)
+        if "symbols" not in cfg.egress_allow:
+            env["EGRESS_PROXY_SYMBOLS_ALLOW"] = ",".join(symbol_store_hosts(cfg))
     if cfg.egress_ports is not None:
         env["EGRESS_PROXY_ALLOWED_PORTS"] = ",".join(str(p) for p in cfg.egress_ports)
     return {name: value for name, value in env.items() if name not in environ}
@@ -266,5 +341,16 @@ wait = false
 # alerting = ["hooks.slack.com", "*.webhook.office.com"] # Apprise notification services
 # jupyter = ["pypi.org", "files.pythonhosted.org"]
 # titus = ["api.github.com"]                             # secret validation (only with ENABLE_VALIDATION)
+# symbols = ["msdl.microsoft.com"]                       # symbol stores (default: the enabled [symbols] stores' hosts)
 # ports = [443, 80]                                      # destination ports for every role
+
+# Symbol stores (SYMSRV-layout HTTP(S) servers) the decompiler service queries for PDBs, added at startup when no store
+# of that name exists yet (later edits are made on the Settings page). Querying a store tells it the PDB name and
+# GUID of the binary being decompiled, so stores are disabled unless enabled here or in Settings.
+# $SYMBOL_STORES (a JSON list) in the environment overrides this.
+[symbols]
+# stores = [
+#   { name = "Microsoft", url = "https://msdl.microsoft.com/download/symbols", enabled = true, priority = 10 },
+#   { name = "Corp", url = "https://symbols.corp.example/symbols", enabled = true, priority = 1, auth_type = "bearer", secret = "..." },
+# ]
 """

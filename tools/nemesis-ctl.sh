@@ -119,11 +119,11 @@ source "${SCRIPT_DIR}/lib/env_secrets.sh"
 source "${SCRIPT_DIR}/lib/tls_cert.sh"
 # Egress proxy users, one per client role (infra/egress-proxy/entrypoint.sh)
 EGRESS_PROXY_PASSWORDS=(EGRESS_PROXY_LLM_PASSWORD EGRESS_PROXY_ALERTING_PASSWORD EGRESS_PROXY_TITUS_PASSWORD
-  EGRESS_PROXY_JUPYTER_PASSWORD)
+  EGRESS_PROXY_JUPYTER_PASSWORD EGRESS_PROXY_SYMBOLS_PASSWORD)
 # Secrets the compose files require (${NAME:?}) that nemesis-ctl generates when unset
 GENERATED_SECRETS=(HASURA_ADMIN_SECRET LITELLM_SALT_KEY LITELLM_ADMIN_PASSWORD POSTGRES_PASSWORD RABBITMQ_PASSWORD
   S3_SECRET_KEY CHATBOT_DB_PASSWORD DAPR_API_TOKEN EGRESS_PROXY_LLM_PASSWORD EGRESS_PROXY_ALERTING_PASSWORD
-  EGRESS_PROXY_TITUS_PASSWORD EGRESS_PROXY_JUPYTER_PASSWORD)
+  EGRESS_PROXY_TITUS_PASSWORD EGRESS_PROXY_JUPYTER_PASSWORD EGRESS_PROXY_SYMBOLS_PASSWORD)
 if [ "$ACTION" = "start" ]; then
   # Generate random values for any that are unset (values already in .env are kept; the values listed after a
   # name are old public defaults, kept with a warning)
@@ -139,6 +139,7 @@ if [ "$ACTION" = "start" ]; then
   ensure_random_env_secret .env EGRESS_PROXY_ALERTING_PASSWORD
   ensure_random_env_secret .env EGRESS_PROXY_TITUS_PASSWORD
   ensure_random_env_secret .env EGRESS_PROXY_JUPYTER_PASSWORD
+  ensure_random_env_secret .env EGRESS_PROXY_SYMBOLS_PASSWORD
   # The salt must be settled before the admin password: it falls back to the old default only when
   # this deployment already has data that may have been encrypted with it.
   POSTGRES_DATA_EXISTS=false

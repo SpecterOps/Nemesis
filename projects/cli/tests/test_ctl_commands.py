@@ -338,3 +338,74 @@ def test_example_config_egress_section_is_valid_and_empty(checkout):
     assert invoke("config", "init", "--project-dir", str(checkout)).exit_code == 0
     cfg = load_config(checkout / "nemesis.toml")
     assert cfg.egress_allow == {} and cfg.egress_ports is None
+
+
+# --- [symbols]: symbol stores for the decompiler service ---
+
+SYMBOLS = """[symbols]
+stores = [
+  { name = "Microsoft", url = "https://msdl.microsoft.com/download/symbols", enabled = true, priority = 10 },
+  { name = "Corp", url = "https://Symbols.Corp.example/sym", enabled = true, auth_type = "bearer", secret = "t" },
+  { name = "Off", url = "https://off.example/sym" },
+]
+"""
+
+
+def test_symbol_stores_become_symbol_stores_and_the_default_allowlist(tmp_path):
+    import json
+
+    cfg = load_config(write_toml(tmp_path / "n.toml", SYMBOLS))
+    env = egress_environment(cfg, {})
+    assert [s["name"] for s in json.loads(env["SYMBOL_STORES"])] == ["Microsoft", "Corp", "Off"]
+    # Only the enabled stores' hosts
+    assert env["EGRESS_PROXY_SYMBOLS_ALLOW"] == "msdl.microsoft.com,symbols.corp.example"
+
+
+def test_an_explicit_symbols_allowlist_wins(tmp_path):
+    cfg = load_config(
+        write_toml(tmp_path / "n.toml", SYMBOLS + '\n[egress]\nsymbols = ["msdl.microsoft.com", "cdn.example"]\n')
+    )
+    assert egress_environment(cfg, {})["EGRESS_PROXY_SYMBOLS_ALLOW"] == "msdl.microsoft.com,cdn.example"
+    # And the environment wins over both
+    env = egress_environment(cfg, {"EGRESS_PROXY_SYMBOLS_ALLOW": "x.example", "SYMBOL_STORES": "[]"})
+    assert "EGRESS_PROXY_SYMBOLS_ALLOW" not in env and "SYMBOL_STORES" not in env
+
+
+def test_no_symbols_table_changes_nothing(tmp_path):
+    env = egress_environment(load_config(write_toml(tmp_path / "n.toml", "")), {})
+    assert "SYMBOL_STORES" not in env and "EGRESS_PROXY_SYMBOLS_ALLOW" not in env
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ('[symbols]\nstores = [{ name = "A", url = "ftp://a.example" }]\n', "url must be an http(s) URL"),
+        ('[symbols]\nstores = [{ name = "A", url = "https://u:p@a.example" }]\n', "url must be an http(s) URL"),
+        ('[symbols]\nstores = [{ name = "A", url = "https://a.example/?k=v" }]\n', "url must be an http(s) URL"),
+        ('[symbols]\nstores = [{ name = "../A", url = "https://a.example" }]\n', "name must be"),
+        (
+            '[symbols]\nstores = [{ name = "A", url = "https://a.example" }, { name = "A", url = "https://b.example" }]\n',
+            "duplicate store name",
+        ),
+        (
+            '[symbols]\nstores = [{ name = "A", url = "https://a.example", enabled = "yes" }]\n',
+            "enabled must be true or false",
+        ),
+        ('[symbols]\nstores = [{ name = "A", url = "https://a.example", priority = -1 }]\n', "priority must be"),
+        (
+            '[symbols]\nstores = [{ name = "A", url = "https://a.example", auth_type = "digest" }]\n',
+            "auth_type must be",
+        ),
+        ('[symbols]\nstores = [{ name = "A", url = "https://a.example", token = "x" }]\n', "unknown key(s) token"),
+        ("[symbols]\nservers = []\n", "unknown key(s) in [symbols]: servers"),
+        ('[symbols]\nstores = "x"\n', "symbols.stores must be a list"),
+    ],
+)
+def test_invalid_symbol_stores_are_rejected(tmp_path, body, message):
+    with pytest.raises(ConfigError, match=re.escape(message)):
+        load_config(write_toml(tmp_path / "n.toml", body))
+
+
+def test_example_config_symbols_section_is_valid_and_empty(checkout):
+    assert invoke("config", "init", "--project-dir", str(checkout)).exit_code == 0
+    assert load_config(checkout / "nemesis.toml").symbol_stores is None

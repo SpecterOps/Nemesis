@@ -24,6 +24,7 @@ spec:
   targets:
     components:
       alerting: {inbound: {retry: pubsubDelivery}}
+      decompiler: {inbound: {retry: pubsubDelivery}}
       document-conversion: {inbound: {retry: pubsubDelivery}}
       dotnet: {inbound: {retry: pubsubDelivery}}
       dpapi: {inbound: {retry: pubsubDelivery}}
