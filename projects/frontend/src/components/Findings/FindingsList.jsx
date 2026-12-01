@@ -14,6 +14,7 @@ import {
   ALL_CATEGORIES, ALL_SEVERITIES, DEFAULT_TRIAGE_STATE, FINDINGS_PAGE_SIZE, SORT_COLUMNS, TRIAGE_SOURCES,
   TRIAGE_STATES, buildFindingsOrderBy, buildFindingsWhere, matchesAfterHumanTriage,
 } from './findingsQuery';
+import { keyboardFocusedElement } from '@/utils/inputModality';
 import { ignoreFindingsKey } from './keyboardNavigation';
 import { useFileNavigation } from './navigation';
 import { TableHeaders, TableRow } from './Table';
@@ -387,7 +388,7 @@ const FindingsList = () => {
       if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
       if (keyState.current.bulkAction.handleKey(e)) return;
       const ctrlA = (e.ctrlKey || e.metaKey) && !e.altKey && e.key === 'a';
-      if (!ctrlA && ignoreFindingsKey(e, document.activeElement)) return;
+      if (!ctrlA && ignoreFindingsKey(e, document.activeElement, keyboardFocusedElement())) return;
       const { isModalOpen: modalOpen, closeModal: close, modalFinding: shownFinding } = keyState.current;
       const n = nav.current;
 

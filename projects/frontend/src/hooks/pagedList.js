@@ -90,6 +90,16 @@ const CONTROL_SELECTOR = 'button,a[href],summary,[role="button"],[role="tab"],[r
 export const isControlTarget = (target) =>
   !!(target && typeof target.closest === 'function' && target.closest(CONTROL_SELECTOR));
 
+/**
+ * A control (button, link, tab…) that got focus from the keyboard: it owns Space/Enter/arrow keys. A control
+ * that was clicked keeps focus too, but page shortcuts should still work then. `keyboardFocused` is the element
+ * that last received keyboard focus (utils/inputModality.js), passed in so this stays a pure function.
+ * @param {any} el
+ * @param {EventTarget | null | undefined} keyboardFocused
+ */
+export const isKeyboardFocusedControl = (el, keyboardFocused) =>
+  !!el && el === keyboardFocused && isControlTarget(el);
+
 // Triage-mode row highlight: checked rows get the filled background, the active (keyboard
 // cursor) row an inset ring (no layout change) plus a light background only when not checked
 export const triageRowClasses = (isTriageMode, isChecked, isActive) => {

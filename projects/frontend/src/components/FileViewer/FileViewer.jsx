@@ -29,7 +29,8 @@ import { createEnrichmentTabs, enrichmentIdFromTab } from './enrichmentTabs';
 import { initialFileTab } from './initialFileTab';
 import { EncodingSelect } from './StatusBar';
 import { searchReturnPath } from '@/utils/searchState';
-import { fileViewerKeyAction, isDialogOpen } from './keyboardNavigation';
+import { keyboardFocusedElement } from '@/utils/inputModality';
+import { clickedTabBack, fileViewerKeyAction, isDialogOpen } from './keyboardNavigation';
 
 
 const MAX_VIEW_SIZE = 10 * 1024 * 1024; // 10MB preview/display limit
@@ -1277,7 +1278,7 @@ const FileViewer = () => {
     }
   };
 
-  // <- to go back, tab to scroll to file data area or cycle tabs if already in view, f to jump to findings
+  // ← to go back, ] / [ for the next / previous viewer tab, f to jump to findings
   const handleGlobalKeyDown = (e) => {
     const findingsCount = fileData?.findingsByObjectId_aggregate?.aggregate?.count || 0;
     let contentInView = false;
@@ -1288,6 +1289,7 @@ const FileViewer = () => {
     }
     const action = fileViewerKeyAction(e, {
       activeElement: document.activeElement,
+      keyboardFocused: keyboardFocusedElement(),
       dialogOpen: isDialogOpen(),
       contentInView,
       tabIds: getAvailableTabs().map(tab => tab.id),
@@ -1303,13 +1305,9 @@ const FileViewer = () => {
       case 'findings':
         navigate(`/findings?object_id=${fileData.object_id}`, { state: { fromFile: fileData.object_id } });
         break;
-      case 'content':
-        fileContentRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start', inline: 'nearest' });
-        // Focus the section so the next Tab cycles tabs instead of starting from the top of the page
-        fileContentRef.current?.focus({ preventScroll: true });
-        break;
       case 'tab':
         handleTabChange(action.id);
+        if (action.scroll) fileContentRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start', inline: 'nearest' });
         break;
       default:
         break;
@@ -1321,10 +1319,26 @@ const FileViewer = () => {
   useEffect(() => {
     globalKeyDownRef.current = handleGlobalKeyDown;
   });
+  const handleBackRef = useRef(handleBackClick);
+  useEffect(() => {
+    handleBackRef.current = handleBackClick;
+  });
   useEffect(() => {
     const listener = (e) => globalKeyDownRef.current(e);
     window.addEventListener('keydown', listener);
     return () => window.removeEventListener('keydown', listener);
+  }, []);
+
+  // ← on a clicked viewer tab goes back to the list; it has to run before Radix's own ← handling (capture phase)
+  useEffect(() => {
+    const onKeyDownCapture = (e) => {
+      if (!clickedTabBack(e, { activeElement: document.activeElement, keyboardFocused: keyboardFocusedElement(), dialogOpen: isDialogOpen() })) return;
+      e.preventDefault();
+      e.stopPropagation();
+      handleBackRef.current();
+    };
+    window.addEventListener('keydown', onKeyDownCapture, true);
+    return () => window.removeEventListener('keydown', onKeyDownCapture, true);
   }, []);
 
   const handleDownload = async () => {
@@ -1576,14 +1590,15 @@ const FileViewer = () => {
     <div className="space-y-1">
       <div className="rounded-lg bg-blue-50 dark:bg-blue-900/20 border dark:border-gray-700 p-1">
         <p className="text-sm text-blue-600 dark:text-blue-400">
-          Use ← to return to file list, [tab] to jump to preview (or cycle tabs if already there), and &apos;f&apos; to jump to findings (if present)
+          Use ← to return to file list, ] and [ to switch to the next or previous view, and &apos;f&apos; to jump to findings (if present)
         </p>
       </div>
-      <div className="flex justify-between items-center">
-        <div className="flex items-center space-x-4">
+      <div className="flex justify-between items-center min-w-0">
+        <div className="flex items-center gap-4 min-w-0">
           <button
+            type="button"
             onClick={handleBackClick}
-            className="flex items-center space-x-2 px-4 py-2 text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+            className="shrink-0 flex items-center space-x-2 px-4 py-2 text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{getBackButtonText()}</span>
@@ -1602,7 +1617,7 @@ const FileViewer = () => {
         setFileData={setFileData}
       />
 
-      <div ref={fileContentRef} id="file-content-section" tabIndex={-1} aria-label="File content" className="focus:outline-none">
+      <div ref={fileContentRef} id="file-content-section">
         <Card className="bg-white dark:bg-dark-secondary shadow-lg transition-colors">
           <CardHeader className="pb-1 pt-1">
             <div className="flex items-center gap-3 py-3">

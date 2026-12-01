@@ -11,6 +11,7 @@ const body = el('BODY');
 /** Typed any: a stand-in carrying only what the helpers read. @param {object} e @returns {any} */
 const ev = (e) => e;
 const button = el('BUTTON', ['button']);
+const clickedButton = el('BUTTON', ['button']);
 
 test('plain triage keys are handled', () => {
   for (const key of ['ArrowDown', 'ArrowRight', '1', ' ', 't', 'Escape']) {
@@ -26,10 +27,15 @@ test('Ctrl/Alt/Meta combinations are left to the browser', () => {
   assert.equal(ignoreFindingsKey(ev({ key: 'ArrowRight', metaKey: true, target: body }), body), true);
 });
 
-test('Space on a focused control belongs to the control', () => {
-  assert.equal(ignoreFindingsKey(ev({ key: ' ', target: button }), button), true);
-  assert.equal(ignoreFindingsKey(ev({ key: ' ', target: body }), button), true);
-  assert.equal(ignoreFindingsKey(ev({ key: ' ', target: el('A', ['a[href]']) }), null), true);
+test('Space on a control focused from the keyboard belongs to the control', () => {
+  // `button` got focus from the keyboard
+  assert.equal(ignoreFindingsKey(ev({ key: ' ', target: button }), button, button), true);
+  assert.equal(ignoreFindingsKey(ev({ key: ' ', target: body }), button, button), true);
+  const link = el('A', ['a[href]']);
+  assert.equal(ignoreFindingsKey(ev({ key: ' ', target: link }), null, link), true);
+  // A button that was just clicked keeps focus, but Space still selects the triage row
+  assert.equal(ignoreFindingsKey(ev({ key: ' ', target: clickedButton }), clickedButton, button), false);
+  assert.equal(ignoreFindingsKey(ev({ key: ' ', target: clickedButton }), clickedButton, null), false);
   // Arrows and digits still drive triage with a button focused (e.g. after clicking a filter)
   assert.equal(ignoreFindingsKey(ev({ key: 'ArrowDown', target: button }), button), false);
   assert.equal(ignoreFindingsKey(ev({ key: '2', target: button }), button), false);
