@@ -129,6 +129,9 @@ CREATE TABLE IF NOT EXISTS findings (
     -- NULL until the finding is first triaged
     triage_value VARCHAR(255) CHECK (triage_value IN ('true_positive', 'false_positive', 'needs_review', 'not_triaged', 'error')),
     triage_automated BOOLEAN,
+    -- When an alert was sent (or handed to LLM triage) for this finding; alerting claims findings with this NULL, so
+    -- each one is alerted once however often its results are replayed or redelivered (audit #84)
+    alerted_at TIMESTAMP WITH TIME ZONE,
     -- Copy of files_enriched.path (findings_set_file_path / files_enriched_propagate_path triggers) so
     -- the Findings list can sort and search by path without joining files_enriched
     file_path TEXT
@@ -195,6 +198,9 @@ CREATE INDEX IF NOT EXISTS idx_files_view_history_composite ON files_view_histor
 CREATE INDEX IF NOT EXISTS idx_findings_created_at ON findings(created_at DESC);
 -- Used by publish_findings.py for alert generation queries
 CREATE INDEX IF NOT EXISTS idx_findings_object_id ON findings(object_id);
+-- The same finding (same file, origin, name and raw data) is stored once: inserts use ON CONFLICT DO NOTHING, so a
+-- replayed activity or a redelivered result doesn't duplicate findings, their triage or their alerts (audit #84)
+CREATE UNIQUE INDEX IF NOT EXISTS idx_findings_dedup ON findings(object_id, origin_name, finding_name, md5(raw_data::text));
 -- Composite index for finding triage history joins (finding_triage_histories with order_by timestamp)
 CREATE INDEX IF NOT EXISTS idx_findings_triage_history_composite ON findings_triage_history(finding_id, timestamp DESC);
 
@@ -1037,7 +1043,8 @@ CREATE INDEX IF NOT EXISTS idx_container_processing_submitted_at ON container_pr
 -- File viewer lookups by object_id (enrichment tabs, transforms, workflow status) and
 -- derived/child files by originating_object_id (containers can have 100k+ children)
 CREATE INDEX IF NOT EXISTS idx_files_enriched_originating_object_id ON files_enriched(originating_object_id);
-CREATE INDEX IF NOT EXISTS idx_enrichments_object_id_module ON enrichments(object_id, module_name);
+-- One result per module and file: a replayed activity or a re-run replaces it instead of adding a duplicate (audit #84)
+CREATE UNIQUE INDEX IF NOT EXISTS idx_enrichments_object_id_module ON enrichments(object_id, module_name);
 CREATE INDEX IF NOT EXISTS idx_transforms_object_id ON transforms(object_id);
 CREATE INDEX IF NOT EXISTS idx_workflows_object_id ON workflows(object_id);
 

@@ -114,13 +114,15 @@ async def publish_alerts_for_findings(
         where_clauses.append("origin_name != ALL($2)")
         params.append(origin_exclude)
 
+    # Claim the findings not alerted yet: a replayed workflow or a redelivered titus/dotnet result runs this again for
+    # the same file, and must not re-send what was already sent (audit #84). A claim is released if publishing fails.
+    where_clauses.append("alerted_at IS NULL")
     query = f"""
-        SELECT finding_name, category, severity, origin_name, raw_data
-        FROM findings
+        UPDATE findings SET alerted_at = now()
         WHERE {" AND ".join(where_clauses)}
+        RETURNING finding_id, finding_name, category, severity, origin_name, raw_data
     """
 
-    # Fetch findings from the database for this object_id
     assert global_vars.asyncpg_pool is not None
     # Release the connection before the LLM check and publishing: the first LLM check waits for a probe
     async with global_vars.asyncpg_pool.acquire() as conn:
@@ -200,12 +202,20 @@ async def publish_alerts_for_findings(
                 severity=severity,
                 file_path=file_path,
             )
-            await client.publish_event(
-                pubsub_name=ALERTING_PUBSUB,
-                topic_name=ALERTING_NEW_ALERT_TOPIC,
-                data=json.dumps(alert.model_dump(exclude_unset=True)),
-                data_content_type="application/json",
-            )
+            try:
+                await client.publish_event(
+                    pubsub_name=ALERTING_PUBSUB,
+                    topic_name=ALERTING_NEW_ALERT_TOPIC,
+                    data=json.dumps(alert.model_dump(exclude_unset=True)),
+                    data_content_type="application/json",
+                )
+            except Exception:
+                # Not sent: release the claim so the next run (a retry of this activity) alerts it
+                async with global_vars.asyncpg_pool.acquire() as conn:
+                    await conn.execute(
+                        "UPDATE findings SET alerted_at = NULL WHERE finding_id = $1", finding["finding_id"]
+                    )
+                raise
             logger.debug("Published alert", alert=alert)
 
 

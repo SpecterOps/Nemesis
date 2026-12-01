@@ -222,6 +222,7 @@ Return your findings as a structured list. If no credentials are found, return a
                                 object_id, severity, raw_data, data
                             )
                             VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                            ON CONFLICT DO NOTHING
                             """,
                             (
                                 FindingCategory.CREDENTIAL.value,

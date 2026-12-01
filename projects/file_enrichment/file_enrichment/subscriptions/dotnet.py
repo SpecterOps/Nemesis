@@ -256,6 +256,8 @@ async def store_dotnet_results(
                     """
                     INSERT INTO enrichments (object_id, module_name, result_data)
                     VALUES ($1, $2, $3)
+                    ON CONFLICT (object_id, module_name)
+                    DO UPDATE SET result_data = EXCLUDED.result_data, updated_at = CURRENT_TIMESTAMP
                     """,
                     object_id,
                     "dotnet_service",
@@ -294,6 +296,7 @@ async def store_dotnet_results(
                             finding_name, category, severity, object_id,
                             origin_type, origin_name, raw_data, data
                         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                        ON CONFLICT DO NOTHING
                         """,
                         finding.finding_name,
                         finding.category,
