@@ -237,7 +237,10 @@ const FileViewer = () => {
   const fileContentRef = useRef(null);
   const [transformData, setTransformData] = useState({});
   const { username } = useUser();
-  const [containerAnalysisStarted, setContainerAnalysisStarted] = useState(false);
+  // Container extraction request: idle → running → started, or error (the button comes back to retry)
+  const [containerAnalysis, setContainerAnalysis] = useState(/** @type {{state: 'idle' | 'running' | 'started' | 'error', message?: string}} */ ({ state: 'idle' }));
+  const containerAbortRef = useRef(/** @type {AbortController | null} */ (null));
+  useEffect(() => () => containerAbortRef.current?.abort(), []);
   const [summarizationStarted, setSummarizationStarted] = useState(false);
   const [credentialAnalysisStarted, setCredentialAnalysisStarted] = useState(false);
   const [dotnetAnalysisStarted, setDotnetAnalysisStarted] = useState(false);
@@ -564,7 +567,7 @@ const FileViewer = () => {
   };
 
   const shouldShowContainerAnalysisButton = () => {
-    if (!fileData?.is_container || containerAnalysisStarted) return false;
+    if (!fileData?.is_container || containerAnalysis.state === 'started') return false;
 
     // Check if container_contents enrichment already exists
     return !fileData.enrichments?.some(enrichment =>
@@ -1356,27 +1359,32 @@ const FileViewer = () => {
   };
 
   const handleContainerAnalysis = async () => {
+    if (containerAnalysis.state === 'running') return;
+    const controller = new AbortController();
+    containerAbortRef.current = controller;
+    setContainerAnalysis({ state: 'running' });
     try {
-      setContainerAnalysisStarted(true); // Hide the button immediately
-
       const response = await fetch(`/api/enrichments/container_contents`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          object_id: fileData.object_id
-        })
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ object_id: fileData.object_id }),
+        signal: controller.signal,
       });
-
       if (!response.ok) {
-        throw new Error('Analysis request failed');
+        let detail = `HTTP ${response.status}`;
+        try {
+          const body = await response.json();
+          if (typeof body?.detail === 'string') detail = body.detail;
+        } catch {
+          // Not JSON: keep the status
+        }
+        throw new Error(detail);
       }
-      // Even if there's an error, we keep the button hidden since the analysis was triggered
+      setContainerAnalysis({ state: 'started' });
     } catch (error) {
+      if (controller.signal.aborted) return;
       console.error('Error triggering container analysis:', error);
-      // We don't set containerAnalysisStarted back to false on error
-      // because the request was still made
+      setContainerAnalysis({ state: 'error', message: error.message || 'Request failed' });
     }
   };
 
@@ -1640,11 +1648,22 @@ const FileViewer = () => {
               </button>
               {shouldShowContainerAnalysisButton() && (
                 <button
+                  type="button"
                   onClick={handleContainerAnalysis}
-                  className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
+                  disabled={containerAnalysis.state === 'running'}
+                  aria-busy={containerAnalysis.state === 'running'}
+                  className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
                 >
-                  Extract/Process Container Contents
+                  {containerAnalysis.state === 'running' ? 'Starting container extraction…' : 'Extract/Process Container Contents'}
                 </button>
+              )}
+              {containerAnalysis.state === 'started' && (
+                <span role="status" className="text-sm text-green-700 dark:text-green-400">Container extraction started</span>
+              )}
+              {containerAnalysis.state === 'error' && (
+                <span role="alert" className="text-sm text-red-600 dark:text-red-400">
+                  Container extraction failed: {containerAnalysis.message}
+                </span>
               )}
               {shouldShowSummarizationButton() && (
                 <button
