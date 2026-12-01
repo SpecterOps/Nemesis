@@ -126,7 +126,7 @@ def test_decompile_adds_a_queued_placeholder(client, wired):
     assert (params["type"], params["module_name"]) == ("decompilation", "decompiler:kuna")
     metadata = json.loads(params["metadata"])
     assert metadata["status"] == "queued" and metadata["decompiler"] == "kuna"
-    assert metadata["symbols"] == {"requested": False, "reused": False}
+    assert metadata["symbols"] == {"requested": False, "cached": False}
     assert metadata["requested_at"].endswith("Z") and metadata["requested_at"] == metadata["updated_at"]
     assert "progress" not in metadata  # null fields are left out
     assert (params["queued_stale"], params["running_stale"]) == (6 * 3600, 120)

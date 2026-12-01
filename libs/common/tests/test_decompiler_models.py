@@ -63,13 +63,13 @@ class TestDecompileRequest:
 
 
 def _result(**over):
-    meta = {"decompiler": "kuna", "status": "completed", "file_name": "a.c", "display_title": "Decompiled source"}
+    meta = {"decompiler": "kuna", "status": "completed", "file_name": "a.zip", "display_title": "Decompilation"}
     data = {
         "object_id": OID,
         "module_name": "decompiler",
         "decompiler": "kuna",
         "status": "completed",
-        "transforms": [{"type": "decompiled_source", "object_id": OID, "metadata": meta}],
+        "transforms": [{"type": "decompilation", "object_id": OID, "metadata": meta}],
     }
     return data | over
 
@@ -85,13 +85,13 @@ class TestDecompilerResult:
         assert stored.module_name == "decompiler:kuna"
         assert stored.results == {"decompiler": "kuna", "status": "completed", "error": None, "symbols": None}
         (transform,) = stored.transforms
-        assert transform.type == "decompiled_source"
+        assert transform.type == "decompilation"
         # Optional fields left unset are not stored as nulls
         assert transform.metadata == {
             "decompiler": "kuna",
             "status": "completed",
-            "file_name": "a.c",
-            "display_title": "Decompiled source",
+            "file_name": "a.zip",
+            "display_title": "Decompilation",
             "offer_as_download": False,
         }
 
@@ -99,9 +99,10 @@ class TestDecompilerResult:
         with pytest.raises(ValidationError):
             DecompilerEnrichmentResult.model_validate(_result(transforms=[]))
 
-    def test_unknown_transform_type_is_rejected(self):
+    @pytest.mark.parametrize("transform_type", ["screenshot", "decompiled_source", "disassembly", "pdb"])
+    def test_a_run_stores_only_its_zip_or_log(self, transform_type):
         data = _result()
-        data["transforms"][0]["type"] = "screenshot"
+        data["transforms"][0]["type"] = transform_type
         with pytest.raises(ValidationError):
             DecompilerEnrichmentResult.model_validate(data)
 
@@ -127,7 +128,7 @@ class TestRunInProgress:
             "file_name": "",
             "display_title": "Decompilation (kuna)",
             "offer_as_download": False,
-            "symbols": {"requested": False, "reused": False},
+            "symbols": {"requested": False, "cached": False},
             "requested_at": "2026-12-01T10:00:00Z",
             "updated_at": "2026-12-01T10:00:00Z",
         }
@@ -160,3 +161,18 @@ def test_a_result_carries_its_zip_as_a_derived_file():
         DecompilerEnrichmentResult.model_validate(
             _result(derived_files=[{"object_id": OID, "path_suffix": "../x.zip"}])
         )
+
+
+def test_a_run_has_exactly_one_transform():
+    data = _result()
+    data["transforms"].append(data["transforms"][0])
+    with pytest.raises(ValidationError):
+        DecompilerEnrichmentResult.model_validate(data)
+
+
+def test_symbols_report_a_cached_pdb():
+    from common.models import DecompilerSymbols
+
+    assert DecompilerSymbols(requested=True).model_dump() == {
+        "requested": True, "store": None, "cached": False, "pdb_name": None, "guid": None, "age": None,
+    }  # fmt: skip

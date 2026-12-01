@@ -299,14 +299,19 @@ def test_cloud_event_typing():
 
 
 def _decompiler_result(status="completed"):
-    meta = {"decompiler": "kuna", "status": status, "file_name": "a.dll.c", "display_title": "Decompiled source (kuna)"}
+    meta = {
+        "decompiler": "kuna",
+        "status": status,
+        "file_name": "a.dll.kuna.zip",
+        "display_title": "Decompilation (kuna)",
+    }
     return {
         "object_id": str(OBJECT_ID),
         "module_name": "decompiler",
         "decompiler": "kuna",
         "status": status,
         "transforms": [
-            {"type": "decompiled_source", "object_id": "4f7a2b9c-0d1e-5f60-8a7b-9c0d1e2f3a4b", "metadata": meta}
+            {"type": "decompilation", "object_id": "4f7a2b9c-0d1e-5f60-8a7b-9c0d1e2f3a4b", "metadata": meta}
         ],
     }
 
@@ -322,7 +327,7 @@ async def test_decompilation_is_stored_per_backend_without_workflow_tracking(env
     (enrichment,) = _inserted(env.conn, "enrichments")
     assert enrichment[:2] == (OBJECT_ID, "decompiler:kuna")
     (transform,) = _inserted(env.conn, "transforms")
-    assert transform[1] == "decompiled_source" and transform[4] == "decompiler:kuna"
+    assert transform[1] == "decompilation" and transform[4] == "decompiler:kuna"
     assert json.loads(transform[3])["status"] == status
     # The file's workflows finished long before; a decompilation doesn't touch them, submits nothing and alerts nothing
     env.tracking.update_enrichment_results.assert_not_awaited()
@@ -333,14 +338,12 @@ async def test_decompilation_is_stored_per_backend_without_workflow_tracking(env
 
 @pytest.mark.asyncio
 async def test_decompilation_zip_is_submitted_as_a_derived_file(env):
-    zip_id = "5a6b7c8d-0d1e-5f60-8a7b-9c0d1e2f3a4b"
     data = _decompiler_result()
-    meta = data["transforms"][0]["metadata"] | {"file_name": "a.dll.kuna.zip", "offer_as_download": True}
-    data["transforms"].append({"type": "decompilation", "object_id": zip_id, "metadata": meta})
+    zip_id = data["transforms"][0]["object_id"]
     data["derived_files"] = [{"object_id": zip_id, "path_suffix": "a.dll.kuna.zip"}]
 
     assert await external.external_result_subscription_handler(event(data, "decompile_output")) == external.SUCCESS
-    assert len(_inserted(env.conn, "transforms")) == 2  # the zip stays a transform too (its View button)
+    assert len(_inserted(env.conn, "transforms")) == 1  # the zip stays a transform too (its View button)
     (call,) = env.dapr.publish_event.await_args_list
     assert (call.kwargs["pubsub_name"], call.kwargs["topic_name"]) == ("files", "new_file")
     submitted = json.loads(call.kwargs["data"])

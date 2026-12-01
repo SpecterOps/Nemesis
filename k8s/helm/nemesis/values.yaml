@@ -629,6 +629,8 @@ decompilerService:
     # (also allow their hosts in egressProxy.allow.symbols)
     symbolStores: ""
     symbolMaxPdbMb: "1024"
+    # PDBs from symbol stores are cached on the pod (emptyDir), never stored in Nemesis
+    pdbCacheMb: "4096"
   resources:
     requests:
       cpu: 250m

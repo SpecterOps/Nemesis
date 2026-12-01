@@ -25,8 +25,8 @@ def wired(monkeypatch):
     result = DecompilerEnrichmentResult.model_validate(
         {
             "object_id": OID, "module_name": "decompiler", "decompiler": "kuna", "status": "completed",
-            "transforms": [{"type": "decompiled_source", "object_id": OID, "metadata": {
-                "decompiler": "kuna", "status": "completed", "file_name": "a.c", "display_title": "t"}}],
+            "transforms": [{"type": "decompilation", "object_id": OID, "metadata": {
+                "decompiler": "kuna", "status": "completed", "file_name": "a.zip", "display_title": "t"}}],
         }
     )  # fmt: skip
     runner = SimpleNamespace(run=AsyncMock(return_value=result))

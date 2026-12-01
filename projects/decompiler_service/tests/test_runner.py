@@ -22,6 +22,7 @@ from common.models import (
 from decompiler_service import runner as runner_mod
 from decompiler_service import symbols
 from decompiler_service.backends import DecompileError, DecompileOutput, Limits, OutputFile, Registry
+from decompiler_service.pdb_cache import PdbCache
 from pydantic import TypeAdapter
 
 OID = UUID("00000000-0000-0000-0000-0000000000aa")
@@ -31,10 +32,9 @@ PE_MAGIC = "PE32+ executable (DLL) (console) x86-64, for MS Windows"
 
 
 class FakePool:
-    def __init__(self, magic=PE_MAGIC, codeview=CV.model_dump(), pdb_rows=()):
+    def __init__(self, magic=PE_MAGIC, codeview=CV.model_dump()):
         self.magic = magic
         self.codeview = codeview
-        self.pdb_rows = list(pdb_rows)
         self.heartbeats: list[dict] = []  # the progress patches written to the run's placeholder
 
     async def execute(self, query, object_id, transform_object_id, patch):
@@ -49,10 +49,6 @@ class FakePool:
     async def fetchval(self, query, object_id, module):
         assert module == "pe"
         return None if self.codeview is None else json.dumps(self.codeview)
-
-    async def fetch(self, query, object_id):
-        assert "type = 'pdb'" in query
-        return self.pdb_rows
 
 
 class FakeStorage:
@@ -103,11 +99,15 @@ class FakeBackend:
         return DecompileOutput(files=files, log="ok")
 
 
-def make(pool=None, backend=None, resolved=None):
+def make(pool=None, backend=None, cache=None):
     storage = FakeStorage()
     backend = backend or FakeBackend()
     run = runner_mod.Runner(
-        pool or FakePool(), storage, Registry([backend]), runner_mod.RunConfig(Limits(timeout_seconds=30))
+        pool or FakePool(),
+        storage,
+        Registry([backend]),
+        runner_mod.RunConfig(Limits(timeout_seconds=30)),
+        pdb_cache=cache,
     )
     return run, storage, backend
 
@@ -132,67 +132,66 @@ def by_type(result):
 
 
 @pytest.mark.asyncio
-async def test_pe_with_pdb_from_a_store(store):
-    run, storage, backend = make()
+async def test_pe_with_pdb_from_a_store(store, tmp_path):
+    run, storage, backend = make(cache=PdbCache(tmp_path / "cache", 10 * 1024 * 1024))
     result = await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
 
     assert result.status == "completed" and store["calls"] == 1
     ((binary, pdb),) = backend.calls
     assert binary.name == "Gadget_Lib.dll" and pdb is not None and pdb.name == "Gadget.pdb"
-    t = by_type(result)
-    assert set(t) == {"decompiled_source", "decompiled_header", "disassembly", "decompilation", "pdb"}
-    assert storage.objects[t["decompiled_source"].object_id].startswith(b"int DllMain")
-    assert t["decompiled_source"].metadata.display_title == "Decompiled source (kuna)"
-    assert {
-        t[k].metadata.display_type_in_dashboard for k in ("decompiled_source", "decompiled_header", "disassembly")
-    } == {"monaco"}
-    assert t["decompilation"].metadata.display_type_in_dashboard is None
-    assert t["decompilation"].metadata.offer_as_download and t["decompilation"].metadata.file_name.endswith(".zip")
-    assert t["pdb"].metadata.symbols.store == "Microsoft" and t["pdb"].metadata.symbols.guid == GUID
-    assert storage.objects[t["pdb"].object_id].startswith(symbols.MSF7_MAGIC)
+    # One transform: the zip (its View button opens it in the ZIP Explorer)
+    (archive,) = result.transforms
+    assert archive.type == "decompilation" and archive.metadata.file_name == "Gadget_Lib.dll.kuna.zip"
+    assert archive.metadata.offer_as_download and archive.metadata.display_title == "Decompilation (kuna)"
+    assert archive.metadata.symbols == result.symbols
     assert result.symbols.model_dump() == {
-        "requested": True, "store": "Microsoft", "reused": False, "pdb_name": "Gadget.pdb", "guid": GUID, "age": 1,
+        "requested": True, "store": "Microsoft", "cached": False, "pdb_name": "Gadget.pdb", "guid": GUID, "age": 1,
     }  # fmt: skip
+    # The PDB is never stored in Nemesis: not uploaded, not in the zip
+    assert list(storage.objects) == [archive.object_id]
+    with zipfile.ZipFile(io.BytesIO(storage.objects[archive.object_id])) as zf:
+        assert not any(n.endswith(".pdb") for n in zf.namelist())
     # What file_enrichment receives validates against the shared contract
     payload = TypeAdapter(DecompilerEnrichmentResult).validate_json(result.model_dump_json())
     assert payload.to_enrichment_result().module_name == "decompiler:kuna"
 
 
 @pytest.mark.asyncio
-async def test_earlier_pdb_is_reused_without_querying_stores(store):
-    run, storage, backend = make()
-    first = await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
-    pdb = by_type(first)["pdb"]
-    run.pool = FakePool(pdb_rows=[{"transform_object_id": pdb.object_id, "metadata": pdb.metadata.model_dump_json()}])
-
+async def test_a_cached_pdb_is_used_without_querying_stores(store, tmp_path):
+    run, storage, backend = make(cache=PdbCache(tmp_path / "cache", 10 * 1024 * 1024))
+    await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
     second = await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
     assert store["calls"] == 1  # not queried again
-    assert backend.calls[-1][1] is not None
-    assert by_type(second)["pdb"].object_id == pdb.object_id
-    assert second.symbols.reused is True and second.symbols.store == "Microsoft"
+    assert backend.calls[-1][1] == tmp_path / "cache" / "Gadget.pdb" / f"{GUID}1" / "Gadget.pdb"
+    assert second.symbols.cached is True and second.symbols.store == "Microsoft"
+    assert all(not data.startswith(symbols.MSF7_MAGIC) for data in storage.objects.values())
 
 
 @pytest.mark.asyncio
-async def test_pdb_for_another_build_is_not_reused(store):
-    run, _, _ = make()
-    first = await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
-    pdb = by_type(first)["pdb"]
-    other = pdb.metadata.model_copy(update={"symbols": pdb.metadata.symbols.model_copy(update={"age": 2})})
-    run.pool = FakePool(pdb_rows=[{"transform_object_id": pdb.object_id, "metadata": other.model_dump_json()}])
+async def test_another_build_is_not_served_from_the_cache(store, tmp_path):
+    run, _, _ = make(cache=PdbCache(tmp_path / "cache", 10 * 1024 * 1024))
     await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
-    assert store["calls"] == 2
+    other = CodeViewInfo(guid=GUID, age=2, pdb_name="Gadget.pdb", symbol_key=f"Gadget.pdb/{GUID}2/Gadget.pdb")
+    run.pool = FakePool(codeview=other.model_dump())
+    result = await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
+    assert store["calls"] == 2 and result.symbols.cached is False
 
 
 @pytest.mark.asyncio
-async def test_symbols_off_queries_nothing_but_keeps_an_earlier_pdb(store):
+async def test_without_a_cache_every_run_queries_the_stores(store):
     run, _, backend = make()
-    first = await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
-    pdb = by_type(first)["pdb"]
-    run.pool = FakePool(pdb_rows=[{"transform_object_id": pdb.object_id, "metadata": pdb.metadata.model_dump_json()}])
+    await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
+    await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
+    assert store["calls"] == 2 and all(pdb is not None for _, pdb in backend.calls)
 
+
+@pytest.mark.asyncio
+async def test_symbols_off_queries_and_applies_nothing(store, tmp_path):
+    cache = PdbCache(tmp_path / "cache", 10 * 1024 * 1024)
+    run, _, backend = make(cache=cache)
+    await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
     result = await run.run(DecompileRequest(object_id=OID, decompiler="kuna", resolve_symbols=False))
-    assert store["calls"] == 1 and backend.calls[-1][1] is None  # no store, no PDB applied
-    assert by_type(result)["pdb"].object_id == pdb.object_id  # kept, so the re-run doesn't delete it
+    assert store["calls"] == 1 and backend.calls[-1][1] is None  # no store, no PDB applied, even a cached one
     assert result.symbols.model_dump()["requested"] is False
 
 
@@ -201,7 +200,7 @@ async def test_unresolved_pdb_is_not_an_error(store):
     store["result"] = symbols.Unresolved([("Microsoft", "missing", None)])
     run, _, backend = make()
     result = await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
-    assert result.status == "completed" and "pdb" not in by_type(result)
+    assert result.status == "completed" and len(result.transforms) == 1
     assert backend.calls[0][1] is None and result.symbols.store is None and result.symbols.requested
 
 
@@ -224,10 +223,10 @@ async def test_backend_failure_is_a_failed_run_with_its_log(store):
     run, storage, _ = make(backend=FakeBackend(fail=True))
     result = await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
     assert result.status == "failed" and "exited with code 2" in result.error
-    t = by_type(result)
-    assert set(t) == {"decompilation", "pdb"}  # the resolved PDB is still kept
-    assert t["decompilation"].metadata.status == "failed"
-    assert b"unsupported relocation" in storage.objects[t["decompilation"].object_id]
+    (log,) = result.transforms
+    assert log.type == "decompilation" and log.metadata.status == "failed" and log.metadata.file_name.endswith(".log")
+    assert b"unsupported relocation" in storage.objects[log.object_id]
+    assert result.derived_files == []
 
 
 @pytest.mark.asyncio

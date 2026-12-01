@@ -1,8 +1,8 @@
 // Decompilation (the Decompile button): which files qualify, and a run's status from the file's transforms.
 //
-// A run's outcome is stored as transforms of the file (module decompiler:<backend>); every one carries
-// metadata {decompiler, status: "completed"|"failed", symbols, error}. Each backend keeps one `decompilation`
-// transform (the zip, or the failure log), replaced by its next run.
+// A run's outcome is one transform of the file (module decompiler:<backend>), replaced by its next run: the
+// `decompilation` zip (also a file of its own, opened in the ZIP Explorer by its View button) or the failure log, with
+// metadata {decompiler, status: "completed"|"failed", symbols, error}.
 //
 // A run in progress is one more `decompilation` transform with status "queued" (added when it is requested) or
 // "running" (refreshed every few seconds with its progress: phase, functions done/total); its result replaces it.
@@ -118,8 +118,8 @@ export function describeSymbols(symbols) {
   if (!symbols.requested) return 'without symbols';
   if (!symbols.pdb_name) return 'no PDB reference in the file';
   if (!symbols.store) return `${symbols.pdb_name} not found in the symbol stores`;
-  return symbols.reused
-    ? `symbols: ${symbols.pdb_name} (from ${symbols.store}, reused)`
+  return symbols.cached
+    ? `symbols: ${symbols.pdb_name} (from ${symbols.store}, cached)`
     : `symbols: ${symbols.pdb_name} from ${symbols.store}`;
 }
 

@@ -142,7 +142,7 @@ test('describeSymbols', () => {
     [{ requested: true }, 'no PDB reference in the file'],
     [{ requested: true, pdb_name: 'a.pdb' }, 'a.pdb not found in the symbol stores'],
     [{ requested: true, pdb_name: 'a.pdb', store: 'Microsoft' }, 'symbols: a.pdb from Microsoft'],
-    [{ requested: true, pdb_name: 'a.pdb', store: 'Corp', reused: true }, 'symbols: a.pdb (from Corp, reused)'],
+    [{ requested: true, pdb_name: 'a.pdb', store: 'Corp', cached: true }, 'symbols: a.pdb (from Corp, cached)'],
   ];
   for (const [symbols, text] of cases) assert.equal(describeSymbols(symbols), text);
 });

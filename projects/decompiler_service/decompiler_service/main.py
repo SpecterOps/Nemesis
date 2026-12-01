@@ -25,6 +25,7 @@ from pydantic import ValidationError
 
 from . import symbols
 from .backends import Limits, Registry
+from .pdb_cache import PdbCache
 from .runner import RunConfig, Runner
 
 logger = get_logger(__name__)
@@ -55,7 +56,13 @@ async def lifespan(app: FastAPI):
         await symbols.seed_stores(pool)
         state.update(
             dapr=dapr,
-            runner=Runner(pool, storage, registry, RunConfig(limits=LIMITS, workdir=os.getenv("DECOMPILER_WORKDIR"))),
+            runner=Runner(
+                pool,
+                storage,
+                registry,
+                RunConfig(limits=LIMITS, workdir=os.getenv("DECOMPILER_WORKDIR")),
+                pdb_cache=PdbCache.from_env(),
+            ),
         )
         for info in registry.describe():
             logger.info("Decompiler backend", **asdict(info))

@@ -52,6 +52,10 @@ spec:
               value: {{ .Values.decompilerService.env.symbolStores | quote }}
             - name: SYMBOL_MAX_PDB_MB
               value: {{ .Values.decompilerService.env.symbolMaxPdbMb | quote }}
+            - name: DECOMPILER_PDB_CACHE_DIR
+              value: /var/cache/decompiler/pdb
+            - name: DECOMPILER_PDB_CACHE_MB
+              value: {{ .Values.decompilerService.env.pdbCacheMb | quote }}
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
             {{- include "nemesis.s3Env" . | nindent 12 }}
             # Symbol stores are reached only through the egress proxy (role symbols)
@@ -70,8 +74,15 @@ spec:
             periodSeconds: 15
           resources:
             {{- toYaml .Values.decompilerService.resources | nindent 12 }}
+          volumeMounts:
+            - name: pdb-cache
+              mountPath: /var/cache/decompiler/pdb
       volumes:
         {{- include "nemesis.daprSecretsVolume" . | nindent 8 }}
+        # The PDB cache: its limit plus room for one PDB being added before eviction
+        - name: pdb-cache
+          emptyDir:
+            sizeLimit: {{ printf "%dMi" (add (int .Values.decompilerService.env.pdbCacheMb) (int .Values.decompilerService.env.symbolMaxPdbMb)) }}
 ---
 apiVersion: v1
 kind: Service

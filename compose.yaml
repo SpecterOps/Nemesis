@@ -32,6 +32,7 @@ x-egress-proxy:
   symbols: &egress-proxy-symbols "http://symbols:${EGRESS_PROXY_SYMBOLS_PASSWORD_URLENC:-${EGRESS_PROXY_SYMBOLS_PASSWORD:?EGRESS_PROXY_SYMBOLS_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}}@egress-proxy:3128"
 
 volumes:
+  decompiler_pdb_cache:
   grafana_data:
   jaeger_data:
   loki_data:
@@ -335,6 +336,9 @@ services:
       # JSON list of symbol stores to add at startup (existing rows, edited on the Settings page, are kept)
       SYMBOL_STORES: ${SYMBOL_STORES:-}
       SYMBOL_MAX_PDB_MB: ${SYMBOL_MAX_PDB_MB:-1024}
+      # PDBs from symbol stores are cached here, never stored in Nemesis (least recently used evicted first)
+      DECOMPILER_PDB_CACHE_DIR: /var/cache/decompiler/pdb
+      DECOMPILER_PDB_CACHE_MB: ${DECOMPILER_PDB_CACHE_MB:-4096}
       # Symbol stores are reached only through egress-proxy (role symbols, EGRESS_PROXY_SYMBOLS_ALLOW)
       HTTPS_PROXY: *egress-proxy-symbols
       HTTP_PROXY: *egress-proxy-symbols
@@ -347,6 +351,8 @@ services:
         limits:
           cpus: "${DECOMPILER_CPUS:-2}"
           memory: "${DECOMPILER_MEMORY:-4g}"
+    volumes:
+      - decompiler_pdb_cache:/var/cache/decompiler/pdb
   decompiler-service-dapr:
     logging: *logging-config
     image: "daprio/daprd:1.19.2"

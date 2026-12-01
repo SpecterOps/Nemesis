@@ -4,25 +4,21 @@ On-demand decompilation of PE, ELF and Mach-O files, started from the **Decompil
 
 ```
 web_api POST /decompile ──► decompiler/decompile_request ──► decompiler_service
-    1. symbols (PE, "Resolve symbols" checked): the PDB an earlier run resolved for this PE (its `pdb` transform),
-       else the enabled symbol stores, by priority
+    1. symbols (PE, "Resolve symbols" checked): the PDB from the service's own cache, else from the enabled symbol
+       stores, by priority (then cached)
     2. the selected backend (kuna decompile-project, with kuna_pdb_path=<pdb>)
-    3. outputs uploaded ──► decompiler/decompile_output ──► file_enrichment stores them as the file's transforms
+    3. a zip of the output uploaded ──► decompiler/decompile_output ──► file_enrichment stores it as the file's
+       transform and submits it as a file of its own
 ```
 
 ## What a run produces
 
-Transforms on the file, under module `decompiler:<backend>` (a re-run replaces that backend's previous output):
+One transform on the file, under module `decompiler:<backend>` (a re-run replaces that backend's previous one):
+`decompilation`, a zip of the project folder (`<name>.<backend>/` with the `.c`, `.h`, `.asm` and `README.md`). The zip
+is also submitted as a file derived from the binary: the transform's **View** button opens it in the File Viewer's ZIP
+Explorer. Its metadata carries the run's status, the decompiler, its duration and what symbol resolution did.
 
-| Transform | Content |
-|---|---|
-| `decompiled_source`, `decompiled_header`, `disassembly` | the `.c`, `.h` and `.asm` (viewable in the file page) |
-| `decompilation` | a zip of the whole project folder, also submitted as a file derived from the binary: its **View** button opens it in the File Viewer's ZIP Explorer |
-| `pdb` | the PDB used, kept for later runs (download) |
-
-Every transform's metadata carries the run's status (`completed`/`failed`), the decompiler, its duration and what
-symbol resolution did. A failed run produces a single `decompilation` transform: the run log, with `status: failed`
-and `error`.
+A failed run's `decompilation` transform is the run log instead, with `status: failed` and `error`.
 
 ## While it runs
 
@@ -42,6 +38,13 @@ at startup from `SYMBOL_STORES` (a JSON list; existing rows are never overwritte
 querying a store tells it the PDB name and GUID/age of the binary. Requests go out through the egress proxy (role
 `symbols`): a store host must be on `EGRESS_PROXY_SYMBOLS_ALLOW`, or the store shows "blocked by egress proxy" on the
 Settings page.
+
+## PDB cache
+
+PDBs downloaded from symbol stores are never stored in Nemesis (no transform, no object in storage, not in the zip).
+The service keeps them on its own disk (`DECOMPILER_PDB_CACHE_DIR`, a volume) in the SYMSRV layout, so decompiling the
+same build again doesn't query the stores. The cache holds at most `DECOMPILER_PDB_CACHE_MB`; the least recently used
+PDBs are evicted first, except one a run may still be reading. A redeploy (new volumes) empties it.
 
 ## Adding a decompiler
 
@@ -70,3 +73,4 @@ The Decompile button lists every configured backend; one that isn't installed is
 | `DECOMPILER_MAX_FUNCTION_MEMORY_MB` | unset | per function (kuna; default follows the cgroup limit) |
 | `SYMBOL_STORES` | empty | stores to seed, e.g. `[{"name": "Microsoft", "url": "https://msdl.microsoft.com/download/symbols", "enabled": true, "priority": 10}]` |
 | `SYMBOL_MAX_PDB_MB` | `1024` | largest PDB downloaded |
+| `DECOMPILER_PDB_CACHE_MB` | `4096` | the PDB cache's size (`0`: no cache) |

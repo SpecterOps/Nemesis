@@ -571,7 +571,7 @@ class DecompilerSymbols(NemesisModel):
 
     requested: bool
     store: str | None = None  # the store the PDB came from
-    reused: bool = False  # the PDB an earlier run resolved was used again (no store queried)
+    cached: bool = False  # the PDB came from the decompiler service's own cache (no store queried)
     pdb_name: str | None = None
     guid: str | None = None
     age: int | None = None
@@ -613,8 +613,6 @@ class DecompilationMetadata(NemesisModel):
     file_name: str
     display_title: str
     offer_as_download: bool = False
-    # "monaco": shown as a tab on the file's page (source, header, disassembly)
-    display_type_in_dashboard: Literal["monaco"] | None = None
     symbols: DecompilerSymbols | None = None
     duration_s: float | None = None
     error: str | None = None
@@ -642,7 +640,10 @@ def decompilation_placeholder(request: "DecompileRequest", requested_at: datetim
 
 
 class DecompilerTransform(NemesisModel):
-    type: Literal["decompiled_source", "decompiled_header", "disassembly", "decompilation", "pdb"]
+    """A run's one transform on the file: the zip of the decompiled project (or, for a failed run, its log). PDBs from
+    symbol stores are never stored in Nemesis (decompiler_service caches them itself)."""
+
+    type: Literal["decompilation"]
     object_id: UUID
     metadata: DecompilationMetadata
 
@@ -659,7 +660,7 @@ class DecompilerEnrichmentResult(NemesisModel):
     status: Literal["completed", "failed"]
     error: str | None = None
     symbols: DecompilerSymbols | None = None
-    transforms: Annotated[list[DecompilerTransform], Field(min_length=1)]
+    transforms: Annotated[list[DecompilerTransform], Field(min_length=1, max_length=1)]
     # The run's zip, submitted as a file derived from the binary (browsable in the File Viewer's ZIP Explorer)
     derived_files: list[DerivedFile] = []
 
