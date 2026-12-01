@@ -433,13 +433,16 @@ dapr:
     alerting:
       prefetchCount: "25"
     documentConversion:
-      prefetchCount: "50"
+      # About 2x documentConversion workers; more would wait past RabbitMQ's consumer_timeout behind slow conversions
+      prefetchCount: "10"
     dotnet:
-      prefetchCount: "25"
+      # dotnet-service runs one assembly at a time (maxConcurrency 1): one running, one ready
+      prefetchCount: "2"
     dpapi:
       prefetchCount: "25"
     titus:
-      prefetchCount: "100"
+      # = titusScanner.env.bulkMaxMessages: one bulk batch at a time (acked only when all of it is scanned)
+      prefetchCount: "10"
     workflowMonitor:
       prefetchCount: "25"
 
@@ -567,7 +570,7 @@ titusScanner:
     disabledRules: "np.s3.1,np.s3.2,np.linkedin.3,kingfisher.jira.1"
     pubsubName: titus
     outputTopic: titus_output
-    bulkMaxMessages: "100"
+    bulkMaxMessages: "10"
     bulkMaxAwaitDurationMs: "1000"
   resources:
     requests:

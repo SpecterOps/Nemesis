@@ -21,6 +21,16 @@ If the queues are backed up, you have three options :
 2. Monitor Nemesis's performance and adjust its settings to your system and workloads (see [Nemesis Performance Tuning](./performance.md)).
 3. Purge the queues to stop processing. You can purge the queue by clicking on the queue name in the RabbitMQ dashboard (e.g. `files-new_file` for newly added files) and clicking the "Purge Queue" button.
 
+### Failed Messages (Dead-Letter Queues)
+
+A message whose handler keeps failing is not redelivered forever. Its Dapr sidecar retries it with exponential backoff (15 retries, about 5 minutes, set in `infra/dapr/components/resiliency.yaml`; `dapr.resiliency` in the Helm chart), then RabbitMQ moves it to that queue's dead-letter queue, named `dlq-<queue>` (for example `dlq-titus-titus_output`). Messages that can never succeed (a deleted file, a malformed event) are dropped at once with a log line instead.
+
+The exception is `files-new_file` (and `files-bulk_enrichment_task`): there, a retry also means "every workflow slot is busy", so those messages are requeued until a slot frees, and only events that can never succeed are dropped.
+
+Dead-lettered messages stay in RabbitMQ. In the RabbitMQ UI, open the `dlq-*` queue and use "Get messages" to see what failed, "Move messages" to send them back to the original queue once the cause is fixed, or "Purge" to discard them.
+
+Prefetch counts are kept close to each consumer's concurrency, and `consumer_timeout` is 1 hour (`infra/rabbitmq/rabbitmq.conf`): a message held unacknowledged longer than that is redelivered, so raise it if single files legitimately take longer (very large Titus scans or .NET decompilations).
+
 ## Modules That Time Out
 
 Each enrichment module has a time limit per file (`ENRICHMENT_MODULE_TIMEOUT_SECONDS`, 180 s; `should_process` checks 30 s). A module that runs past it is recorded as a failure such as `pe:pe.process timed out after 180s` on that file's workflow, and the rest of the workflow continues. Heavy parsers have their own, shorter limits and are killed when they pass them; the file-enrichment logs show them as warnings such as `PDF parsing failed or timed out` or `Office document parsing failed`. See [Module Timeouts and Parser Limits](enrichment_configuration.md#module-timeouts-and-parser-limits) for every setting.

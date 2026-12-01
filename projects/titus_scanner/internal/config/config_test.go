@@ -147,8 +147,8 @@ func TestLoadBulkDefaults(t *testing.T) {
 
 	cfg := Load()
 
-	if cfg.BulkMaxMessages != 100 {
-		t.Errorf("BulkMaxMessages default = %d, want 100", cfg.BulkMaxMessages)
+	if cfg.BulkMaxMessages != 10 {
+		t.Errorf("BulkMaxMessages default = %d, want 10", cfg.BulkMaxMessages)
 	}
 	if cfg.BulkMaxAwaitDurationMs != 1000 {
 		t.Errorf("BulkMaxAwaitDurationMs default = %d, want 1000", cfg.BulkMaxAwaitDurationMs)

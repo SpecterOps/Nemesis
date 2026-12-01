@@ -28,7 +28,7 @@ spec:
       value: true
     - name: maxPriority   # set so we can prioritize some messages if wanted
       value: "3"
-    - name: prefetchCount # should be equal or less than the max concurrent workflows
-      value: "25"
+    - name: prefetchCount # app-max-concurrency 1: one running, one ready; more would wait past consumer_timeout
+      value: "2"
 auth:
   secretStore: nemesis-secret-store

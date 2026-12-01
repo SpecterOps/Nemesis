@@ -28,7 +28,7 @@ spec:
       value: true
     - name: maxPriority   # set so we can prioritize some messages if wanted
       value: "3"
-    - name: prefetchCount # should be equal or less than the max concurrent workflows
-      value: "100"
+    - name: prefetchCount # = BULK_MAX_MESSAGES: one batch at a time (a batch is acked when all of it is scanned)
+      value: "10"
 auth:
   secretStore: nemesis-secret-store

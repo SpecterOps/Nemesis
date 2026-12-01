@@ -82,3 +82,52 @@ def test_helm_matches_compose():
     template = (HELM_DAPR / "resiliency.yaml").read_text()
     names = template.split("range list", 1)[1].split("}}", 1)[0]
     assert {n.strip('"') for n in names.split()} == set(_compose_components()) - REQUEUEING
+
+
+# --- prefetch vs RabbitMQ's consumer_timeout (#225) ---
+
+RABBITMQ_CONFS = [REPO / "infra/rabbitmq/rabbitmq.conf", REPO / "k8s/helm/nemesis/files/rabbitmq.conf"]
+HELM_VALUES = REPO / "k8s/helm/nemesis/values.yaml"
+# Helm values key for each component
+HELM_KEYS = {
+    "alerting": "alerting",
+    "document-conversion": "documentConversion",
+    "dotnet": "dotnet",
+    "dpapi": "dpapi",
+    "files": "files",
+    "titus": "titus",
+    "workflow-monitor": "workflowMonitor",
+}
+
+
+def _consumer_timeout_ms(path: Path) -> int:
+    for line in path.read_text().splitlines():
+        if line.strip().startswith("consumer_timeout"):
+            return int(line.split("=", 1)[1])
+    raise AssertionError(f"no consumer_timeout in {path}")
+
+
+def test_consumer_timeout_is_set_and_the_same_everywhere():
+    timeouts = {_consumer_timeout_ms(p) for p in RABBITMQ_CONFS}
+    assert timeouts == {3_600_000}
+
+
+def test_slow_consumers_prefetch_only_what_they_can_work_on():
+    prefetch = {name: int(meta["prefetchcount"]) for name, meta in _compose_components().items()}
+    services = yaml.safe_load(COMPOSE.read_text())["services"]
+    env = services["titus-scanner"]["environment"]
+    bulk = next(e for e in env if e.startswith("BULK_MAX_MESSAGES=")).split(":-", 1)[1].split("}", 1)[0]
+    # Titus acks a bulk batch only when all of it is scanned: hold one batch at a time
+    assert prefetch["titus"] == int(bulk) <= 10
+    # dotnet-service decompiles one assembly at a time
+    assert prefetch["dotnet"] <= 2
+    assert prefetch["files"] <= 20
+    assert prefetch["document-conversion"] <= 20
+
+
+def test_helm_prefetch_matches_compose():
+    values = yaml.safe_load(HELM_VALUES.read_text())
+    helm = {name: int(values["dapr"]["pubsub"][key]["prefetchCount"]) for name, key in HELM_KEYS.items()}
+    compose = {name: int(meta["prefetchcount"]) for name, meta in _compose_components().items()}
+    assert helm == compose
+    assert int(values["titusScanner"]["env"]["bulkMaxMessages"]) == helm["titus"]

@@ -74,7 +74,7 @@ func Load() *Config {
 		ValidationNoProxy:  getEnv("VALIDATION_NO_PROXY", ""),
 		DisabledRules:      getEnvStringSlice("DISABLED_RULES"),
 		CustomRulesDir:        getEnv("CUSTOM_RULES_DIR", "/opt/titus"),
-		BulkMaxMessages:        max(1, getEnvInt("BULK_MAX_MESSAGES", 100)),
+		BulkMaxMessages:        max(1, getEnvInt("BULK_MAX_MESSAGES", 10)),
 		BulkMaxAwaitDurationMs: max(1, getEnvInt("BULK_MAX_AWAIT_DURATION_MS", 1000)),
 		S3Endpoint:      getEnv("S3_ENDPOINT", "http://seaweedfs:8333"),
 		S3Bucket:        getEnv("S3_BUCKET", "files"),

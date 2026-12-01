@@ -28,7 +28,7 @@ spec:
       value: true
     - name: maxPriority   # set so we can prioritize some messages if wanted
       value: "3"
-    - name: prefetchCount # should >= to the number of queue workers.
-      value: "100"
+    - name: prefetchCount # about 2x MAX_PARALLEL_WORKFLOWS; each waits at most WORKFLOW_SLOT_WAIT_SECONDS
+      value: "10"
 auth:
   secretStore: nemesis-secret-store

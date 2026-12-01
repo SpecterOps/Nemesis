@@ -28,7 +28,7 @@ spec:
       value: true
     - name: maxPriority   # set so we can prioritize some messages if wanted
       value: "3"
-    - name: prefetchCount # should be equal or less than the max concurrent workflows
-      value: "50"
+    - name: prefetchCount # about 2x the document-conversion workers
+      value: "10"
 auth:
   secretStore: nemesis-secret-store

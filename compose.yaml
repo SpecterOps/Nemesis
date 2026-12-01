@@ -171,7 +171,7 @@ services:
       - DISABLED_RULES=${DISABLED_RULES:-np.s3.1,np.s3.2,np.linkedin.3,kingfisher.jira.1} # comma-separated rule IDs to disable (np.s3.x have backtracking-prone patterns that timeout on large files, np.linkedin.3 / kingfisher.jira.1 have a lot of false positives)
       - PUBSUB_NAME=titus # Name of the Dapr pubsub resource
       - OUTPUT_TOPIC=titus_output # Name of the output topic in Dapr
-      - BULK_MAX_MESSAGES=${BULK_MAX_MESSAGES:-100} # max messages per bulk subscribe batch
+      - BULK_MAX_MESSAGES=${BULK_MAX_MESSAGES:-10} # max messages per bulk subscribe batch (= the titus prefetchCount)
       - BULK_MAX_AWAIT_DURATION_MS=${BULK_MAX_AWAIT_DURATION_MS:-1000} # max wait before delivering partial batch (ms)
     volumes:
       - ./projects/titus_scanner/custom_rules/:/opt/titus:ro
