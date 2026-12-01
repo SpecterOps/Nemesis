@@ -64,3 +64,38 @@ async def test_large_text_file_is_read_only_up_to_the_scan_limit(tmp_path, pass_
         finally:
             tracemalloc.stop()
     assert peak < 2 * module.scan_limit + 1_000_000
+
+
+# --- password field markers (#60) ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "field", ["", "x", "*", "!", "!!", "!*", "*LK*", "NP", "*NP*", "LK", "LOCKED", "*LOCKED*", "!!$", "$"]
+)
+def test_markers_are_not_hashes(field):
+    parser = ShadowParser.__new__(ShadowParser)
+    assert parser._parse_shadow_file(f"svc:{field}:19000:0:99999:7:::\n") == []
+
+
+@pytest.mark.parametrize(
+    ("field", "expected", "locked"),
+    [
+        ("$6$salt$abcdef", "$6$salt$abcdef", False),
+        ("$y$j9T$salt$hash", "$y$j9T$salt$hash", False),
+        ("$2b$12$abcdefghijklmnopqrstuv", "$2b$12$abcdefghijklmnopqrstuv", False),
+        ("abJnggxhB/yWI", "abJnggxhB/yWI", False),  # traditional DES
+        ("_J9..rasmBYk8r9AiWNc", "_J9..rasmBYk8r9AiWNc", False),  # BSDi extended DES
+        ("!$6$salt$abcdef", "$6$salt$abcdef", True),  # passwd -l
+        ("!!$1$salt$abc", "$1$salt$abc", True),
+    ],
+)
+def test_hashes_reported(field, expected, locked):
+    parser = ShadowParser.__new__(ShadowParser)
+    [cred] = parser._parse_shadow_file(f"alice:{field}:19000:0:99999:7:::\n")
+    assert (cred["password_hash"], cred["locked"]) == (expected, locked)
+
+
+def test_only_real_hashes_in_mixed_file():
+    parser = ShadowParser.__new__(ShadowParser)
+    content = SHADOW + "nobody:!!:19000::::::\nsolaris:*LK*:::::::\nnp:NP:::::::\nold:x:1::::::\n"
+    assert [c["username"] for c in parser._parse_shadow_file(content)] == ["root", "alice"]
