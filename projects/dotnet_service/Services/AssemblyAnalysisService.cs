@@ -45,7 +45,7 @@ namespace ILSpyDecompilerService.Services
                 // Validate that the file is actually an assembly
                 try
                 {
-                    AssemblyName assemblyName = AssemblyName.GetAssemblyName(assemblyPath);
+                    AssemblyName.GetAssemblyName(assemblyPath);
                 }
                 catch
                 {
@@ -83,7 +83,7 @@ namespace ILSpyDecompilerService.Services
             List<GadgetItem> listGadgets = new List<GadgetItem>();
 
             // Parse the target assembly and get its types
-            AssemblyDefinition assembly = AssemblyDefinition.ReadAssembly(assemblyPath);
+            using AssemblyDefinition assembly = AssemblyDefinition.ReadAssembly(assemblyPath);
             IEnumerable<TypeDefinition> allTypes = assembly.MainModule.GetTypes();
 
             // Pull out all the types with methods that we want to look at
@@ -203,7 +203,12 @@ namespace ILSpyDecompilerService.Services
                 }
             }
 
-            return CreateAssemblyAnalysis(Path.GetFileName(assemblyPath), listGadgets.ToArray());
+            // Report the assembly's own name: the file on disk is a downloaded temp file (tmpXXXX.tmp)
+            string assemblyName = assembly.Name?.Name;
+            if (string.IsNullOrEmpty(assemblyName))
+                assemblyName = Path.GetFileName(assemblyPath);
+
+            return CreateAssemblyAnalysis(assemblyName, listGadgets.ToArray());
         }
 
         private AssemblyAnalysis CreateAssemblyAnalysis(string assemblyName, GadgetItem[] items)
@@ -229,62 +234,38 @@ namespace ILSpyDecompilerService.Services
 
             foreach (var gadget in items)
             {
-                if (gadget.IsWCFClient && !tempClient.ContainsKey(gadget.GadgetName))
-                    tempClient[gadget.GadgetName] = new List<Models.MethodInfo>();
-                else if (gadget.IsWCFServer && !tempServer.ContainsKey(gadget.GadgetName))
-                    tempServer[gadget.GadgetName] = new List<Models.MethodInfo>();
-                if (gadget.IsDotNetRemoting && !tempRemoting.ContainsKey(gadget.GadgetName))
-                    tempRemoting[gadget.GadgetName] = new List<Models.MethodInfo>();
-                if (gadget.IsExecution && !tempExecution.ContainsKey(gadget.GadgetName))
-                    tempExecution[gadget.GadgetName] = new List<Models.MethodInfo>();
-                else if (!temp.ContainsKey(gadget.GadgetName))
-                    temp[gadget.GadgetName] = new List<Models.MethodInfo>();
-
+                // Each gadget goes to exactly one bucket, so a WCF, remoting or execution call never also leaves an
+                // empty entry in SerializationGadgetCalls
+                Dictionary<string, List<Models.MethodInfo>> bucket;
                 if (gadget.IsWCFClient)
-                {
-                    tempClient[gadget.GadgetName].Add(new Models.MethodInfo
-                    {
-                        MethodName = gadget.MethodAppearance,
-                        FilterLevel = gadget.FilterLevel
-                    });
-                }
+                    bucket = tempClient;
                 else if (gadget.IsWCFServer)
-                {
-                    tempServer[gadget.GadgetName].Add(new Models.MethodInfo
-                    {
-                        MethodName = gadget.MethodAppearance,
-                        FilterLevel = gadget.FilterLevel
-                    });
-                }
+                    bucket = tempServer;
                 else if (gadget.IsDotNetRemoting)
-                {
-                    tempRemoting[gadget.GadgetName].Add(new Models.MethodInfo
-                    {
-                        MethodName = gadget.MethodAppearance,
-                        FilterLevel = gadget.FilterLevel
-                    });
-                }
+                    bucket = tempRemoting;
                 else if (gadget.IsExecution)
-                {
-                    tempExecution[gadget.GadgetName].Add(new Models.MethodInfo
-                    {
-                        MethodName = gadget.MethodAppearance,
-                        FilterLevel = gadget.FilterLevel
-                    });
-                }
+                    bucket = tempExecution;
                 else
-                {
-                    temp[gadget.GadgetName].Add(new Models.MethodInfo
-                    {
-                        MethodName = gadget.MethodAppearance,
-                        FilterLevel = gadget.FilterLevel
-                    });
-                }
+                    bucket = temp;
 
-                if (gadget.IsDotNetRemoting)
+                if (!bucket.TryGetValue(gadget.GadgetName, out var calls))
+                {
+                    calls = new List<Models.MethodInfo>();
+                    bucket[gadget.GadgetName] = calls;
+                }
+                calls.Add(new Models.MethodInfo
+                {
+                    MethodName = gadget.MethodAppearance,
+                    FilterLevel = gadget.FilterLevel
+                });
+
+                if (gadget.IsDotNetRemoting && !string.IsNullOrEmpty(gadget.RemotingChannel)
+                    && !dnRemotingChannels.Contains(gadget.RemotingChannel))
                     dnRemotingChannels.Add(gadget.RemotingChannel);
             }
 
+            analysis.IsWCFClient = items.Any(g => g.IsWCFClient);
+            analysis.IsWCFServer = items.Any(g => g.IsWCFServer);
             analysis.RemotingChannels = dnRemotingChannels.ToArray();
 
             foreach (var key in temp.Keys)
