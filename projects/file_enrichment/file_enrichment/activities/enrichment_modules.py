@@ -18,6 +18,7 @@ from file_enrichment.module_runner import (
     ModuleRunner,
     ModuleTimeoutError,
 )
+from file_enrichment.transforms_store import delete_unused_transform_files, replace_module_transforms
 
 logger = get_logger(__name__)
 
@@ -387,23 +388,8 @@ async def store_enrichment_results(object_id: UUID, module_name: str, result: En
                 results_escaped,
             )
 
-            # Store any transforms
-            if result.transforms:
-                for transform in result.transforms:
-                    await conn.execute(
-                        """
-                        INSERT INTO transforms (object_id, type, transform_object_id, metadata)
-                        VALUES ($1, $2, $3, $4)
-                    """,
-                        object_id,
-                        transform.type,
-                        transform.object_id,
-                        helpers.jsonb_dumps(
-                            transform.metadata, column="transforms.metadata", object_id=object_id, module=module_name
-                        )
-                        if transform.metadata
-                        else None,
-                    )
+            # Store the module's transforms in place of what an earlier run (or replay) of it stored
+            replaced_files = await replace_module_transforms(conn, object_id, module_name, result.transforms or [])
 
             # Store any findings
             if result.findings:
@@ -436,3 +422,6 @@ async def store_enrichment_results(object_id: UUID, module_name: str, result: En
                             finding_name=finding.finding_name,
                         ),
                     )
+
+    # Outside the transaction: the rows are committed, so a failed delete only leaves a file behind
+    await delete_unused_transform_files(global_vars.asyncpg_pool, global_vars.storage, replaced_files)

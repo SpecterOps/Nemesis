@@ -10,6 +10,7 @@ from common.logger import get_logger
 from common.models2.enrichments import EnrichmentRequest, EnrichmentResponse, ModulesListResponse
 from fastapi import APIRouter, Body, HTTPException, Path
 from file_enrichment.activities.enrichment_modules import run_process, run_should_process
+from file_enrichment.transforms_store import delete_unused_transform_files, replace_module_transforms
 
 if TYPE_CHECKING:
     pass
@@ -83,76 +84,62 @@ async def run_enrichment(
         if result:
             # Store enrichment result in database
             async with global_vars.asyncpg_pool.acquire() as conn:
-                # Store main enrichment result
-                results_escaped = helpers.jsonb_dumps(
-                    result,
-                    column="enrichments.result_data",
-                    object_id=enrichment_request.object_id,
-                    module=enrichment_name,
-                )
-                await conn.execute(
-                    """
-                    INSERT INTO enrichments (object_id, module_name, result_data)
-                    VALUES ($1, $2, $3)
-                    ON CONFLICT (object_id, module_name)
-                    DO UPDATE SET result_data = EXCLUDED.result_data, updated_at = CURRENT_TIMESTAMP
-                    """,
-                    enrichment_request.object_id,
-                    enrichment_name,
-                    results_escaped,
-                )
+                async with conn.transaction():
+                    # Store main enrichment result
+                    results_escaped = helpers.jsonb_dumps(
+                        result,
+                        column="enrichments.result_data",
+                        object_id=enrichment_request.object_id,
+                        module=enrichment_name,
+                    )
+                    await conn.execute(
+                        """
+                        INSERT INTO enrichments (object_id, module_name, result_data)
+                        VALUES ($1, $2, $3)
+                        ON CONFLICT (object_id, module_name)
+                        DO UPDATE SET result_data = EXCLUDED.result_data, updated_at = CURRENT_TIMESTAMP
+                        """,
+                        enrichment_request.object_id,
+                        enrichment_name,
+                        results_escaped,
+                    )
 
-                # Store any transforms
-                if result.transforms:
-                    for transform in result.transforms:
-                        await conn.execute(
-                            """
-                            INSERT INTO transforms (object_id, type, transform_object_id, metadata)
-                            VALUES ($1, $2, $3, $4)
-                            """,
-                            enrichment_request.object_id,
-                            transform.type,
-                            transform.object_id,
-                            helpers.jsonb_dumps(
-                                transform.metadata,
-                                column="transforms.metadata",
-                                object_id=enrichment_request.object_id,
-                                module=enrichment_name,
+                    # Replaces what an earlier run of this module stored for the file
+                    replaced_files = await replace_module_transforms(
+                        conn, enrichment_request.object_id, enrichment_name, result.transforms or []
+                    )
+
+                    # Store any findings
+                    if result.findings:
+                        for finding in result.findings:
+                            await conn.execute(
+                                """
+                                INSERT INTO findings (
+                                    finding_name, category, severity, object_id,
+                                    origin_type, origin_name, raw_data, data
+                                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                                ON CONFLICT DO NOTHING
+                                """,
+                                finding.finding_name,
+                                finding.category,
+                                finding.severity,
+                                enrichment_request.object_id,
+                                finding.origin_type,
+                                finding.origin_name,
+                                helpers.jsonb_dumps(
+                                    finding.raw_data,
+                                    column="findings.raw_data",
+                                    object_id=enrichment_request.object_id,
+                                    finding_name=finding.finding_name,
+                                ),
+                                helpers.jsonb_dumps(
+                                    [obj.model_dump(mode="json") for obj in finding.data],
+                                    column="findings.data",
+                                    object_id=enrichment_request.object_id,
+                                    finding_name=finding.finding_name,
+                                ),
                             )
-                            if transform.metadata
-                            else None,
-                        )
-
-                # Store any findings
-                if result.findings:
-                    for finding in result.findings:
-                        await conn.execute(
-                            """
-                            INSERT INTO findings (
-                                finding_name, category, severity, object_id,
-                                origin_type, origin_name, raw_data, data
-                            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                            ON CONFLICT DO NOTHING
-                            """,
-                            finding.finding_name,
-                            finding.category,
-                            finding.severity,
-                            enrichment_request.object_id,
-                            finding.origin_type,
-                            finding.origin_name,
-                            helpers.jsonb_dumps(
-                                finding.raw_data,
-                                column="findings.raw_data",
-                                object_id=enrichment_request.object_id,
-                                finding_name=finding.finding_name,
-                            ),
-                            helpers.jsonb_dumps(
-                                [obj.model_dump(mode="json") for obj in finding.data],
-                                column="findings.data",
-                                object_id=enrichment_request.object_id,
-                                finding_name=finding.finding_name,
-                            ),
-                        )
+            await delete_unused_transform_files(global_vars.asyncpg_pool, global_vars.storage, replaced_files)
 
         # Update workflow tracking by object_id (following dotnet.py pattern)
         assert global_vars.tracking_service is not None

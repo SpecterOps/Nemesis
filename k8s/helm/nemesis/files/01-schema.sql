@@ -73,6 +73,8 @@ CREATE TABLE IF NOT EXISTS transforms (
     type VARCHAR(255) NOT NULL,
     transform_object_id UUID NOT NULL,
     metadata JSONB,
+    -- The module or service that made it; its next run for the same file replaces its transforms (no duplicates)
+    module_name VARCHAR(255),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (object_id) REFERENCES files_enriched(object_id) ON DELETE CASCADE
@@ -1046,6 +1048,9 @@ CREATE INDEX IF NOT EXISTS idx_files_enriched_originating_object_id ON files_enr
 -- One result per module and file: a replayed activity or a re-run replaces it instead of adding a duplicate (audit #84)
 CREATE UNIQUE INDEX IF NOT EXISTS idx_enrichments_object_id_module ON enrichments(object_id, module_name);
 CREATE INDEX IF NOT EXISTS idx_transforms_object_id ON transforms(object_id);
+-- A transform is stored once: a replayed store activity doesn't add a second row for the same output
+CREATE UNIQUE INDEX IF NOT EXISTS idx_transforms_object_transform ON transforms(object_id, transform_object_id);
+CREATE INDEX IF NOT EXISTS idx_transforms_object_module ON transforms(object_id, module_name);
 CREATE INDEX IF NOT EXISTS idx_workflows_object_id ON workflows(object_id);
 
 -- Chromium tables: originating_object_id serves per-file lookups and the ON DELETE CASCADE

@@ -23,6 +23,7 @@ from common.models import (
 from common.queues import FILES_NEW_FILE_TOPIC, FILES_PUBSUB
 from common.state_helpers import get_file_enriched_async
 from file_enrichment.activities.publish_findings import publish_alerts_for_findings
+from file_enrichment.transforms_store import delete_unused_transform_files, replace_module_transforms
 
 logger = get_logger(__name__)
 
@@ -264,26 +265,10 @@ async def store_dotnet_results(
                     results_escaped,
                 )
 
-                # Store any transforms
-                if enrichment_result.transforms:
-                    for transform in enrichment_result.transforms:
-                        await conn.execute(
-                            """
-                            INSERT INTO transforms (object_id, type, transform_object_id, metadata)
-                            VALUES ($1, $2, $3, $4)
-                            """,
-                            object_id,
-                            transform.type,
-                            transform.object_id,
-                            jsonb_dumps(
-                                transform.metadata,
-                                column="transforms.metadata",
-                                object_id=object_id,
-                                module="dotnet_service",
-                            )
-                            if transform.metadata
-                            else None,
-                        )
+                # A redelivered result replaces the transforms the previous delivery stored
+                replaced_files = await replace_module_transforms(
+                    conn, object_id, "dotnet_service", enrichment_result.transforms or []
+                )
 
                 # Store any findings
                 for finding in findings_list:
@@ -317,6 +302,8 @@ async def store_dotnet_results(
                             finding_name=finding.finding_name,
                         ),
                     )
+
+        await delete_unused_transform_files(global_vars.asyncpg_pool, global_vars.storage, replaced_files)
 
         logger.info("Successfully stored DotNet results", object_id=object_id, has_findings=len(findings_list) > 0)
 
