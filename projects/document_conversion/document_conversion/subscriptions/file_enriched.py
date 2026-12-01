@@ -65,45 +65,32 @@ def check_office_encryption(file_path: str):
             return False
 
 
-def check_rms_protected(file_path: str):
-    """Check if a file is RMS protected by looking for the DRMEncryptedTransform folder"""
-    import zipfile
+def check_rms_protected(file_path: str) -> bool:
+    """Whether the file is RMS (IRM) protected: an OLE container whose DataSpaces declare the DRM transform.
 
+    A protected OOXML document is such an OLE container too, not a zip; a zip member that merely has
+    "DRMEncryptedTransform" in its name proves nothing, and treating it as protection let any document skip text
+    extraction, strings and Titus (audit #82).
+    """
     import olefile
 
     try:
-        with zipfile.ZipFile(file_path, "r") as zip_ref:
-            file_list = zip_ref.namelist()
-
-            # Check for the specific folder path that indicates RMS protection
-            for file in file_list:
-                if "DRMEncryptedTransform" in file:
-                    return True
-
+        if not olefile.isOleFile(file_path):
+            return False
+        with olefile.OleFileIO(file_path) as ole:
+            return bool(ole.exists("\x06DataSpaces/TransformInfo/DRMEncryptedTransform"))
     except Exception:
-        pass
-
-    # Try OLE approach if ZIP check failed or returned False
-    try:
-        if olefile.isOleFile(file_path):
-            ole = olefile.OleFileIO(file_path)
-            if ole.exists("\x06DataSpaces/TransformInfo/DRMEncryptedTransform"):
-                return True
-            ole.close()
-    except Exception:
-        pass
-
-    return False
+        return False
 
 
 def is_encrypted_file(file_data: FileEnriched):
     """Whether the file is encrypted or RMS protected: from the magic type, else by opening PDFs and Office files.
 
     Blocking (S3 download and parsing): call it from a worker thread. Raises S3Error (NoSuchKey) if the object is gone.
+    The magic type only decides whether the file is worth opening.
     """
-    if "Security: 1" in file_data.magic_type or "CDFV2 Encrypted" in file_data.magic_type:
-        return True
-
+    # The magic type is only a hint: "Security: 1" comes from the document's editable summary properties, so a
+    # plain document can claim it (audit #82). Protection is decided by opening the file.
     if not _may_be_protected(file_data.magic_type):
         return False
 
@@ -133,17 +120,25 @@ async def file_enriched_subscription_handler(event: CloudEvent[FileEnriched]):
             )
             return
 
-        # If the file is encrypted, skip
-        if await asyncio.to_thread(is_encrypted_file, file_enriched):
-            logger.warning(
-                "Skipping document_conversion_workflow - file is encrypted or protected",
+        # An encrypted or protected document has no text to extract or PDF to render, but its raw bytes still get
+        # strings (and so Titus): nothing a document claims about itself turns every step off (audit #82)
+        strings_only = await asyncio.to_thread(is_encrypted_file, file_enriched)
+        if strings_only:
+            if file_enriched.is_container:
+                logger.warning(
+                    "Skipping document_conversion_workflow - protected container",
+                    object_id=file_enriched.object_id,
+                    path=file_enriched.path,
+                )
+                return
+            logger.info(
+                "File is encrypted or protected: only extracting strings",
                 object_id=file_enriched.object_id,
                 path=file_enriched.path,
             )
-            return
 
         # Start workflow with semaphore control for backpressure
-        await start_workflow_with_concurrency_control(file_enriched)
+        await start_workflow_with_concurrency_control(file_enriched, strings_only=strings_only)
 
     except S3Error as e:
         # Handle MinIO-specific errors

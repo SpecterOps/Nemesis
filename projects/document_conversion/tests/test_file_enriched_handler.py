@@ -61,9 +61,14 @@ def storage(monkeypatch):
 
 
 @pytest.mark.parametrize("magic", ["Composite Document File V2 Document, Security: 1", "CDFV2 Encrypted"])
-def test_encrypted_magic_needs_no_download(storage, magic):
+def test_encrypted_magic_is_only_a_hint(storage, monkeypatch, magic):
+    # "Security: 1" is an editable summary property: the file is opened to decide (audit #82)
+    monkeypatch.setattr(handler, "check_office_encryption", lambda path: False)
+    monkeypatch.setattr(handler, "check_rms_protected", lambda path: False)
+    assert handler.is_encrypted_file(_file(magic)) is False
+    assert len(storage.downloads) == 1
+    monkeypatch.setattr(handler, "check_office_encryption", lambda path: True)
     assert handler.is_encrypted_file(_file(magic)) is True
-    assert storage.downloads == []
 
 
 @pytest.mark.parametrize(
@@ -131,14 +136,62 @@ async def test_handler_checks_off_the_event_loop_and_starts_the_workflow(monkeyp
     f = _file("ELF 64-bit")
     await handler.file_enriched_subscription_handler(SimpleNamespace(data=f))  # pyright: ignore[reportArgumentType]
     assert seen and seen[0] is not threading.main_thread()
-    start.assert_awaited_once_with(f)
+    start.assert_awaited_once_with(f, strings_only=False)
 
 
 @pytest.mark.asyncio
-async def test_handler_skips_encrypted_files(monkeypatch, start):
+async def test_encrypted_files_still_get_strings(monkeypatch, start):
     monkeypatch.setattr(handler, "is_encrypted_file", lambda f: True)
-    await handler.file_enriched_subscription_handler(SimpleNamespace(data=_file("CDFV2 Encrypted")))  # pyright: ignore[reportArgumentType]
+    f = _file("CDFV2 Encrypted")
+    await handler.file_enriched_subscription_handler(SimpleNamespace(data=f))  # pyright: ignore[reportArgumentType]
+    start.assert_awaited_once_with(f, strings_only=True)
+
+
+@pytest.mark.asyncio
+async def test_protected_containers_are_skipped(monkeypatch, start):
+    monkeypatch.setattr(handler, "is_encrypted_file", lambda f: True)
+    monkeypatch.setattr(handler, "has_conversion_work", lambda f: True)
+    f = _file("Zip archive data")
+    f.is_container = True
+    await handler.file_enriched_subscription_handler(SimpleNamespace(data=f))  # pyright: ignore[reportArgumentType]
     start.assert_not_awaited()
+
+
+def _zip_with_member(path, name):
+    import zipfile
+
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr(name, b"x")
+    return str(path)
+
+
+def test_zip_member_named_like_drm_is_not_protection(tmp_path):
+    # Only an OLE container's DataSpaces can declare RMS; a zip entry's name proves nothing (audit #82)
+    path = _zip_with_member(tmp_path / "doc.docx", "word/DRMEncryptedTransform.xml")
+    assert handler.check_rms_protected(path) is False
+
+
+def test_ole_dataspaces_drm_transform_is_protection(tmp_path, monkeypatch):
+    import olefile
+
+    class Ole:
+        def __init__(self, path):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def exists(self, name):
+            return name == "\x06DataSpaces/TransformInfo/DRMEncryptedTransform"
+
+    monkeypatch.setattr(olefile, "isOleFile", lambda path: True)
+    monkeypatch.setattr(olefile, "OleFileIO", Ole)
+    assert handler.check_rms_protected(str(tmp_path / "x")) is True
+    monkeypatch.setattr(olefile, "isOleFile", lambda path: False)
+    assert handler.check_rms_protected(str(tmp_path / "x")) is False
 
 
 @pytest.mark.asyncio

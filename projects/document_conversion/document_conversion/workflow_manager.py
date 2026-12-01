@@ -24,8 +24,8 @@ workflow_lock = asyncio.Lock()  # For synchronizing access to active_workflows
 _monitor_tasks: set[asyncio.Task] = set()  # Keep references so monitor tasks are not garbage-collected
 
 
-async def start_workflow_with_concurrency_control(file_enriched: FileEnriched):
-    """Start a workflow using semaphore for backpressure control."""
+async def start_workflow_with_concurrency_control(file_enriched: FileEnriched, *, strings_only: bool = False):
+    """Start a workflow using semaphore for backpressure control (strings only for an encrypted document)."""
     assert global_vars.tracking_service is not None, "tracking_service must be initialized"
     assert global_vars.async_workflow_client is not None, "async_workflow_client must be initialized"
 
@@ -61,7 +61,7 @@ async def start_workflow_with_concurrency_control(file_enriched: FileEnriched):
         await global_vars.async_workflow_client.schedule_new_workflow(
             workflow=document_conversion_workflow,
             instance_id=instance_id,
-            input=jsonable({"object_id": object_id}),
+            input=jsonable({"object_id": object_id, "strings_only": strings_only}),
         )
 
         # Start monitoring task for this workflow

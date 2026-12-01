@@ -51,7 +51,7 @@ async def test_schedules_and_waits_without_polling(client):
 
     client.schedule_new_workflow.assert_awaited_once()
     assert client.schedule_new_workflow.await_args.kwargs["instance_id"] == "document_conversion.abc"
-    assert client.schedule_new_workflow.await_args.kwargs["input"] == {"object_id": "obj-1"}
+    assert client.schedule_new_workflow.await_args.kwargs["input"] == {"object_id": "obj-1", "strings_only": False}
     client.wait_for_workflow_completion.assert_awaited_once()
     assert client.wait_for_workflow_completion.await_args.kwargs["timeout_in_seconds"] <= wm.max_workflow_execution_time
     client.terminate_workflow.assert_not_awaited()
@@ -66,7 +66,7 @@ async def test_uuid_object_id_input_encodes_for_dapr(client):
     await _drain()
 
     workflow_input = client.schedule_new_workflow.await_args.kwargs["input"]
-    assert from_json(to_json(workflow_input)) == {"object_id": str(object_id)}
+    assert from_json(to_json(workflow_input)) == {"object_id": str(object_id), "strings_only": False}
 
 
 @pytest.mark.asyncio
