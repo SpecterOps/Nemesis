@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import initSQLJS from 'sql.js';
 import sqlWasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
 import { downloadBlob } from './blobUrl';
+import SqliteResultTable from './SqliteResultTable';
 
 // Maximum number of rows to display at once
 const MAX_ROWS = 1000;
@@ -260,16 +261,6 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
         }
     };
 
-    // Format cell values for display
-    const formatCellValue = (value) => {
-        if (value === null) return <span className="text-gray-400 italic">NULL</span>;
-        if (typeof value === 'object') return JSON.stringify(value);
-        if (typeof value === 'string' && value.length > 100) {
-            return `${value.substring(0, 100)}...`;
-        }
-        return String(value);
-    };
-
     // Keep the latest executeQuery (it closes over db and sqlQuery) for the keyboard handler
     const executeQueryRef = useRef(executeQuery);
     useEffect(() => {
@@ -457,28 +448,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                                             {!isStructureCollapsed && (
                                                 <div className="px-4 pb-3">
                                                     <div className="overflow-x-auto">
-                                                        <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm">
-                                                            <thead className="bg-gray-100 dark:bg-gray-700">
-                                                                <tr>
-                                                                    {tableStructure.columns.map(column => (
-                                                                        <th key={column} className="px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                                                                            {column}
-                                                                        </th>
-                                                                    ))}
-                                                                </tr>
-                                                            </thead>
-                                                            <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-                                                                {tableStructure.values.map((row, rowIndex) => (
-                                                                    <tr key={rowIndex} className="hover:bg-gray-50 dark:hover:bg-gray-700">
-                                                                        {row.map((cell, cellIndex) => (
-                                                                            <td key={cellIndex} className="px-3 py-2 whitespace-nowrap text-gray-700 dark:text-gray-300">
-                                                                                {formatCellValue(cell)}
-                                                                            </td>
-                                                                        ))}
-                                                                    </tr>
-                                                                ))}
-                                                            </tbody>
-                                                        </table>
+                                                        <SqliteResultTable columns={tableStructure.columns} rows={tableStructure.values} />
                                                     </div>
                                                 </div>
                                             )}
@@ -488,36 +458,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                                     {/* Table data */}
                                     {tableData && (
                                         <div className="overflow-auto flex-1 bg-white dark:bg-gray-800">
-                                            <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm">
-                                                <thead className="bg-gray-100 dark:bg-gray-700 sticky top-0">
-                                                    <tr>
-                                                        {tableData.columns.map(column => (
-                                                            <th key={column} className="px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                                                                {column}
-                                                            </th>
-                                                        ))}
-                                                    </tr>
-                                                </thead>
-                                                <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
-                                                    {tableData.values.length > 0 ? (
-                                                        tableData.values.map((row, rowIndex) => (
-                                                            <tr key={rowIndex} className="hover:bg-gray-50 dark:hover:bg-gray-700">
-                                                                {row.map((cell, cellIndex) => (
-                                                                    <td key={cellIndex} className="px-3 py-2 whitespace-nowrap text-gray-700 dark:text-gray-300">
-                                                                        {formatCellValue(cell)}
-                                                                    </td>
-                                                                ))}
-                                                            </tr>
-                                                        ))
-                                                    ) : (
-                                                        <tr>
-                                                            <td colSpan={tableData.columns.length} className="px-3 py-2 text-center text-gray-500 dark:text-gray-400">
-                                                                No data available
-                                                            </td>
-                                                        </tr>
-                                                    )}
-                                                </tbody>
-                                            </table>
+                                            <SqliteResultTable key={selectedTable} columns={tableData.columns} rows={tableData.values} stickyHeader />
 
                                             {hasMoreRows && (
                                                 <div className="p-3 text-center text-gray-500 dark:text-gray-400 text-sm bg-gray-50 dark:bg-gray-700 border-t dark:border-gray-600">
@@ -583,36 +524,11 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                                     </h4>
 
                                     <div className="overflow-x-auto border dark:border-gray-700 rounded-md">
-                                        <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm">
-                                            <thead className="bg-gray-100 dark:bg-gray-700">
-                                                <tr>
-                                                    {queryResult.columns.map(column => (
-                                                        <th key={column} className="px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                                                            {column}
-                                                        </th>
-                                                    ))}
-                                                </tr>
-                                            </thead>
-                                            <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-                                                {queryResult.values.length > 0 ? (
-                                                    queryResult.values.map((row, rowIndex) => (
-                                                        <tr key={rowIndex} className="hover:bg-gray-50 dark:hover:bg-gray-700">
-                                                            {row.map((cell, cellIndex) => (
-                                                                <td key={cellIndex} className="px-3 py-2 whitespace-nowrap text-gray-700 dark:text-gray-300">
-                                                                    {formatCellValue(cell)}
-                                                                </td>
-                                                            ))}
-                                                        </tr>
-                                                    ))
-                                                ) : (
-                                                    <tr>
-                                                        <td colSpan={queryResult.columns.length || 1} className="px-3 py-2 text-center text-gray-500 dark:text-gray-400">
-                                                            {queryResult.columns.length === 0 ? 'Query executed successfully. No results to display.' : 'No data available'}
-                                                        </td>
-                                                    </tr>
-                                                )}
-                                            </tbody>
-                                        </table>
+                                        <SqliteResultTable
+                                            columns={queryResult.columns}
+                                            rows={queryResult.values}
+                                            emptyMessage={queryResult.columns.length === 0 ? 'Query executed successfully. No results to display.' : 'No data available'}
+                                        />
                                     </div>
                                 </div>
                             )}
