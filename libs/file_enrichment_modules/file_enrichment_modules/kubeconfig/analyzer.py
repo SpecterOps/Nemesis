@@ -1,5 +1,7 @@
 # enrichment_modules/kubeconfig/analyzer.py
 import base64
+import codecs
+import json
 import tempfile
 from pathlib import Path
 from uuid import UUID
@@ -31,7 +33,25 @@ class NoAliasSafeLoader(yaml.SafeLoader):
 
 
 def load_kubeconfig_yaml(content: str):
+    """Parse a kubeconfig. JSON is tried first (kubectl accepts it, and PyYAML rejects some valid JSON, e.g. tabs)."""
+    if content.lstrip().startswith("{"):
+        try:
+            return json.loads(content)
+        except ValueError:
+            pass
     return yaml.load(content, Loader=NoAliasSafeLoader)
+
+
+def decode_text(data: bytes) -> str:
+    """Decode a text file: UTF-8 (with or without BOM) or UTF-16 (PowerShell 5.1 `>` redirection writes UTF-16LE)."""
+    if data.startswith(codecs.BOM_UTF8):
+        return data[len(codecs.BOM_UTF8) :].decode("utf-8", errors="replace")
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16", errors="replace")
+    sample = data[:256]
+    if len(sample) >= 4 and sample[1::2].count(0) >= len(sample) // 4 and sample[0::2].count(0) == 0:
+        return data.decode("utf-16-le", errors="replace")  # UTF-16LE without a BOM
+    return data.decode("utf-8", errors="replace")
 
 
 class KubeconfigParser(EnrichmentModule):
@@ -56,25 +76,25 @@ rule Detect_Kubeconfig {
         severity = "High"
 
     strings:
-        // Core kubeconfig structure markers
-        $apiversion = "apiVersion:" nocase
-        $kind_config = "kind: Config" nocase
+        // Core kubeconfig structure markers. Keys may be quoted (JSON, or quoted YAML), and so may the values.
+        $apiversion = /["']?apiVersion["']?[ \\t]*:/ nocase
+        $kind_config = /["']?kind["']?[ \\t]*:[ \\t]*["']?Config\\b/ nocase
 
         // Cluster configuration
-        $clusters = "clusters:" nocase
-        $server = "server:" nocase
+        $clusters = /["']?clusters["']?[ \\t]*:/ nocase
+        $server = /["']?server["']?[ \\t]*:/ nocase
         $certificate_authority = "certificate-authority" nocase
 
         // User credentials
-        $users = "users:" nocase
-        $user = "user:" nocase
+        $users = /["']?users["']?[ \\t]*:/ nocase
+        $user = /["']?user["']?[ \\t]*:/ nocase
         $client_certificate = "client-certificate" nocase
         $client_key = "client-key" nocase
-        $token = "token:" nocase
-        $exec = "exec:" nocase
+        $token = /["']?token["']?[ \\t]*:/ nocase
+        $exec = /["']?exec["']?[ \\t]*:/ nocase
 
         // Context configuration
-        $contexts = "contexts:" nocase
+        $contexts = /["']?contexts["']?[ \\t]*:/ nocase
 
     condition:
         $apiversion and $kind_config and
@@ -88,10 +108,6 @@ rule Detect_Kubeconfig {
         """Determine if this module should run based on file type and content."""
         file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
 
-        # Must be plaintext
-        if not file_enriched.is_plaintext:
-            return False
-
         # Skip files larger than 1MB
         if file_enriched.size > self.size_limit:
             return False
@@ -103,7 +119,13 @@ rule Detect_Kubeconfig {
         else:
             file_bytes = self.storage.download_bytes(file_enriched.object_id, length=file_enriched.size)
 
-        return len(self.yara_rule.scan(file_bytes).matching_rules) > 0
+        # Must be plaintext; a UTF-16 file (BOM) may not have been classified as such
+        if not file_enriched.is_plaintext and not file_bytes.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+            return False
+
+        # Scan the decoded text, so UTF-16 files match the same (ASCII) rule
+        text_bytes = decode_text(file_bytes).encode("utf-8")
+        return len(self.yara_rule.scan(text_bytes).matching_rules) > 0
 
     def _decode_base64_data(self, data: str | None) -> str | None:
         """Attempt to decode base64 data, return original if not base64."""
@@ -433,9 +455,9 @@ rule Detect_Kubeconfig {
         enrichment_result = EnrichmentResult(module_name=self.name, dependencies=self.dependencies)
 
         try:
-            content = Path(file_path).read_text(encoding="utf-8")
+            content = decode_text(Path(file_path).read_bytes())
 
-            # Parse YAML
+            # Parse YAML (or JSON)
             try:
                 kubeconfig = load_kubeconfig_yaml(content)
             except yaml.YAMLError as e:
