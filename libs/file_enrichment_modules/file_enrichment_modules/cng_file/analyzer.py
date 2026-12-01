@@ -30,6 +30,38 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
+# Identifies CNG key files (e.g. %ProgramData%\Microsoft\Crypto\SystemKeys\*, Chrome's "Google Chromekey1") by their
+# structure rather than by one key's name length. Header (44 bytes, as in mimikatz's KULL_M_KEY_CNG_BLOB):
+#   DWORD version (1), DWORD unk (0), DWORD name_len (bytes of the UTF-16LE key name), DWORD type,
+#   DWORD public_properties_len, DWORD private_properties_len, DWORD private_key_len, BYTE unk[16]
+# followed by the name, the public properties, then the DPAPI-protected private properties and private key.
+# To keep false positives low the sizes must fit the file and a DPAPI blob (version 1 + the DPAPI provider GUID) must
+# start exactly where the private properties or the private key section begins.
+CNG_KEY_FILE_RULE = """
+rule is_cng_file
+{
+    strings:
+        // DPAPI blob header: dwVersion 1 + guidProvider {df9d8cd0-1501-11d1-8c7a-00c04fc297eb}
+        $dpapi_blob = { 01 00 00 00 D0 8C 9D DF 01 15 D1 11 8C 7A 00 C0 4F C2 97 EB }
+
+        // UTF-16LE description of the DPAPI blobs ("Private Key", "Private Key Properties")
+        $priv_key = "Private Key" wide
+
+    condition:
+        filesize >= 44 and filesize < 0x100000 and
+        uint32(0) == 1 and uint32(4) == 0 and
+        uint32(8) >= 2 and uint32(8) <= 0x400 and uint32(8) % 2 == 0 and
+        uint32(20) + uint32(24) > 0 and
+        44 + uint32(8) + uint32(16) + uint32(20) + uint32(24) <= filesize and
+        (
+            $dpapi_blob at (44 + uint32(8) + uint32(16)) or
+            $dpapi_blob at (44 + uint32(8) + uint32(16) + uint32(20))
+        ) and
+        $priv_key
+}
+"""
+
+
 class CngFileAnalyzer(EnrichmentModule):
     name: str = "cng_analyzer"
     dependencies: list[str] = []
@@ -44,30 +76,7 @@ class CngFileAnalyzer(EnrichmentModule):
         self.asyncpg_pool: asyncpg.Pool | None = None  # Connection pool for database operations
 
         # Yara rule to identify CNG files
-        self.yara_rule = yara_x.compile("""
-rule is_cng_file
-{
-    strings:
-        // CNG file header pattern:
-        // DWORD version (typically 0x00000001)
-        // DWORD headerLength (typically 0x00000000)
-        // DWORD type (0x22000000 for key files)
-        $cng_header = { 01 00 00 00 00 00 00 00 22 00 00 00 }
-
-        // UTF-16LE "Private Key Properties" string commonly found in CNG files
-        $priv_key_props = { 50 00 72 00 69 00 76 00 61 00 74 00 65 00 20 00 4B 00 65 00 79 00 20 00 50 00 72 00 6F 00 70 00 65 00 72 00 74 00 69 00 65 00 73 00 }
-
-        // UTF-16LE "Private Key" string
-        $priv_key = { 50 00 72 00 69 00 76 00 61 00 74 00 65 00 20 00 4B 00 65 00 79 00 }
-
-        // Modified timestamp property name in UTF-16LE
-        $modified = { 4D 00 6F 00 64 00 69 00 66 00 69 00 65 00 64 00 }
-
-    condition:
-        // CNG header at start of file + characteristic UTF-16LE strings
-        $cng_header at 0 and ($priv_key_props or ($priv_key and $modified))
-}
-""")
+        self.yara_rule = yara_x.compile(CNG_KEY_FILE_RULE)
 
     async def should_process(self, object_id: UUID, file_path: str | None = None) -> bool:
         """Check if this file should be processed as a CNG file.
