@@ -1,4 +1,5 @@
 // src/components/FileUpload/FileUpload.tsx
+import Tooltip from '@/components/shared/Tooltip2';
 import { useUser } from '@/contexts/UserContext';
 import { AlertTriangle, Clock, FileText, Folder, HelpCircle, Loader2, X, MapPin, FolderArchive } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
@@ -79,12 +80,12 @@ const InputField: React.FC<{
         {label} {required && <span className="text-red-500">*</span>}
       </label>
       {tooltip && (
-        <div className="relative group">
-          <HelpCircle className="h-4 w-4 text-gray-400 hover:text-gray-500 cursor-help" />
-          <div className="absolute left-0 mt-2 px-2 py-1 bg-gray-900 text-white text-sm rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-50">
-            {tooltip}
-          </div>
-        </div>
+        // Shared tooltip: rendered outside the form so it's never clipped, wraps long text, and opens on keyboard focus
+        <Tooltip content={tooltip} side="top" align="start" maxWidth="sm">
+          <button type="button" aria-label={`About ${label}`} className="rounded text-gray-400 hover:text-gray-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 cursor-help">
+            <HelpCircle className="h-4 w-4" />
+          </button>
+        </Tooltip>
       )}
     </div>
     <div className="relative">
