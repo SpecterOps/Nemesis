@@ -1,6 +1,8 @@
 import ReactMarkdown from 'react-markdown';
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
-import { oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism';
+// Async light build: each language's grammar is fetched when a code block first uses it, instead of bundling
+// every Prism language up front
+import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism-async-light';
+import oneLight from 'react-syntax-highlighter/dist/esm/styles/prism/one-light';
 import remarkGfm from 'remark-gfm';
 
 // Custom light theme with darker background

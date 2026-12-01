@@ -16,7 +16,8 @@ import {
   Siren,
   Upload
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { LoadingState } from '@/components/shared/LoadingSpinner';
 import { hasuraQuery, subscribeToChangeSignal } from '@/utils/hasura';
 import { Route, BrowserRouter as Router, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 
@@ -29,22 +30,24 @@ import { ThemeProvider } from './components/ThemeProvider';
 import StorageWarningBanner from '@/components/shared/StorageWarningBanner';
 import Tooltip from '@/components/shared/Tooltip2';
 import UserPromptOverlay from '@/components/User/UserPromptOverlay';
-import ChatbotPage from './components/Chatbot/ChatbotPage';
-import ChromiumDpapi from './components/ChromiumDpapi/ChromiumDpapi';
-import Containers from './components/Containers/Containers';
-import StatsOverview from './components/Dashboard/StatsOverview';
-import FileBrowser from './components/FileBrowser/FileBrowser';
-import FileList from './components/FileList/FileList';
-import FileUpload from './components/FileUpload/FileUpload';
-import FileViewer from './components/FileViewer/FileViewer';
-import FindingsListContainer from './components/Findings/FindingsList';
-import HelpPage from './components/Help/HelpPage';
-import ReportingPage from './components/Reporting/ReportingPage';
-import SourceReportPage from './components/Reporting/SourceReportPage';
-import SystemReportPage from './components/Reporting/SystemReportPage';
-import DocumentSearch from './components/Search/DocumentSearch';
-import SettingsPage from './components/Settings/SettingsPage';
-import YaraRulesManager from './components/Yara/YaraManager';
+
+// Pages load on first visit (each is its own chunk; Monaco, sql.js, charts etc. only load where used)
+const ChatbotPage = lazy(() => import('./components/Chatbot/ChatbotPage'));
+const ChromiumDpapi = lazy(() => import('./components/ChromiumDpapi/ChromiumDpapi'));
+const Containers = lazy(() => import('./components/Containers/Containers'));
+const StatsOverview = lazy(() => import('./components/Dashboard/StatsOverview'));
+const FileBrowser = lazy(() => import('./components/FileBrowser/FileBrowser'));
+const FileList = lazy(() => import('./components/FileList/FileList'));
+const FileUpload = lazy(() => import('./components/FileUpload/FileUpload'));
+const FileViewer = lazy(() => import('./components/FileViewer/FileViewer'));
+const FindingsListContainer = lazy(() => import('./components/Findings/FindingsList'));
+const HelpPage = lazy(() => import('./components/Help/HelpPage'));
+const ReportingPage = lazy(() => import('./components/Reporting/ReportingPage'));
+const SourceReportPage = lazy(() => import('./components/Reporting/SourceReportPage'));
+const SystemReportPage = lazy(() => import('./components/Reporting/SystemReportPage'));
+const DocumentSearch = lazy(() => import('./components/Search/DocumentSearch'));
+const SettingsPage = lazy(() => import('./components/Settings/SettingsPage'));
+const YaraRulesManager = lazy(() => import('./components/Yara/YaraManager'));
 
 // Assets
 import logoDark from './img/nemesis_logo_dark.png';
@@ -335,6 +338,7 @@ const App = () => {
                   }`}>
                   <main className="p-2">
                     <StorageWarningBanner />
+                    <Suspense fallback={<LoadingState message="Loading page..." />}>
                     <Routes>
                       <Route path="/" element={<StatsOverview />} />
                       <Route path="/files" element={<FileList />} />
@@ -353,6 +357,7 @@ const App = () => {
                       <Route path="/settings" element={<SettingsPage />} />
                       <Route path="/help" element={<HelpPage />} />
                     </Routes>
+                    </Suspense>
                   </main>
                 </div>
               </div>

@@ -1,3 +1,4 @@
+import '@/utils/monacoSetup';
 import { useTheme } from '@/components/ThemeProvider';
 import Editor from "@monaco-editor/react";
 import { useEffect, useRef, useState } from 'react';

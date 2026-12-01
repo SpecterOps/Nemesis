@@ -1,3 +1,4 @@
+import '@/utils/monacoSetup';
 import Tooltip from '@/components/shared/Tooltip';
 import { useTheme } from '@/components/ThemeProvider';
 import { Card, CardContent } from "@/components/ui/card";

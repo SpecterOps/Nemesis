@@ -1,4 +1,5 @@
 // src/components/Yara/YaraManager.jsx
+import '@/utils/monacoSetup';
 import { useTheme } from '@/components/ThemeProvider';
 import { useUser } from '@/contexts/UserContext';
 import Editor from "@monaco-editor/react";
