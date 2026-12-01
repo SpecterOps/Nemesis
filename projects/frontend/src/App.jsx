@@ -26,6 +26,7 @@ import { UserProvider } from '@/contexts/UserContext';
 import { ThemeProvider } from './components/ThemeProvider';
 
 // Components
+import StorageWarningBanner from '@/components/shared/StorageWarningBanner';
 import Tooltip from '@/components/shared/Tooltip2';
 import UserPromptOverlay from '@/components/User/UserPromptOverlay';
 import ChatbotPage from './components/Chatbot/ChatbotPage';
@@ -337,6 +338,7 @@ const App = () => {
                 <div className={`flex-1 min-w-0 transition-all duration-300 ease-in-out ${sidebarCollapsed ? 'ml-14' : 'ml-48'
                   }`}>
                   <main className="p-2">
+                    <StorageWarningBanner />
                     <Routes>
                       <Route path="/" element={<StatsOverview />} />
                       <Route path="/files" element={<FileList />} />

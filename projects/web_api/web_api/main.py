@@ -71,12 +71,14 @@ from web_api.models.responses import (
     SingleQueueResponse,
     SourceReport,
     SourceSummary,
+    StorageStatusResponse,
     SystemHealthResponse,
     SystemReport,
     WorkflowStatusResponse,
 )
 from web_api.pdf_generator import generate_source_report_pdf
 from web_api.queue_monitor import WorkflowQueueMonitor
+from web_api.storage_status import get_storage_status
 from web_api.workflow_stats import get_workflow_metrics
 
 logger = get_logger(__name__)
@@ -1352,6 +1354,19 @@ async def healthcheck():
 async def liveness():
     """Liveness only (Docker healthcheck): the process is up and serving requests."""
     return {"status": "healthy"}
+
+
+@app.get(
+    "/system/storage-status",
+    response_model=StorageStatusResponse,
+    tags=["system"],
+    summary="Get SeaweedFS storage capacity status",
+    description="Free space on each SeaweedFS data disk (from its Prometheus metrics, cached for 30 seconds) "
+    "and whether it is below DISK_SPACE_ALERT_THRESHOLD_PERCENT. The UI shows a warning while it is.",
+)
+async def system_storage_status(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return await get_storage_status()
 
 
 @app.get(

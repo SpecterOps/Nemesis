@@ -66,6 +66,10 @@ services:
       - NEMESIS_MONITORING=${NEMESIS_MONITORING:-disabled}
       - DEFAULT_EXPIRATION_DAYS=${DEFAULT_EXPIRATION_DAYS:-100}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      # Low storage warning in the UI (env.example)
+      - DISK_SPACE_ALERTS_ENABLED=${DISK_SPACE_ALERTS_ENABLED:-true}
+      - DISK_SPACE_ALERT_THRESHOLD_PERCENT=${DISK_SPACE_ALERT_THRESHOLD_PERCENT:-5}
+      - SEAWEEDFS_METRICS_URL=${SEAWEEDFS_METRICS_URL:-http://seaweedfs:9324/metrics}
     volumes:
       - ${MOUNTED_CONTAINER_PATH:-empty-mounted-containers}:/mounted-containers
     logging: *logging-config

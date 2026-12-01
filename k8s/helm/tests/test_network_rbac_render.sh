@@ -152,7 +152,7 @@ expected = [
     ("rabbitmq", KEDA, 5672), ("rabbitmq", "web-api", 15672), ("rabbitmq", "prometheus", 15692),
     ("seaweedfs", "file-enrichment", 8333), ("seaweedfs", "web-api", 8333), ("seaweedfs", "titus-scanner", 8333),
     ("seaweedfs", "dotnet-service", 8333), ("seaweedfs", "loki", 8333), ("seaweedfs", "seaweedfs-init", 8333),
-    ("seaweedfs", "housekeeping", 8333), ("seaweedfs", "prometheus", 9324),
+    ("seaweedfs", "housekeeping", 8333), ("seaweedfs", "prometheus", 9324), ("seaweedfs", "web-api", 9324),
     ("hasura", "alerting", 8080), ("hasura", "agents", 8080), ("hasura", "jupyter", 8080),
     # Dapr service invocation (internal gRPC)
     ("file-enrichment", "web-api", 50002), ("housekeeping", "web-api", 50002), ("alerting", "web-api", 50002),

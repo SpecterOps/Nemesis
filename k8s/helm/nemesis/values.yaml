@@ -464,6 +464,9 @@ webApi:
     config: web-api-config
   env:
     defaultExpirationDays: "100"
+    # Low storage warning in the UI: shown while a SeaweedFS data disk has less than this percent free
+    diskSpaceAlertsEnabled: "true"
+    diskSpaceAlertThresholdPercent: "5"
   resources:
     requests:
       cpu: 100m

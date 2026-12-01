@@ -1,7 +1,23 @@
+from typing import Literal
 from uuid import UUID
 
 from common.models2.api import UTCDatetime
 from pydantic import BaseModel, Field
+
+
+class StorageDiskStatus(BaseModel):
+    path: str
+    total_bytes: int
+    available_bytes: int
+    free_percent: float
+    low: bool
+
+
+class StorageStatusResponse(BaseModel):
+    enabled: bool
+    threshold_percent: float
+    status: Literal["ok", "low", "unavailable", "disabled"]
+    disks: list[StorageDiskStatus]
 
 
 class EnrichmentResponse(BaseModel):

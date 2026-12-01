@@ -60,7 +60,7 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
     (dict "from" $pgDirect "ports" (list 5432))))
   (dict "name" "seaweedfs" "rules" (list
     (dict "from" $s3Clients "ports" (list 8333))
-    (dict "from" $prom "ports" (list 9324))
+    (dict "from" (append $prom "web-api") "ports" (list 9324))
     (dict "from" (list "seaweedfs"))))
 }}
 {{- if .Values.jupyter.enabled }}

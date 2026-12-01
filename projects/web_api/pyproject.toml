@@ -29,6 +29,7 @@ dependencies = [
     "pytest>=9.0.3",
     "nh3>=0.3.8",
     "markdown-it-py>=4.0.0",
+    "prometheus-client>=0.22.0,<1.0.0",
 ]
 
 [dependency-groups]

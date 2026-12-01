@@ -46,6 +46,12 @@ spec:
               value: {{ .Values.webApi.env.defaultExpirationDays | quote }}
             - name: NEMESIS_URL
               value: {{ .Values.nemesis.url | quote }}
+            - name: DISK_SPACE_ALERTS_ENABLED
+              value: {{ .Values.webApi.env.diskSpaceAlertsEnabled | quote }}
+            - name: DISK_SPACE_ALERT_THRESHOLD_PERCENT
+              value: {{ .Values.webApi.env.diskSpaceAlertThresholdPercent | quote }}
+            - name: SEAWEEDFS_METRICS_URL
+              value: "http://seaweedfs:9324/metrics"
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
             {{- include "nemesis.s3Env" . | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}

@@ -148,6 +148,10 @@ spec:
     - port: 9333
       targetPort: master
       name: master
+    # Prometheus metrics (incl. disk free space): scraped by Prometheus, read by web-api for the low storage warning
+    - port: 9324
+      targetPort: metrics
+      name: metrics
 ---
 apiVersion: batch/v1
 kind: Job
