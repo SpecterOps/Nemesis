@@ -614,3 +614,45 @@ class TestPdfMetadataFixes:
         metadata = parse_pdf_file(str(path))["metadata"]
         assert metadata["created"] == "2024-01-02T03:04:05+02:00"
         assert metadata["modified"] == "2024-01-02T04:05:06-07:00"
+
+
+def _xmp_object(body: str) -> bytes:
+    return (
+        b"9 0 obj<</Type/Metadata/Subtype/XML>>stream\n"
+        + (
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"'
+            ' xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/">'
+            f'<rdf:Description rdf:about="">{body}</rdf:Description></rdf:RDF></x:xmpmeta>'
+        ).encode()
+        + b"\nendstream\nendobj"
+    )
+
+
+class TestPdf2JohnXmpValues:
+    """#71: empty XMP elements must not crash pdf2john's metadata reader."""
+
+    @pytest.fixture
+    def parser(self):
+        return PdfParser(os.path.join(FIXTURES_DIR, "enc_pdf_test.pdf"))
+
+    def test_values_extracted(self, parser):
+        body = (
+            "<dc:title><rdf:Alt><rdf:li>Report</rdf:li></rdf:Alt></dc:title>"
+            "<xmp:CreateDate>2021-05-06T07:08:09Z</xmp:CreateDate>"
+        )
+        assert parser.get_xmp_values(_xmp_object(body)) == "Report    2021"
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "<xmp:CreateDate/>",
+            "<xmp:CreateDate><rdf:Seq/></xmp:CreateDate>",
+            "<dc:title/>",
+            "<dc:title><rdf:Alt><rdf:li/></rdf:Alt></dc:title>",
+        ],
+    )
+    def test_empty_elements_do_not_raise(self, parser, body):
+        assert parser.get_xmp_values(_xmp_object(body)).strip() == ""
+
+    def test_unparseable_xmp(self, parser):
+        assert parser.get_xmp_values(b"9 0 obj stream\n<not xml\nendstream endobj") == ""

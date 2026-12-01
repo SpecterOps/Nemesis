@@ -192,19 +192,17 @@ class PdfParser:
         values.append(self.get_dc_value("description", xml_metadata))
         values.append(self.get_dc_value("subject", xml_metadata))
         created_year = xml_metadata.getElementsByTagName("xmp:CreateDate")
-        if len(created_year) > 0:
-            created_year = created_year[0].firstChild.data[0:4]
+        if len(created_year) > 0 and created_year[0].firstChild is not None:
+            created_year = getattr(created_year[0].firstChild, "data", "")[0:4]
             values.append(str(created_year))
         return " ".join(values).replace(":", "")
 
     def get_dc_value(self, value, xml_metadata):
         output = xml_metadata.getElementsByTagName("dc:" + value)
         if len(output) > 0:
-            output = output[0]
-            output = output.getElementsByTagName("rdf:li")[0]
-            if output.firstChild:
-                output = output.firstChild.data
-                return output
+            items = output[0].getElementsByTagName("rdf:li")
+            if items and items[0].firstChild is not None:
+                return getattr(items[0].firstChild, "data", "")
         return ""
 
     def get_encryption_dictionary(self, object_id):
