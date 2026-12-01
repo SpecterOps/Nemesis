@@ -16,7 +16,7 @@ from cli.mythic_connector import config as mythic_config
 from cli.mythic_connector.sync import SyncService
 from cli.nemesis_client import NemesisClient
 from cli.stage1_connector.outflankc2_client import OutflankC2Client
-from cli.submit import create_session_with_retries, submit_files
+from cli.submit import submit_files
 from click.testing import CliRunner
 from pydantic import ValidationError
 
@@ -107,30 +107,28 @@ class TestTrustArguments:
 
 
 class TestSubmit:
-    def test_session_uses_ca_bundle(self, ca_file):
-        assert create_session_with_retries(verify_ssl=str(ca_file)).verify == str(ca_file)
-
-    def test_ca_file_reaches_auth_check_and_session(self, tmp_path, ca_file):
+    def test_ca_file_reaches_client(self, tmp_path, ca_file, recorded_cafiles):
         target = tmp_path / "file.txt"
         target.write_text("data")
         with (
-            patch("cli.submit.validate_auth", return_value=True) as mock_auth,
-            patch("cli.submit.create_session_with_retries") as mock_session,
+            patch("cli.submit.validate_auth", return_value=True),
+            patch("cli.submit.create_http_client") as mock_client,
             patch("cli.submit.upload_file", return_value=(True, None, 4)),
         ):
             assert submit_files([target], ca_file=str(ca_file)) is True
-        assert mock_auth.call_args.kwargs["verify_ssl"] == str(ca_file)
-        assert mock_session.call_args.kwargs["verify_ssl"] == str(ca_file)
+        assert recorded_cafiles == [str(ca_file)]
+        assert isinstance(mock_client.call_args.kwargs["verify"], ssl.SSLContext)
 
     def test_ignore_cert_errors_wins_over_ca_file(self, tmp_path, ca_file):
         target = tmp_path / "file.txt"
         target.write_text("data")
         with (
-            patch("cli.submit.validate_auth", return_value=False) as mock_auth,
+            patch("cli.submit.validate_auth", return_value=False),
+            patch("cli.submit.create_http_client") as mock_client,
             patch("cli.submit.logger") as mock_logger,
         ):
             assert submit_files([target], verify_ssl=False, ca_file=str(ca_file)) is False
-        assert mock_auth.call_args.kwargs["verify_ssl"] is False
+        assert mock_client.call_args.kwargs["verify"] is False
         assert any("Ignoring the CA file" in c.args[0] for c in mock_logger.warning.call_args_list)
 
     @patch("cli.main.submit_main")

@@ -5,12 +5,15 @@ import tempfile
 from pathlib import Path
 from queue import Queue
 
+import httpx
 import pytest
 from cli.submit import (
+    DEFAULT_CONNECT_TIMEOUT,
+    DEFAULT_READ_TIMEOUT,
     UploadTracker,
     calculate_metadata_path,
+    create_http_client,
     create_metadata,
-    create_session_with_retries,
     parse_filters,
     stream_files,
     validate_filters,
@@ -347,22 +350,21 @@ class TestStreamFiles:
         assert count == 2
 
 
-# --- create_session_with_retries ---
+# --- create_http_client ---
 
 
-class TestCreateSessionWithRetries:
-    def test_returns_session(self):
-        session = create_session_with_retries()
-        assert session is not None
-        session.close()
+class TestCreateHttpClient:
+    def test_default_timeouts(self):
+        with create_http_client() as client:
+            assert client.timeout.connect == DEFAULT_CONNECT_TIMEOUT
+            assert client.timeout.read == DEFAULT_READ_TIMEOUT
+            assert client.timeout.write == DEFAULT_READ_TIMEOUT
+
+    def test_custom_timeout(self):
+        with create_http_client(timeout=httpx.Timeout(5.0, connect=1.0)) as client:
+            assert client.timeout.connect == 1.0
+            assert client.timeout.read == 5.0
 
     def test_custom_max_workers(self):
-        session = create_session_with_retries(max_workers=50)
-        assert session is not None
-        session.close()
-
-    def test_session_has_adapters(self):
-        session = create_session_with_retries()
-        assert "https://" in session.adapters
-        assert "http://" in session.adapters
-        session.close()
+        with create_http_client(max_workers=50) as client:
+            assert client is not None

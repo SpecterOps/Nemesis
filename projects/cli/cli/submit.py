@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import ssl
 import sys
 import threading
 import time
@@ -11,14 +12,11 @@ from threading import Event, Thread
 
 import click
 import colorlog
-import requests
-import urllib3
+import httpx
 from cli.file_details import local_file_details
-from cli.tls_trust import requests_verify
+from cli.tls_trust import httpx_verify
 from common.log_safety import mask
-from requests.adapters import HTTPAdapter
 from tqdm import tqdm
-from urllib3.util.retry import Retry
 
 # Set up colored logging
 handler = colorlog.StreamHandler()
@@ -39,6 +37,28 @@ logger = colorlog.getLogger(__name__)
 logger.addHandler(handler)
 logger.propagate = False
 logger.setLevel(logging.DEBUG)
+
+# Timeouts (seconds). Connect/pool waits are short; read/write cover a slow server or a large upload, and apply per
+# network operation (one chunk), not to the whole upload.
+DEFAULT_CONNECT_TIMEOUT = 30.0
+DEFAULT_READ_TIMEOUT = 300.0
+DEFAULT_TIMEOUT = httpx.Timeout(DEFAULT_READ_TIMEOUT, connect=DEFAULT_CONNECT_TIMEOUT, pool=DEFAULT_CONNECT_TIMEOUT)
+AUTH_CHECK_TIMEOUT = httpx.Timeout(30.0, connect=DEFAULT_CONNECT_TIMEOUT)
+
+# Upload retries: connection failures, 429 and 5xx are retried with exponential backoff (1s, 2s, 4s, ... capped).
+UPLOAD_MAX_ATTEMPTS = 4
+RETRY_BASE_DELAY = 1.0
+RETRY_MAX_DELAY = 30.0
+# Errors where the request didn't complete because the connection failed, so sending it again is safe. Read and
+# write timeouts are not retried: the server may still be processing the upload, and each try already waited long.
+RETRYABLE_ERRORS = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.PoolTimeout,
+    httpx.RemoteProtocolError,
+    httpx.ReadError,
+    httpx.WriteError,
+)
 
 
 class UploadTracker:
@@ -358,11 +378,12 @@ def submit_files(
     max_files: int | None = None,
     verify_ssl: bool = True,
     ca_file: str | None = None,
+    timeout: httpx.Timeout = DEFAULT_TIMEOUT,
 ):
     """Submit files to Nemesis.
 
     ``ca_file`` is a PEM bundle of CAs to trust for Nemesis instead of the system store; it is ignored when
-    ``verify_ssl`` is False.
+    ``verify_ssl`` is False. ``timeout`` is the per-request timeout for uploads.
     """
 
     # Normalize host: strip scheme if provided (we always use https://)
@@ -379,14 +400,51 @@ def submit_files(
 
     if not verify_ssl:
         logger.warning("HTTPS certificate verification is disabled; the connection to Nemesis can be intercepted")
-        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
         if ca_file:
             logger.warning("Ignoring the CA file because certificate verification is disabled")
-    tls_verify = requests_verify(verify_ssl, ca_file)
-
-    # Validate authentication before starting uploads
+    tls_verify = httpx_verify(verify_ssl, ca_file)
     auth = (username, password) if username and password else None
-    if not validate_auth(host, auth, verify_ssl=tls_verify):
+
+    # One client (connection pool) shared by the auth check and every upload thread
+    with create_http_client(max_workers=workers, verify=tls_verify, timeout=timeout) as client:
+        return _submit_with_client(
+            client,
+            paths,
+            host,
+            recursive,
+            verbose,
+            workers,
+            auth,
+            project,
+            agent_id,
+            container,
+            source,
+            file_filters,
+            times,
+            folder,
+            max_files,
+        )
+
+
+def _submit_with_client(
+    client: httpx.Client,
+    paths: list[Path],
+    host: str,
+    recursive: bool,
+    verbose: bool,
+    workers: int,
+    auth: tuple[str, str] | None,
+    project: str,
+    agent_id: str,
+    container: bool,
+    source: str | None,
+    file_filters: dict | None,
+    times: int,
+    folder: str | None,
+    max_files: int | None,
+) -> bool:
+    # Validate authentication before starting uploads
+    if not validate_auth(client, host, auth):
         return False
 
     # Total submissions = times (which now represents total, not additional)
@@ -410,12 +468,6 @@ def submit_files(
 
     # Calculate total operations for progress bar
     total_operations = total_files * total_submissions
-
-    # Determine actual number of worker threads we'll use
-    actual_workers = min(workers, total_operations)
-
-    # Create session with retry logic and connection pooling sized for our workers
-    session = create_session_with_retries(max_workers=actual_workers, verify_ssl=tls_verify)
 
     # Create shared structures for concurrent submission
     overall_tracker = UploadTracker()
@@ -450,7 +502,7 @@ def submit_files(
                 args=(
                     file_submission_queue,
                     host,
-                    session,
+                    client,
                     overall_tracker,
                     pbar,
                     error_queue,
@@ -514,14 +566,40 @@ def stream_files(paths: list[Path], recursive: bool, file_queue: Queue, max_file
     return total_files
 
 
-def validate_auth(host_port: str, auth: tuple[str, str] | None = None, verify_ssl: bool | str = True) -> bool:
+def _is_tls_error(exc: BaseException) -> bool:
+    """True if ``exc`` (or an exception it was raised from) is a TLS/certificate error."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, ssl.SSLError):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return "CERTIFICATE_VERIFY_FAILED" in str(exc)
+
+
+def _tls_error_message(host_port: str, exc: BaseException) -> str:
+    return (
+        f"HTTPS certificate verification failed for {host_port}: {exc}. "
+        "If the server uses a self-signed certificate, pass --ignore-cert-errors "
+        "(or set NEMESIS_IGNORE_CERT_ERRORS=1)."
+    )
+
+
+def validate_auth(
+    client: httpx.Client,
+    host_port: str,
+    auth: tuple[str, str] | None = None,
+    timeout: httpx.Timeout = AUTH_CHECK_TIMEOUT,
+) -> bool:
     """
     Validate authentication credentials before starting uploads.
-    Returns True if auth is valid or not required, False otherwise.
+    Returns True if auth is valid or not required, False otherwise (including when the server doesn't answer
+    within ``timeout``).
     """
     try:
         # Try a GET request to /api/ endpoint to check auth
-        response = requests.get(f"https://{host_port}/api/system/info", auth=auth, verify=verify_ssl)
+        response = client.get(f"https://{host_port}/api/system/info", auth=auth, timeout=timeout)
         if response.status_code == 401:
             logger.error("Authentication failed. Please check your credentials.")
             return False
@@ -532,17 +610,16 @@ def validate_auth(host_port: str, auth: tuple[str, str] | None = None, verify_ss
             logger.error(f"Unexpected server error during auth check: {response.status_code}")
             return False
         return True
-    except requests.exceptions.SSLError as e:
-        logger.error(
-            f"HTTPS certificate verification failed for {host_port}: {e}. "
-            "If the server uses a self-signed certificate, pass --ignore-cert-errors "
-            "(or set NEMESIS_IGNORE_CERT_ERRORS=1)."
-        )
+    except httpx.TimeoutException:
+        logger.error(f"Timed out waiting for {host_port} when testing authentication")
         return False
-    except requests.exceptions.ConnectionError:
-        logger.error(f"Could not connect to server when testing authentication: {host_port}")
+    except httpx.ConnectError as e:
+        if _is_tls_error(e):
+            logger.error(_tls_error_message(host_port, e))
+        else:
+            logger.error(f"Could not connect to server when testing authentication: {host_port}")
         return False
-    except requests.exceptions.RequestException as e:
+    except httpx.HTTPError as e:
         logger.error(f"Error during auth check: {str(e)}")
         return False
 
@@ -642,48 +719,56 @@ def create_metadata(
     return metadata
 
 
-def create_session_with_retries(max_workers: int = 20, verify_ssl: bool | str = True) -> requests.Session:
+def create_http_client(
+    max_workers: int = 20,
+    verify: bool | ssl.SSLContext = True,
+    timeout: httpx.Timeout = DEFAULT_TIMEOUT,
+    transport: httpx.BaseTransport | None = None,
+) -> httpx.Client:
     """
-    Create a requests session with retry logic and connection pooling.
+    Create the HTTP client shared by the auth check and all upload threads.
 
     Args:
-        max_workers: Maximum number of concurrent workers (used to size connection pool)
-        verify_ssl: requests' ``verify`` value: True (system trust store), a CA bundle path, or False
+        max_workers: Maximum number of concurrent workers (used to size the connection pool)
+        verify: httpx ``verify`` value (see ``cli.tls_trust.httpx_verify``): a verifying SSL context, True, or False
+        timeout: default timeouts for every request
+        transport: replaces the network transport (tests)
     """
-    session = requests.Session()
-    session.verify = verify_ssl
-
-    # Configure retry strategy with exponential backoff
-    retry_strategy = Retry(
-        total=3,  # Total number of retries
-        status_forcelist=[429, 500, 502, 503, 504],  # HTTP status codes to retry on
-        # method_whitelist=["HEAD", "GET", "POST"],  # HTTP methods to retry
-        backoff_factor=1,  # Exponential backoff factor (1, 2, 4 seconds)
-        raise_on_status=False,  # Don't raise on status codes in status_forcelist
-    )
-
-    # Size the connection pool to accommodate all workers plus some buffer
-    # Each worker needs a connection, add 50% buffer for retries and overhead
+    # Each worker needs a connection; add 50% for retries and overhead
     pool_size = max(20, int(max_workers * 1.5))
-
-    # Configure HTTP adapter with retry strategy
-    adapter = HTTPAdapter(
-        max_retries=retry_strategy,
-        pool_connections=10,  # Number of connection pools to cache
-        pool_maxsize=pool_size,  # Maximum number of connections in pool
-        pool_block=False,  # Don't block when pool is full
+    return httpx.Client(
+        verify=verify,
+        timeout=timeout,
+        limits=httpx.Limits(max_connections=pool_size, max_keepalive_connections=pool_size),
+        transport=transport,
     )
 
-    session.mount("http://", adapter)
-    session.mount("https://", adapter)
 
-    return session
+def _retry_delay(attempt: int, response: httpx.Response | None = None) -> float:
+    """Backoff before the next try: exponential and capped, or the server's Retry-After (also capped)."""
+    delay = min(RETRY_MAX_DELAY, RETRY_BASE_DELAY * (2**attempt))
+    if response is not None:
+        try:
+            retry_after = float(response.headers.get("Retry-After", ""))
+        except ValueError:
+            retry_after = None
+        if retry_after is not None and retry_after >= 0:
+            delay = min(RETRY_MAX_DELAY, retry_after)
+    return delay
+
+
+def _backoff_sleep(delay: float) -> None:
+    time.sleep(delay)
+
+
+def _is_retryable_status(status_code: int) -> bool:
+    return status_code == 429 or status_code >= 500
 
 
 def upload_file(
     file_path: Path,
     host_port: str,
-    session: requests.Session,
+    client: httpx.Client,
     auth: tuple[str, str] | None = None,
     project: str = "assess-test",
     agent_id: str = "submit.sh",
@@ -692,63 +777,66 @@ def upload_file(
     file_filters: dict | None = None,
     base_paths: list[Path] | None = None,
     folder: str | None = None,
+    max_attempts: int = UPLOAD_MAX_ATTEMPTS,
 ) -> tuple[bool, str | None, int]:
     """
-    Attempt to upload a file with retry logic. Returns (success, error_message, bytes_uploaded).
-    If success is True, error_message will be None.
+    Upload one file, streaming it from disk (the multipart body is never built in memory).
+
+    Connection errors, 429 and 5xx responses are retried, up to ``max_attempts`` tries in total, with exponential
+    backoff; the file is reopened for each try. Other errors (4xx, read/write timeouts, local file errors) are not
+    retried. Returns (success, error_message, bytes_uploaded); error_message is None on success.
     """
-    max_retries = 3
-    base_delay = 1.0
+    endpoint = "/api/containers" if container else "/api/files"
+    url = f"https://{host_port}{endpoint}"
 
-    for attempt in range(max_retries):
+    try:
+        if not os.access(file_path, os.R_OK):
+            raise PermissionError(f"No read permission for {file_path}")
+        # Calculate the metadata path (transformed if folder is provided)
+        metadata_path = calculate_metadata_path(file_path, base_paths, folder)
+        # Containers' own times aren't stored; their extracted files get times from the archive instead
+        metadata = create_metadata(
+            metadata_path, project, agent_id, source, file_filters, local_path=None if container else file_path
+        )
+        metadata_json = json.dumps(metadata)
+    except PermissionError:
+        return False, f"Permission denied: {file_path}", 0
+    except FileNotFoundError:
+        return False, f"File not found: {file_path}", 0
+    except Exception as e:
+        return False, f"Unexpected error with {file_path}: {str(e)}", 0
+
+    for attempt in range(max_attempts):
+        last_try = attempt == max_attempts - 1
         try:
-            if not os.access(file_path, os.R_OK):
-                raise PermissionError(f"No read permission for {file_path}")
-
-            # Calculate the metadata path (transformed if folder is provided)
-            metadata_path = calculate_metadata_path(file_path, base_paths, folder)
-
-            # Containers' own times aren't stored; their extracted files get times from the archive instead
-            metadata = create_metadata(
-                metadata_path, project, agent_id, source, file_filters, local_path=None if container else file_path
-            )
-            file_size = file_path.stat().st_size
-
-            endpoint = "/api/containers" if container else "/api/files"
-
             with open(file_path, "rb") as f:
-                files = {"file": f, "metadata": (None, json.dumps(metadata))}
-                response = session.post(
-                    f"https://{host_port}{endpoint}",
-                    files=files,
-                    auth=auth,
-                    timeout=(30, 300),
+                file_size = os.fstat(f.fileno()).st_size
+                # httpx reads the file object in chunks while sending, so memory use doesn't grow with file size
+                files = {
+                    "file": (file_path.name, f, "application/octet-stream"),
+                    "metadata": (None, metadata_json, "application/json"),
+                }
+                response = client.post(url, files=files, auth=auth)
+
+            if _is_retryable_status(response.status_code) and not last_try:
+                delay = _retry_delay(attempt, response)
+                logger.debug(
+                    f"HTTP {response.status_code} on attempt {attempt + 1}/{max_attempts} for {file_path}, "
+                    f"retrying in {delay:g}s"
                 )
-                response.raise_for_status()
-                return True, None, file_size
+                _backoff_sleep(delay)
+                continue
+            response.raise_for_status()
+            return True, None, file_size
 
         except PermissionError:
             return False, f"Permission denied: {file_path}", 0
         except FileNotFoundError:
             return False, f"File not found: {file_path}", 0
-        except (requests.exceptions.SSLError, requests.exceptions.ConnectionError) as e:
-            if attempt < max_retries - 1:
-                delay = base_delay * (2**attempt)
-                logger.debug(f"SSL/Connection error on attempt {attempt + 1}, retrying in {delay}s: {str(e)}")
-                time.sleep(delay)
-                continue
-            return False, f"Upload failed: {file_path} - {str(e)}", 0
-        except requests.exceptions.Timeout as e:
-            if attempt < max_retries - 1:
-                delay = base_delay * (2**attempt)
-                logger.debug(f"Timeout on attempt {attempt + 1}, retrying in {delay}s: {str(e)}")
-                time.sleep(delay)
-                continue
-            return False, f"Upload failed: {file_path} - {str(e)}", 0
-        except requests.exceptions.HTTPError as e:
-            # Handle HTTP errors separately, masking response bodies in debug output.
-            error_msg = f"Upload failed: {file_path} - {str(e)}"
-            if logger.isEnabledFor(logging.DEBUG) and hasattr(e, "response") and e.response is not None:
+        except httpx.HTTPStatusError as e:
+            # Response bodies are masked in debug output
+            error_msg = f"Upload failed: {file_path} - HTTP {e.response.status_code}"
+            if logger.isEnabledFor(logging.DEBUG):
                 try:
                     response_body = e.response.text
                     if response_body:
@@ -756,23 +844,32 @@ def upload_file(
                 except Exception:
                     pass  # If we can't get the response body, just use the original error
             return False, error_msg, 0
-        except requests.exceptions.RequestException as e:
-            if attempt < max_retries - 1 and "504" in str(e):
-                delay = base_delay * (2**attempt)
-                logger.debug(f"Server error on attempt {attempt + 1}, retrying in {delay}s: {str(e)}")
-                time.sleep(delay)
+        except RETRYABLE_ERRORS as e:
+            if isinstance(e, httpx.ConnectError) and _is_tls_error(e):
+                return False, f"Upload failed: {file_path} - {_tls_error_message(host_port, e)}", 0
+            if not last_try:
+                delay = _retry_delay(attempt)
+                logger.debug(
+                    f"{type(e).__name__} on attempt {attempt + 1}/{max_attempts} for {file_path}, "
+                    f"retrying in {delay:g}s: {e}"
+                )
+                _backoff_sleep(delay)
                 continue
-            return False, f"Upload failed: {file_path} - {str(e)}", 0
+            return False, f"Upload failed after {max_attempts} attempts: {file_path} - {type(e).__name__}: {e}", 0
+        except httpx.TimeoutException as e:
+            return False, f"Upload timed out: {file_path} - {type(e).__name__}: {e}", 0
+        except httpx.HTTPError as e:
+            return False, f"Upload failed: {file_path} - {type(e).__name__}: {e}", 0
         except Exception as e:
             return False, f"Unexpected error with {file_path}: {str(e)}", 0
 
-    return False, f"Upload failed after {max_retries} attempts: {file_path}", 0
+    return False, f"Upload failed after {max_attempts} attempts: {file_path}", 0
 
 
 def concurrent_worker(
     queue: Queue,
     host_port: str,
-    session: requests.Session,
+    client: httpx.Client,
     tracker: UploadTracker,
     progress_bar: tqdm,
     error_queue: Queue,
@@ -795,7 +892,7 @@ def concurrent_worker(
             break
 
         success, error, bytes_uploaded = upload_file(
-            file_path, host_port, session, auth, project, agent_id, container, source, file_filters, base_paths, folder
+            file_path, host_port, client, auth, project, agent_id, container, source, file_filters, base_paths, folder
         )
         if success:
             tracker.add_success(file_path, bytes_uploaded)
@@ -817,7 +914,7 @@ def concurrent_worker(
 def worker(
     queue: Queue,
     host_port: str,
-    session: requests.Session,
+    client: httpx.Client,
     tracker: UploadTracker,
     progress_bar: tqdm,
     error_queue: Queue,
@@ -840,7 +937,7 @@ def worker(
             break
 
         success, error, bytes_uploaded = upload_file(
-            file_path, host_port, session, auth, project, agent_id, container, source, file_filters, base_paths, folder
+            file_path, host_port, client, auth, project, agent_id, container, source, file_filters, base_paths, folder
         )
         if success:
             tracker.add_success(file_path, bytes_uploaded)

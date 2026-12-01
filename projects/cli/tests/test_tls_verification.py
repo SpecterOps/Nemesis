@@ -1,14 +1,16 @@
 """Tests for HTTPS certificate verification defaults and the --ignore-cert-errors / env var opt-out."""
 
+import ssl
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
-import requests
 from cli.config import Config
 from cli.main import IGNORE_CERT_ERRORS_ENVVAR, apply_ignore_cert_errors, cli
 from cli.monitor import NewFileHandler, monitor_main
-from cli.submit import create_session_with_retries, submit_files, upload_file, validate_auth
+from cli.submit import submit_files, upload_file, validate_auth
+from cli.tls_trust import httpx_verify
 from click.testing import CliRunner
 
 CLI_DIR = Path(__file__).resolve().parent.parent
@@ -36,67 +38,73 @@ def _connector_config(validate: bool = True) -> Config:
 # --- submit.py ---
 
 
-class TestValidateAuth:
-    @patch("cli.submit.requests.get")
-    def test_verifies_by_default(self, mock_get):
-        mock_get.return_value = _ok_response()
-        assert validate_auth("nemesis:7443", ("u", "p")) is True
-        assert mock_get.call_args.kwargs["verify"] is True
+def _auth_client(handler) -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(handler))
 
-    @patch("cli.submit.requests.get")
-    def test_verification_can_be_disabled(self, mock_get):
-        mock_get.return_value = _ok_response()
-        assert validate_auth("nemesis:7443", ("u", "p"), verify_ssl=False) is True
-        assert mock_get.call_args.kwargs["verify"] is False
+
+class TestValidateAuth:
+    def test_ok(self):
+        with _auth_client(lambda request: httpx.Response(200)) as client:
+            assert validate_auth(client, "nemesis:7443", ("u", "p")) is True
 
     @patch("cli.submit.logger")
-    @patch("cli.submit.requests.get", side_effect=requests.exceptions.SSLError("self-signed certificate"))
-    def test_certificate_error_fails_and_suggests_opt_out(self, _mock_get, mock_logger):
-        assert validate_auth("nemesis:7443", ("u", "p")) is False
+    def test_certificate_error_fails_and_suggests_opt_out(self, mock_logger):
+        def handler(request):
+            try:
+                raise ssl.SSLCertVerificationError("certificate verify failed: self-signed certificate")
+            except ssl.SSLError as exc:
+                raise httpx.ConnectError("[SSL] handshake failed") from exc
+
+        with _auth_client(handler) as client:
+            assert validate_auth(client, "nemesis:7443", ("u", "p")) is False
         message = mock_logger.error.call_args.args[0]
         assert "--ignore-cert-errors" in message
         assert IGNORE_CERT_ERRORS_ENVVAR in message
 
     @patch("cli.submit.logger")
-    @patch("cli.submit.requests.get", side_effect=requests.exceptions.ConnectionError("refused"))
-    def test_connection_error_still_handled(self, _mock_get, mock_logger):
-        assert validate_auth("nemesis:7443", None) is False
+    def test_connection_error_still_handled(self, mock_logger):
+        def handler(request):
+            raise httpx.ConnectError("refused")
+
+        with _auth_client(handler) as client:
+            assert validate_auth(client, "nemesis:7443", None) is False
         assert "Could not connect" in mock_logger.error.call_args.args[0]
 
 
-class TestSessionVerification:
-    def test_session_verifies_by_default(self):
-        assert create_session_with_retries().verify is True
+class TestClientVerification:
+    def test_submit_verifies_by_default(self):
+        assert isinstance(httpx_verify(True), ssl.SSLContext)
 
-    def test_session_verification_can_be_disabled(self):
-        assert create_session_with_retries(verify_ssl=False).verify is False
-
-    def test_upload_does_not_override_session_verification(self, tmp_path):
+    def test_upload_does_not_override_client_verification(self, tmp_path):
         target = tmp_path / "file.txt"
         target.write_text("data")
-        session = MagicMock()
-        session.post.return_value = _ok_response()
+        client = MagicMock()
+        client.post.return_value = httpx.Response(200, request=httpx.Request("POST", "https://nemesis:7443/api/files"))
 
-        success, error, size = upload_file(target, "nemesis:7443", session)
+        success, error, size = upload_file(target, "nemesis:7443", client)
 
         assert (success, error, size) == (True, None, 4)
-        assert "verify" not in session.post.call_args.kwargs
+        assert "verify" not in client.post.call_args.kwargs
 
 
 class TestSubmitFilesVerification:
     @pytest.mark.parametrize("verify_ssl", [True, False])
-    def test_setting_reaches_auth_check_and_session(self, tmp_path, verify_ssl):
+    def test_setting_reaches_client(self, tmp_path, verify_ssl):
         target = tmp_path / "file.txt"
         target.write_text("data")
         with (
-            patch("cli.submit.validate_auth", return_value=True) as mock_auth,
-            patch("cli.submit.create_session_with_retries") as mock_session,
+            patch("cli.submit.validate_auth", return_value=True),
+            patch("cli.submit.create_http_client") as mock_client,
             patch("cli.submit.upload_file", return_value=(True, None, 4)),
         ):
             assert submit_files([target], verify_ssl=verify_ssl) is True
 
-        assert mock_auth.call_args.kwargs["verify_ssl"] is verify_ssl
-        assert mock_session.call_args.kwargs["verify_ssl"] is verify_ssl
+        verify = mock_client.call_args.kwargs["verify"]
+        if verify_ssl:
+            assert isinstance(verify, ssl.SSLContext)
+            assert verify.verify_mode == ssl.CERT_REQUIRED
+        else:
+            assert verify is False
 
     @pytest.mark.parametrize(("verify_ssl", "warned"), [(False, True), (True, False)])
     def test_warns_only_when_verification_disabled(self, tmp_path, verify_ssl, warned):
