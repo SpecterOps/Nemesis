@@ -16,6 +16,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { BlobFrame } from './blobUrl';
 import PreviewImage from './PreviewImage';
+import { parseLossless, prettyJson, stringifyLossless } from '@/utils/losslessJson';
 import CsvViewer from './CsvViewer';
 import { useLazyFileContent } from './useLazyFileContent';
 import EnrichmentStatusSection from './EnrichmentStatusSection';
@@ -741,11 +742,12 @@ const FileViewer = () => {
         })
       });
       if (!response.ok) throw new Error(`Network response error: ${response.status}`);
-      const result = await response.json();
+      // Parsed losslessly: response.json() would round integers above 2^53 (FILETIMEs, LUIDs, inode numbers)
+      const result = parseLossless(await response.text());
       if (result.errors) throw new Error(result.errors[0].message);
       const resultData = result.data.enrichments[0]?.result_data ?? null;
       // Stringify once here instead of on every render
-      setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { json: JSON.stringify(resultData, null, 2) } }));
+      setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { json: stringifyLossless(resultData, 2) } }));
     } catch (err) {
       console.error('Error fetching enrichment result:', err);
       enrichmentFetchedRef.current[enrichmentId] = false;
@@ -1068,8 +1070,7 @@ const FileViewer = () => {
     if (transform.type === 'json') {
       const content = new TextDecoder().decode(transform.content);
       const isTruncated = transform.content.byteLength >= MAX_VIEW_SIZE && !transformFullFetchedRef.current[tabId];
-      let parsed;
-      try { parsed = JSON.stringify(JSON.parse(content), null, 2); } catch { parsed = content; }
+      const parsed = prettyJson(content); // keeps every digit of big integers
       return (
         <MonacoContentViewer
           content={parsed}
@@ -1199,12 +1200,8 @@ const FileViewer = () => {
 
   const renderTextTab = () => {
     if (fileData?.mime_type === 'application/json') {
-      let content;
-      try {
-        content = JSON.stringify(JSON.parse(getTextContent('{}') || '{}'), null, 2);
-      } catch {
-        content = getTextContent('Invalid JSON');
-      }
+      // Pretty-printed without changing any number; text that isn't valid JSON is shown as it is
+      const content = prettyJson(getTextContent('{}') || '{}');
       return (
         <MonacoContentViewer
           content={content}
