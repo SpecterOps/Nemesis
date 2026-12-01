@@ -385,3 +385,37 @@ class TestPdfAnalyzerIsolated:
     def test_parse_needs_no_storage(self):
         with patch("common.storage.StorageMinio", side_effect=AssertionError("storage constructed")):
             assert parse_pdf_file(os.path.join(FIXTURES_DIR, "pdf_test.pdf"))["parse_status"] == "success"
+
+
+def _form_pdf(sigflags: str | None = None) -> bytes:
+    """Build a one-page PDF with a text field and an optional /AcroForm /SigFlags value."""
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page()
+    widget = fitz.Widget()
+    widget.field_type = fitz.PDF_WIDGET_TYPE_TEXT
+    widget.field_name = "name"
+    widget.rect = fitz.Rect(10, 10, 100, 30)
+    page.add_widget(widget)
+    if sigflags is not None:
+        doc.xref_set_key(doc.pdf_catalog(), "AcroForm/SigFlags", sigflags)
+    return doc.tobytes()
+
+
+class TestSignatureDetection:
+    """#69: only SigFlags bit 1 (SignaturesExist) means the PDF is signed."""
+
+    @pytest.mark.parametrize(
+        ("sigflags", "expected"),
+        [(None, False), ("0", False), ("2", False), ("1", True), ("3", True)],
+    )
+    def test_sigflags(self, tmp_path, sigflags, expected):
+        path = tmp_path / "form.pdf"
+        path.write_bytes(_form_pdf(sigflags))
+        result = parse_pdf_file(str(path))
+        assert result["has_forms"] is True
+        assert result["has_signatures"] is expected
+
+    def test_plain_pdf_is_not_signed(self):
+        assert parse_pdf_file(os.path.join(FIXTURES_DIR, "pdf_test.pdf"))["has_signatures"] is False

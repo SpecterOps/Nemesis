@@ -372,8 +372,10 @@ def _detect_signatures(doc: fitz.Document) -> bool:
         True if signatures are detected, False otherwise
     """
     try:
+        # -1: no AcroForm, 0: AcroForm without SigFlags. Bit 1 (SignaturesExist) is what marks a signed document;
+        # bit 2 (AppendOnly) alone does not.
         sigflags = doc.get_sigflags()
-        return sigflags >= 0
+        return sigflags > 0 and bool(sigflags & 1)
     except Exception as e:
         logger.debug(f"Error detecting signatures: {e}")
 
