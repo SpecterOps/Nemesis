@@ -24,6 +24,17 @@ Every transform's metadata carries the run's status (`completed`/`failed`), the 
 symbol resolution did. A failed run produces a single `decompilation` transform: the run log, with `status: failed`
 and `error`.
 
+## While it runs
+
+`POST /decompile` adds the run's placeholder: a `decompilation` transform with `status: queued` and no file (object ID
+`decompilation_placeholder_id(file, backend)`). The service marks it `running` when it takes the request up and
+refreshes it every 3 seconds with `progress` (`phase`: `symbols`, `decompiling`, `finalizing`, plus
+`functions_done`/`functions_total`/`functions_failed` from kuna's `--progress` file). The run's result replaces it.
+The file's page shows "Queued", "Decompiling 1,240 / 3,100 functions (40%)" and so on, for everyone viewing the file.
+
+One run per file and backend at a time: another request gets 409 until the placeholder is gone or stale (queued for
+6 hours, or running with no refresh for 2 minutes: the service stopped). A stale one can be requested again.
+
 ## Symbol stores
 
 SYMSRV-layout HTTP(S) stores in the `symbol_stores` table, one row per store, edited on the Settings page and seeded
@@ -35,8 +46,10 @@ Settings page.
 ## Adding a decompiler
 
 1. Implement `DecompilerBackend` (`decompiler_service/backends/__init__.py`) in a new module under `backends/`:
-   `name`, `display_name`, `formats`, `available()`, `version()` and `decompile(binary, pdb, out_dir, limits)`, which
-   writes `.c`/`.h`/`.asm` files into `out_dir` and raises `DecompileError` (with the tool's log) on failure.
+   `name`, `display_name`, `formats`, `available()`, `version()` and
+   `decompile(binary, pdb, out_dir, limits, on_progress)`, which writes `.c`/`.h`/`.asm` files into `out_dir`, reports
+   how far it is through `on_progress` when it can (optional), and raises `DecompileError` (with the tool's log) on
+   failure.
 2. Register it in `_backend_types()`.
 3. Install the tool in the image, or mount it (licensed tools such as IDA or Binary Ninja), and set the path
    variable the backend reads.

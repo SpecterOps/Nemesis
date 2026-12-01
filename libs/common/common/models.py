@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from common.data_issues import DataIssueKind, log_data_issue
 from common.helpers import MAX_EXTENSION_LENGTH
@@ -577,11 +577,39 @@ class DecompilerSymbols(NemesisModel):
     age: int | None = None
 
 
+# A run in progress is one `decompilation` transform with status queued/running and no stored file (its object ID is
+# decompilation_placeholder_id). web_api adds it when the run is requested, decompiler_service marks it running and
+# refreshes its progress every DECOMPILATION_HEARTBEAT_SECONDS, and the run's result replaces it.
+DECOMPILATION_HEARTBEAT_SECONDS = 3
+# A placeholder older than this is abandoned (the service stopped, the request was lost): it may be requested again.
+# The frontend uses the same values (FileViewer/decompilation.js).
+DECOMPILATION_QUEUED_STALE_SECONDS = 6 * 3600
+DECOMPILATION_RUNNING_STALE_SECONDS = 120
+_DECOMPILATION_PLACEHOLDER_NAMESPACE = UUID("6d0f3c0e-6f1b-4c55-9a39-0d4c3d1f5e21")
+
+DecompilationStatus = Literal["queued", "running", "completed", "failed"]
+DecompilationPhase = Literal["symbols", "decompiling", "finalizing"]
+
+
+def decompilation_placeholder_id(object_id: UUID, decompiler: str) -> UUID:
+    """The transform object ID of a file's in-progress run with one decompiler (one at a time per backend)."""
+    return uuid5(_DECOMPILATION_PLACEHOLDER_NAMESPACE, f"{object_id}:{decompiler}")
+
+
+class DecompilationProgress(NemesisModel):
+    """How far a running decompilation is (function counts when the backend reports them)."""
+
+    phase: DecompilationPhase
+    functions_done: Annotated[int, Field(ge=0)] | None = None
+    functions_total: Annotated[int, Field(ge=0)] | None = None
+    functions_failed: Annotated[int, Field(ge=0)] | None = None
+
+
 class DecompilationMetadata(NemesisModel):
     """Metadata on every transform of a decompilation run (the frontend reads the run's status from it)."""
 
     decompiler: Annotated[str, Field(pattern=DECOMPILER_NAME_PATTERN)]
-    status: Literal["completed", "failed"]
+    status: DecompilationStatus
     file_name: str
     display_title: str
     offer_as_download: bool = False
@@ -590,6 +618,27 @@ class DecompilationMetadata(NemesisModel):
     symbols: DecompilerSymbols | None = None
     duration_s: float | None = None
     error: str | None = None
+    # In progress only: when it was requested, when the service last reported on it, and how far it is
+    requested_at: UTCDatetime | None = None
+    updated_at: UTCDatetime | None = None
+    progress: DecompilationProgress | None = None
+
+
+def decompilation_placeholder(request: "DecompileRequest", requested_at: datetime) -> "DecompilerTransform":
+    """The `decompilation` transform standing for a requested run until its result replaces it."""
+    return DecompilerTransform(
+        type="decompilation",
+        object_id=decompilation_placeholder_id(request.object_id, request.decompiler),
+        metadata=DecompilationMetadata(
+            decompiler=request.decompiler,
+            status="queued",
+            file_name="",
+            display_title=f"Decompilation ({request.decompiler})",
+            symbols=DecompilerSymbols(requested=request.resolve_symbols),
+            requested_at=requested_at,
+            updated_at=requested_at,
+        ),
+    )
 
 
 class DecompilerTransform(NemesisModel):
@@ -611,6 +660,12 @@ class DecompilerEnrichmentResult(NemesisModel):
     error: str | None = None
     symbols: DecompilerSymbols | None = None
     transforms: Annotated[list[DecompilerTransform], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def _finished_transforms(self) -> "DecompilerEnrichmentResult":
+        if any(t.metadata.status not in ("completed", "failed") for t in self.transforms):
+            raise ValueError("a run's result holds only finished (completed/failed) transforms")
+        return self
 
     @property
     def findings(self) -> list[Finding]:

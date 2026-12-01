@@ -2,10 +2,12 @@
 
 import json
 from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID
 
 import httpx
 import pytest
 import web_api.main as main
+from common.models import decompilation_placeholder_id
 from fake_db import FakePool
 
 OID = "00000000-0000-0000-0000-0000000000ab"
@@ -29,10 +31,17 @@ def wired(monkeypatch):
     client_cls.return_value.__aexit__ = AsyncMock(return_value=None)
     monkeypatch.setattr(main, "DaprClient", client_cls)
 
-    def use_db(magic):
-        monkeypatch.setattr(main, "get_db_pool", lambda: FakePool([[(magic,)] if magic is not None else []]))
+    pools: list[FakePool] = []
+
+    def use_db(magic, placeholder_added=True, extra=()):
+        # 1: the file's magic type, 2: the placeholder upsert (RETURNING a row unless a live run exists), 3+: extra
+        pool = FakePool([[(magic,)] if magic is not None else [], [(OID,)] if placeholder_added else [], *extra])
+        pools[:] = [pool]
+        monkeypatch.setattr(main, "get_db_pool", lambda: pool)
+        return pool
 
     use_db(PE)
+    publisher.pools = pools
     return dapr, publisher, use_db
 
 
@@ -104,5 +113,51 @@ def test_decompiler_service_down_is_503(client, wired):
 
 def test_publish_failure_is_503(client, wired):
     _, publisher, _ = wired
+    publisher.publish_event.side_effect = RuntimeError("pubsub down")
+    assert post(client).status_code == 503
+
+
+def test_decompile_adds_a_queued_placeholder(client, wired):
+    _, publisher, _ = wired
+    assert post(client, resolve_symbols=False).status_code == 202
+    sql, params = publisher.pools[0].executed[1]
+    assert "INSERT INTO transforms" in sql and "ON CONFLICT" in sql
+    assert params["transform_object_id"] == decompilation_placeholder_id(UUID(OID), "kuna")
+    assert (params["type"], params["module_name"]) == ("decompilation", "decompiler:kuna")
+    metadata = json.loads(params["metadata"])
+    assert metadata["status"] == "queued" and metadata["decompiler"] == "kuna"
+    assert metadata["symbols"] == {"requested": False, "reused": False}
+    assert metadata["requested_at"].endswith("Z") and metadata["requested_at"] == metadata["updated_at"]
+    assert "progress" not in metadata  # null fields are left out
+    assert (params["queued_stale"], params["running_stale"]) == (6 * 3600, 120)
+
+
+def test_placeholder_id_is_per_file_and_decompiler():
+    a = decompilation_placeholder_id(UUID(OID), "kuna")
+    assert a == decompilation_placeholder_id(UUID(OID), "kuna")
+    assert a != decompilation_placeholder_id(UUID(OID), "ida")
+    assert a != decompilation_placeholder_id(UUID(int=1), "kuna")
+
+
+def test_a_live_run_is_409_and_publishes_nothing(client, wired):
+    _, publisher, use_db = wired
+    use_db(PE, placeholder_added=False)
+    response = post(client)
+    assert response.status_code == 409 and "already queued or running" in response.json()["detail"]
+    publisher.publish_event.assert_not_awaited()
+
+
+def test_publish_failure_removes_the_placeholder(client, wired):
+    _, publisher, use_db = wired
+    pool = use_db(PE, extra=[[]])
+    publisher.publish_event.side_effect = RuntimeError("pubsub down")
+    assert post(client).status_code == 503
+    sql, params = pool.executed[2]
+    assert sql.startswith("DELETE FROM transforms") and "'queued'" in sql
+    assert params == (UUID(OID), decompilation_placeholder_id(UUID(OID), "kuna"))
+
+
+def test_placeholder_removal_failure_still_reports_503(client, wired):
+    _, publisher, _ = wired  # no scripted result for the DELETE: the fake cursor raises
     publisher.publish_event.side_effect = RuntimeError("pubsub down")
     assert post(client).status_code == 503

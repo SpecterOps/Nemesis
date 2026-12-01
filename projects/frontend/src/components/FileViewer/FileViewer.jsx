@@ -23,6 +23,7 @@ import EnrichmentStatusSection from './EnrichmentStatusSection';
 import FileDetailsSection from './FileDetailsSection';
 import { getMonacoLanguage } from './languageMap';
 import DecompilePanel from './DecompilePanel';
+import { mergeTransformMetadata } from './transformUpdates.js';
 import LinkedFilesSection from './LinkedFilesSection';
 import MonacoContentViewer from './MonacoViewer';
 import SCCMLogViewer from './SCCMLogViewer';
@@ -399,7 +400,15 @@ const FileViewer = () => {
               // query already includes these transforms).
               if (lastTransformsSignatureRef.current === null) return;
               const signature = transformsSignature(updatedFile.updated_at, updatedFile.transforms);
-              if (signature === lastTransformsSignatureRef.current) return;
+              if (signature === lastTransformsSignatureRef.current) {
+                // Same transforms: only metadata may have changed (a decompilation's progress)
+                setFileData(prev => {
+                  if (!prev) return prev;
+                  const merged = mergeTransformMetadata(prev.transforms, updatedFile.transforms);
+                  return merged === prev.transforms ? prev : { ...prev, transforms: merged };
+                });
+                return;
+              }
               lastTransformsSignatureRef.current = signature;
 
               // When main file updates, re-fetch everything including derived transforms

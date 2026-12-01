@@ -3,6 +3,7 @@
 1. Symbols first (PE, when requested): reuse the PDB an earlier run resolved for this PE (its `pdb` transform, matched
    by GUID/age), otherwise query the symbol stores. An unresolved PDB is not an error.
 2. Run the selected backend.
+While it runs, the run's placeholder transform shows it as running, with its progress (progress.Heartbeat).
 3. Upload the outputs and return the run's DecompilerEnrichmentResult: viewable .c/.h/.asm transforms, a downloadable
    zip, and the PDB used. A failed run returns one `decompilation` transform holding the run log.
 
@@ -28,6 +29,7 @@ from common.logger import get_logger
 from common.models import (
     CodeViewInfo,
     DecompilationMetadata,
+    DecompilationProgress,
     DecompilerEnrichmentResult,
     DecompileRequest,
     DecompilerSymbols,
@@ -37,6 +39,7 @@ from pydantic import ValidationError
 
 from . import symbols
 from .backends import BinaryFormat, DecompileError, DecompilerBackend, Limits, OutputKind, Registry
+from .progress import Heartbeat
 
 logger = get_logger(__name__)
 
@@ -130,28 +133,33 @@ class Runner:
                     request, file_name, f"{name} does not decompile this file type ({info['magic_type']})", "", workdir
                 )
 
-            binary = workdir / file_name
-            await asyncio.to_thread(self._download, request.object_id, binary)
+            first_phase = "symbols" if fmt == "pe" and request.resolve_symbols else "decompiling"
+            async with Heartbeat(self.pool, request, DecompilationProgress(phase=first_phase)) as heartbeat:
+                binary = workdir / file_name
+                await asyncio.to_thread(self._download, request.object_id, binary)
 
-            pdb_path, pdb_transform, symbols_info = await self._symbols(request, fmt, workdir)
+                pdb_path, pdb_transform, symbols_info = await self._symbols(request, fmt, workdir)
 
-            out_dir = workdir / "out"
-            out_dir.mkdir()
-            try:
-                output = await backend.decompile(binary, pdb_path, out_dir, self.config.limits)
-            except DecompileError as e:
-                logger.warning("Decompilation failed", decompiler=name, object_id=request.object_id, error=str(e))
-                return await self._failed(request, file_name, str(e), e.log, workdir, pdb_transform, symbols_info)
-
-            transforms = await asyncio.to_thread(
-                self._upload_outputs,
-                backend,
-                output.files,
-                out_dir,
-                file_name,
-                symbols_info,
-                time.monotonic() - started,
-            )
+                heartbeat.update(DecompilationProgress(phase="decompiling"))
+                out_dir = workdir / "out"
+                out_dir.mkdir()
+                try:
+                    output = await backend.decompile(
+                        binary, pdb_path, out_dir, self.config.limits, on_progress=heartbeat.update
+                    )
+                except DecompileError as e:
+                    logger.warning("Decompilation failed", decompiler=name, object_id=request.object_id, error=str(e))
+                    return await self._failed(request, file_name, str(e), e.log, workdir, pdb_transform, symbols_info)
+                heartbeat.update(DecompilationProgress(phase="finalizing"))
+                transforms = await asyncio.to_thread(
+                    self._upload_outputs,
+                    backend,
+                    output.files,
+                    out_dir,
+                    file_name,
+                    symbols_info,
+                    time.monotonic() - started,
+                )
             if pdb_transform is not None:
                 transforms.append(pdb_transform)
             return DecompilerEnrichmentResult(

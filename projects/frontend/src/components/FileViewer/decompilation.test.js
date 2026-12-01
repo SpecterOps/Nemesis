@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  QUEUED_STALE_MS,
+  RUNNING_STALE_MS,
   binaryFormat,
+  describeProgress,
   describeSymbols,
   initialDecompiler,
   isPending,
+  isStale,
+  progressFraction,
+  runKey,
   runStatus,
   usableDecompilers,
 } from './decompilation.js';
@@ -47,13 +53,86 @@ test("runStatus ignores a run's other transforms", () => {
   assert.equal(runStatus([source], 'kuna').state, 'none');
 });
 
-test("isPending until the backend's run transform changes", () => {
+const NOW = Date.parse('2026-12-01T10:00:00Z');
+const ago = (ms) => new Date(NOW - ms).toISOString();
+const queued = (decompiler, meta = {}) =>
+  run(`p-${decompiler}`, decompiler, { status: 'queued', requested_at: ago(1000), updated_at: ago(1000), ...meta });
+const running = (decompiler, progress, meta = {}) =>
+  queued(decompiler, { status: 'running', updated_at: ago(2000), progress, ...meta });
+
+test("isPending until the backend's run changes", () => {
   assert.equal(isPending(undefined, [], 'kuna'), false);
   assert.equal(isPending(null, [], 'kuna'), true); // first run, nothing yet
-  assert.equal(isPending(null, [run('a', 'kuna')], 'kuna'), false);
-  assert.equal(isPending('a', [run('a', 'kuna')], 'kuna'), true); // re-run, the old result is still shown
-  assert.equal(isPending('a', [run('b', 'kuna')], 'kuna'), false);
-  assert.equal(isPending('a', [run('a', 'kuna'), run('x', 'ida')], 'kuna'), true);
+  assert.equal(isPending(null, [queued('kuna')], 'kuna'), false); // its placeholder shows
+  const done = [run('a', 'kuna')];
+  const before = runKey(done, 'kuna');
+  assert.equal(isPending(before, done, 'kuna'), true); // re-run, the old result is still shown
+  assert.equal(isPending(before, [run('b', 'kuna')], 'kuna'), false);
+  assert.equal(isPending(before, [...done, queued('kuna')], 'kuna'), false);
+  assert.equal(isPending(before, [...done, run('x', 'ida')], 'kuna'), true);
+});
+
+test('a request replacing a stale placeholder is pending until the new one shows', () => {
+  const stale = [queued('kuna', { requested_at: ago(QUEUED_STALE_MS + 1), updated_at: ago(QUEUED_STALE_MS + 1) })];
+  const before = runKey(stale, 'kuna');
+  assert.equal(isPending(before, stale, 'kuna'), true);
+  assert.equal(isPending(before, [queued('kuna')], 'kuna'), false); // same transform, new requested_at
+});
+
+test('a queued or running run wins over the last finished one', () => {
+  const done = run('a', 'kuna', { symbols: { requested: true } });
+  const q = runStatus([done, queued('kuna')], 'kuna', NOW);
+  assert.equal(q.state, 'queued');
+  assert.equal(q.progress, null);
+  const progress = { phase: 'decompiling', functions_done: 62, functions_total: 310 };
+  const r = runStatus([running('kuna', progress), done], 'kuna', NOW);
+  assert.equal(r.state, 'running');
+  assert.deepEqual(r.progress, progress);
+  // Another backend's run in progress does not count
+  assert.equal(runStatus([done, queued('ida')], 'kuna', NOW).state, 'completed');
+  assert.equal(runStatus([queued('ida')], 'kuna', NOW).state, 'none');
+});
+
+test('a run in progress that stopped being refreshed is stale', () => {
+  assert.equal(isStale({ status: 'queued', updated_at: ago(QUEUED_STALE_MS - 1000) }, NOW), false);
+  assert.equal(isStale({ status: 'queued', updated_at: ago(QUEUED_STALE_MS + 1000) }, NOW), true);
+  assert.equal(isStale({ status: 'queued', requested_at: ago(1000) }, NOW), false);
+  assert.equal(isStale({ status: 'running', updated_at: ago(RUNNING_STALE_MS - 1000) }, NOW), false);
+  assert.equal(isStale({ status: 'running', updated_at: ago(RUNNING_STALE_MS + 1000) }, NOW), true);
+  assert.equal(isStale({ status: 'running' }, NOW), true); // never refreshed
+  assert.equal(isStale({ status: 'running', updated_at: 'garbage' }, NOW), true);
+  assert.equal(isStale({ status: 'completed' }, NOW), false);
+
+  const dead = running('kuna', null, { updated_at: ago(RUNNING_STALE_MS + 1000) });
+  assert.deepEqual(runStatus([dead], 'kuna', NOW), { state: 'none', stale: true });
+  const withResult = runStatus([dead, run('a', 'kuna', { status: 'failed', error: 'boom' })], 'kuna', NOW);
+  assert.equal(withResult.state, 'failed');
+  assert.equal(withResult.stale, true);
+  assert.equal(runStatus([run('a', 'kuna')], 'kuna', NOW).stale, false);
+});
+
+test('describeProgress and progressFraction', () => {
+  const at = (progress) => ({ state: 'running', progress });
+  assert.equal(describeProgress({ state: 'queued' }), 'Queued');
+  assert.equal(describeProgress({ state: 'completed' }), null);
+  assert.equal(describeProgress(at(null)), 'Decompiling');
+  assert.equal(describeProgress(at({ phase: 'symbols' })), 'Resolving symbols');
+  assert.equal(describeProgress(at({ phase: 'decompiling', functions_done: 0, functions_total: 0 })), 'Decompiling');
+  assert.equal(
+    describeProgress(at({ phase: 'decompiling', functions_done: 1240, functions_total: 3100 })),
+    'Decompiling 1,240 / 3,100 functions (40%)',
+  );
+  assert.equal(
+    describeProgress(at({ phase: 'decompiling', functions_done: 5, functions_total: 9, functions_failed: 2 })),
+    'Decompiling 5 / 9 functions (55%, 2 failed)',
+  );
+  assert.equal(describeProgress(at({ phase: 'finalizing' })), 'Saving the output');
+
+  assert.equal(progressFraction({ state: 'queued' }), null);
+  assert.equal(progressFraction(at({ phase: 'symbols' })), null);
+  assert.equal(progressFraction(at({ phase: 'decompiling', functions_done: 62, functions_total: 310 })), 0.2);
+  assert.equal(progressFraction(at({ phase: 'decompiling', functions_done: 400, functions_total: 310 })), 1);
+  assert.equal(progressFraction(at({ phase: 'finalizing' })), 1);
 });
 
 test('describeSymbols', () => {

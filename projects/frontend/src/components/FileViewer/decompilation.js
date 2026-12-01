@@ -3,6 +3,14 @@
 // A run's outcome is stored as transforms of the file (module decompiler:<backend>); every one carries
 // metadata {decompiler, status: "completed"|"failed", symbols, error}. Each backend keeps one `decompilation`
 // transform (the zip, or the failure log), replaced by its next run.
+//
+// A run in progress is one more `decompilation` transform with status "queued" (added when it is requested) or
+// "running" (refreshed every few seconds with its progress: phase, functions done/total); its result replaces it.
+// One that stops being refreshed is stale: the service stopped or lost it, and it can be requested again.
+
+// Same values as common.models DECOMPILATION_QUEUED_STALE_SECONDS / DECOMPILATION_RUNNING_STALE_SECONDS
+export const QUEUED_STALE_MS = 6 * 3600 * 1000;
+export const RUNNING_STALE_MS = 120 * 1000;
 
 export const PREFERRED_DECOMPILER_KEY = 'nemesis.decompiler';
 
@@ -15,31 +23,93 @@ export function binaryFormat(magicType) {
   return null;
 }
 
-// The decompilation transform of one backend's latest run (null when it never ran)
+const ACTIVE = new Set(['queued', 'running']);
+
+const ofBackend = (transforms, decompiler) =>
+  (transforms || []).filter((t) => t.type === 'decompilation' && t.metadata?.decompiler === decompiler);
+
+// The decompilation transform of one backend's latest finished run (null when it never finished one)
 export function runTransform(transforms, decompiler) {
-  return (transforms || []).find(
-    (t) => t.type === 'decompilation' && t.metadata?.decompiler === decompiler,
-  ) || null;
+  return ofBackend(transforms, decompiler).find((t) => !ACTIVE.has(t.metadata?.status)) || null;
 }
 
-// {state: 'none'|'completed'|'failed', error, symbols} of one backend's latest run
-export function runStatus(transforms, decompiler) {
+// The backend's run in progress (queued or running), stale or not (null when there is none)
+export function activeTransform(transforms, decompiler) {
+  return ofBackend(transforms, decompiler).find((t) => ACTIVE.has(t.metadata?.status)) || null;
+}
+
+const ageMs = (timestamp, now) => {
+  const time = Date.parse(timestamp || '');
+  return Number.isNaN(time) ? Infinity : now - time;
+};
+
+// Whether a run in progress stopped being refreshed (queued too long, or no word from the running service)
+export function isStale(meta, now) {
+  if (meta?.status === 'queued') return ageMs(meta.updated_at || meta.requested_at, now) > QUEUED_STALE_MS;
+  if (meta?.status === 'running') return ageMs(meta.updated_at, now) > RUNNING_STALE_MS;
+  return false;
+}
+
+// One backend's run: {state: 'none'|'queued'|'running'|'completed'|'failed', ...}. A run in progress wins over the
+// last finished one (still shown until it is replaced); a stale one is reported as `stale` on the finished run's
+// status, so it can be requested again.
+export function runStatus(transforms, decompiler, now = Date.now()) {
+  const active = activeTransform(transforms, decompiler);
+  if (active && !isStale(active.metadata, now)) {
+    const meta = active.metadata;
+    return {
+      state: meta.status,
+      progress: meta.status === 'running' ? meta.progress || null : null,
+      requestedAt: meta.requested_at || null,
+      transformId: active.transform_object_id,
+    };
+  }
+  const stale = active !== null;
   const run = runTransform(transforms, decompiler);
-  if (!run) return { state: 'none' };
+  if (!run) return { state: 'none', stale };
   const meta = run.metadata || {};
   return {
     state: meta.status === 'failed' ? 'failed' : 'completed',
     error: meta.error || null,
     symbols: meta.symbols || null,
     transformId: run.transform_object_id,
+    stale,
   };
 }
 
-// A requested run is finished once the backend's decompilation transform is a different one than before the request
+// What identifies the backend's run as shown now: a new request, the service taking it up, or its result change it
+export function runKey(transforms, decompiler) {
+  const t = activeTransform(transforms, decompiler) || runTransform(transforms, decompiler);
+  return t ? `${t.transform_object_id}|${t.metadata?.status}|${t.metadata?.requested_at || ''}` : null;
+}
+
+// A request made in this view is pending until the backend's run changes (its placeholder shows, normally at once)
 export function isPending(requestedFrom, transforms, decompiler) {
   if (requestedFrom === undefined) return false;
-  const current = runTransform(transforms, decompiler);
-  return (current?.transform_object_id || null) === requestedFrom;
+  return runKey(transforms, decompiler) === requestedFrom;
+}
+
+// A run in progress, in words: "Queued", "Resolving symbols", "Decompiling 62 / 310 functions (20%)", ...
+export function describeProgress(status) {
+  if (status.state === 'queued') return 'Queued';
+  if (status.state !== 'running') return null;
+  const progress = status.progress || {};
+  if (progress.phase === 'symbols') return 'Resolving symbols';
+  if (progress.phase === 'finalizing') return 'Saving the output';
+  const { functions_done: done, functions_total: total, functions_failed: failed } = progress;
+  if (!Number.isInteger(done) || !Number.isInteger(total) || total <= 0) return 'Decompiling';
+  const percent = Math.min(100, Math.floor((done / total) * 100));
+  const failures = Number.isInteger(failed) && failed > 0 ? `, ${failed.toLocaleString()} failed` : '';
+  return `Decompiling ${done.toLocaleString()} / ${total.toLocaleString()} functions (${percent}%${failures})`;
+}
+
+// Fraction done (0..1) when the backend reports function counts, else null
+export function progressFraction(status) {
+  if (status.state !== 'running') return null;
+  const { functions_done: done, functions_total: total, phase } = status.progress || {};
+  if (phase === 'finalizing') return 1;
+  if (!Number.isInteger(done) || !Number.isInteger(total) || total <= 0) return null;
+  return Math.min(1, done / total);
 }
 
 // What symbol resolution did, in words

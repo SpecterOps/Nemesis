@@ -1,13 +1,19 @@
 """Models for decompilation requests/results and symbol stores."""
 
+import json
+from datetime import UTC, datetime
 from uuid import UUID
 
 import pytest
 from common.models import (
+    DecompilationMetadata,
+    DecompilationProgress,
     DecompilerEnrichmentResult,
     DecompileRequest,
     ExternalEnrichmentResult,
     SymbolStore,
+    decompilation_placeholder,
+    decompilation_placeholder_id,
 )
 from pydantic import TypeAdapter, ValidationError
 
@@ -98,3 +104,49 @@ class TestDecompilerResult:
         data["transforms"][0]["type"] = "screenshot"
         with pytest.raises(ValidationError):
             DecompilerEnrichmentResult.model_validate(data)
+
+    @pytest.mark.parametrize("status", ["queued", "running"])
+    def test_a_result_holds_only_finished_transforms(self, status):
+        data = _result()
+        data["transforms"][0]["metadata"]["status"] = status
+        with pytest.raises(ValidationError, match="finished"):
+            DecompilerEnrichmentResult.model_validate(data)
+
+
+class TestRunInProgress:
+    def test_placeholder_is_a_queued_decompilation_without_a_file(self):
+        requested = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+        placeholder = decompilation_placeholder(
+            DecompileRequest(object_id=UUID(OID), decompiler="kuna", resolve_symbols=False), requested
+        )
+        assert placeholder.type == "decompilation"
+        assert placeholder.object_id == decompilation_placeholder_id(UUID(OID), "kuna")
+        assert json.loads(placeholder.metadata.model_dump_json(exclude_none=True)) == {
+            "decompiler": "kuna",
+            "status": "queued",
+            "file_name": "",
+            "display_title": "Decompilation (kuna)",
+            "offer_as_download": False,
+            "symbols": {"requested": False, "reused": False},
+            "requested_at": "2026-12-01T10:00:00Z",
+            "updated_at": "2026-12-01T10:00:00Z",
+        }
+
+    def test_progress_timestamps_must_carry_a_timezone(self):
+        with pytest.raises(ValidationError):
+            DecompilationMetadata(
+                decompiler="kuna", status="running", file_name="", display_title="t", updated_at="2026-12-01T10:00:00"
+            )  # pyright: ignore[reportArgumentType]
+
+    @pytest.mark.parametrize(
+        "progress",
+        [{"phase": "linking"}, {"phase": "decompiling", "functions_done": -1}, {"functions_done": 1}],
+    )
+    def test_bad_progress_is_rejected(self, progress):
+        with pytest.raises(ValidationError):
+            DecompilationProgress.model_validate(progress)
+
+    def test_progress_round_trips_from_json(self):
+        raw = '{"phase": "decompiling", "functions_done": 62, "functions_total": 310}'
+        progress = DecompilationProgress.model_validate_json(raw)
+        assert json.loads(progress.model_dump_json(exclude_none=True)) == json.loads(raw)

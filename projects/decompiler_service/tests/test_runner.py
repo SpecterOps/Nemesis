@@ -1,6 +1,7 @@
 """A decompilation run: symbols first, then the backend, then the outputs as transforms (fakes for the database,
 storage, symbol stores and backend)."""
 
+import asyncio
 import json
 import tempfile
 import uuid
@@ -9,7 +10,13 @@ from uuid import UUID
 
 import pytest
 from common.helpers import binary_format
-from common.models import CodeViewInfo, DecompilerEnrichmentResult, DecompileRequest
+from common.models import (
+    CodeViewInfo,
+    DecompilationProgress,
+    DecompilerEnrichmentResult,
+    DecompileRequest,
+    decompilation_placeholder_id,
+)
 from decompiler_service import runner as runner_mod
 from decompiler_service import symbols
 from decompiler_service.backends import DecompileError, DecompileOutput, Limits, OutputFile, Registry
@@ -26,6 +33,12 @@ class FakePool:
         self.magic = magic
         self.codeview = codeview
         self.pdb_rows = list(pdb_rows)
+        self.heartbeats: list[dict] = []  # the progress patches written to the run's placeholder
+
+    async def execute(self, query, object_id, transform_object_id, patch):
+        assert query.lstrip().startswith("UPDATE transforms") and "IN ('queued', 'running')" in query
+        assert transform_object_id == decompilation_placeholder_id(object_id, "kuna")
+        self.heartbeats.append(json.loads(patch))
 
     async def fetchrow(self, query, object_id):
         assert "files_enriched" in query
@@ -71,8 +84,11 @@ class FakeBackend:
     def version(self):
         return "kuna 0.1.0"
 
-    async def decompile(self, binary, pdb, out_dir, limits):
+    async def decompile(self, binary, pdb, out_dir, limits, on_progress=None):
         self.calls.append((binary, pdb))
+        if on_progress is not None:
+            on_progress(DecompilationProgress(phase="decompiling", functions_done=3, functions_total=10))
+            await asyncio.sleep(0)  # let the heartbeat write it (a phase change is written at once)
         if self.fail:
             raise DecompileError("kuna exited with code 2", "error: unsupported relocation")
         (out_dir / f"{binary.name}.c").write_text("int DllMain(void) { return 1; }\n")
@@ -258,3 +274,47 @@ def test_binary_format(magic, fmt):
 )
 def test_safe_file_name(name, safe):
     assert runner_mod.safe_file_name(name) == safe
+
+
+@pytest.mark.asyncio
+async def test_the_run_shows_as_running_with_its_progress(store):
+    pool = FakePool()
+    run, _, _ = make(pool)
+    result = await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
+    assert result.status == "completed"
+    assert all(h["status"] == "running" and h["updated_at"].endswith("Z") for h in pool.heartbeats)
+    phases = [h["progress"]["phase"] for h in pool.heartbeats]
+    assert phases[0] == "symbols"  # a PE with symbols requested starts by resolving them
+    assert "decompiling" in phases
+    assert {"phase": "decompiling", "functions_done": 3, "functions_total": 10} in [
+        h["progress"] for h in pool.heartbeats
+    ]
+    assert all("functions_failed" not in h["progress"] for h in pool.heartbeats)  # unknown counts are left out
+
+
+@pytest.mark.asyncio
+async def test_a_run_without_symbols_starts_decompiling(store):
+    pool = FakePool(magic="ELF 64-bit LSB executable, x86-64")
+    run, _, _ = make(pool)
+    await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
+    assert pool.heartbeats[0]["progress"] == {"phase": "decompiling"}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_progress_write_does_not_fail_the_run(store):
+    import asyncpg
+
+    class BrokenPool(FakePool):
+        async def execute(self, *args):
+            raise asyncpg.PostgresConnectionError("gone")
+
+    run, _, _ = make(BrokenPool())
+    assert (await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))).status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_unsupported_requests_write_no_progress(store):
+    pool = FakePool(magic="ASCII text")
+    run, _, _ = make(pool)
+    assert (await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))).status == "failed"
+    assert pool.heartbeats == []

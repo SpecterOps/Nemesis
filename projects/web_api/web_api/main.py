@@ -23,7 +23,15 @@ from common.db import get_postgres_connection_str
 from common.helpers import as_uuid, binary_format, get_drive_from_path
 from common.log_safety import mask
 from common.logger import get_logger
-from common.models import BulkEnrichmentEvent, CloudEvent, DecompileRequest
+from common.models import (
+    DECOMPILATION_QUEUED_STALE_SECONDS,
+    DECOMPILATION_RUNNING_STALE_SECONDS,
+    BulkEnrichmentEvent,
+    CloudEvent,
+    DecompileRequest,
+    DecompilerTransform,
+    decompilation_placeholder,
+)
 from common.models import File as FileModel
 from common.models2.api import (
     APIInfo,
@@ -1011,10 +1019,17 @@ async def list_decompilers() -> DecompilersResponse:
     response_model=DecompileResponse,
     status_code=202,
     tags=["decompilation"],
-    responses={400: {"model": ErrorResponse}, 404: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+    responses={
+        400: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
     summary="Decompile a file",
     description="Start decompiling a PE, ELF or Mach-O file. With resolve_symbols (the default), the PDB of a PE is "
-    "fetched from the enabled symbol stores first. The output appears as the file's transforms.",
+    "fetched from the enabled symbol stores first. The run shows as the file's `decompilation` transform with status "
+    "queued, then running (with progress), and its output replaces it as the file's transforms. 409 while a run with "
+    "the same decompiler is queued or running for the file.",
 )
 async def start_decompilation(request: DecompileRequest = Body(...)) -> DecompileResponse:
     def magic_type() -> tuple[str | None] | None:
@@ -1038,6 +1053,11 @@ async def start_decompilation(request: DecompileRequest = Body(...)) -> Decompil
     if fmt not in info.formats:
         raise HTTPException(status_code=400, detail=f"{info.display_name} does not decompile {fmt} files")
 
+    placeholder = decompilation_placeholder(request, datetime.now(UTC))
+    if not await asyncio.to_thread(_add_decompilation_placeholder, placeholder, request):
+        raise HTTPException(
+            status_code=409, detail=f"A decompilation with {info.display_name} is already queued or running"
+        )
     try:
         async with DaprClient() as client:
             await client.publish_event(
@@ -1048,6 +1068,7 @@ async def start_decompilation(request: DecompileRequest = Body(...)) -> Decompil
             )
     except Exception as e:
         logger.exception(message="Could not queue the decompilation", object_id=request.object_id)
+        await asyncio.to_thread(_remove_decompilation_placeholder, placeholder.object_id, request)
         raise HTTPException(status_code=503, detail="Could not queue the decompilation") from e
 
     logger.info(
@@ -1062,6 +1083,57 @@ async def start_decompilation(request: DecompileRequest = Body(...)) -> Decompil
         decompiler=request.decompiler,
         resolve_symbols=request.resolve_symbols,
     )
+
+
+# The run's placeholder transform (status queued), unless a live one (queued or running, recently updated) exists: a
+# run is requested once at a time per file and decompiler. The run's result replaces it (module decompiler:<name>).
+_ADD_DECOMPILATION_PLACEHOLDER = """
+    INSERT INTO transforms (object_id, type, transform_object_id, metadata, module_name)
+    VALUES (%(object_id)s, %(type)s, %(transform_object_id)s, %(metadata)s::jsonb, %(module_name)s)
+    ON CONFLICT (object_id, transform_object_id) DO UPDATE
+        SET type = EXCLUDED.type, metadata = EXCLUDED.metadata, module_name = EXCLUDED.module_name,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE NOT (
+            (transforms.metadata->>'status' = 'queued'
+                AND transforms.updated_at > CURRENT_TIMESTAMP - make_interval(secs => %(queued_stale)s))
+            OR (transforms.metadata->>'status' = 'running'
+                AND transforms.updated_at > CURRENT_TIMESTAMP - make_interval(secs => %(running_stale)s))
+        )
+    RETURNING transform_object_id
+"""
+
+
+def _add_decompilation_placeholder(placeholder: DecompilerTransform, request: DecompileRequest) -> bool:
+    """Store the run's queued placeholder; False when a live run of this decompiler exists for the file."""
+    with get_db_pool().connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                _ADD_DECOMPILATION_PLACEHOLDER,
+                {
+                    "object_id": request.object_id,
+                    "type": placeholder.type,
+                    "transform_object_id": placeholder.object_id,
+                    "metadata": placeholder.metadata.model_dump_json(exclude_none=True),
+                    "module_name": f"decompiler:{request.decompiler}",
+                    "queued_stale": DECOMPILATION_QUEUED_STALE_SECONDS,
+                    "running_stale": DECOMPILATION_RUNNING_STALE_SECONDS,
+                },
+            )
+            return cur.fetchone() is not None
+
+
+def _remove_decompilation_placeholder(transform_object_id: UUID, request: DecompileRequest) -> None:
+    """Best effort: the request could not be queued, so its placeholder goes (a stale one is replaceable anyway)."""
+    try:
+        with get_db_pool().connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM transforms WHERE object_id = %s AND transform_object_id = %s"
+                    " AND metadata->>'status' = 'queued'",
+                    (request.object_id, transform_object_id),
+                )
+    except Exception as e:
+        logger.warning("Could not remove a decompilation placeholder", object_id=request.object_id, error=str(e))
 
 
 def _upstream_detail(response, default: str) -> str:

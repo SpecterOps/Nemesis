@@ -5,17 +5,20 @@ in BACKEND_TYPES, install the tool in the image (or mount it, for licensed tools
 """
 
 import os
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol
 
 from common.logger import get_logger
+from common.models import DecompilationProgress
 
 logger = get_logger(__name__)
 
 BinaryFormat = Literal["pe", "elf", "macho"]
 OutputKind = Literal["source", "header", "asm", "readme"]
+# Called with how far a run is, whenever the backend learns more (it must not block: it only records the value)
+ProgressCallback = Callable[[DecompilationProgress], None]
 
 
 @dataclass(frozen=True)
@@ -68,8 +71,19 @@ class DecompilerBackend(Protocol):
 
     def version(self) -> str | None: ...
 
-    async def decompile(self, binary: Path, pdb: Path | None, out_dir: Path, limits: Limits) -> DecompileOutput:
-        """Decompile `binary` into `out_dir`, applying `pdb` when given; raise DecompileError on failure."""
+    async def decompile(
+        self,
+        binary: Path,
+        pdb: Path | None,
+        out_dir: Path,
+        limits: Limits,
+        on_progress: ProgressCallback | None = None,
+    ) -> DecompileOutput:
+        """Decompile `binary` into `out_dir`, applying `pdb` when given; raise DecompileError on failure.
+
+        A backend that can tell how far it is reports it through `on_progress` (optional: the run shows as running
+        without counts otherwise).
+        """
         ...
 
 
