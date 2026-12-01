@@ -185,6 +185,9 @@ const detectEncodingFromBOM = (buffer) => {
 
 
 // Helper to determine if a transform should be shown as a tab
+// Height of every tab's content area (see the TabsContent below)
+const VIEWER_FRAME = 'h-[75vh] min-h-[480px] overflow-auto';
+
 const isDisplayableTransform = (transform) => {
   return transform.metadata?.display_type_in_dashboard === 'monaco' ||
     transform.metadata?.display_type_in_dashboard === 'pdf' ||
@@ -1063,7 +1066,7 @@ const FileViewer = () => {
 
     if (transform.type === 'pdf') {
       return (
-        <div className="h-[80vh] min-h-[480px] w-full bg-gray-100 dark:bg-gray-800 rounded-lg">
+        <div className="h-full w-full bg-gray-100 dark:bg-gray-800 rounded-lg">
           <BlobFrame
             title={`${transform.fileName || 'Transform'} (PDF)`}
             data={transform.content}
@@ -1102,11 +1105,11 @@ const FileViewer = () => {
 
     if (transform.type === 'image') {
       return (
-        <div className="flex justify-center items-center bg-gray-100 dark:bg-gray-800 rounded-lg p-4">
+        <div className="h-full flex justify-center items-center bg-gray-100 dark:bg-gray-800 rounded-lg p-4">
           <BlobImage
             data={transform.content}
             alt={transform.fileName}
-            className="max-w-full max-h-[80vh] object-contain"
+            className="max-w-full max-h-full object-contain"
           />
         </div>
       );
@@ -1133,7 +1136,7 @@ const FileViewer = () => {
     if (transform.type === 'csv') {
       const content = new TextDecoder().decode(transform.content);
       return (
-        <div className="bg-gray-50 dark:bg-gray-900 rounded-lg">
+        <div className="h-full bg-gray-50 dark:bg-gray-900 rounded-lg">
           <CsvViewer content={content} fileName={transform.fileName} />
         </div>
       );
@@ -1208,18 +1211,18 @@ const FileViewer = () => {
   const renderPreviewTab = () => {
     if (hasPreviewableImage) {
       return renderFullFileContent('Loading image...', () => (
-        <div className="w-full flex justify-center bg-gray-100 dark:bg-gray-800 rounded-lg p-4">
+        <div className="h-full w-full flex justify-center items-center bg-gray-100 dark:bg-gray-800 rounded-lg p-4">
           <BlobImage
             data={fullFileContent}
             type={fileData.mime_type}
             alt={fileData.file_name}
-            className="max-w-full max-h-[800px] object-contain"
+            className="max-w-full max-h-full object-contain"
           />
         </div>
       ));
     }
     return (
-      <div className="h-[80vh] min-h-[480px] w-full bg-gray-100 dark:bg-gray-800 rounded-lg">
+      <div className="h-full w-full bg-gray-100 dark:bg-gray-800 rounded-lg">
         <BlobFrame
           title={`${fileData.file_name} (PDF preview)`}
           data={pdfContent}
@@ -1231,13 +1234,13 @@ const FileViewer = () => {
   };
 
   const renderZipTab = () => renderFullFileContent('Loading ZIP file...', () => (
-    <div className="h-[600px]">
+    <div className="h-full">
       <ZipFileViewer fileBuffer={fullFileContent} fileName={fileData.file_name} />
     </div>
   ));
 
   const renderSqliteTab = () => renderFullFileContent('Loading SQLite database...', () => (
-    <div className="h-[600px]">
+    <div className="h-full">
       <SQLiteViewer fileBuffer={fullFileContent} fileName={fileData.file_name} />
     </div>
   ));
@@ -1779,7 +1782,11 @@ const FileViewer = () => {
               {/* Render tab content */}
               {getAvailableTabs().map(tab => (
                 <TabsContent key={tab.id} value={tab.id} className="mt-2">
-                  {renderTabContent(tab)}
+                  {/* Same height for every viewer so switching tabs doesn't make the page jump; each viewer
+                      fills it (h-full) and scrolls inside, longer content (markdown) scrolls the frame */}
+                  <div className={VIEWER_FRAME}>
+                    {renderTabContent(tab)}
+                  </div>
                 </TabsContent>
               ))}
             </Tabs>
