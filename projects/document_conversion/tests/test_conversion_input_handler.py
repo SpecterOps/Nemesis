@@ -18,7 +18,7 @@ _fake_workflow.document_conversion_workflow = MagicMock(name="document_conversio
 sys.modules.setdefault("document_conversion.workflow", _fake_workflow)
 
 with patch("common.storage.StorageS3", MagicMock()):  # extract_text creates one at import
-    import document_conversion.subscriptions.file_enriched as handler  # noqa: E402
+    import document_conversion.subscriptions.conversion_input as handler  # noqa: E402
 import document_conversion.workflow_manager as wm  # noqa: E402
 
 
@@ -134,7 +134,7 @@ async def test_handler_checks_off_the_event_loop_and_starts_the_workflow(monkeyp
     seen = []
     monkeypatch.setattr(handler, "is_encrypted_file", lambda f: seen.append(threading.current_thread()) or False)
     f = _file("ELF 64-bit")
-    await handler.file_enriched_subscription_handler(SimpleNamespace(data=f))  # pyright: ignore[reportArgumentType]
+    await handler.conversion_input_subscription_handler(SimpleNamespace(data=f))  # pyright: ignore[reportArgumentType]
     assert seen and seen[0] is not threading.main_thread()
     start.assert_awaited_once_with(f, strings_only=False)
 
@@ -143,7 +143,7 @@ async def test_handler_checks_off_the_event_loop_and_starts_the_workflow(monkeyp
 async def test_encrypted_files_still_get_strings(monkeypatch, start):
     monkeypatch.setattr(handler, "is_encrypted_file", lambda f: True)
     f = _file("CDFV2 Encrypted")
-    await handler.file_enriched_subscription_handler(SimpleNamespace(data=f))  # pyright: ignore[reportArgumentType]
+    await handler.conversion_input_subscription_handler(SimpleNamespace(data=f))  # pyright: ignore[reportArgumentType]
     start.assert_awaited_once_with(f, strings_only=True)
 
 
@@ -153,7 +153,7 @@ async def test_protected_containers_are_skipped(monkeypatch, start):
     monkeypatch.setattr(handler, "has_conversion_work", lambda f: True)
     f = _file("Zip archive data")
     f.is_container = True
-    await handler.file_enriched_subscription_handler(SimpleNamespace(data=f))  # pyright: ignore[reportArgumentType]
+    await handler.conversion_input_subscription_handler(SimpleNamespace(data=f))  # pyright: ignore[reportArgumentType]
     start.assert_not_awaited()
 
 
@@ -198,7 +198,7 @@ def test_ole_dataspaces_drm_transform_is_protection(tmp_path, monkeypatch):
 async def test_handler_drops_missing_objects(monkeypatch, start):
     monkeypatch.setattr(handler, "_storage", lambda: _Storage(missing=True))
     # returns normally (ack) instead of raising, so the message isn't redelivered forever
-    await handler.file_enriched_subscription_handler(SimpleNamespace(data=_file("PDF document")))  # pyright: ignore[reportArgumentType]
+    await handler.conversion_input_subscription_handler(SimpleNamespace(data=_file("PDF document")))  # pyright: ignore[reportArgumentType]
     start.assert_not_awaited()
 
 
@@ -234,5 +234,5 @@ def test_a_container_tika_can_read_has_conversion_work(monkeypatch):
 async def test_handler_skips_archives_without_checking_or_starting(monkeypatch, start):
     monkeypatch.setattr(handler, "is_encrypted_file", lambda f: pytest.fail("no encryption check expected"))
     f = _file("Zip archive data", "application/zip", "bundle.zip", is_container=True)
-    await handler.file_enriched_subscription_handler(SimpleNamespace(data=f))  # pyright: ignore[reportArgumentType]
+    await handler.conversion_input_subscription_handler(SimpleNamespace(data=f))  # pyright: ignore[reportArgumentType]
     start.assert_not_awaited()

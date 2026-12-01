@@ -21,7 +21,7 @@ from fastapi import FastAPI
 
 from .activities.extract_text import init_tika
 from .routes.health import router as health_router
-from .subscriptions.file_enriched import file_enriched_subscription_handler
+from .subscriptions.conversion_input import conversion_input_subscription_handler
 from .workflow_manager import max_parallel_workflows, max_workflow_execution_time
 
 logger = get_logger(__name__)
@@ -130,5 +130,5 @@ dapr_app = DaprApp(app)
 
 app.include_router(health_router)
 dapr_app.subscribe(pubsub=DOCUMENT_CONVERSION_PUBSUB, topic=DOCUMENT_CONVERSION_INPUT_TOPIC)(
-    file_enriched_subscription_handler
+    conversion_input_subscription_handler
 )

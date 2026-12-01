@@ -298,18 +298,6 @@ wheels = [
 ]
 
 [[package]]
-name = "binaryornot"
-version = "0.4.4"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "chardet" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/a7/fe/7ebfec74d49f97fc55cd38240c7a7d08134002b1e14be8c3897c0dd5e49b/binaryornot-0.4.4.tar.gz", hash = "sha256:359501dfc9d40632edc9fac890e19542db1a287bbcfa58175b66658392018061", size = 371054 }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/24/7e/f7b6f453e6481d1e233540262ccbfcf89adcd43606f44a028d7f5fae5eb2/binaryornot-0.4.4-py2.py3-none-any.whl", hash = "sha256:b8b71173c917bddcd2c16070412e369c3ed7f0528926f70cac18a6c97fd563e4", size = 9006 },
-]
-
-[[package]]
 name = "blinker"
 version = "1.9.0"
 source = { registry = "https://pypi.org/simple" }
@@ -412,15 +400,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/eb/6d/bf9bda840d5f1dfdbf0feca87fbdb64a918a69bca42cfa0ba7b137c48cb8/cffi-2.0.0-cp313-cp313-win32.whl", hash = "sha256:74a03b9698e198d47562765773b4a8309919089150a0bb17d829ad7b44b60d27", size = 172909 },
     { url = "https://files.pythonhosted.org/packages/37/18/6519e1ee6f5a1e579e04b9ddb6f1676c17368a7aba48299c3759bbc3c8b3/cffi-2.0.0-cp313-cp313-win_amd64.whl", hash = "sha256:19f705ada2530c1167abacb171925dd886168931e0a7b78f5bffcae5c6b5be75", size = 183402 },
     { url = "https://files.pythonhosted.org/packages/cb/0e/02ceeec9a7d6ee63bb596121c2c8e9b3a9e150936f4fbef6ca1943e6137c/cffi-2.0.0-cp313-cp313-win_arm64.whl", hash = "sha256:256f80b80ca3853f90c21b23ee78cd008713787b1b1e93eae9f3d6a7134abd91", size = 177780 },
-]
-
-[[package]]
-name = "chardet"
-version = "5.2.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/f3/0d/f7b6ab21ec75897ed80c17d79b15951a719226b9fababf1e40ea74d69079/chardet-5.2.0.tar.gz", hash = "sha256:1b3b6ff479a8c414bc3fa2c0852995695c4a026dcd6d0633b2dd092ca39c1cf7", size = 2069618 }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/38/6f/f5fbc992a329ee4e0f288c1fe0e2ad9485ed064cac731ed2fe47dcc38cbf/chardet-5.2.0-py3-none-any.whl", hash = "sha256:e1cf59446890a00105fe7b7912492ea04b6e6f06d4b742b2c788469e34c82970", size = 199385 },
 ]
 
 [[package]]
@@ -534,18 +513,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d7/1a/31ff00a33569a3b59d65bbdc445c73e12f92ad28195b7ace299f68b9af70/colorclass-2.2.2.tar.gz", hash = "sha256:6d4fe287766166a98ca7bc6f6312daf04a0481b1eda43e7173484051c0ab4366", size = 16709 }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/30/b6/daf3e2976932da4ed3579cff7a30a53d22ea9323ee4f0d8e43be60454897/colorclass-2.2.2-py2.py3-none-any.whl", hash = "sha256:6f10c273a0ef7a1150b1120b6095cbdd68e5cf36dfd5d0fc957a2500bbf99a55", size = 18995 },
-]
-
-[[package]]
-name = "colorlog"
-version = "6.10.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32'" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/a2/61/f083b5ac52e505dfc1c624eafbf8c7589a0d7f32daa398d2e7590efa5fda/colorlog-6.10.1.tar.gz", hash = "sha256:eb4ae5cb65fe7fec7773c2306061a8e63e02efc2c72eba9d27b0fa23c94f1321", size = 17162 }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/6d/c1/e419ef3723a074172b68aaa89c9f3de486ed4c2399e2dbd8113a4fdcaf9e/colorlog-6.10.1-py3-none-any.whl", hash = "sha256:2d7e8348291948af66122cff006c9f8da6255d224e7cf8e37d8de2df3bad8c9c", size = 11743 },
 ]
 
 [[package]]
@@ -847,46 +814,25 @@ name = "file-enrichment"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "async-lru" },
-    { name = "binaryornot" },
+    { name = "aiohttp" },
+    { name = "asyncpg" },
     { name = "chromium" },
-    { name = "colorlog" },
     { name = "common" },
-    { name = "cryptography" },
     { name = "dapr", extra = ["fastapi"] },
     { name = "fastapi" },
     { name = "file-enrichment-modules" },
     { name = "file-linking" },
-    { name = "httpx" },
-    { name = "lief" },
-    { name = "minio" },
-    { name = "msoffcrypto-tool" },
+    { name = "grpcio" },
     { name = "nemesis-dpapi" },
-    { name = "olefile" },
-    { name = "oletools" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-instrumentation" },
     { name = "opentelemetry-sdk" },
-    { name = "oscrypto" },
-    { name = "pillow" },
-    { name = "plyara" },
-    { name = "presidio-analyzer" },
+    { name = "prometheus-client" },
     { name = "protobuf" },
-    { name = "psycopg", extra = ["pool"] },
-    { name = "py7zr" },
-    { name = "pyarrow" },
+    { name = "pycryptodome" },
     { name = "pydantic" },
-    { name = "pydecipher" },
-    { name = "pymupdf" },
-    { name = "pypykatz" },
-    { name = "pytest" },
     { name = "python-magic" },
-    { name = "rarfile" },
-    { name = "regipy" },
-    { name = "requests" },
-    { name = "structlog" },
     { name = "uvicorn" },
-    { name = "yara-x" },
 ]
 
 [package.dev-dependencies]
@@ -900,52 +846,31 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "async-lru", specifier = ">=2.1.0" },
-    { name = "binaryornot", specifier = ">=0.4.4,<0.5.0" },
+    { name = "aiohttp", specifier = ">=3.14.5,<4.0.0" },
+    { name = "asyncpg", specifier = ">=0.30.0,<0.31.0" },
     { name = "chromium", editable = "../../libs/chromium" },
-    { name = "colorlog", specifier = ">=6.9.0,<7.0.0" },
     { name = "common", editable = "../../libs/common" },
-    { name = "cryptography", specifier = ">=46.0.7" },
     { name = "dapr", extras = ["fastapi", "workflow"], specifier = "==1.19.0" },
     { name = "fastapi", specifier = ">=0.136.1,<0.137.0" },
     { name = "file-enrichment-modules", editable = "../../libs/file_enrichment_modules" },
     { name = "file-linking", editable = "../../libs/file_linking" },
-    { name = "httpx", specifier = ">=0.28.1,<0.29.0" },
-    { name = "lief", specifier = ">=0.17.2,<0.18.0" },
-    { name = "minio", specifier = ">=7.2.14,<8.0.0" },
-    { name = "msoffcrypto-tool", specifier = ">=5.4.2,<6.0.0" },
+    { name = "grpcio", specifier = ">=1.85.3,<2.0.0" },
     { name = "nemesis-dpapi", editable = "../../libs/nemesis_dpapi" },
-    { name = "olefile", specifier = ">=0.47,<0.48" },
-    { name = "oletools", specifier = ">=0.60.2,<0.61.0" },
     { name = "opentelemetry-api", specifier = ">=1.45.2,<2.0.0" },
     { name = "opentelemetry-instrumentation", specifier = ">=0.66b2" },
     { name = "opentelemetry-sdk", specifier = ">=1.45.2,<2.0.0" },
-    { name = "oscrypto", git = "https://github.com/wbond/oscrypto.git?rev=d5f3437" },
-    { name = "pillow", specifier = ">=12.2.0" },
-    { name = "plyara", specifier = ">=2.2.7,<3.0.0" },
-    { name = "presidio-analyzer", specifier = ">=2.2.360,<3.0.0" },
+    { name = "prometheus-client", specifier = ">=0.22.0,<1.0.0" },
     { name = "protobuf", specifier = ">=6.33.5,<7.0.0" },
-    { name = "psycopg", extras = ["pool"], specifier = ">=3.2.9,<4.0.0" },
-    { name = "py7zr", specifier = ">=1.1.4,<2.0.0" },
-    { name = "pyarrow", specifier = ">=26.0.1,<27.0.0" },
+    { name = "pycryptodome", specifier = ">=3.23.0,<4.0.0" },
     { name = "pydantic", specifier = ">=2.10.4,<3.0.0" },
-    { name = "pydecipher", git = "https://github.com/HarmJ0y/pydecipher.git" },
-    { name = "pymupdf", specifier = ">=1.26.7,<2.0.0" },
-    { name = "pypykatz", specifier = ">=0.6.11,<0.7.0" },
-    { name = "pytest", specifier = ">=9.0.3" },
     { name = "python-magic", specifier = ">=0.4.27,<0.5.0" },
-    { name = "rarfile", specifier = ">=4.2,<5.0" },
-    { name = "regipy", specifier = ">=5.2.0,<6.0.0" },
-    { name = "requests", specifier = ">=2.32.3,<3.0.0" },
-    { name = "structlog", specifier = ">=25.1.0,<26.0.0" },
     { name = "uvicorn", specifier = ">=0.37.0,<0.38.0" },
-    { name = "yara-x", specifier = ">=1.1.0,<2.0.0" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "pyright", specifier = ">=1.1" },
-    { name = "pytest", specifier = ">=8.4.1" },
+    { name = "pytest", specifier = ">=9.0.3" },
     { name = "pytest-asyncio", specifier = ">=1.1.0" },
     { name = "ruff", specifier = ">=0.9.2" },
     { name = "watchfiles", specifier = ">=1.0.0" },
@@ -966,11 +891,13 @@ dependencies = [
     { name = "httpx" },
     { name = "impacket" },
     { name = "libscca-python" },
+    { name = "lief" },
     { name = "lnkparse3" },
     { name = "msoffcrypto-tool" },
     { name = "nemesis-dpapi" },
     { name = "olefile" },
     { name = "oletools" },
+    { name = "oscrypto" },
     { name = "pillow" },
     { name = "plyara" },
     { name = "presidio-analyzer" },
@@ -978,9 +905,9 @@ dependencies = [
     { name = "pyarrow" },
     { name = "pyasn1" },
     { name = "pydantic" },
+    { name = "pydecipher" },
     { name = "pymupdf" },
     { name = "pypykatz" },
-    { name = "pytest" },
     { name = "regipy" },
     { name = "spacy" },
     { name = "structlog" },
@@ -999,11 +926,13 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28.1,<0.29.0" },
     { name = "impacket", specifier = ">=0.13.0,<0.14.0" },
     { name = "libscca-python", specifier = ">=20240427" },
+    { name = "lief", specifier = ">=0.17.2,<0.18.0" },
     { name = "lnkparse3", specifier = ">=1.5.0,<2.0.0" },
     { name = "msoffcrypto-tool", specifier = ">=5.4.2,<6.0.0" },
     { name = "nemesis-dpapi", editable = "../../libs/nemesis_dpapi" },
     { name = "olefile", specifier = ">=0.47,<0.48" },
     { name = "oletools", specifier = ">=0.60.2,<0.61.0" },
+    { name = "oscrypto", git = "https://github.com/wbond/oscrypto.git?rev=d5f3437" },
     { name = "pillow", specifier = ">=12.2.0" },
     { name = "plyara", specifier = ">=2.2.7,<3.0.0" },
     { name = "presidio-analyzer", specifier = ">=2.2.358,<3.0.0" },
@@ -1011,9 +940,9 @@ requires-dist = [
     { name = "pyarrow", specifier = ">=26.0.1,<27.0.0" },
     { name = "pyasn1", specifier = ">=0.6.3" },
     { name = "pydantic", specifier = ">=2.10.5,<3.0.0" },
+    { name = "pydecipher", git = "https://github.com/HarmJ0y/pydecipher.git" },
     { name = "pymupdf", specifier = ">=1.26.6,<2.0.0" },
     { name = "pypykatz", specifier = ">=0.6.11,<0.7.0" },
-    { name = "pytest", specifier = ">=9.0.3" },
     { name = "regipy", specifier = ">=5.2.0,<6.0.0" },
     { name = "spacy", specifier = ">=3.8.3,<4.0.0" },
     { name = "structlog", specifier = ">=25.1.0,<26.0.0" },
@@ -1022,10 +951,8 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "lief", specifier = ">=0.16.5" },
-    { name = "pydecipher", git = "https://github.com/HarmJ0y/pydecipher.git" },
     { name = "pyright", specifier = ">=1.1" },
-    { name = "pytest", specifier = ">=8.4.2" },
+    { name = "pytest", specifier = ">=9.0.3" },
     { name = "pytest-asyncio", specifier = ">=1.2.0" },
     { name = "ruff", specifier = ">=0.9.2" },
 ]
@@ -2573,15 +2500,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/de/94/980b50a6531b3019e45ddeada0626d45fa85cbe22300844a7983285bed3b/pyyaml-6.0.3-cp313-cp313-win32.whl", hash = "sha256:d0eae10f8159e8fdad514efdc92d74fd8d682c933a6dd088030f3834bc8e6b26", size = 137427 },
     { url = "https://files.pythonhosted.org/packages/97/c9/39d5b874e8b28845e4ec2202b5da735d0199dbe5b8fb85f91398814a9a46/pyyaml-6.0.3-cp313-cp313-win_amd64.whl", hash = "sha256:79005a0d97d5ddabfeeea4cf676af11e647e41d81c9a7722a193022accdb6b7c", size = 154090 },
     { url = "https://files.pythonhosted.org/packages/73/e8/2bdf3ca2090f68bb3d75b44da7bbc71843b19c9f2b9cb9b0f4ab7a5a4329/pyyaml-6.0.3-cp313-cp313-win_arm64.whl", hash = "sha256:5498cd1645aa724a7c71c8f378eb29ebe23da2fc0d7a08071d89469bf1d2defb", size = 140246 },
-]
-
-[[package]]
-name = "rarfile"
-version = "4.2"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/26/3f/3118a797444e7e30e784921c4bfafb6500fb288a0c84cb8c32ed15853c16/rarfile-4.2.tar.gz", hash = "sha256:8e1c8e72d0845ad2b32a47ab11a719bc2e41165ec101fd4d3fe9e92aa3f469ef", size = 153476 }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/62/fc/ab37559419ca36dd8dd317c3a98395ed4dcee2beeb28bf6059b972906727/rarfile-4.2-py3-none-any.whl", hash = "sha256:8757e1e3757e32962e229cab2432efc1f15f210823cc96ccba0f6a39d17370c9", size = 29052 },
 ]
 
 [[package]]

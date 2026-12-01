@@ -8,8 +8,6 @@ from common.models import FileEnriched
 from common.queues import (
     DOCUMENT_CONVERSION_INPUT_TOPIC,
     DOCUMENT_CONVERSION_PUBSUB,
-    FILES_FILE_ENRICHED_TOPIC,
-    FILES_PUBSUB,
 )
 from common.state_helpers import get_file_enriched_async
 from common.workflows.setup import workflow_activity
@@ -23,7 +21,7 @@ logger = get_logger(__name__)
 @workflow_activity
 async def publish_enriched_file(ctx: WorkflowActivityContext, activity_input: str):
     """
-    Activity to publish enriched file data to pubsub after retrieving from state store.
+    Activity to hand the enriched file to document_conversion (when applicable) and report container progress.
     """
     from .. import global_vars
 
@@ -35,13 +33,6 @@ async def publish_enriched_file(ctx: WorkflowActivityContext, activity_input: st
         client = global_vars.get_dapr_client()
         json_data = file_enriched.model_dump_json(
             exclude_unset=True,
-        )
-
-        # Broadcast that a new file has been enriched
-        await client.publish_event(
-            pubsub_name=FILES_PUBSUB,
-            topic_name=FILES_FILE_ENRICHED_TOPIC,
-            data=json_data,
         )
 
         # Submit to document_conversion if applicable

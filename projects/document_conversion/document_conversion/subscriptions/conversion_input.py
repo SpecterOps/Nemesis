@@ -103,8 +103,8 @@ def is_encrypted_file(file_data: FileEnriched):
     return False
 
 
-async def file_enriched_subscription_handler(event: CloudEvent[FileEnriched]):
-    """Handler for file_enriched events with semaphore-based concurrency control."""
+async def conversion_input_subscription_handler(event: CloudEvent[FileEnriched]):
+    """Handler for document_conversion_input events (enriched files to convert), with concurrency control."""
     from ..workflow_manager import start_workflow_with_concurrency_control
 
     file_enriched = event.data

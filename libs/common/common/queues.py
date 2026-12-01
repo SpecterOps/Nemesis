@@ -17,7 +17,6 @@ DPAPI_EVENTS_TOPIC = "dpapi_events"
 
 FILES_PUBSUB = "files"
 FILES_NEW_FILE_TOPIC = "new_file"  # Emitted when a new file is uploaded
-FILES_FILE_ENRICHED_TOPIC = "file_enriched"  # Emitted when a file is finished being enriched
 FILES_BULK_ENRICHMENT_TASK_TOPIC = "bulk_enrichment_task"
 
 TITUS_PUBSUB = "titus"
