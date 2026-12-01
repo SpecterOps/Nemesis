@@ -203,9 +203,12 @@ const Sidebar = ({ onCollapse }) => {
 
     const button = (
       <button
+        type="button"
         onClick={handleClick}
         className={`${baseClasses} ${activeClasses}`}
         data-active={isActive}
+        aria-label={isFindingsItem ? tooltipContent : item.label}
+        aria-current={isActive ? 'page' : undefined}
       >
         <item.icon className="w-5 h-5 flex-shrink-0" />
 
@@ -249,11 +252,12 @@ const Sidebar = ({ onCollapse }) => {
   };
 
   return (
-    <div
-      className={`${isCollapsed ? 'w-14' : 'w-48'} bg-white dark:bg-dark-secondary border-r dark:border-gray-700 h-full flex flex-col transition-all duration-300 ease-in-out z-[60] relative`}
+    // Scrolls as a whole on short windows so the lower items stay reachable
+    <aside
+      className={`${isCollapsed ? 'w-14' : 'w-48'} sidebar-scrollbar bg-white dark:bg-dark-secondary border-r dark:border-gray-700 h-full min-h-0 flex flex-col overflow-y-auto overflow-x-hidden overscroll-contain transition-all duration-300 ease-in-out z-[60] relative`}
     >
       {/* Logo Section */}
-      <div className="p-4 border-b dark:border-gray-700 flex items-center justify-between">
+      <div className={`${isCollapsed ? 'px-2 py-4' : 'p-4'} shrink-0 border-b dark:border-gray-700 flex items-center justify-between`}>
         {!isCollapsed && (
           <div className="h-8 flex items-center flex-1">
             <img
@@ -282,7 +286,7 @@ const Sidebar = ({ onCollapse }) => {
       </div>
 
       {/* Main Navigation */}
-      <nav className="flex-1 py-4">
+      <nav aria-label="Main" className="shrink-0 py-4">
         <div className="space-y-1">
           {navigationItems.map(item => (
             <NavItem key={item.id} item={item} />
@@ -291,7 +295,7 @@ const Sidebar = ({ onCollapse }) => {
       </nav>
 
       {/* Utility Navigation */}
-      <div className="border-t dark:border-gray-700 py-4">
+      <nav aria-label="Utility" className="mt-auto shrink-0 border-t dark:border-gray-700 py-4">
         <div className="space-y-1">
           {utilityItems.map(item => (
             <NavItem key={item.id} item={item} />
@@ -300,8 +304,8 @@ const Sidebar = ({ onCollapse }) => {
             <ThemeToggle isCollapsed={isCollapsed} />
           </div>
         </div>
-      </div>
-    </div>
+      </nav>
+    </aside>
   );
 };
 
@@ -330,7 +334,7 @@ const App = () => {
                   }`}>
                   <Sidebar onCollapse={setSidebarCollapsed} />
                 </div>
-                <div className={`flex-1 transition-all duration-300 ease-in-out ${sidebarCollapsed ? 'ml-14' : 'ml-48'
+                <div className={`flex-1 min-w-0 transition-all duration-300 ease-in-out ${sidebarCollapsed ? 'ml-14' : 'ml-48'
                   }`}>
                   <main className="p-2">
                     <Routes>

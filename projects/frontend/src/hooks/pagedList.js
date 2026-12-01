@@ -84,6 +84,12 @@ export const isEditableTarget = (target) =>
     // Monaco types through a focused <div> (EditContext), not a textarea, in current browsers
     || !!(typeof target.closest === 'function' && target.closest('.monaco-editor')));
 
+// Focused controls (buttons, links, tabs, menu items) own Space/Enter/arrows/Tab; page shortcuts must not also fire
+const CONTROL_SELECTOR = 'button,a[href],summary,[role="button"],[role="tab"],[role="menuitem"],[role="option"],'
+  + '[role="checkbox"],[role="switch"],[role="radio"],[role="combobox"],[role="slider"]';
+export const isControlTarget = (target) =>
+  !!(target && typeof target.closest === 'function' && target.closest(CONTROL_SELECTOR));
+
 // Triage-mode row highlight: checked rows get the filled background, the active (keyboard
 // cursor) row an inset ring (no layout change) plus a light background only when not checked
 export const triageRowClasses = (isTriageMode, isChecked, isActive) => {

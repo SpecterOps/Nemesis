@@ -1,6 +1,7 @@
 import { AlertTriangle, ChevronDown, FileText, Filter, Loader2, Search } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { hasSearchFilters, readSearchFilters, writeSearchParams } from '@/utils/searchState';
 
 // Bounds on what one search result renders, whatever the size of the matched chunk
 const MAX_SNIPPET_LINE_CHARS = 400;
@@ -8,49 +9,46 @@ const MAX_LISTED_LINE_NUMBERS = 20;
 
 const DocumentSearch = () => {
   const navigate = useNavigate();
-  const [searchParams] = useState(new URLSearchParams(window.location.search));
-  const [searchQuery, setSearchQuery] = useState(searchParams.get('q') || '');
-  const [debouncedQuery, setDebouncedQuery] = useState(searchParams.get('q') || '');
-  const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
-  const [filters, setFilters] = useState({
-    pathPattern: '',
-    sourcePattern: '',
-    agentPattern: '',
-    project: '',
-    dateRange: 'any'
-  });
+  const [searchParams, setSearchParams] = useSearchParams();
+  // The inputs update immediately; the URL and the search follow 300ms later
+  const [searchQuery, setSearchQuery] = useState(() => searchParams.get('q') || '');
+  const [filters, setFilters] = useState(() => readSearchFilters(searchParams));
+  const [debouncedQuery, setDebouncedQuery] = useState(searchQuery);
+  const [debouncedFilters, setDebouncedFilters] = useState(filters);
+  const [isAdvancedOpen, setIsAdvancedOpen] = useState(() => hasSearchFilters(filters));
   const [searchResults, setSearchResults] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  // The URL this page last wrote, to tell its own updates from back/forward navigation
+  const writtenParams = useRef(searchParams.toString());
 
-  // Debounce search effect
+  // Debounce: run the search and record query + filters in the URL (replace, so typing adds no history)
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedQuery(searchQuery);
-
-      // Update URL with search query
-      const newUrl = searchQuery
-        ? `${window.location.pathname}?q=${encodeURIComponent(searchQuery)}`
-        : window.location.pathname;
-
-      window.history.replaceState({}, '', newUrl);
+      setDebouncedFilters(filters);
+      const next = writeSearchParams(searchQuery, filters).toString();
+      if (next !== writtenParams.current) {
+        writtenParams.current = next;
+        setSearchParams(new URLSearchParams(next), { replace: true });
+      }
     }, 300);
 
     return () => clearTimeout(timer);
-  }, [searchQuery]);
+  }, [searchQuery, filters, setSearchParams]);
 
-  // Handle browser back/forward navigation
+  // Back/forward (or a link) changed the URL: load its query and filters
   useEffect(() => {
-    const handlePopState = () => {
-      const params = new URLSearchParams(window.location.search);
-      const query = params.get('q') || '';
-      setSearchQuery(query);
-      setDebouncedQuery(query);
-    };
-
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+    const current = searchParams.toString();
+    if (current === writtenParams.current) return;
+    writtenParams.current = current;
+    const query = searchParams.get('q') || '';
+    const nextFilters = readSearchFilters(searchParams);
+    setSearchQuery(query);
+    setDebouncedQuery(query);
+    setFilters(nextFilters);
+    setDebouncedFilters(nextFilters);
+  }, [searchParams]);
 
   const convertWildcardToLike = (pattern) => {
     if (!pattern) return '%';
@@ -195,10 +193,10 @@ const DocumentSearch = () => {
         let startDate = null;
         let endDate = null;
 
-        if (filters.dateRange !== 'any') {
+        if (debouncedFilters.dateRange !== 'any') {
           endDate = now;
           startDate = new Date();
-          switch (filters.dateRange) {
+          switch (debouncedFilters.dateRange) {
             case 'day':
               startDate.setDate(now.getDate() - 1);
               break;
@@ -243,10 +241,10 @@ const DocumentSearch = () => {
           `,
           variables: {
             searchQuery: formatSearchQuery(debouncedQuery),
-            pathPattern: convertWildcardToLike(filters.pathPattern),
-            sourcePattern: convertWildcardToLike(filters.sourcePattern),
-            agentPattern: convertWildcardToLike(filters.agentPattern),
-            project: filters.project || null,
+            pathPattern: convertWildcardToLike(debouncedFilters.pathPattern),
+            sourcePattern: convertWildcardToLike(debouncedFilters.sourcePattern),
+            agentPattern: convertWildcardToLike(debouncedFilters.agentPattern),
+            project: debouncedFilters.project || null,
             startDate: startDate?.toISOString() || null,
             endDate: endDate?.toISOString() || null
           }
@@ -298,7 +296,7 @@ const DocumentSearch = () => {
     };
 
     performSearch();
-  }, [debouncedQuery, filters]);
+  }, [debouncedQuery, debouncedFilters]);
 
   const highlightMatchedText = (text, query) => {
     if (!query.trim()) return text;
@@ -346,6 +344,8 @@ const DocumentSearch = () => {
         <button
           type="button"
           onClick={() => setIsAdvancedOpen(!isAdvancedOpen)}
+          aria-label="Advanced search filters"
+          aria-expanded={isAdvancedOpen}
           className="flex items-center gap-1 px-4 py-2 border dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 dark:text-gray-300 transition-colors"
         >
           <Filter className="w-4 h-4" />
@@ -453,7 +453,7 @@ const DocumentSearch = () => {
                       <button
                         type="button"
                         onClick={() => navigate(`/files/${result.object_id}`, {
-                          state: { from: 'search' }
+                          state: { from: 'search', returnTo: `/search${searchParams.toString() ? `?${searchParams}` : ''}` }
                         })}
                         className="text-left cursor-pointer hover:underline"
                       >

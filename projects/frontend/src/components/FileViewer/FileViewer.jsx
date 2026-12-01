@@ -8,7 +8,6 @@ import {
 import Dialog from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useUser } from '@/contexts/UserContext';
-import { isEditableTarget } from '@/hooks/pagedList';
 import { cachedFetch } from '@/utils/fileCache';
 import { createClient } from 'graphql-ws';
 import { Archive, ArrowLeft, ChevronDown, Database, Download, Eye, File, FileText, Image } from 'lucide-react';
@@ -26,6 +25,10 @@ import MonacoContentViewer from './MonacoViewer';
 import SCCMLogViewer from './SCCMLogViewer';
 import SQLiteViewer from './SQLiteViewer';
 import ZipFileViewer from './ZipFileViewer';
+import { createEnrichmentTabs, enrichmentIdFromTab } from './enrichmentTabs';
+import { initialFileTab } from './initialFileTab';
+import { searchReturnPath } from '@/utils/searchState';
+import { fileViewerKeyAction, isDialogOpen } from './keyboardNavigation';
 
 
 const MAX_VIEW_SIZE = 10 * 1024 * 1024; // 10MB preview/display limit
@@ -525,7 +528,7 @@ const FileViewer = () => {
       // Opened from another file's linked-files list: return to that file
       navigate(-1);
     } else if (isFromSearch) {
-      navigate('/search');
+      navigate(searchReturnPath(location.state?.returnTo));
     } else if (isFromFindings) {
       // Go back to the previous page
       window.history.back();
@@ -596,16 +599,9 @@ const FileViewer = () => {
     }
 
     // Add enrichment tabs
-    if (fileData?.enrichments) {
-      fileData.enrichments.forEach(enrichment => {
-        tabs.push({
-          id: `enrichment-${enrichment.module_name}`,
-          type: 'enrichment',
-          label: `Enrichment - ${enrichment.module_name}`,
-          icon: FileText
-        });
-      });
-    }
+    createEnrichmentTabs(fileData?.enrichments).forEach(tab => {
+      tabs.push({ ...tab, icon: FileText });
+    });
 
     // Always add hex view
     tabs.push({ id: 'hex', type: 'hex', label: 'Hex', icon: File });
@@ -703,7 +699,7 @@ const FileViewer = () => {
   const transformFullFetchedRef = useRef({});
   const [enrichmentExpanded, setEnrichmentExpanded] = useState({});
   // Enrichment result_data is loaded per tab on demand (can be many MB for containers);
-  // cached as { [module_name]: { json: string } | { error } | { loading: true } }
+  // cached as { [enrichment_id]: { json: string } | { error } | { loading: true } }
   const [enrichmentResults, setEnrichmentResults] = useState({});
   const enrichmentFetchedRef = useRef({});
   useEffect(() => {
@@ -770,10 +766,10 @@ const FileViewer = () => {
     }
   }, []);
 
-  const fetchEnrichmentResult = useCallback(async (moduleName) => {
-    if (!objectId || enrichmentFetchedRef.current[moduleName]) return;
-    enrichmentFetchedRef.current[moduleName] = true;
-    setEnrichmentResults(prev => ({ ...prev, [moduleName]: { loading: true } }));
+  const fetchEnrichmentResult = useCallback(async (enrichmentId) => {
+    if (!objectId || !enrichmentId || enrichmentFetchedRef.current[enrichmentId]) return;
+    enrichmentFetchedRef.current[enrichmentId] = true;
+    setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { loading: true } }));
     try {
       const response = await fetch('/hasura/v1/graphql', {
         method: 'POST',
@@ -782,13 +778,13 @@ const FileViewer = () => {
         },
         body: JSON.stringify({
           query: `
-            query GetEnrichmentResult($objectId: uuid!, $moduleName: String!) {
-              enrichments(where: {object_id: {_eq: $objectId}, module_name: {_eq: $moduleName}}, limit: 1) {
+            query GetEnrichmentResult($objectId: uuid!, $enrichmentId: bigint!) {
+              enrichments(where: {object_id: {_eq: $objectId}, enrichment_id: {_eq: $enrichmentId}}, limit: 1) {
                 result_data
               }
             }
           `,
-          variables: { objectId, moduleName }
+          variables: { objectId, enrichmentId }
         })
       });
       if (!response.ok) throw new Error(`Network response error: ${response.status}`);
@@ -796,19 +792,18 @@ const FileViewer = () => {
       if (result.errors) throw new Error(result.errors[0].message);
       const resultData = result.data.enrichments[0]?.result_data ?? null;
       // Stringify once here instead of on every render
-      setEnrichmentResults(prev => ({ ...prev, [moduleName]: { json: JSON.stringify(resultData, null, 2) } }));
+      setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { json: JSON.stringify(resultData, null, 2) } }));
     } catch (err) {
       console.error('Error fetching enrichment result:', err);
-      enrichmentFetchedRef.current[moduleName] = false;
-      setEnrichmentResults(prev => ({ ...prev, [moduleName]: { error: err.message } }));
+      enrichmentFetchedRef.current[enrichmentId] = false;
+      setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { error: err.message } }));
     }
   }, [objectId]);
 
   const handleTabChange = useCallback((tabId) => {
     setActiveTab(tabId);
-    if (tabId.startsWith('enrichment-')) {
-      fetchEnrichmentResult(tabId.replace('enrichment-', ''));
-    }
+    const enrichmentId = enrichmentIdFromTab(tabId);
+    if (enrichmentId) fetchEnrichmentResult(enrichmentId);
     if (['zip-explorer', 'sqlite-explorer'].includes(tabId) && !fullFileContent && !isFullFileLoading) {
       fetchFullFile();
     }
@@ -855,64 +850,11 @@ const FileViewer = () => {
     if (fileData || pdfContent) {
       const tabs = getAvailableTabs();
 
-      // First check if the file is a ZIP file
-      if (fileData && isZipFile(fileData.file_name, fileData.mime_type)) {
-        initialTabSet.current = true;
-        setTabInitialized(true);
-        setActiveTab('zip-explorer');
-        return;
-      }
-
-      // Then check for .zip transforms
-      if (fileData?.transforms) {
-        const zipTransform = fileData.transforms.find(transform =>
-          transform.metadata?.file_name && transform.metadata.file_name.endsWith('.zip')
-        );
-        if (zipTransform) {
-          initialTabSet.current = true;
-          setTabInitialized(true);
-          setActiveTab(zipTransform.transform_object_id);
-          return;
-        }
-      }
-
-      // Then check for PDF transforms
-      if (fileData?.transforms) {
-        const pdfTransform = fileData.transforms.find(transform =>
-          isDisplayableTransform(transform) && transform.type === 'converted_pdf'
-        );
-        if (pdfTransform) {
-          initialTabSet.current = true;
-          setTabInitialized(true);
-          setActiveTab(pdfTransform.transform_object_id);
-          return;
-        }
-
-        // Then check for transforms with default_display=true
-        const defaultTransform = fileData.transforms.find(transform =>
-          isDisplayableTransform(transform) && transform.metadata?.default_display === true
-        );
-        if (defaultTransform) {
-          initialTabSet.current = true;
-          setTabInitialized(true);
-          setActiveTab(defaultTransform.transform_object_id);
-          return;
-        }
-      }
-
-      // Then follow fallback order: Preview -> Text -> Hex
-      if (hasPreviewableContent) {
-        initialTabSet.current = true;
-        setTabInitialized(true);
-        setActiveTab('preview');
-      } else if (tabs.find(tab => tab.id === 'text')) {
-        initialTabSet.current = true;
-        setTabInitialized(true);
-        setActiveTab('text');
-      }
+      // Only a tab that is actually rendered can be picked (a download-only .zip transform has none)
+      const initialTab = initialFileTab(tabs, fileData);
+      if (initialTab) setActiveTab(initialTab);
       initialTabSet.current = true;
       setTabInitialized(true);
-      // If no other conditions met, it will stay as 'hex'
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot (guarded by initialTabSet); getAvailableTabs is derived from these same values
   }, [fileData, pdfContent, hasPreviewableContent]);
@@ -939,9 +881,8 @@ const FileViewer = () => {
     if (transformData[activeTab] && !transformData[activeTab].content && !transformsLoading[activeTab]) {
       fetchTransformContent(activeTab);
     }
-    if (activeTab.startsWith('enrichment-')) {
-      fetchEnrichmentResult(activeTab.replace('enrichment-', ''));
-    }
+    const enrichmentId = enrichmentIdFromTab(activeTab);
+    if (enrichmentId) fetchEnrichmentResult(enrichmentId);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on tab/data changes only; keying on the loading flags would retry a failed fetch in a loop
   }, [activeTab, fileData, transformData, tabInitialized]);
 
@@ -978,6 +919,7 @@ const FileViewer = () => {
                 created_at
                 updated_at
                 enrichments {
+                  enrichment_id
                   module_name
                   created_at
                   updated_at
@@ -1202,8 +1144,8 @@ const FileViewer = () => {
 
   // Render enrichment content as JSON
   const renderEnrichmentContent = (tabId) => {
-    const enrichmentKey = tabId.replace('enrichment-', '');
-    const enrichment = fileData?.enrichments?.find(e => e.module_name === enrichmentKey);
+    const enrichmentKey = enrichmentIdFromTab(tabId);
+    const enrichment = fileData?.enrichments?.find(e => String(e.enrichment_id) === enrichmentKey);
     if (!enrichment) return null;
 
     const loaded = enrichmentResults[enrichmentKey];
@@ -1378,46 +1320,40 @@ const FileViewer = () => {
 
   // <- to go back, tab to scroll to file data area or cycle tabs if already in view, f to jump to findings
   const handleGlobalKeyDown = (e) => {
-    // Only handle keyboard shortcuts when not in an input/textarea/monaco-editor
-    const isEditingText = isEditableTarget(e.target) || isEditableTarget(document.activeElement);
-
-    if (!isEditingText) {
-      if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-
-        // Check if the file content section is already in view
-        if (fileContentRef.current) {
-          const rect = fileContentRef.current.getBoundingClientRect();
-          // Element is considered in view if its top is within the viewport
-          // Using a more lenient check: if the top is less than 100px from the top of viewport
-          const isInView = rect.top >= -50 && rect.top <= 100;
-
-          if (isInView) {
-            // If already in view, cycle through tabs
-            const tabs = getAvailableTabs();
-            const currentIndex = tabs.findIndex(tab => tab.id === activeTab);
-            const nextIndex = (currentIndex + 1) % tabs.length;
-            handleTabChange(tabs[nextIndex].id);
-          } else {
-            // If not in view, scroll to it
-            fileContentRef.current.scrollIntoView({
-              behavior: 'smooth',
-              block: 'start',
-              inline: 'nearest'
-            });
-          }
-        }
-      } else if (e.key === 'ArrowLeft' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
+    const findingsCount = fileData?.findingsByObjectId_aggregate?.aggregate?.count || 0;
+    let contentInView = false;
+    if (fileContentRef.current) {
+      // In view when its top is near the top of the viewport
+      const rect = fileContentRef.current.getBoundingClientRect();
+      contentInView = rect.top >= -50 && rect.top <= 100;
+    }
+    const action = fileViewerKeyAction(e, {
+      activeElement: document.activeElement,
+      dialogOpen: isDialogOpen(),
+      contentInView,
+      tabIds: getAvailableTabs().map(tab => tab.id),
+      activeTab,
+      hasFindings: findingsCount > 0,
+    });
+    if (!action) return;
+    e.preventDefault();
+    switch (action.type) {
+      case 'back':
         handleBackClick();
-      } else if (e.key === 'f' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-        // Navigate to findings if count > 0
-        const findingsCount = fileData?.findingsByObjectId_aggregate?.aggregate?.count || 0;
-        if (findingsCount > 0) {
-          navigate(`/findings?object_id=${fileData.object_id}`, { state: { fromFile: fileData.object_id } });
-        }
-      }
+        break;
+      case 'findings':
+        navigate(`/findings?object_id=${fileData.object_id}`, { state: { fromFile: fileData.object_id } });
+        break;
+      case 'content':
+        fileContentRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start', inline: 'nearest' });
+        // Focus the section so the next Tab cycles tabs instead of starting from the top of the page
+        fileContentRef.current?.focus({ preventScroll: true });
+        break;
+      case 'tab':
+        handleTabChange(action.id);
+        break;
+      default:
+        break;
     }
   };
 
@@ -1707,7 +1643,7 @@ const FileViewer = () => {
         setFileData={setFileData}
       />
 
-      <div ref={fileContentRef} id="file-content-section">
+      <div ref={fileContentRef} id="file-content-section" tabIndex={-1} aria-label="File content" className="focus:outline-none">
         <Card className="bg-white dark:bg-dark-secondary shadow-lg transition-colors">
           <CardHeader className="pb-1 pt-1">
             <div className="flex items-center gap-3 py-3">

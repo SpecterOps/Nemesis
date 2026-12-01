@@ -147,7 +147,8 @@ const DpapiSubmitCredential = () => {
         if (!hexRegex.test(keyHex)) {
           setMessage({
             type: 'error',
-            text: `Line ${i + 1}: Invalid hex format in key "${keyHex}"`
+            // Don't echo the key itself: the message stays on screen (and in screenshots)
+            text: `Line ${i + 1}: Invalid hex format in key data`
           });
           return;
         }
@@ -241,7 +242,8 @@ const DpapiSubmitCredential = () => {
             // Handle validation errors (array of error objects)
             if (Array.isArray(errorData.detail)) {
               errorMessage = 'Validation error';
-              errorDetails = errorData.detail;
+              // FastAPI validation errors carry the submitted value in `input`: keep only where and why
+              errorDetails = errorData.detail.map((/** @type {any} */ d) => ({ loc: d?.loc, msg: d?.msg }));
             } else {
               errorMessage = errorData.detail;
             }
