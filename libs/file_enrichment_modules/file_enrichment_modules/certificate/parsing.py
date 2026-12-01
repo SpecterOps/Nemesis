@@ -256,7 +256,8 @@ def extract_certificate_info(cert: x509.Certificate) -> dict:
     now = datetime.now(UTC)
 
     info = {
-        "version": cert.version.value,
+        # Version.value is the 0-based DER integer (v3 is 2); report the X.509 version number from the name
+        "version": int(cert.version.name.lstrip("v")),
         "serial_number": str(cert.serial_number),
         "subject": cert.subject.rfc4514_string(),
         "issuer": cert.issuer.rfc4514_string(),
