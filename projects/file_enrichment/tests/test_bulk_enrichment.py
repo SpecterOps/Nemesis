@@ -54,9 +54,14 @@ def _drive(fail_modules: bool = False):
         return awaited, e
 
 
-def test_runs_only_the_requested_module_then_finalizes():
+def test_runs_only_the_requested_module_alerts_then_finalizes():
     awaited, result = _drive()
-    assert [name for name, _ in awaited] == ["run_enrichment_modules", "finalize_workflow_success"]
+    assert [name for name, _ in awaited] == [
+        "run_enrichment_modules",
+        "publish_findings_alerts",
+        "finalize_workflow_success",
+    ]
+    assert awaited[1][1] == OBJECT_ID
     assert awaited[0][1] == {"object_id": OBJECT_ID, "modules": ["yara"]}
     assert result == [["yara", {"status": "success", "module": "yara"}]]
 
@@ -87,7 +92,8 @@ class _Module:
 @pytest.fixture
 def modules(monkeypatch, tmp_path):
     """Three loaded modules, a fake downloaded file, and recorded result storage/tracking."""
-    loaded = {"yara": _Module(), "pe": _Module(), "office": _Module(applies=False)}
+    # "on_request" is loaded but not part of the default workflow (like container_contents)
+    loaded = {"yara": _Module(), "pe": _Module(), "office": _Module(applies=False), "on_request": _Module()}
     monkeypatch.setattr(global_vars, "global_module_map", loaded)
     monkeypatch.setattr(global_vars, "module_execution_order", ["yara", "pe", "office"])
 
@@ -150,3 +156,17 @@ async def test_unknown_module_fails_the_activity(modules, monkeypatch):
         await _run_activity(monkeypatch, {"object_id": OBJECT_ID, "modules": ["nope", "pe"]})
     assert modules.stored == []
     global_vars.storage.download_async.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_module_outside_the_default_workflow_runs_when_selected(modules, monkeypatch):
+    """A manual run of a module that only runs on request (container_contents) goes through the same activity."""
+    results = await _run_activity(monkeypatch, {"object_id": OBJECT_ID, "modules": ["on_request", "pe"]})
+    assert [name for name, _ in results] == ["pe", "on_request"]  # default-workflow modules first, in their order
+    assert modules.stored == ["pe", "on_request"]
+
+
+@pytest.mark.asyncio
+async def test_on_request_module_does_not_run_without_a_selection(modules, monkeypatch):
+    await _run_activity(monkeypatch, {"object_id": OBJECT_ID})
+    assert modules.loaded["on_request"].processed == 0

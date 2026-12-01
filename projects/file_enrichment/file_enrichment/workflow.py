@@ -242,10 +242,11 @@ def enrichment_pipeline_workflow(ctx: wf.DaprWorkflowContext, file_dict: dict):
 
 @wf_runtime.workflow
 def single_enrichment_workflow(ctx: wf.DaprWorkflowContext, workflow_input: dict):
-    """Lightweight workflow that runs a single enrichment module for bulk operations.
+    """Workflow that runs one enrichment module on a file: a manual run (POST /enrichments/{name}) or a bulk re-run.
 
     Same as the module step of the main workflow, restricted to one module: the module decides with should_process
-    whether the file applies, and its results are stored and tracked the same way. Findings are not re-alerted.
+    whether the file applies, and its results are stored and tracked the same way. New findings are alerted; ones
+    already alerted are not again (findings.alerted_at).
     """
     enrichment_name = workflow_input["enrichment_name"]
     object_id = as_uuid(workflow_input["object_id"])
@@ -276,6 +277,13 @@ def single_enrichment_workflow(ctx: wf.DaprWorkflowContext, workflow_input: dict
             input={"error_message": str(e.details.message)[:200], "start_time": start_time.isoformat()},
         )
         raise
+
+    try:
+        yield ctx.call_activity(publish_findings_alerts, input=jsonable(object_id))
+    except TaskFailedError as e:
+        # The results are stored; a failed alert doesn't fail the run (as in the main workflow)
+        if not ctx.is_replaying:
+            logger.error("Publishing alerts failed", object_id=object_id, error_message=e.details.message)
 
     yield ctx.call_activity(finalize_workflow_success, input={"start_time": start_time.isoformat()})
 

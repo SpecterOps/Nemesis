@@ -14,7 +14,9 @@ DROP with a log, so they don't loop forever.
 import asyncio
 import math
 import os
+from collections.abc import Awaitable, Callable
 from typing import Any
+from uuid import UUID
 
 import asyncpg
 import file_enrichment.global_vars as global_vars
@@ -144,28 +146,38 @@ async def _handle_file_event(event: dict[str, Any], span: Span) -> dict[str, str
         return DROP
     set_object_id_attribute(span, file.object_id)
 
+    async def schedule() -> str:
+        await save_file_message(file)
+        assert global_vars.workflow_manager is not None
+        return await global_vars.workflow_manager.run_workflow(file)
+
+    return await schedule_in_slot(schedule, file.object_id)
+
+
+async def schedule_in_slot(schedule: Callable[[], Awaitable[str]], object_id: UUID) -> dict[str, str]:
+    """Take a workflow slot, run `schedule` (which schedules a workflow and returns its instance ID) and keep the slot
+    until that workflow finishes; returns the Dapr pub/sub status for the message. Shared by every subscription that
+    starts enrichment workflows, so together they never run more than MAX_PARALLEL_WORKFLOWS per replica."""
     if workflow_slots is None:
-        logger.warning("File event received before workflow slots exist; retrying", object_id=file.object_id)
+        logger.warning("Event received before workflow slots exist; retrying", object_id=object_id)
         return RETRY
 
     try:
         with get_tracer().start_as_current_span("wait_for_slot"):
             await asyncio.wait_for(workflow_slots.acquire(), timeout=SLOT_WAIT_SECONDS)
     except TimeoutError:
-        logger.info("No workflow slot free; asking the broker to redeliver", object_id=file.object_id)
+        logger.info("No workflow slot free; asking the broker to redeliver", object_id=object_id)
         return RETRY
 
     try:
-        await save_file_message(file)
-        assert global_vars.workflow_manager is not None
-        instance_id = await global_vars.workflow_manager.run_workflow(file)
+        instance_id = await schedule()
     except PERMANENT_ERRORS:
         workflow_slots.release()
-        logger.exception(message="Dropping file event that cannot be processed", object_id=file.object_id)
+        logger.exception(message="Dropping event that cannot be processed", object_id=object_id)
         return DROP
     except Exception:
         workflow_slots.release()
-        logger.exception(message="Error scheduling workflow for file; asking for redelivery", object_id=file.object_id)
+        logger.exception(message="Error scheduling workflow; asking for redelivery", object_id=object_id)
         await asyncio.sleep(ERROR_RETRY_DELAY_SECONDS)
         return RETRY
 
@@ -173,7 +185,7 @@ async def _handle_file_event(event: dict[str, Any], span: Span) -> dict[str, str
     slot_holders.add(task)
     task.add_done_callback(slot_holders.discard)
 
-    logger.debug("Scheduled workflow for file", object_id=file.object_id, instance_id=instance_id)
+    logger.debug("Scheduled workflow", object_id=object_id, instance_id=instance_id)
     return SUCCESS
 
 

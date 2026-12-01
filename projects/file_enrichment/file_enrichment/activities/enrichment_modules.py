@@ -32,16 +32,19 @@ INTERRUPTED_MARKER = "started, did not finish"
 async def run_enrichment_modules(ctx: WorkflowActivityContext, activity_input: dict):
     """Activity that runs the enrichment modules for a file with a single file download.
 
-    activity_input["modules"] (optional) restricts the run to those modules, in execution order: a bulk
-    enrichment re-runs one module over many files.
+    activity_input["modules"] (optional) restricts the run to those modules (a manual or bulk re-run of one module).
+    Modules of the default workflow keep their execution order; modules that only run on request (not in the default
+    workflow, e.g. container_contents) follow in the order given.
     """
 
     object_id = helpers.as_uuid(activity_input["object_id"])
     execution_order = global_vars.module_execution_order
     if (selected := activity_input.get("modules")) is not None:
-        if unknown := sorted(set(selected) - set(execution_order)):
+        if unknown := sorted(set(selected) - set(global_vars.global_module_map)):
             raise ValueError(f"Unknown enrichment module(s): {', '.join(unknown)}")
-        execution_order = [name for name in execution_order if name in selected]
+        execution_order = [name for name in execution_order if name in selected] + [
+            name for name in dict.fromkeys(selected) if name not in execution_order
+        ]
 
     tracer = get_tracer()
 

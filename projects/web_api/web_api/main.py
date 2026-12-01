@@ -978,13 +978,22 @@ async def list_enrichments():
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
+def _upstream_detail(response, default: str) -> str:
+    """The `detail` of an upstream FastAPI error response, or `default`."""
+    try:
+        detail = response.json().get("detail")
+    except Exception:
+        return default
+    return detail if isinstance(detail, str) and detail else default
+
+
 @app.post(
     "/enrichments/{enrichment_name}",
     response_model=EnrichmentResponse,
     tags=["enrichments"],
     responses={404: {"model": ErrorResponse}, 500: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
     summary="Run enrichment module",
-    description="Run a specific enrichment module on a file",
+    description="Start a run of a specific enrichment module on a file (returns once the run is scheduled)",
 )
 async def run_enrichment(
     enrichment_name: str = Path(..., description="Name of the enrichment module to run"),
@@ -1006,7 +1015,10 @@ async def run_enrichment(
 
         # Handle various response status codes
         if response.status_code == 404:
-            raise HTTPException(status_code=404, detail=f"Enrichment module '{enrichment_name}' not found")
+            # Unknown module, or a file file-enrichment has no record of
+            raise HTTPException(
+                status_code=404, detail=_upstream_detail(response, f"Enrichment module '{enrichment_name}' not found")
+            )
         elif response.status_code == 503:
             raise HTTPException(status_code=503, detail="Enrichment service is unavailable or not initialized")
         elif response.status_code != 200:

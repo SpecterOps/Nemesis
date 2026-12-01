@@ -151,6 +151,23 @@ class TestRunEnrichment:
         )
         http_mock.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("upstream", "detail"),
+        [
+            (
+                {"detail": "File 00000000-0000-0000-0000-0000000000ab not found"},
+                "File 00000000-0000-0000-0000-0000000000ab not found",
+            ),
+            ({"detail": "Enrichment module 'yara' not found"}, "Enrichment module 'yara' not found"),
+            ({}, "Enrichment module 'yara' not found"),
+        ],
+    )
+    def test_upstream_404_detail_is_passed_through(self, client, http_mock, mock_storage, upstream, detail):
+        http_mock.return_value = _response(404, json_body=upstream)
+        response = client.post("/enrichments/yara", json={"object_id": "00000000-0000-0000-0000-0000000000ab"})
+        assert response.status_code == 404
+        assert response.json()["detail"] == detail
+
     def test_validate_enrichment_name_helper(self):
         main.validate_enrichment_name("good_name_1")
         with pytest.raises(main.HTTPException) as exc:
