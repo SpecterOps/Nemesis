@@ -192,6 +192,35 @@ def _normalize_event_id(eid_raw) -> str:
     return str(eid_raw)
 
 
+# Consecutive unreadable chunks/records after which the rest of the file is given up on (a file that is corrupt
+# throughout would otherwise be retried chunk by chunk to the end)
+MAX_CONSECUTIVE_RECORD_ERRORS = 1000
+
+
+def iter_records(parser, skipped: list[int]):
+    """Yield the parser's JSON records, skipping unreadable ones instead of aborting the file.
+
+    The evtx iterator raises for a corrupt chunk (e.g. "Failed to parse chunk header") and continues with the next one
+    when asked again, so one bad chunk no longer loses every other record. `skipped[0]` counts what was skipped.
+    """
+    records = iter(parser.records_json())
+    consecutive = 0
+    while consecutive < MAX_CONSECUTIVE_RECORD_ERRORS:
+        try:
+            record = next(records)
+        except StopIteration:
+            return
+        except Exception as e:
+            skipped[0] += 1
+            consecutive += 1
+            if skipped[0] <= 5:
+                logger.warning("Skipping unreadable EVTX chunk or record", error=str(e)[:200])
+            continue
+        consecutive = 0
+        yield record
+    logger.warning("Too many consecutive unreadable EVTX records; stopping", skipped=skipped[0])
+
+
 def _provider_name(sys_block: dict) -> str:
     """System/Provider/@Name of an event, or "" when missing or malformed."""
     provider = sys_block.get("Provider")
@@ -364,7 +393,8 @@ class EVTXAnalyzer(EnrichmentModule):
         # Script block reassembly: script_block_id -> list of (msg_num, text)
         script_blocks: dict[str, dict] = {}  # id -> {total, chunks: {num: text}, path: str, time: str}
 
-        for record in parser.records_json():
+        skipped = [0]
+        for record in iter_records(parser, skipped):
             try:
                 data = json.loads(record["data"])
                 event = data.get("Event", {})
@@ -619,6 +649,7 @@ class EVTXAnalyzer(EnrichmentModule):
 
         return {
             "event_counts": dict(event_counts),
+            "skipped_records": skipped[0],
             "timestamps": sorted(timestamps),
             "unique_accounts": list(unique_accounts),
             "unique_computers": list(unique_computers),
@@ -679,6 +710,11 @@ class EVTXAnalyzer(EnrichmentModule):
             "",
             "## Summary",
             f"- **Total events:** {total_events:,}",
+            *(
+                [f"- **Unreadable chunks/records skipped:** {parsed['skipped_records']:,} (the file is partly corrupt)"]
+                if parsed.get("skipped_records")
+                else []
+            ),
             f"- **Time range:** {first_ts} → {last_ts}",
             f"- **Unique computers:** {', '.join(sorted(parsed['unique_computers'])) or 'none'}",
             f"- **Unique accounts:** {', '.join(sorted(parsed['unique_accounts'])[:20]) or 'none'}",
@@ -914,6 +950,7 @@ class EVTXAnalyzer(EnrichmentModule):
             "file_name": file_enriched.file_name,
             "total_events": sum(parsed["event_counts"].values()),
             "event_counts": parsed["event_counts"],
+            "skipped_records": parsed.get("skipped_records", 0),
             "time_range": {
                 "first": parsed["timestamps"][0] if parsed["timestamps"] else None,
                 "last": parsed["timestamps"][-1] if parsed["timestamps"] else None,

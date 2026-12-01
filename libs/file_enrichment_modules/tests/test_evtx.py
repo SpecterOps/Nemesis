@@ -347,3 +347,58 @@ class TestProviderMatching:
 
     def test_unhandled_event_ids_need_no_provider(self):
         assert parse([record("9999", provider="")])["event_counts"] == {"9999": 1}
+
+
+class _FlakyRecords:
+    """records_json() iterator that raises where the list holds an exception (a corrupt chunk), then continues."""
+
+    def __init__(self, items):
+        self.items = list(items)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if not self.items:
+            raise StopIteration
+        item = self.items.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def parse_flaky(items) -> dict:
+    parser = MagicMock()
+    parser.records_json.return_value = _FlakyRecords(items)
+    with patch.object(evtx_analyzer.evtx_lib, "PyEvtxParser", return_value=parser):
+        with patch.object(evtx_analyzer, "StorageMinio"):
+            return EVTXAnalyzer()._parse_evtx("/unused.evtx")
+
+
+class TestCorruptChunks:
+    def test_records_after_a_bad_chunk_are_kept(self):
+        bad = RuntimeError("Failed to parse chunk header")
+        parsed = parse_flaky([record("7045", {"ServiceName": "a"}), bad, bad, record("7045", {"ServiceName": "b"})])
+        assert [e["service_name"] for e in parsed["service_install_events"]] == ["a", "b"]
+        assert parsed["skipped_records"] == 2
+
+    def test_a_file_corrupt_throughout_stops(self, monkeypatch):
+        monkeypatch.setattr(evtx_analyzer, "MAX_CONSECUTIVE_RECORD_ERRORS", 3)
+        items = (
+            [record("7045", {"ServiceName": "a"})] + [RuntimeError("bad")] * 10 + [record("7045", {"ServiceName": "b"})]
+        )
+        parsed = parse_flaky(items)
+        assert [e["service_name"] for e in parsed["service_install_events"]] == ["a"]
+        assert parsed["skipped_records"] == 3
+
+    def test_clean_file_reports_nothing_skipped(self):
+        assert parse_flaky([record("7045", {"ServiceName": "a"})])["skipped_records"] == 0
+
+    def test_summary_mentions_skipped_chunks(self):
+        parsed = parse_flaky([record("7045", {"ServiceName": "a"}), RuntimeError("bad"), RuntimeError("bad")])
+        with patch.object(evtx_analyzer, "StorageMinio"):
+            analyzer = EVTXAnalyzer()
+        summary = analyzer._build_summary_markdown("System.evtx", parsed)
+        assert "Unreadable chunks/records skipped:** 2" in summary
+        clean = analyzer._build_summary_markdown("System.evtx", parse_flaky([record("7045", {})]))
+        assert "Unreadable" not in clean
