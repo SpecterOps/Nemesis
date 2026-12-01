@@ -262,7 +262,9 @@ async def determine_modules_to_process(
                     batch, object_id, temp_file_path, progress
                 ),
                 SHOULD_PROCESS_TIMEOUT_SECONDS,
-                deadline=lambda progress=progress: progress.started + SHOULD_PROCESS_TIMEOUT_SECONDS,
+                # Half a timeout of grace: a check stuck in an await is stopped by its own wait_for inside the worker
+                # (which keeps the worker); this deadline only has to catch checks that block the worker's thread
+                deadline=lambda progress=progress: progress.started + SHOULD_PROCESS_TIMEOUT_SECONDS * 1.5,
             )
             outcomes.update(progress.results)
         except ModuleTimeoutError:
