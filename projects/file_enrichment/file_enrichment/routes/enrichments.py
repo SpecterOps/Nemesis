@@ -1,6 +1,5 @@
 """Enrichment module routes."""
 
-import os
 from typing import TYPE_CHECKING
 
 import file_enrichment.global_vars as global_vars
@@ -15,28 +14,6 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 router = APIRouter(tags=["enrichments"])
-
-
-@router.get("/llm_enrichments", response_model=ModulesListResponse)
-async def list_enabled_llm_enrichments() -> ModulesListResponse:
-    """List the enabled LLM enrichments based on environment variables."""
-    try:
-        if not global_vars.global_module_map:
-            raise HTTPException(status_code=503, detail="Modules not initialized")
-
-        llm_enrichments = []
-        if os.getenv("RIGGING_GENERATOR_CREDENTIALS"):
-            llm_enrichments.append("llm_credential_analysis")
-        if os.getenv("RIGGING_GENERATOR_SUMMARY"):
-            llm_enrichments.append("text_summarizer")
-        if os.getenv("RIGGING_GENERATOR_TRIAGE"):
-            llm_enrichments.append("finding_triage")
-
-        return ModulesListResponse(modules=llm_enrichments)
-
-    except Exception as e:
-        logger.exception(message="Error listing enabled LLM enrichment modules")
-        raise HTTPException(status_code=500, detail=f"Internal server error: {str(e)}") from e
 
 
 @router.get("/enrichments", response_model=ModulesListResponse)

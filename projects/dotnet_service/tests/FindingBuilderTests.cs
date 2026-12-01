@@ -147,7 +147,7 @@ namespace ILSpyDecompilerService.Tests
         /// <summary>
         /// For the cross-language differential check: for each analysis in $DIFF_DOTNET_CASES (Newtonsoft JSON, as the
         /// analysis service produced it), writes the old payload (the analysis as the Newtonsoft string the previous
-        /// OutputMessage carried) and the new one (the result as DaprClient serializes it) to $DIFF_DOTNET_OUT.
+        /// output message carried) and the new one (the result as DaprClient serializes it) to $DIFF_DOTNET_OUT.
         /// </summary>
         [Fact]
         public void WriteDifferentialPayloads()

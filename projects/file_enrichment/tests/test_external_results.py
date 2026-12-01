@@ -104,7 +104,7 @@ class TestDotNetContract:
         assert [d.path_suffix for d in result.derived_files] == ["decompiled.zip"]
 
     def test_stored_shape_is_unchanged(self):
-        """Nulls the C# analysis carries are normalized like DotNetOutput used to (lists/dicts, not None)."""
+        """Nulls the C# analysis carries are normalized like the previous dotnet_output payload was (lists/dicts, not None)."""
         stored = _RESULT.validate_python(fixture("dotnet_result.json")).to_enrichment_result()
         analysis = stored.results["inspect_assembly"]  # type: ignore[index]
         assert analysis["RemotingChannels"] == [] and analysis["WcfServerCalls"] == {}

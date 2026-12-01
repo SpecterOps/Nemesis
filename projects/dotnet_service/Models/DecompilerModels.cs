@@ -14,18 +14,6 @@ namespace ILSpyDecompilerService.Models
         public string? FileName { get; set; }
     }
 
-    public class OutputMessage
-    {
-        [JsonProperty("object_id")]
-        public required string ObjectId { get; set; }
-        
-        [JsonProperty("decompilation")]
-        public string? Decompilation { get; set; }
-        
-        [JsonProperty("analysis")]
-        public string? Analysis { get; set; }
-    }
-
     public class AssemblyAnalysis
     {
         [JsonPropertyName("AssemblyName")]

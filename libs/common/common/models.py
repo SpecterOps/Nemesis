@@ -138,30 +138,6 @@ class DotNetAssemblyAnalysis(BaseModel):
         return {} if v is None else v
 
 
-class DotNetOutput(NemesisModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    object_id: UUID = Field(alias="objectId")
-    decompilation: UUID | None = None
-    analysis: DotNetAssemblyAnalysis | None = None
-
-    @field_validator("analysis", mode="before")
-    @classmethod
-    def parse_analysis_json(cls, v):
-        """Parse analysis from JSON string if needed"""
-        if v is None:
-            return None
-        if isinstance(v, str):
-            import json
-
-            try:
-                return json.loads(v)
-            except Exception as e:
-                logger.warning(f"Failed to parse DotNet analysis JSON: {e}")
-                return None
-        return v
-
-
 ##########################################
 #
 # Titus Models
@@ -234,41 +210,6 @@ class TitusInput(NemesisModel):
     object_id: UUID
     workflow_id: str
     original_path: str = ""
-
-
-class TitusOutput(NemesisModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    object_id: UUID
-    workflow_id: str
-    scan_result: ScanResults
-
-    # Add a factory method to handle flexible parsing
-    @classmethod
-    def from_dict(cls, data: dict):
-        """Parse from a dictionary, handling errors more gracefully"""
-        try:
-            return cls(**data)
-        except Exception as e:
-            logger.warning(f"Error creating TitusOutput from dict: {e}")
-            # Try to construct with just the required fields
-            return cls(
-                object_id=data["object_id"],
-                workflow_id=data.get("workflow_id", ""),
-                scan_result=ScanResults(
-                    scan_duration_ms=data.get("scan_result", {}).get("scan_duration_ms", 0),
-                    bytes_scanned=data.get("scan_result", {}).get("bytes_scanned", 0),
-                    matches=data.get("scan_result", {}).get("matches", []),
-                    stats=ScanStats(
-                        blobs_seen=data.get("scan_result", {}).get("stats", {}).get("blobs_seen", 0),
-                        blobs_scanned=data.get("scan_result", {}).get("stats", {}).get("blobs_scanned", 0),
-                        bytes_seen=data.get("scan_result", {}).get("stats", {}).get("bytes_seen", 0),
-                        bytes_scanned=data.get("scan_result", {}).get("stats", {}).get("bytes_scanned", 0),
-                        matches_found=data.get("scan_result", {}).get("stats", {}).get("matches_found", 0),
-                    ),
-                    scan_type=data.get("scan_result", {}).get("scan_type", "regular"),
-                ),
-            )
 
 
 ##########################################
