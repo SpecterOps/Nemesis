@@ -14,7 +14,8 @@ from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.serialization import pkcs7, pkcs12
-from file_enrichment_modules.certificate.kdf_limits import check_kdf_limits
+from file_enrichment_modules.certificate.kdf_limits import Asn1Error, check_kdf_limits
+from file_enrichment_modules.certificate.pkcs12_hash import inspect_pkcs12
 
 logger = get_logger(__name__)
 
@@ -84,213 +85,170 @@ def load_certificates(data: bytes) -> tuple[list[x509.Certificate], str | None]:
     return [], "; ".join(errors) if errors else "No certificate found (not PEM, DER or PKCS#7)"
 
 
-def try_decrypt_with_passwords(data: bytes, file_extension: str) -> dict:
-    """Try to decrypt encrypted certificate/key with common passwords."""
-    decrypt_results = {
-        "is_encrypted": False,
+_PEM_ENCRYPTED_KEY_MARKERS = (b"-----BEGIN ENCRYPTED PRIVATE KEY-----", b"Proc-Type: 4,ENCRYPTED")
+_PEM_PRIVATE_KEY_MARKER = b"PRIVATE KEY-----"
+
+
+def _new_encryption_info(is_encrypted: bool | None) -> dict:
+    return {
+        "is_encrypted": is_encrypted,
         "password_found": None,
         "decryption_successful": False,
         "unsupported_algorithm": False,
+        "kdf_limit_exceeded": False,
         "error_details": None,
     }
 
-    # First check if the file is encrypted at all by trying to load without password
-    try:
-        if file_extension in {".pfx", ".p12"}:
-            # Try PKCS#12 without password first
-            try:
-                pkcs12.load_key_and_certificates(data, None)
-                decrypt_results.update({"is_encrypted": False, "password_found": None, "decryption_successful": True})
-                return decrypt_results
-            except ValueError:
-                # File is encrypted, continue with password attempts
-                decrypt_results["is_encrypted"] = True
-            except UnsupportedAlgorithm as e:
-                # Legacy encryption algorithm detected
-                decrypt_results["is_encrypted"] = True
-                decrypt_results["unsupported_algorithm"] = True
-                decrypt_results["error_details"] = f"Unsupported encryption algorithm: {str(e)}"
-                logger.debug("Unsupported algorithm detected when checking encryption", error=mask(e))
-        else:
-            # Try PEM private key without password
-            try:
-                serialization.load_pem_private_key(data, None)
-                decrypt_results.update({"is_encrypted": False, "password_found": None, "decryption_successful": True})
-                return decrypt_results
-            except (ValueError, TypeError):
-                # May be encrypted or may not be a private key, continue checking
-                pass
-            except UnsupportedAlgorithm as e:
-                decrypt_results["unsupported_algorithm"] = True
-                decrypt_results["error_details"] = f"Unsupported encryption algorithm: {str(e)}"
-                logger.debug("Unsupported algorithm detected", error=mask(e))
-    except Exception as e:
-        logger.debug(
-            "Unexpected exception during initial decryption check",
-            error_type=type(e).__name__,
-            error=mask(e),
-        )
-        pass
 
-    # Try with passwords if potentially encrypted
-    for password in COMMON_PASSWORDS:
+def _try_passwords(load, info: dict, passwords) -> object | None:
+    """Call load(password) for each candidate (None = no password) until one works.
+
+    Records the working password in `info` and returns what `load` returned, or None when nothing worked.
+    """
+    for password in passwords:
         try:
-            password_bytes = password.encode("utf-8")
-
-            # Try PKCS#12 (PFX/P12) format
-            if file_extension in {".pfx", ".p12"}:
-                try:
-                    pkcs12.load_key_and_certificates(data, password_bytes)
-                    decrypt_results.update(
-                        {
-                            "is_encrypted": True,
-                            "password_found": password,
-                            "decryption_successful": True,
-                            "error_details": None,
-                        }
-                    )
-                    logger.debug("Successfully decrypted PFX", password=mask(password))
-                    return decrypt_results
-                except ValueError as e:
-                    # Wrong password or other value error
-                    decrypt_results["is_encrypted"] = True
-                    logger.debug("ValueError with PFX password", password=mask(password), error=mask(e))
-                    continue
-                except UnsupportedAlgorithm as e:
-                    # Unsupported encryption algorithm - mark but continue trying
-                    decrypt_results["is_encrypted"] = True
-                    decrypt_results["unsupported_algorithm"] = True
-                    if not decrypt_results["error_details"]:
-                        decrypt_results["error_details"] = f"Unsupported encryption algorithm: {str(e)}"
-                    logger.debug(
-                        "UnsupportedAlgorithm with PFX password",
-                        password=mask(password),
-                        error=mask(e),
-                    )
-                    continue
-
-            # Try encrypted private key
-            try:
-                serialization.load_pem_private_key(data, password_bytes)
-                decrypt_results.update(
-                    {
-                        "is_encrypted": True,
-                        "password_found": password,
-                        "decryption_successful": True,
-                        "error_details": None,
-                    }
-                )
-                logger.debug("Successfully decrypted PEM private key", password=mask(password))
-                return decrypt_results
-            except ValueError as e:
-                decrypt_results["is_encrypted"] = True
-                logger.debug("ValueError with PEM key password", password=mask(password), error=mask(e))
-                continue
-            except UnsupportedAlgorithm as e:
-                decrypt_results["unsupported_algorithm"] = True
-                if not decrypt_results["error_details"]:
-                    decrypt_results["error_details"] = f"Unsupported encryption algorithm: {str(e)}"
-                logger.debug(
-                    "UnsupportedAlgorithm with PEM key password",
-                    password=mask(password),
-                    error=mask(e),
-                )
-                continue
-
-        except Exception as e:
-            logger.debug(
-                "Unexpected exception with password",
-                password=mask(password),
-                error_type=type(e).__name__,
-                error=mask(e),
-            )
+            loaded = load(None if password is None else password.encode("utf-8"))
+        except UnsupportedAlgorithm as e:
+            info["unsupported_algorithm"] = True
+            if not info["error_details"]:
+                info["error_details"] = f"Unsupported encryption algorithm: {str(e)}"
+            logger.debug("Unsupported algorithm", password=mask(password), error=mask(e))
             continue
+        except (ValueError, TypeError) as e:
+            logger.debug("Password attempt failed", password=mask(password), error=mask(e))
+            continue
+        except Exception as e:
+            logger.debug("Unexpected exception with password", error_type=type(e).__name__, error=mask(e))
+            continue
+        info["decryption_successful"] = True
+        info["password_found"] = password
+        info["error_details"] = None
+        return loaded
+    return None
 
-    return decrypt_results
+
+def _skip_for_kdf_limits(result: dict, info: dict, reason: str | None) -> None:
+    logger.warning("Skipping certificate decryption", reason=reason)
+    info["kdf_limit_exceeded"] = True
+    info["error_details"] = reason
+    result["errors"].append(f"Skipped decryption: {reason}")
+
+
+def _parse_pkcs12(data: bytes, result: dict) -> dict:
+    try:
+        structure = inspect_pkcs12(data)
+    except (Asn1Error, RecursionError) as e:
+        structure = None
+        result["errors"].append(f"PKCS#12 structure error: {e}")
+
+    # Encrypted means a password MAC or encrypted content/key bags, not merely a failed load
+    info = _new_encryption_info(structure.is_protected if structure else None)
+    result["encryption_info"] = info
+
+    pkcs12_hash = None
+    if structure and structure.is_protected:
+        pkcs12_hash = {"hash": structure.hash, "hashcat_mode": structure.hashcat_mode, "error": structure.hash_error}
+
+    # The KDF parameters come from the file: refuse to derive keys when they ask for too much work
+    kdf_check = check_kdf_limits(data, True, CERTIFICATE_MAX_KDF_ITERATIONS, CERTIFICATE_MAX_SCRYPT_WORK)
+    if not kdf_check.allowed:
+        _skip_for_kdf_limits(result, info, kdf_check.reason)
+        result["pkcs12_hash"] = pkcs12_hash
+        return result
+
+    loaded = _try_passwords(lambda pw: pkcs12.load_key_and_certificates(data, pw), info, (None, *COMMON_PASSWORDS))
+    if loaded is None:
+        if not info["unsupported_algorithm"]:
+            info["error_details"] = info["error_details"] or "none of the common passwords worked"
+        result["pkcs12_hash"] = pkcs12_hash
+        return result
+
+    if not info["password_found"]:
+        # Opened without a password: a MAC keyed with the empty password protects nothing, but content
+        # encrypted with the empty password is still encrypted (with password "")
+        if structure and structure.has_encrypted_content:
+            info["is_encrypted"] = True
+            info["password_found"] = ""
+        else:
+            info["is_encrypted"] = False
+            info["password_found"] = None
+
+    private_key, certificate, additional_certificates = loaded  # type: ignore[misc]
+    certificates = [c for c in [certificate, *(additional_certificates or [])] if c is not None]
+    _add_certificates_and_key(result, certificates, private_key)
+    return result
+
+
+def _parse_pem_or_der(data: bytes, file_extension: str, result: dict) -> dict:
+    certificates, cert_error = load_certificates(data)
+    if cert_error and file_extension in CERTIFICATE_ONLY_EXTENSIONS:
+        result["errors"].append(cert_error)
+
+    # Encrypted means an encrypted PEM private key (PKCS#8 ENCRYPTED PRIVATE KEY or legacy Proc-Type), not
+    # merely a file that does not load as a key
+    is_encrypted = any(marker in data for marker in _PEM_ENCRYPTED_KEY_MARKERS)
+    info = _new_encryption_info(is_encrypted)
+    result["encryption_info"] = info
+
+    private_key = None
+    if _PEM_PRIVATE_KEY_MARKER in data:
+        load = lambda pw: serialization.load_pem_private_key(data, pw)  # noqa: E731
+        if not is_encrypted:
+            private_key = _try_passwords(load, info, (None,))
+        else:
+            kdf_check = check_kdf_limits(data, False, CERTIFICATE_MAX_KDF_ITERATIONS, CERTIFICATE_MAX_SCRYPT_WORK)
+            if not kdf_check.allowed:
+                _skip_for_kdf_limits(result, info, kdf_check.reason)
+            else:
+                private_key = _try_passwords(load, info, COMMON_PASSWORDS)
+                if private_key is None and not info["unsupported_algorithm"]:
+                    info["error_details"] = "none of the common passwords worked"
+
+    _add_certificates_and_key(result, certificates, private_key)
+
+    try:
+        result["public_keys"].append(extract_public_key_info(serialization.load_pem_public_key(data)))
+    except Exception:
+        pass
+    return result
+
+
+def _public_key_der(key) -> bytes | None:
+    try:
+        return key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    except Exception:
+        return None
+
+
+def _add_certificates_and_key(result: dict, certificates: list, private_key) -> None:
+    """Add certificate and key details, marking the certificates the private key belongs to."""
+    key_public = _public_key_der(private_key.public_key()) if private_key is not None else None
+    for cert in certificates:
+        cert_info = extract_certificate_info(cert)
+        cert_info["has_private_key"] = key_public is not None and _public_key_der(cert.public_key()) == key_public
+        result["certificates"].append(cert_info)
+    if private_key is not None:
+        result["private_keys"].append(extract_private_key_info(private_key))
 
 
 def parse_certificate_data(data: bytes, file_extension: str) -> dict:
     """Parse certificate data and extract metadata."""
-    result = {"certificates": [], "private_keys": [], "public_keys": [], "errors": [], "encryption_info": {}}
+    result = {
+        "certificates": [],
+        "private_keys": [],
+        "public_keys": [],
+        "errors": [],
+        "encryption_info": {},
+        "pkcs12_hash": None,
+    }
 
-    is_pkcs12 = file_extension in {".pfx", ".p12"}
-
-    # The KDF parameters come from the file: refuse to derive keys when they ask for too much work
-    kdf_check = check_kdf_limits(data, is_pkcs12, CERTIFICATE_MAX_KDF_ITERATIONS, CERTIFICATE_MAX_SCRYPT_WORK)
-    if not kdf_check.allowed:
-        logger.warning("Skipping certificate decryption", reason=kdf_check.reason)
-        result["encryption_info"] = {
-            "is_encrypted": True,
-            "password_found": None,
-            "decryption_successful": False,
-            "unsupported_algorithm": False,
-            "kdf_limit_exceeded": True,
-            "error_details": kdf_check.reason,
-        }
-        result["errors"].append(f"Skipped decryption: {kdf_check.reason}")
-        if is_pkcs12:
-            return result
-        decrypt_info = result["encryption_info"]
-    else:
-        # Try password decryption first
-        decrypt_info = try_decrypt_with_passwords(data, file_extension)
-        result["encryption_info"] = decrypt_info
-
-    # Parse different certificate formats
     try:
-        # Try PKCS#12 first (PFX/P12)
         if file_extension in {".pfx", ".p12"}:
-            password = None
-            if decrypt_info["decryption_successful"] and decrypt_info["password_found"] is not None:
-                password = decrypt_info["password_found"].encode("utf-8")
-
-            try:
-                private_key, certificate, additional_certificates = pkcs12.load_key_and_certificates(data, password)
-
-                if certificate:
-                    result["certificates"].append(extract_certificate_info(certificate))
-
-                if additional_certificates:
-                    for cert in additional_certificates:
-                        result["certificates"].append(extract_certificate_info(cert))
-
-                if private_key:
-                    result["private_keys"].append(extract_private_key_info(private_key))
-
-            except Exception as e:
-                result["errors"].append(f"PKCS#12 parsing error: {str(e)}")
-
-        # Certificates: PEM bundles, DER, and PKCS#7 (.p7b/.p7c) in either encoding
-        else:
-            certificates, cert_error = load_certificates(data)
-            for cert in certificates:
-                result["certificates"].append(extract_certificate_info(cert))
-            if cert_error and file_extension in CERTIFICATE_ONLY_EXTENSIONS:
-                result["errors"].append(cert_error)
-
-            # Try to load as private key
-            password = None
-            if decrypt_info["decryption_successful"] and decrypt_info["password_found"] is not None:
-                password = decrypt_info["password_found"].encode("utf-8")
-
-            try:
-                if kdf_check.allowed:
-                    private_key = serialization.load_pem_private_key(data, password)
-                    result["private_keys"].append(extract_private_key_info(private_key))
-            except Exception:
-                pass
-
-            # Try to load as public key
-            try:
-                public_key = serialization.load_pem_public_key(data)
-                result["public_keys"].append(extract_public_key_info(public_key))
-            except Exception:
-                pass
-
+            return _parse_pkcs12(data, result)
+        return _parse_pem_or_der(data, file_extension, result)
     except Exception as e:
         result["errors"].append(f"General parsing error: {str(e)}")
-
-    return result
+        return result
 
 
 def extract_certificate_info(cert: x509.Certificate) -> dict:
@@ -307,8 +265,33 @@ def extract_certificate_info(cert: x509.Certificate) -> dict:
         "is_valid": cert.not_valid_before_utc <= now <= cert.not_valid_after_utc,
         "signature_algorithm": cert.signature_algorithm_oid._name,
         "public_key_info": extract_public_key_info(cert.public_key()),
+        "key_usage": [],
+        "extended_key_usage": [],
         "extensions": [],
     }
+
+    try:
+        key_usage = cert.extensions.get_extension_for_class(x509.KeyUsage).value
+        for name in (
+            "digital_signature",
+            "content_commitment",
+            "key_encipherment",
+            "data_encipherment",
+            "key_agreement",
+            "key_cert_sign",
+            "crl_sign",
+        ):
+            if getattr(key_usage, name):
+                info["key_usage"].append(name)
+        if key_usage.key_agreement:
+            info["key_usage"] += [n for n in ("encipher_only", "decipher_only") if getattr(key_usage, n)]
+    except Exception:
+        pass
+    try:
+        for eku in cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value:
+            info["extended_key_usage"].append(eku._name if eku._name != "Unknown OID" else eku.dotted_string)
+    except Exception:
+        pass
 
     # Extract extensions
     for ext in cert.extensions:

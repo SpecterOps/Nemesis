@@ -370,7 +370,9 @@ class TestCertificateAnalyzerLimits:
 
     @pytest.mark.asyncio
     async def test_process_parses_in_a_child_process(self, tmp_path):
-        file_enriched = SimpleNamespace(file_name="cert_with_san.pem", magic_type="PEM certificate", size=100)
+        file_enriched = SimpleNamespace(
+            file_name="cert_with_san.pem", magic_type="PEM certificate", size=100, object_id=uuid4()
+        )
         analyzer = get_analyzer()
         analyzer.storage.upload_file.return_value = uuid4()
         with patch.object(analyzer_module, "get_file_enriched_async", AsyncMock(return_value=file_enriched)):
@@ -378,6 +380,7 @@ class TestCertificateAnalyzerLimits:
         assert result is not None
         assert len(result.results["certificates"]) == 1
         assert result.transforms[0].type == "displayable_parsed"
+        assert [f.finding_name for f in result.findings] == ["private_key_recovered"]
 
     def test_worker_entry_point_honours_extension_override(self, tmp_path):
         with open(os.path.join(FIXTURES_DIR, "cert_with_san.pfx"), "rb") as f:

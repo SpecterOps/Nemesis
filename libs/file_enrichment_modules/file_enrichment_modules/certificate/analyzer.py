@@ -6,7 +6,7 @@ from pathlib import Path
 from uuid import UUID
 
 from common.logger import get_logger
-from common.models import EnrichmentResult, Transform
+from common.models import EnrichmentResult, FileObject, Finding, FindingCategory, FindingOrigin, Transform
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
 from file_enrichment_modules.certificate import parsing
@@ -19,6 +19,14 @@ logger = get_logger(__name__)
 # before any attempt, but a key bag inside an encrypted part of a PFX can only be checked after that part is
 # decrypted, so its iteration count is bounded by this timeout instead.
 CERTIFICATE_PARSE_TIMEOUT_SECONDS = float(os.getenv("CERTIFICATE_PARSE_TIMEOUT_SECONDS", "60"))
+
+
+def _password_label(password: str | None) -> str:
+    if password is None:
+        return "none"
+    if password == "":
+        return "'' (empty password)"
+    return f"'{password}'"
 
 
 class CertificateAnalyzer(EnrichmentModule):
@@ -70,8 +78,7 @@ class CertificateAnalyzer(EnrichmentModule):
             if encryption_info["is_encrypted"]:
                 report_lines.append("  - File is encrypted: YES")
                 if encryption_info["decryption_successful"]:
-                    password = encryption_info["password_found"]
-                    report_lines.append(f"  - Password found: '{password}'")
+                    report_lines.append(f"  - Password found: {_password_label(encryption_info['password_found'])}")
                 else:
                     if encryption_info.get("kdf_limit_exceeded"):
                         report_lines.append(
@@ -95,12 +102,17 @@ class CertificateAnalyzer(EnrichmentModule):
                         report_lines.append("         with a modern encryption algorithm (AES).")
                     else:
                         report_lines.append("  - Password cracking: FAILED (none of the common passwords worked)")
-                        if encryption_info.get("error_details"):
-                            report_lines.append(f"  - Details: {encryption_info['error_details']}")
             else:
                 report_lines.append("  - File is encrypted: NO")
-                if encryption_info["decryption_successful"]:
-                    report_lines.append("  - File loaded successfully without password")
+            if analysis_result["private_keys"] and encryption_info["decryption_successful"]:
+                report_lines.append("  - Private key recovered: YES")
+            pkcs12_hash = analysis_result.get("pkcs12_hash")
+            if pkcs12_hash:
+                if pkcs12_hash.get("hash"):
+                    report_lines.append(f"  - Hashcat hash (mode {pkcs12_hash['hashcat_mode']}):")
+                    report_lines.append(f"    {pkcs12_hash['hash']}")
+                else:
+                    report_lines.append(f"  - Hashcat hash: unavailable ({pkcs12_hash.get('error')})")
             report_lines.append("")
 
         # Certificates
@@ -116,6 +128,8 @@ class CertificateAnalyzer(EnrichmentModule):
                 report_lines.append(f"    - Valid Until: {cert['not_valid_after']}")
                 report_lines.append(f"    - Currently Valid: {'YES' if cert['is_valid'] else 'NO'}")
                 report_lines.append(f"    - Signature Algorithm: {cert['signature_algorithm']}")
+                if cert.get("has_private_key"):
+                    report_lines.append("    - Private Key: PRESENT (recovered from this file)")
                 report_lines.append(f"    - Public Key Type: {cert['public_key_info']['key_type']}")
                 if cert["public_key_info"].get("key_size_bits"):
                     report_lines.append(f"    - Key Size: {cert['public_key_info']['key_size_bits']} bits")
@@ -230,11 +244,111 @@ class CertificateAnalyzer(EnrichmentModule):
                 )
 
             enrichment_result.transforms = [displayable_parsed]
+            enrichment_result.findings = self._build_findings(analysis_result, file_enriched)
             return enrichment_result
 
         except Exception:
             logger.exception(message=f"Error analyzing certificate file for {file_enriched.file_name}")
             return None
+
+    def _build_findings(self, analysis_result: dict, file_enriched) -> list[Finding]:
+        findings = []
+        encryption_info = analysis_result.get("encryption_info") or {}
+
+        if analysis_result.get("private_keys") and encryption_info.get("decryption_successful"):
+            findings.append(self._private_key_finding(analysis_result, file_enriched))
+
+        pkcs12_hash = analysis_result.get("pkcs12_hash")
+        if pkcs12_hash and not encryption_info.get("decryption_successful"):
+            findings.append(self._pkcs12_hash_finding(pkcs12_hash, file_enriched))
+
+        return findings
+
+    def _private_key_finding(self, analysis_result: dict, file_enriched) -> Finding:
+        encryption_info = analysis_result["encryption_info"]
+        password = encryption_info.get("password_found") if encryption_info.get("is_encrypted") else None
+        certificates = [c for c in analysis_result["certificates"] if c.get("has_private_key")]
+
+        summary = "# Private Key Recovered\n\n"
+        summary += f"**File**: `{file_enriched.file_name}`\n\n"
+        if encryption_info.get("is_encrypted"):
+            summary += f"* **Password**: {_password_label(password)}\n"
+        else:
+            summary += "* **Password**: none (the private key is not encrypted)\n"
+        for key in analysis_result["private_keys"]:
+            size = f", {key['key_size_bits']} bits" if key.get("key_size_bits") else ""
+            curve = f", {key['curve']}" if key.get("curve") else ""
+            summary += f"* **Key**: {key['key_type']}{size}{curve}\n"
+
+        for cert in certificates:
+            summary += "\n## Certificate\n"
+            summary += f"* **Subject**: `{cert['subject']}`\n"
+            summary += f"* **Issuer**: `{cert['issuer']}`\n"
+            summary += f"* **Valid**: {cert['not_valid_before']} to {cert['not_valid_after']}"
+            summary += " (currently valid)\n" if cert.get("is_valid") else " (not currently valid)\n"
+            if cert.get("key_usage"):
+                summary += f"* **Key Usage**: {', '.join(cert['key_usage'])}\n"
+            if cert.get("extended_key_usage"):
+                summary += f"* **Extended Key Usage**: {', '.join(cert['extended_key_usage'])}\n"
+            for ext in cert.get("extensions", []):
+                for san in ext.get("subject_alternative_names", []):
+                    summary += f"* **SAN {san.get('type', '')}**: `{san.get('value', '')}`\n"
+
+        raw_data = {
+            "password": password,
+            "private_keys": analysis_result["private_keys"],
+            "certificates": [
+                {
+                    "subject": c["subject"],
+                    "issuer": c["issuer"],
+                    "serial_number": c["serial_number"],
+                    "not_valid_before": c["not_valid_before"],
+                    "not_valid_after": c["not_valid_after"],
+                    "is_valid": c["is_valid"],
+                    "key_usage": c.get("key_usage", []),
+                    "extended_key_usage": c.get("extended_key_usage", []),
+                }
+                for c in certificates
+            ],
+        }
+        return Finding(
+            category=FindingCategory.CREDENTIAL,
+            finding_name="private_key_recovered",
+            origin_type=FindingOrigin.ENRICHMENT_MODULE,
+            origin_name=self.name,
+            object_id=file_enriched.object_id,
+            severity=8,
+            raw_data=raw_data,
+            data=[FileObject(type="finding_summary", metadata={"summary": summary})],
+        )
+
+    def _pkcs12_hash_finding(self, pkcs12_hash: dict, file_enriched) -> Finding:
+        summary = "# Encrypted PKCS#12 File\n\n"
+        summary += f"**File**: `{file_enriched.file_name}`\n\n"
+        if pkcs12_hash.get("hash"):
+            summary += (
+                f"None of the common passwords worked. Crack it with hashcat mode {pkcs12_hash['hashcat_mode']}:\n"
+            )
+            summary += f"```\n{pkcs12_hash['hash']}\n```\n"
+        else:
+            summary += (
+                f"None of the common passwords worked, and no hashcat hash is available: {pkcs12_hash.get('error')}\n"
+            )
+        return Finding(
+            category=FindingCategory.EXTRACTED_HASH,
+            finding_name="encrypted_pkcs12",
+            origin_type=FindingOrigin.ENRICHMENT_MODULE,
+            origin_name=self.name,
+            object_id=file_enriched.object_id,
+            severity=5,
+            raw_data={
+                "hash": pkcs12_hash.get("hash"),
+                "hashcat_mode": pkcs12_hash.get("hashcat_mode"),
+                "hash_available": bool(pkcs12_hash.get("hash")),
+                "error": pkcs12_hash.get("error"),
+            },
+            data=[FileObject(type="finding_summary", metadata={"summary": summary})],
+        )
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
         """Process certificate file."""
