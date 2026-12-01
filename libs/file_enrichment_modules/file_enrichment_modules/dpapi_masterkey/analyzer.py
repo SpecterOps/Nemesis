@@ -210,12 +210,14 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
             if file_path:
                 # Use provided file path
                 masterkey_file = MasterKeyFile.from_file(file_path)
-                if masterkey_file.policy.value & 2:
-                    await self._create_proactive_file_linkings(file_enriched)
             else:
                 # Download the file and parse it
                 with self.storage.download(file_enriched.object_id) as temp_file:
                     masterkey_file = MasterKeyFile.from_file(temp_file.name)
+
+            # Policy bit 2: a system (LSA-protected) masterkey, decrypted with DPAPI_SYSTEM from SYSTEM/SECURITY
+            if masterkey_file.policy and masterkey_file.policy.value & 2:
+                await self._create_proactive_file_linkings(file_enriched)
 
             backup_key = masterkey_file.domain_backup_key
             mk = MasterKey(
