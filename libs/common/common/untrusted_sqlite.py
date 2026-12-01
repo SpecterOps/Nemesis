@@ -79,6 +79,27 @@ def require_tables(conn: sqlite3.Connection, *names: str) -> None:
             raise UnexpectedSqliteSchema(f"table {name!r} has generated columns: {', '.join(generated)}")
 
 
+def table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    """Lower-cased names of a table's columns."""
+    return {_text(row[1]).lower() for row in conn.execute(f"PRAGMA table_xinfo({_quote_identifier(table)})")}
+
+
+def select_list(conn: sqlite3.Connection, table: str, columns: list[str], *, required: tuple[str, ...] = ()) -> str:
+    """SELECT list reading `columns` from `table` in order, with NULL for each one the table doesn't have.
+
+    Browser databases gain columns over versions (Chromium's cookies.last_update_utc, logins.date_password_modified),
+    so older files and Electron apps lack some; selecting them would fail the whole file with "no such column".
+    Raises UnexpectedSqliteSchema if any `required` column is missing.
+    """
+    present = table_columns(conn, table)
+    missing = [c for c in required if c.lower() not in present]
+    if missing:
+        raise UnexpectedSqliteSchema(f"table {table!r} is missing column(s): {', '.join(missing)}")
+    return ", ".join(
+        _quote_identifier(c) if c.lower() in present else f"NULL AS {_quote_identifier(c)}" for c in columns
+    )
+
+
 def read_untrusted_sqlite[T](
     path: str | Path,
     reader: Callable[[sqlite3.Connection], T],

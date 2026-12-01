@@ -8,7 +8,7 @@ import asyncpg
 from common.logger import get_logger
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
-from common.untrusted_sqlite import read_untrusted_sqlite_async, require_tables
+from common.untrusted_sqlite import read_untrusted_sqlite_async, require_tables, select_list
 from nemesis_dpapi import Blob, DpapiManager
 
 from .helpers import (
@@ -114,17 +114,31 @@ def _translate_samesite(samesite_int: int) -> str:
     return samesite_map.get(samesite_int, "Unknown")
 
 
+COOKIE_COLUMNS = [
+    "host_key",
+    "name",
+    "path",
+    "creation_utc",
+    "expires_utc",
+    "last_access_utc",
+    "last_update_utc",
+    "is_secure",
+    "is_httponly",
+    "is_persistent",
+    "samesite",
+    "source_port",
+    "encrypted_value",
+]
+
+
 def _read_cookie_rows(conn: sqlite3.Connection) -> tuple[int | None, list[tuple]]:
     """Return the DB's `meta` version (decides whether values carry a domain hash) and its cookie rows."""
     conn.text_factory = bytes  # Get raw bytes, we'll handle text decoding manually
     require_tables(conn, "cookies")
     meta_version = read_cookie_db_meta_version(conn)
-    rows = conn.execute("""
-        SELECT host_key, name, path, creation_utc, expires_utc, last_access_utc,
-               last_update_utc, is_secure, is_httponly, is_persistent, samesite,
-               source_port, encrypted_value
-        FROM cookies
-    """).fetchall()
+    # Columns added over Chromium versions (last_update_utc: cookie DB v18, ~Chrome 114) read as NULL when absent
+    columns = select_list(conn, "cookies", COOKIE_COLUMNS, required=("host_key", "name", "encrypted_value"))
+    rows = conn.execute(f"SELECT {columns} FROM cookies").fetchall()
     return meta_version, rows
 
 
@@ -175,7 +189,12 @@ async def _insert_cookies(
                 encrypted_value = b""
 
             # Detect encryption type and get masterkey GUID (if applicable)
-            encryption_type, masterkey_guid = detect_encryption_type(encrypted_value)
+            try:
+                encryption_type, masterkey_guid = detect_encryption_type(encrypted_value)
+            except Exception as e:
+                # One malformed value is stored undecrypted rather than failing every row of the file (audit #121)
+                logger.warning("Unparseable encrypted cookie value; storing it undecrypted", error=str(e)[:200])
+                encryption_type, masterkey_guid = "unknown", None
             is_decrypted = False
             value_dec = None
             if masterkey_guid and dpapi_manager:

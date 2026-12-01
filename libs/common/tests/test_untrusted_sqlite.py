@@ -15,6 +15,8 @@ from common.untrusted_sqlite import (
     read_untrusted_sqlite_async,
     require_tables,
     schema_objects,
+    select_list,
+    table_columns,
 )
 
 # A recursive query that returns no row and never terminates, as in the crafted Cookies file
@@ -277,3 +279,23 @@ async def test_read_schema_objects_async_of_a_non_database_is_empty(tmp_path):
     path.write_bytes(b"SQLite format 3\x00" + b"\xff" * 4096)
     assert await read_schema_objects_async(path) == {}
     assert await read_schema_objects_async(tmp_path / "missing") == {}
+
+
+# --- select_list: columns a table may not have (browser schema versions) ---
+
+
+def test_select_list_reads_missing_optional_columns_as_null(tmp_path):
+    db = make_db(tmp_path / "a.db", 'CREATE TABLE t (a, "we""ird", c)', "INSERT INTO t VALUES (1, 2, 3)")
+    conn = sqlite3.connect(db)
+    assert table_columns(conn, "t") == {"a", 'we"ird', "c"}
+    columns = select_list(conn, "t", ["c", "missing", 'we"ird', "A"], required=("a",))
+    assert conn.execute(f"SELECT {columns} FROM t").fetchall() == [(3, None, 2, 1)]
+    conn.close()
+
+
+def test_select_list_refuses_a_missing_required_column(tmp_path):
+    db = make_db(tmp_path / "a.db", "CREATE TABLE t (a)")
+    conn = sqlite3.connect(db)
+    with pytest.raises(UnexpectedSqliteSchema, match="missing column.*b"):
+        select_list(conn, "t", ["a", "b"], required=("b",))
+    conn.close()
