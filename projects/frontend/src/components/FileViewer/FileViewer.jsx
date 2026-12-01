@@ -22,6 +22,7 @@ import { useLazyFileContent } from './useLazyFileContent';
 import EnrichmentStatusSection from './EnrichmentStatusSection';
 import FileDetailsSection from './FileDetailsSection';
 import { getMonacoLanguage } from './languageMap';
+import DecompilePanel from './DecompilePanel';
 import LinkedFilesSection from './LinkedFilesSection';
 import MonacoContentViewer from './MonacoViewer';
 import SCCMLogViewer from './SCCMLogViewer';
@@ -1638,6 +1639,7 @@ const FileViewer = () => {
               >
                 Findings: {fileData.findingsByObjectId_aggregate?.aggregate?.count || 0}
               </button>
+              <DecompilePanel fileData={fileData} />
               {shouldShowContainerAnalysisButton() && (
                 <button
                   type="button"

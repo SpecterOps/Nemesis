@@ -125,6 +125,10 @@ async def test_pe_with_pdb_from_a_store(store):
     assert set(t) == {"decompiled_source", "decompiled_header", "disassembly", "decompilation", "pdb"}
     assert storage.objects[t["decompiled_source"].object_id].startswith(b"int DllMain")
     assert t["decompiled_source"].metadata.display_title == "Decompiled source (kuna)"
+    assert {
+        t[k].metadata.display_type_in_dashboard for k in ("decompiled_source", "decompiled_header", "disassembly")
+    } == {"monaco"}
+    assert t["decompilation"].metadata.display_type_in_dashboard is None
     assert t["decompilation"].metadata.offer_as_download and t["decompilation"].metadata.file_name.endswith(".zip")
     assert t["pdb"].metadata.symbols.store == "Microsoft" and t["pdb"].metadata.symbols.guid == GUID
     assert storage.objects[t["pdb"].object_id].startswith(symbols.MSF7_MAGIC)

@@ -585,6 +585,8 @@ class DecompilationMetadata(NemesisModel):
     file_name: str
     display_title: str
     offer_as_download: bool = False
+    # "monaco": shown as a tab on the file's page (source, header, disassembly)
+    display_type_in_dashboard: Literal["monaco"] | None = None
     symbols: DecompilerSymbols | None = None
     duration_s: float | None = None
     error: str | None = None

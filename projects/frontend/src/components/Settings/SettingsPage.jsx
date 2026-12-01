@@ -1,8 +1,9 @@
 import { useUser } from '@/contexts/UserContext';
-import { AlertTriangle, Bell, Bot, Calendar, Database, Edit3, Save, Trash2, User, X } from 'lucide-react';
+import { AlertTriangle, Bell, Binary, Bot, Calendar, Database, Edit3, Save, Trash2, User, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import Dialog from '../ui/dialog';
 import ThemeToggle from '@/components/ThemeToggle';
+import SymbolStoresEditor from './SymbolStoresEditor';
 
 // SettingsSection component remains the same
 const SettingsSection = ({ icon: Icon, title, description = null, children }) => (
@@ -1180,6 +1181,15 @@ const SettingsPage = () => {
               </div>
             )}
           </div>
+        </SettingsSection>
+
+        {/* Symbol stores the decompiler service queries for PDBs */}
+        <SettingsSection
+          icon={Binary}
+          title="Symbol Stores"
+          description="Where the Decompile button looks up PDB symbols for PE files (SYMSRV-layout HTTP(S) stores)"
+        >
+          <SymbolStoresEditor />
         </SettingsSection>
 
         {/* Alert Information section - shown when alert channels are configured, or when they couldn't be read */}

@@ -220,13 +220,14 @@ class Runner:
         symbols_info: DecompilerSymbols | None,
         duration: float,
     ) -> list[DecompilerTransform]:
-        def meta(output_name: str, title: str, download: bool) -> DecompilationMetadata:
+        def meta(output_name: str, title: str, download: bool, viewable: bool) -> DecompilationMetadata:
             return DecompilationMetadata(
                 decompiler=backend.name,
                 status="completed",
                 file_name=output_name,
                 display_title=f"{title} ({backend.display_name})",
                 offer_as_download=download,
+                display_type_in_dashboard="monaco" if viewable else None,
                 symbols=symbols_info,
                 duration_s=round(duration, 2),
             )
@@ -241,7 +242,7 @@ class Runner:
                 DecompilerTransform(
                     type=transform_type,  # pyright: ignore[reportArgumentType]
                     object_id=object_id,
-                    metadata=meta(f"{file_name}{output.path.suffix}", title, False),
+                    metadata=meta(f"{file_name}{output.path.suffix}", title, False, True),
                 )
             )
         archive = out_dir.parent / f"{file_name}.{backend.name}.zip"
@@ -252,7 +253,7 @@ class Runner:
             DecompilerTransform(
                 type="decompilation",
                 object_id=self.storage.upload_file(str(archive)),
-                metadata=meta(archive.name, "Decompilation", True),
+                metadata=meta(archive.name, "Decompilation", True, False),
             )
         )
         return transforms
