@@ -90,8 +90,96 @@ def convert_chromium_timestamp(timestamp: int, str_format: bool = False) -> date
         return None
 
 
+# Per-user data directories of Chromium-based browsers, relative to the user's home/profile directory, mapped to the
+# browser name stored with the rows. Each channel gets its own name: Chrome and Chrome Beta have separate Local State
+# keys, so they must not share a (username, browser) key.
+_WINDOWS_BROWSER_DIRS = {
+    "appdata/local/google/chrome/user data": "chrome",
+    "appdata/local/google/chrome beta/user data": "chrome-beta",
+    "appdata/local/google/chrome dev/user data": "chrome-dev",
+    "appdata/local/google/chrome sxs/user data": "chrome-canary",
+    "appdata/local/chromium/user data": "chromium",
+    "appdata/local/microsoft/edge/user data": "edge",
+    "appdata/local/microsoft/edge beta/user data": "edge-beta",
+    "appdata/local/microsoft/edge dev/user data": "edge-dev",
+    "appdata/local/microsoft/edge sxs/user data": "edge-canary",
+    "appdata/local/bravesoftware/brave-browser/user data": "brave",
+    "appdata/local/bravesoftware/brave-browser-beta/user data": "brave-beta",
+    "appdata/local/bravesoftware/brave-browser-nightly/user data": "brave-nightly",
+    "appdata/local/vivaldi/user data": "vivaldi",
+    "appdata/roaming/opera software/opera stable": "opera",
+    "appdata/local/opera software/opera stable": "opera",
+    "appdata/roaming/opera software/opera gx stable": "opera-gx",
+    "appdata/local/opera software/opera gx stable": "opera-gx",
+    # Windows XP layout
+    "local settings/application data/google/chrome/user data": "chrome",
+    "local settings/application data/chromium/user data": "chromium",
+}
+
+_MACOS_BROWSER_DIRS = {
+    "library/application support/google/chrome": "chrome",
+    "library/application support/google/chrome beta": "chrome-beta",
+    "library/application support/google/chrome dev": "chrome-dev",
+    "library/application support/google/chrome canary": "chrome-canary",
+    "library/application support/chromium": "chromium",
+    "library/application support/microsoft edge": "edge",
+    "library/application support/microsoft edge beta": "edge-beta",
+    "library/application support/microsoft edge dev": "edge-dev",
+    "library/application support/microsoft edge canary": "edge-canary",
+    "library/application support/bravesoftware/brave-browser": "brave",
+    "library/application support/bravesoftware/brave-browser-beta": "brave-beta",
+    "library/application support/bravesoftware/brave-browser-nightly": "brave-nightly",
+    "library/application support/vivaldi": "vivaldi",
+    "library/application support/com.operasoftware.opera": "opera",
+    "library/application support/com.operasoftware.operagx": "opera-gx",
+}
+
+_LINUX_BROWSER_DIRS = {
+    ".config/google-chrome": "chrome",
+    ".config/google-chrome-beta": "chrome-beta",
+    ".config/google-chrome-unstable": "chrome-dev",
+    ".config/chromium": "chromium",
+    "snap/chromium/common/chromium": "chromium",
+    ".config/microsoft-edge": "edge",
+    ".config/microsoft-edge-beta": "edge-beta",
+    ".config/microsoft-edge-dev": "edge-dev",
+    ".config/bravesoftware/brave-browser": "brave",
+    ".config/bravesoftware/brave-browser-beta": "brave-beta",
+    ".config/bravesoftware/brave-browser-nightly": "brave-nightly",
+    ".config/vivaldi": "vivaldi",
+    ".config/opera": "opera",
+    ".config/opera-beta": "opera-beta",
+}
+
+# The user's home directory must start the path (after an optional drive letter or UNC share), so a copy of another
+# user's profile nested inside some other directory or archive (".../evil.zip/Users/admin/AppData/...") is never
+# attributed to that user.
+_WINDOWS_HOME = re.compile(
+    r"^(?://[^/]+/[^/]+/|/?[a-z]:?/|/)?(?:users|documents and settings)/(?P<username>[^/]+)/(?P<rest>.*)$",
+    re.IGNORECASE,
+)
+_MACOS_HOME = re.compile(r"^/users/(?P<username>[^/]+)/(?P<rest>library/.*)$", re.IGNORECASE)
+_LINUX_HOME = re.compile(r"^/(?:home/(?P<username>[^/]+)|(?P<root>root))/(?P<rest>.*)$", re.IGNORECASE)
+_FLATPAK_CONFIG = re.compile(r"^\.var/app/[^/]+/config/(?P<rest>.*)$", re.IGNORECASE)
+
+
+def _match_browser_dir(rest: str, browser_dirs: dict[str, str]) -> str:
+    """Return the browser whose data directory `rest` (path below the home directory) starts with, else "unknown"."""
+    lowered = rest.lower()
+    best = None
+    for prefix, browser in browser_dirs.items():
+        if (lowered == prefix or lowered.startswith(prefix + "/")) and (best is None or len(prefix) > len(best[0])):
+            best = (prefix, browser)
+    return best[1] if best else "unknown"
+
+
 def parse_chromium_file_path(file_path: str) -> tuple[str | None, str]:
     """Extract username and browser from Chromium file path.
+
+    Windows (C:/Users/<user>/AppData/...), macOS (/Users/<user>/Library/Application Support/...) and Linux
+    (/home/<user>/.config/...) profile layouts are recognised for Chrome (stable/Beta/Dev/Canary), Chromium, Edge,
+    Brave, Opera/Opera GX and Vivaldi. When the path is under a user's home but the browser directory is not recognised
+    (a renamed or backup folder such as "Google_old"), the username is still returned with browser "unknown".
 
     Args:
         file_path: Path to the Chromium file
@@ -99,31 +187,24 @@ def parse_chromium_file_path(file_path: str) -> tuple[str | None, str]:
     Returns:
         Tuple of (username, browser_name)
     """
+    path = (file_path or "").replace("\\", "/")
 
-    # Chrome/Edge/Brave pattern
-    match = re.search(
-        r".*/(?P<username>[^/]+)/AppData/Local/(?:Google|Microsoft|BraveSoftware)/(?P<browser>Chrome|Edge|Brave-Browser)/",
-        file_path,
-        re.IGNORECASE,
-    )
-
+    match = _MACOS_HOME.match(path)
     if match:
-        username = match.group("username").lower()
-        browser_str = match.group("browser").lower()
+        return match.group("username").lower(), _match_browser_dir(match.group("rest"), _MACOS_BROWSER_DIRS)
 
-        if "chrome" in browser_str:
-            return username, "chrome"
-        elif "edge" in browser_str:
-            return username, "edge"
-        elif "brave" in browser_str:
-            return username, "brave"
-
-    # Opera pattern
-    match = re.search(r".*/(?P<username>[^/]+)/AppData/Roaming/Opera Software/Opera Stable/", file_path, re.IGNORECASE)
-
+    match = _WINDOWS_HOME.match(path)
     if match:
-        username = match.group("username").lower()
-        return username, "opera"
+        return match.group("username").lower(), _match_browser_dir(match.group("rest"), _WINDOWS_BROWSER_DIRS)
+
+    match = _LINUX_HOME.match(path)
+    if match:
+        username = (match.group("username") or match.group("root")).lower()
+        rest = match.group("rest")
+        flatpak = _FLATPAK_CONFIG.match(rest)
+        if flatpak:
+            rest = ".config/" + flatpak.group("rest")
+        return username, _match_browser_dir(rest, _LINUX_BROWSER_DIRS)
 
     return None, "unknown"
 

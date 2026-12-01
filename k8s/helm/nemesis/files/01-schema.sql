@@ -755,8 +755,9 @@ CREATE TABLE IF NOT EXISTS chromium.history (
     FOREIGN KEY (originating_object_id) REFERENCES files_enriched(object_id) ON DELETE CASCADE
 );
 -- Rows from an unknown source never merge: they may come from different machines.
+-- NULLS NOT DISTINCT: rows with no username (unrecognised path) or NULL values still hit the conflict on re-ingest.
 CREATE UNIQUE INDEX IF NOT EXISTS chromium_history_source_key ON chromium.history (project, source, username, browser, url, title, last_visit_time)
-    WHERE source <> 'unknown://unknown';
+    NULLS NOT DISTINCT WHERE source <> 'unknown://unknown';
 
 -- "downloads" table in "History" file
 CREATE TABLE IF NOT EXISTS chromium.downloads (
@@ -777,8 +778,9 @@ CREATE TABLE IF NOT EXISTS chromium.downloads (
     FOREIGN KEY (originating_object_id) REFERENCES files_enriched(object_id) ON DELETE CASCADE
 );
 -- Rows from an unknown source never merge: they may come from different machines.
+-- NULLS NOT DISTINCT: rows with no username (unrecognised path) or NULL values still hit the conflict on re-ingest.
 CREATE UNIQUE INDEX IF NOT EXISTS chromium_downloads_source_key ON chromium.downloads (project, source, username, browser, url, download_path, start_time)
-    WHERE source <> 'unknown://unknown';
+    NULLS NOT DISTINCT WHERE source <> 'unknown://unknown';
 
 -- extracted from a Chromium "Local State" file
 CREATE TABLE chromium.state_keys (
@@ -861,8 +863,9 @@ CREATE TABLE IF NOT EXISTS chromium.logins (
     FOREIGN KEY (state_key_id) REFERENCES chromium.state_keys(id) ON DELETE SET NULL
 );
 -- Rows from an unknown source never merge: they may come from different machines.
+-- NULLS NOT DISTINCT: rows with no username (unrecognised path) or NULL values still hit the conflict on re-ingest.
 CREATE UNIQUE INDEX IF NOT EXISTS chromium_logins_source_key ON chromium.logins (project, source, username, browser, origin_url, username_value)
-    WHERE source <> 'unknown://unknown';
+    NULLS NOT DISTINCT WHERE source <> 'unknown://unknown';
 
 -- "cookies" table in "Cookies" file
 CREATE TABLE IF NOT EXISTS chromium.cookies (
@@ -899,8 +902,9 @@ CREATE TABLE IF NOT EXISTS chromium.cookies (
     FOREIGN KEY (state_key_id) REFERENCES chromium.state_keys(id) ON DELETE SET NULL
 );
 -- Rows from an unknown source never merge: they may come from different machines.
+-- NULLS NOT DISTINCT: rows with no username (unrecognised path) or NULL values still hit the conflict on re-ingest.
 CREATE UNIQUE INDEX IF NOT EXISTS chromium_cookies_source_key ON chromium.cookies (project, source, username, browser, host_key, name, path)
-    WHERE source <> 'unknown://unknown';
+    NULLS NOT DISTINCT WHERE source <> 'unknown://unknown';
 
 -- DPAPI tables
 CREATE SCHEMA dpapi;
