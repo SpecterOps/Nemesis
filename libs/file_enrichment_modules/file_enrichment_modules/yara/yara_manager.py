@@ -23,6 +23,46 @@ YARA_MAX_MATCHES_PER_PATTERN = int(os.getenv("YARA_MAX_MATCHES_PER_PATTERN", "10
 check_directory_exists(YARA_RULES_FOLDER_PATH)
 
 
+def compile_rule_groups(
+    compiler: yara_x.Compiler, groups: dict[str, list[tuple[str, str]]]
+) -> tuple[list[tuple[str, str]], list[tuple[str, str, str]]]:
+    """Add rules to `compiler`, one namespace per group (a rule file, or a source in the database).
+
+    Rules in a group are compiled together, so a rule can use the private/global helper rules of its own file, whatever
+    order they are stored in: rules that fail are retried after the rest of the group, until a pass adds nothing new.
+    A rule that still fails (a syntax error, or a reference to a rule that does not compile) is skipped without
+    dropping the rest of its group.
+
+    Args:
+        compiler: The compiler to add the rules to
+        groups: namespace -> [(rule_name, rule_text)]
+
+    Returns:
+        ([(namespace, rule_name)] added, [(namespace, rule_name, error)] skipped)
+    """
+    added: list[tuple[str, str]] = []
+    failed: list[tuple[str, str, str]] = []
+    for namespace, rules in groups.items():
+        compiler.new_namespace(namespace)
+        pending = list(rules)
+        errors: dict[str, str] = {}
+        while pending:
+            still_pending = []
+            for rule_name, rule_text in pending:
+                try:
+                    # A failed add_source leaves the compiler unchanged
+                    compiler.add_source(rule_text, origin=namespace)
+                    added.append((namespace, rule_name))
+                except Exception as e:
+                    errors[rule_name] = str(e)
+                    still_pending.append((rule_name, rule_text))
+            if len(still_pending) == len(pending):
+                break
+            pending = still_pending
+        failed.extend((namespace, rule_name, errors[rule_name]) for rule_name, _ in pending)
+    return added, failed
+
+
 class YaraRuleManager:
     _thread_local = threading.local()
 
@@ -62,6 +102,7 @@ class YaraRuleManager:
         try:
             disk_sources = {}
             disk_rules = {}  # Store rule name to content mapping
+            file_groups: dict[str, list[tuple[str, str]]] = {}  # file -> [(rule_name, rule_text)] in file order
 
             # First load and parse all disk rules (only .yar and .yara extensions are supported)
             yara_file_paths = glob.glob(f"{YARA_RULES_FOLDER_PATH}**/*.yar*", recursive=True)
@@ -75,31 +116,33 @@ class YaraRuleManager:
                         for parsed_rule in parsed_rules:
                             rule_name = parsed_rule.get("rule_name")
                             if rule_name:
-                                disk_rules[rule_name] = plyara_utils.rebuild_yara_rule(parsed_rule)
+                                if rule_name in disk_sources:
+                                    logger.warning(
+                                        "Duplicate yara rule name on disk; keeping the first",
+                                        rule=rule_name,
+                                        path=path,
+                                        first_path=disk_sources[rule_name],
+                                    )
+                                    continue
+                                rule_text = plyara_utils.rebuild_yara_rule(parsed_rule)
+                                disk_rules[rule_name] = rule_text
                                 disk_sources[rule_name] = path
-                        self.parser.clear()
+                                file_groups.setdefault(path, []).append((rule_name, rule_text))
                 except Exception as e:
                     logger.warn("Error parsing Yara file", path=path)
                     logger.debug(f"Error parsing Yara file: {e}", path=path)
                     continue
+                finally:
+                    self.parser.clear()
 
             if disk_rules:
-                # Try to compile all disk rules first to validate them
-                try:
-                    compiler = yara_x.Compiler()
-                    for rule_name, rule_text in disk_rules.items():
-                        try:
-                            compiler.add_source(rule_text, origin=disk_sources[rule_name])
-                        except Exception as e:
-                            logger.warn("Error compiling disk rule", rule=rule_name)
-                            logger.debug(f"Error compiling disk rule {rule_name} : {e}")
-                    # Test compilation
-                    compiler.build()
-                    logger.info(f"Successfully built {len(disk_rules)} disk rules")
-                except Exception as e:
-                    logger.warn("Error compiling disk rules")
-                    logger.debug(f"Error compiling disk rules: {e}")
-                    return
+                # Validate each file as a unit (its rules may reference each other); only rules that compile are stored
+                compiler = yara_x.Compiler()
+                _, failed = compile_rule_groups(compiler, file_groups)
+                for path, rule_name, error in failed:
+                    logger.warning("Skipping yara rule that does not compile", rule=rule_name, path=path, error=error)
+                    disk_rules.pop(rule_name, None)
+                logger.info(f"Validated {len(disk_rules)} disk rules", skipped=len(failed))
 
                 # Insert rules into database if they don't exist
                 if not self.asyncpg_pool:
@@ -173,7 +216,6 @@ class YaraRuleManager:
         try:
             # Create a new compiler instance
             self._compiler = yara_x.Compiler()
-            valid_rules = 0
 
             async with self.asyncpg_pool.acquire() as conn:
                 rules = await conn.fetch("""
@@ -185,21 +227,16 @@ class YaraRuleManager:
 
             logger.info(f"Loading {len(rules)} yara rules from the database")
 
-            # Try to add each rule to the compiler
+            # Compile each source (a rule file, or rules added through the API) as its own namespace, so rules can use
+            # the helper rules they were written with; one bad rule only skips itself
+            groups: dict[str, list[tuple[str, str]]] = {}
             for rule in rules:
-                try:
-                    # Test compile the individual rule first
-                    test_compiler = yara_x.Compiler()
-                    test_compiler.add_source(rule["content"], origin=rule.get("source", "database"))
-                    test_compiler.build()
+                groups.setdefault(rule["source"] or "database", []).append((rule["name"], rule["content"]))
 
-                    # If test compilation succeeds, add to main compiler
-                    self._compiler.add_source(rule["content"], origin=rule.get("source", "database"))
-                    valid_rules += 1
-                except Exception as e:
-                    logger.warn(f"Error compiling database Yara rule '{rule['name']}': {e}")
-                    logger.debug("Error compiling database rule", rule=rule["name"])
-                    continue
+            added, failed = compile_rule_groups(self._compiler, groups)
+            for source, rule_name, error in failed:
+                logger.warning("Error compiling database Yara rule", rule=rule_name, source=source, error=error)
+            valid_rules = len(added)
 
             logger.info(f"{valid_rules} valid yara rules compiled from the database")
 

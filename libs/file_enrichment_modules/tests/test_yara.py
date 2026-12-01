@@ -171,3 +171,127 @@ def test_default_limit_is_ten_thousand():
     from file_enrichment_modules.yara import yara_manager
 
     assert yara_manager.YARA_MAX_MATCHES_PER_PATTERN == 10_000
+
+
+# --- rules that reference other rules compile as a unit (#100) ---
+
+HELPER_FILE = """
+private rule is_pe { strings: $mz = "MZ" condition: $mz at 0 }
+rule pe_with_marker { strings: $m = "MARKER" condition: is_pe and $m }
+rule broken_rule { strings: $a = "x" condition: $b }
+rule plain_marker { strings: $m = "MARKER" condition: $m }
+"""
+
+
+def _fake_pool(conn):
+    from unittest.mock import AsyncMock, MagicMock
+
+    pool = MagicMock()
+    pool.acquire.return_value.__aenter__ = AsyncMock(return_value=conn)
+    pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+    return pool
+
+
+def _matches(manager, data: bytes) -> set[str]:
+    manager._clear_scanner()
+    return {r.identifier for r in manager.match(data)}
+
+
+def test_compile_rule_groups_resolves_dependencies_out_of_order():
+    from file_enrichment_modules.yara.yara_manager import compile_rule_groups
+
+    compiler = yara_x.Compiler()
+    groups = {
+        "a.yar": [
+            ("uses_helper", "rule uses_helper { condition: helper }"),  # stored before its helper
+            ("helper", 'private rule helper { strings: $a = "abc" condition: $a }'),
+            ("bad", "rule bad { condition: nope }"),
+        ],
+        "b.yar": [
+            ("g", "global rule g { condition: filesize < 10 }"),
+            ("b_rule", 'rule b_rule { strings: $a = "abc" condition: $a }'),
+        ],
+    }
+    added, failed = compile_rule_groups(compiler, groups)
+    assert sorted(added) == [("a.yar", "helper"), ("a.yar", "uses_helper"), ("b.yar", "b_rule"), ("b.yar", "g")]
+    assert [(ns, name) for ns, name, _ in failed] == [("a.yar", "bad")]
+    assert "nope" in failed[0][2]
+
+    rules = compiler.build()
+    assert {r.identifier for r in yara_x.Scanner(rules).scan(b"abc").matching_rules} == {"uses_helper", "g", "b_rule"}
+    # b.yar's global rule only gates b.yar's rules
+    long_data = b"abc" + b"x" * 20
+    assert {r.identifier for r in yara_x.Scanner(rules).scan(long_data).matching_rules} == {"uses_helper"}
+
+
+def test_a_rule_referencing_another_files_helper_is_skipped():
+    from file_enrichment_modules.yara.yara_manager import compile_rule_groups
+
+    compiler = yara_x.Compiler()
+    groups = {
+        "a.yar": [("helper", 'private rule helper { strings: $a = "abc" condition: $a }')],
+        "b.yar": [("other", "rule other { condition: helper }"), ("fine", "rule fine { condition: true }")],
+    }
+    added, failed = compile_rule_groups(compiler, groups)
+    assert ("b.yar", "fine") in added
+    assert [(ns, name) for ns, name, _ in failed] == [("b.yar", "other")]
+
+
+@pytest.mark.asyncio
+async def test_db_rules_with_private_helpers_are_loaded():
+    from unittest.mock import AsyncMock, MagicMock
+
+    import plyara
+    from file_enrichment_modules.yara import yara_manager
+    from plyara import utils as plyara_utils
+
+    parsed = plyara.Plyara().parse_string(HELPER_FILE)
+    rows = [
+        {"name": r["rule_name"], "content": plyara_utils.rebuild_yara_rule(r), "source": "/rules/x.yar"} for r in parsed
+    ]
+    rows.append({"name": "api_rule", "content": 'rule api_rule { strings: $a = "API" condition: $a }', "source": None})
+    rows.sort(key=lambda r: r["name"])  # the database returns rules ORDER BY name, not in file order
+
+    conn = MagicMock(fetch=AsyncMock(return_value=rows))
+    manager = yara_manager.YaraRuleManager()
+    manager.asyncpg_pool = _fake_pool(conn)
+    await manager.load_db_rules()
+
+    assert _matches(manager, b"MZ....MARKER") == {"pe_with_marker", "plain_marker"}
+    assert _matches(manager, b"..MARKER") == {"plain_marker"}
+    assert _matches(manager, b"API") == {"api_rule"}
+    manager._clear_scanner()
+
+
+@pytest.mark.asyncio
+async def test_db_rules_all_broken_leaves_nothing_compiled():
+    from unittest.mock import AsyncMock, MagicMock
+
+    from file_enrichment_modules.yara import yara_manager
+
+    conn = MagicMock(fetch=AsyncMock(return_value=[{"name": "bad", "content": "rule bad {", "source": "x"}]))
+    manager = yara_manager.YaraRuleManager()
+    manager.asyncpg_pool = _fake_pool(conn)
+    await manager.load_db_rules()
+    assert manager._compiled_rules is None
+
+
+@pytest.mark.asyncio
+async def test_disk_rules_validated_per_file(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from file_enrichment_modules.yara import yara_manager
+
+    (tmp_path / "helpers.yar").write_text(HELPER_FILE)
+    (tmp_path / "other.yara").write_text("rule other_file { condition: is_pe }\nrule ok2 { condition: true }\n")
+    (tmp_path / "garbage.yar").write_text("this is not yara {{{")
+    monkeypatch.setattr(yara_manager, "YARA_RULES_FOLDER_PATH", f"{tmp_path}/")
+
+    conn = MagicMock(execute=AsyncMock())
+    manager = yara_manager.YaraRuleManager()
+    manager.asyncpg_pool = _fake_pool(conn)
+    await manager._process_disk_rules()
+
+    inserted = {call.args[1]: call.args[3] for call in conn.execute.call_args_list}
+    assert set(inserted) == {"is_pe", "pe_with_marker", "plain_marker", "ok2"}
+    assert inserted["pe_with_marker"] == f"{tmp_path}/helpers.yar"
