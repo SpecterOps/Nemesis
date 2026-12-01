@@ -75,17 +75,20 @@ class WriteOnceViolationError(StorageError):
     non-NULL value, it cannot be changed to a different value.
     """
 
-    def __init__(self, entity_type: str, entity_id: str, fields: list[str]) -> None:
+    def __init__(self, entity_type: str, entity_id: str, fields: list[str], plaintext_conflict=None) -> None:
         """Initialize WriteOnceViolationError.
 
         Args:
             entity_type: The type of entity (e.g., "masterkey", "backup_key")
             entity_id: The identifier of the entity (e.g., GUID)
             fields: List of field names that have write-once violations
+            plaintext_conflict: For masterkeys, the validation.PlaintextConflict when two different plaintexts
+                were offered for the GUID (provenance only, no key material)
         """
         self.entity_type = entity_type
         self.entity_id = entity_id
         self.fields = fields
+        self.plaintext_conflict = plaintext_conflict
 
         fields_str = ", ".join(f"'{f}'" for f in fields)
         super().__init__(

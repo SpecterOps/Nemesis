@@ -23,6 +23,9 @@ BCRYPT_KEY_DATA_BLOB_MAGIC = 0x4D42444B  # 'KDBM'
 BCRYPT_RSAPUBLIC_MAGIC = 0x31415352  # 'RSA1'
 BCRYPT_RSAPRIVATE_MAGIC = 0x32415352  # 'RSA2'
 BCRYPT_RSAFULLPRIVATE_BLOB = 0x33415352  # 'RSA3'
+BCRYPT_KEY_DATA_BLOB_VERSION1 = 1
+# "Google Chromekey1" is an AES-256 key
+CHROMEKEY_LENGTH = 32
 
 
 @dataclass
@@ -324,23 +327,34 @@ def check_bcrypt_key_blob(key_data: bytes) -> BcryptKeyDataBlobHeader | None:
     else:
         logger.debug(
             f"Key data does not contain BCRYPT_KEY_DATA_BLOB_HEADER "
-            f"(magic: 0x{struct.unpack('<I', key_data[:4])[0]:08X} vs expected 0x{BCRYPT_KEY_DATA_BLOB_MAGIC:08X})"
+            f"(first bytes: {key_data[:4].hex()} vs expected magic 0x{BCRYPT_KEY_DATA_BLOB_MAGIC:08X})"
         )
 
     return header
 
 
 def extract_final_key_material(decrypted_data: bytes) -> bytes | None:
-    """Extract final 32-byte key material from BCRYPT_KEY_DATA_BLOB.
+    """Extract the 32-byte AES key from a BCRYPT_KEY_DATA_BLOB.
+
+    The DPAPI blob it came from is HMAC-checked, so the bytes are authentic; this only checks the layout: a version 1
+    header followed by exactly the 32-byte AES-256 key (the "Google Chromekey1" layout). Anything else is not a
+    chromekey and returns None rather than 32 bytes cut from it.
 
     Args:
         decrypted_data: Decrypted private key data with KDBM header
 
     Returns:
-        Final 32 bytes of key material or None if invalid
+        The 32-byte key, or None if the blob is not a version 1 AES-256 key blob
     """
     header = parse_bcrypt_key_data_blob(decrypted_data)
     if not header:
+        return None
+    if header.version != BCRYPT_KEY_DATA_BLOB_VERSION1 or header.key_data_length != CHROMEKEY_LENGTH:
+        logger.warning(
+            "BCRYPT_KEY_DATA_BLOB is not a version 1 AES-256 key",
+            version=header.version,
+            key_data_length=header.key_data_length,
+        )
         return None
 
     # Key data follows the 12-byte header
@@ -348,13 +362,4 @@ def extract_final_key_material(decrypted_data: bytes) -> bytes | None:
         logger.error(f"Decrypted data too short: expected {12 + header.key_data_length}, got {len(decrypted_data)}")
         return None
 
-    # Extract the last 32 bytes of the key data
-    key_data_start = 12
-    key_data_end = 12 + header.key_data_length
-    key_data = decrypted_data[key_data_start:key_data_end]
-
-    if len(key_data) < 32:
-        logger.error(f"Key data too short for 32-byte extraction: {len(key_data)} bytes")
-        return None
-
-    return key_data[-32:]
+    return decrypted_data[12 : 12 + CHROMEKEY_LENGTH]

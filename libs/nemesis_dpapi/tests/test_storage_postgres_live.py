@@ -17,7 +17,7 @@ from uuid import UUID, uuid4
 import pytest
 import pytest_asyncio
 from nemesis_dpapi import DomainBackupKey, DpapiManager, MasterKey, MasterKeyType
-from nemesis_dpapi.core import Blob, MasterKeyFile
+from nemesis_dpapi.core import Blob, MasterKeyFile, PlaintextSource
 from nemesis_dpapi.exceptions import WriteOnceViolationError
 from nemesis_dpapi.storage_postgres import PostgresDomainBackupKeyRepository, PostgresMasterKeyRepository
 
@@ -204,3 +204,75 @@ async def test_backup_key_resubmitted_without_domain_controller(pool, project, r
         with pytest.raises(WriteOnceViolationError):
             await repo.upsert_backup_key(backup_key(read_file_text, "DC02"), project=project)
         assert [k.domain_controller for k in await repo.get_backup_keys(project=project)] == ["DC01"]
+
+
+def provenance_record(plaintext: bytes, source: PlaintextSource, verified: bool = False) -> MasterKey:
+    return MasterKey(
+        guid=MASTERKEY_GUID,
+        masterkey_type=MasterKeyType.UNKNOWN,
+        plaintext_key=plaintext,
+        plaintext_source=source,
+        plaintext_verified=verified,
+    )
+
+
+@pytest.mark.asyncio
+async def test_repository_sql_lets_a_verified_plaintext_replace_an_unverified_one(pool, project, get_file_path):
+    repo = PostgresMasterKeyRepository(pool)
+    await repo.upsert_masterkey(file_record(get_file_path), project=project)
+    await repo.upsert_masterkey(provenance_record(b"\x07" * 64, PlaintextSource.DOMAIN_BACKUP_KEY), project=project)
+    await repo.upsert_masterkey(
+        provenance_record(MASTERKEY_BYTES, PlaintextSource.CREDENTIAL, verified=True), project=project
+    )
+
+    mk = await stored(pool, project)
+    assert mk.plaintext_key == MASTERKEY_BYTES
+    assert mk.plaintext_verified is True
+    assert mk.plaintext_source == PlaintextSource.CREDENTIAL
+    assert mk.encrypted_key_usercred is not None  # the rest of the row is kept
+    assert mk.masterkey_type == MasterKeyType.USER
+
+
+@pytest.mark.asyncio
+async def test_repository_sql_never_lets_unverified_replace_verified(pool, project):
+    repo = PostgresMasterKeyRepository(pool)
+    await repo.upsert_masterkey(
+        provenance_record(MASTERKEY_BYTES, PlaintextSource.CREDENTIAL, verified=True), project=project
+    )
+    await repo.upsert_masterkey(provenance_record(b"\x07" * 64, PlaintextSource.LSASS), project=project)
+    await repo.upsert_masterkey(provenance_record(b"\x08" * 64, PlaintextSource.DPAPI_SYSTEM, True), project=project)
+
+    mk = await stored(pool, project)
+    assert mk.plaintext_key == MASTERKEY_BYTES
+    assert mk.plaintext_source == PlaintextSource.CREDENTIAL
+
+
+@pytest.mark.asyncio
+async def test_repository_sql_promotes_the_same_key_when_verified(pool, project):
+    repo = PostgresMasterKeyRepository(pool)
+    await repo.upsert_masterkey(provenance_record(MASTERKEY_BYTES, PlaintextSource.LSASS), project=project)
+    assert (await stored(pool, project)).plaintext_verified is False
+    await repo.upsert_masterkey(
+        provenance_record(MASTERKEY_BYTES, PlaintextSource.DPAPI_SYSTEM, verified=True), project=project
+    )
+    await repo.upsert_masterkey(provenance_record(MASTERKEY_BYTES, PlaintextSource.LSASS), project=project)
+
+    mk = await stored(pool, project)
+    assert mk.plaintext_verified is True
+    assert mk.plaintext_source == PlaintextSource.DPAPI_SYSTEM
+
+
+@pytest.mark.asyncio
+async def test_schema_refuses_a_verified_row_from_an_unverifiable_source(pool, project):
+    import asyncpg
+
+    async with pool.acquire() as conn:
+        with pytest.raises(asyncpg.CheckViolationError):
+            await conn.execute(
+                "INSERT INTO dpapi.masterkeys (project, guid, plaintext_key, plaintext_key_sha1, plaintext_verified,"
+                " plaintext_source) VALUES ($1, $2, $3, $4, TRUE, 'lsass')",
+                project,
+                str(uuid4()),
+                b"\x01" * 64,
+                b"\x02" * 20,
+            )

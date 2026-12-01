@@ -7,6 +7,7 @@ import pytest
 import pytest_asyncio
 from common.models2.dpapi import DpapiCredentialRequest
 from nemesis_dpapi import DpapiManager, MasterKey, MasterKeyType
+from nemesis_dpapi.core import PlaintextSource
 from nemesis_dpapi.eventing import NewPlaintextMasterKeyEvent
 from pydantic import TypeAdapter
 
@@ -144,3 +145,34 @@ async def test_masterkey_monitor_retries_dpapi_rows_even_when_no_state_key_progr
 
     chromium_data.assert_awaited_once()
     assert chromium_data.await_args.kwargs == {"project": "proj-a", "include_state_key_rows": False}
+
+
+@pytest.mark.asyncio
+async def test_submitted_masterkey_pair_is_unverified_and_a_different_one_conflicts(manager):
+    def pair(key_hex: str):
+        return ADAPTER.validate_python(
+            {"type": "master_key_guid_pair", "value": [{"guid": str(GUID), "key_hex": key_hex}], "project": "proj-a"}
+        )
+
+    assert (await routes._handle_master_key_guid_pairs(manager, pair("ab" * 64)))["added"] == [str(GUID)]
+    stored = (await manager.get_masterkeys(guid=GUID, project="proj-a"))[0]
+    assert stored.plaintext_source == PlaintextSource.SUBMITTED
+    assert stored.plaintext_verified is False
+
+    # The same key again is "already exists"; a different key is a reported conflict and is not stored
+    assert (await routes._handle_master_key_guid_pairs(manager, pair("ab" * 64)))["already_exists"] == [str(GUID)]
+    result = await routes._handle_master_key_guid_pairs(manager, pair("cd" * 64))
+    assert result["conflicts"] == [str(GUID)]
+    assert result["added"] == []
+    assert result["status"] == "partial"
+    assert (await manager.get_masterkeys(guid=GUID, project="proj-a"))[0].plaintext_key == bytes.fromhex("ab" * 64)
+
+
+@pytest.mark.asyncio
+async def test_submitted_pair_of_wrong_length_is_skipped(manager):
+    request = ADAPTER.validate_python(
+        {"type": "master_key_guid_pair", "value": [{"guid": str(GUID), "key_hex": "ab" * 10}], "project": "proj-a"}
+    )
+    result = await routes._handle_master_key_guid_pairs(manager, request)
+    assert result["added"] == [] and result["conflicts"] == []
+    assert await manager.get_masterkeys(guid=GUID, project="proj-a") == []

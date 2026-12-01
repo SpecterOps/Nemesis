@@ -19,7 +19,13 @@ from concurrent.futures.process import BrokenProcessPool
 
 from common.logger import get_logger
 
-from .core import MAX_MASTERKEY_ITERATIONS, MasterKey, check_masterkey_iteration_count, decrypt_masterkey_bytes
+from .core import (
+    MAX_MASTERKEY_ITERATIONS,
+    MasterKey,
+    PlaintextSource,
+    check_masterkey_iteration_count,
+    decrypt_masterkey_bytes,
+)
 from .exceptions import MasterKeyDecryptionError, MasterKeyIterationCountError
 from .keys import MasterKeyEncryptionKey
 
@@ -106,8 +112,16 @@ class MasterKeyDecryptionPool:
             self._failed_pairs.clear()
         self._failed_pairs.update(pairs)
 
-    async def decrypt(self, masterkey: MasterKey, keys: list[MasterKeyEncryptionKey]) -> MasterKey | None:
+    async def decrypt(
+        self,
+        masterkey: MasterKey,
+        keys: list[MasterKeyEncryptionKey],
+        source: PlaintextSource = PlaintextSource.CREDENTIAL,
+    ) -> MasterKey | None:
         """Try each key against the masterkey in a worker process.
+
+        A key only "works" if the MASTERKEY structure's HMAC checks out, so the returned masterkey is verified,
+        with ``source`` (CREDENTIAL or DPAPI_SYSTEM) as its plaintext source.
 
         Returns the decrypted masterkey, or None if no key worked, the masterkey was refused (too many
         iteration rounds), the attempt timed out or the worker died. Never raises for bad masterkeys.
@@ -163,7 +177,7 @@ class MasterKeyDecryptionPool:
 
         index, plaintext = result
         self._remember_failed(pairs[:index])
-        return masterkey.with_plaintext_key(plaintext)
+        return masterkey.with_plaintext_key(plaintext, source=source)
 
 
 _pool: MasterKeyDecryptionPool | None = None

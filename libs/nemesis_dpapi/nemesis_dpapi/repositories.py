@@ -14,6 +14,8 @@ class EncryptionFilter(Enum):
     ALL = "all"  # Return all masterkeys
     ENCRYPTED_ONLY = "encrypted_only"  # Return only encrypted masterkeys
     DECRYPTED_ONLY = "decrypted_only"  # Return only decrypted masterkeys
+    # Encrypted masterkeys plus those whose plaintext is not verified (credential decryption can still verify them)
+    UNVERIFIED = "unverified"
 
 
 class MasterKeyRepository(Protocol):

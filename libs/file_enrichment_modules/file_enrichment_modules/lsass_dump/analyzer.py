@@ -9,10 +9,12 @@ from common.logger import get_logger
 from common.models import EnrichmentResult, FileObject, Finding, FindingCategory, FindingOrigin, Transform
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
+from file_enrichment_modules.dpapi_masterkey.conflicts import masterkey_conflict_details, masterkey_conflict_finding
 from file_enrichment_modules.isolation import IsolatedCallError, run_isolated
 from file_enrichment_modules.lsass_dump import parsing
 from file_enrichment_modules.module_loader import EnrichmentModule
 from nemesis_dpapi import DpapiManager, MasterKey, MasterKeyType
+from nemesis_dpapi.core import PlaintextSource
 from nemesis_dpapi.exceptions import WriteOnceViolationError
 
 if TYPE_CHECKING:
@@ -83,7 +85,8 @@ class LsassDumpParser(EnrichmentModule):
     ) -> dict | None:
         """Parse an LSASS dump with pypykatz in a resource-limited child process.
 
-        Extracted DPAPI masterkeys are added to the DPAPI store, for `project` only.
+        Extracted DPAPI masterkeys are added to the DPAPI store, for `project` only; conflicts with stored masterkeys
+        are returned in the result's "masterkey_conflicts".
         Returns the result of parsing.parse_lsass_dump, or None if the dump is too large or cannot be parsed in time.
         """
         file_size = os.path.getsize(dump_file_path)
@@ -106,21 +109,32 @@ class LsassDumpParser(EnrichmentModule):
             logger.warning("LSASS dump parsing failed or timed out", file_name=target_hostname, error=str(e)[:300])
             return None
 
-        await self._store_masterkeys(parsed.get("dpapi_masterkeys", []), project)
+        parsed["masterkey_conflicts"] = await self._store_masterkeys(parsed.get("dpapi_masterkeys", []), project)
         return parsed
 
-    async def _store_masterkeys(self, dpapi_masterkeys: list[dict], project: str) -> None:
-        """Add the masterkeys extracted from a dump to the DPAPI store."""
+    async def _store_masterkeys(self, dpapi_masterkeys: list[dict], project: str) -> list[dict]:
+        """Add the masterkeys extracted from a dump to the DPAPI store.
+
+        A plaintext from a dump cannot be checked against the masterkey file without the user's credential, so it is
+        stored unverified (source 'lsass'); a credential or DPAPI_SYSTEM decryption later verifies or replaces it.
+
+        Returns:
+            One masterkey_conflict_details() entry per masterkey that disagrees with the stored record.
+        """
+        conflicts: list[dict] = []
         for entry in dpapi_masterkeys:
             if not self.dpapi_manager:
                 logger.warning("self.dpapi_manager not initialized!")
-                return
+                return conflicts
             try:
+                plaintext_key = bytes.fromhex(entry["masterkey"]) if entry.get("masterkey") else None
+                plaintext_key_sha1 = bytes.fromhex(entry["sha1_masterkey"]) if entry.get("sha1_masterkey") else None
                 mk = MasterKey(
                     guid=UUID(entry["guid"]),
                     masterkey_type=MasterKeyType.UNKNOWN,
-                    plaintext_key=bytes.fromhex(entry["masterkey"]) if entry.get("masterkey") else None,
-                    plaintext_key_sha1=bytes.fromhex(entry["sha1_masterkey"]) if entry.get("sha1_masterkey") else None,
+                    plaintext_key=plaintext_key,
+                    plaintext_key_sha1=plaintext_key_sha1,
+                    plaintext_source=PlaintextSource.LSASS if plaintext_key or plaintext_key_sha1 else None,
                 )
                 await self.dpapi_manager.upsert_masterkey(mk, project=project)
                 logger.info("Inserted masterkey from lsass dump into DPAPI manager", masterkey_guid=entry["guid"])
@@ -130,8 +144,10 @@ class LsassDumpParser(EnrichmentModule):
                 logger.error(
                     "LSASS masterkey conflicts with the stored masterkey", masterkey_guid=entry["guid"], fields=e.fields
                 )
+                conflicts.append(masterkey_conflict_details(e))
             except Exception as e:
                 logger.warning(f"Inserting master key failed, skipping masterkey database update. Error: {e}")
+        return conflicts
 
     async def _create_finding_summary(
         self, logon_sessions: list, credentials: list, ticket_count: int, masterkeys: list
@@ -223,6 +239,12 @@ class LsassDumpParser(EnrichmentModule):
 
         severity = credential_severity(logon_sessions, credentials_data, ticket_count, masterkeys)
 
+        masterkey_conflicts = parsed.get("masterkey_conflicts") or []
+        if masterkey_conflicts:
+            enrichment_result.findings = [
+                masterkey_conflict_finding(self.name, file_enriched.object_id, masterkey_conflicts)
+            ]
+
         if logon_sessions:
             if severity is not None:
                 summary_markdown = await self._create_finding_summary(
@@ -244,7 +266,7 @@ class LsassDumpParser(EnrichmentModule):
                     },
                     data=[display_data],
                 )
-                enrichment_result.findings = [finding]
+                enrichment_result.findings = [finding, *(enrichment_result.findings or [])]
             enrichment_result.results = {
                 "logon_sessions": logon_sessions,
                 "credentials": credentials_data,

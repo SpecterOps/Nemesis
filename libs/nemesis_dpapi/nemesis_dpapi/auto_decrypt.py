@@ -6,7 +6,7 @@ from logging import getLogger
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from .core import BackupKeyRecoveryBlob, MasterKey, MasterKeyFile, MasterKeyPolicy, MasterKeyType
+from .core import BackupKeyRecoveryBlob, MasterKey, MasterKeyFile, MasterKeyPolicy, MasterKeyType, PlaintextSource
 from .decryption_pool import get_decryption_pool
 from .eventing import (
     DpapiEvent,
@@ -15,7 +15,7 @@ from .eventing import (
     NewDpapiSystemCredentialEvent,
     NewEncryptedMasterKeyEvent,
 )
-from .exceptions import MasterKeyDecryptionError
+from .exceptions import MasterKeyDecryptionError, WriteOnceViolationError
 from .keys import DpapiSystemCredential, MasterKeyEncryptionKey
 from .repositories import EncryptionFilter
 
@@ -84,18 +84,18 @@ class AutoDecryptionObserver(DpapiObserver):
             raise ValueError(f"New masterkey {event.masterkey_guid} not found in the DB!")
 
         masterkey = masterkeys[0]
-        if masterkey.is_decrypted:
-            return  # Already decrypted
+        if masterkey.plaintext_verified:
+            return  # Already decrypted and verified
 
-        # We have an encrypted masterkey, try and decrypt with:
-        # - Available domain backup keys
-        # - Available DPAPI_SYSTEM credentials
+        # We have an encrypted (or unverified) masterkey, try and decrypt with:
+        # - Available domain backup keys (unverified result; a different unverified plaintext is surfaced as a
+        #   conflict by the manager)
+        # - Available DPAPI_SYSTEM credentials (HMAC-verified, so they also verify an unverified plaintext)
         # - (TODO) Available user credentials
 
         tasks = [
             self._create_task(self._decrypt_with_backup_keys(masterkey, event.project)),
             self._create_task(self._decrypt_with_system_credentials(masterkey, event.project)),
-            # self._create_task(self._decrypt_with_user_credentials(masterkey)),  # TODO
         ]
 
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -120,10 +120,10 @@ class AutoDecryptionObserver(DpapiObserver):
         logger.debug("Attempting to decrypt masterkeys with new DPAPI_SYSTEM credential")
 
         if encrypted_masterkeys is None:
-            # Filter out User masterkeys
+            # Filter out User masterkeys. Unverified plaintexts are included: DPAPI_SYSTEM verifies them.
             encrypted_masterkeys = await self.dpapi_manager.get_masterkeys(
                 project=project,
-                encryption_filter=EncryptionFilter.ENCRYPTED_ONLY,
+                encryption_filter=EncryptionFilter.UNVERIFIED,
                 masterkey_type=[MasterKeyType.SYSTEM, MasterKeyType.SYSTEM_USER, MasterKeyType.UNKNOWN],
             )
 
@@ -143,7 +143,7 @@ class AutoDecryptionObserver(DpapiObserver):
                     continue
 
                 # Runs in a worker process with a round cap and timeout; None if neither key worked
-                plaintext_mk = await pool.decrypt(encrypted_mk, mk_keys)
+                plaintext_mk = await pool.decrypt(encrypted_mk, mk_keys, source=PlaintextSource.DPAPI_SYSTEM)
                 if plaintext_mk is None:
                     continue
 
@@ -165,10 +165,11 @@ class AutoDecryptionObserver(DpapiObserver):
 
         try:
             if encrypted_masterkeys is None:
-                # Filter out SYSTEM masterkeys
+                # Filter out SYSTEM masterkeys. Unverified plaintexts are included so that a different plaintext
+                # from the domain backup section is surfaced as a conflict.
                 encrypted_masterkeys = await self.dpapi_manager.get_masterkeys(
                     project=project,
-                    encryption_filter=EncryptionFilter.ENCRYPTED_ONLY,
+                    encryption_filter=EncryptionFilter.UNVERIFIED,
                     masterkey_type=[MasterKeyType.USER, MasterKeyType.UNKNOWN],
                 )
 
@@ -184,7 +185,7 @@ class AutoDecryptionObserver(DpapiObserver):
 
             # Try to decrypt each encrypted masterkey with the new backup key
             for enc_masterkey in encrypted_masterkeys:
-                if enc_masterkey.is_decrypted:
+                if enc_masterkey.plaintext_verified:
                     continue
 
                 if enc_masterkey.encrypted_key_backup is None:
@@ -232,9 +233,14 @@ class AutoDecryptionObserver(DpapiObserver):
                         plaintext_key=result.plaintext_key,
                         plaintext_key_sha1=result.plaintext_key_sha1,
                         backup_key_guid=result.backup_key_guid,
+                        plaintext_source=result.plaintext_source,
                     )
 
-                    await self.dpapi_manager.upsert_masterkey(new_mk, project=project)
+                    try:
+                        await self.dpapi_manager.upsert_masterkey(new_mk, project=project)
+                    except WriteOnceViolationError as e:
+                        # Logged at error by the manager; carry on with the other masterkeys
+                        logger.error(f"Could not store masterkey {enc_masterkey.guid} decrypted with backup key: {e}")
 
         except Exception as e:
             logger.error(f"Auto-decrypt _attempt_masterkey_decryption_with_backup_key error: {e}")
@@ -284,6 +290,7 @@ class AutoDecryptionObserver(DpapiObserver):
                     plaintext_key=result.plaintext_key,
                     plaintext_key_sha1=result.plaintext_key_sha1,
                     backup_key_guid=result.backup_key_guid,
+                    plaintext_source=result.plaintext_source,
                 )
                 logger.info(f"Successfully decrypted masterkey {masterkey.guid} with backup key {backup_key.guid}")
                 await self.dpapi_manager.upsert_masterkey(new_mk, project=project)

@@ -916,9 +916,14 @@ CREATE TABLE IF NOT EXISTS dpapi.masterkeys (
     plaintext_key_sha1 BYTEA,
     backup_key_guid TEXT,
     masterkey_type TEXT NOT NULL DEFAULT 'unknown' CHECK (masterkey_type IN ('unknown', 'user', 'system', 'system_user')),
+    -- TRUE only when the plaintext came out of the MASTERKEY structure with its HMAC checked under a credential key
+    -- (user credential or DPAPI_SYSTEM). Domain backup (BBK), LSASS and submitted plaintexts cannot be authenticated.
+    plaintext_verified BOOLEAN NOT NULL DEFAULT FALSE,
+    plaintext_source TEXT CHECK (plaintext_source IN ('credential', 'dpapi_system', 'domain_backup_key', 'lsass', 'submitted')),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (project, guid)
+    UNIQUE (project, guid),
+    CHECK (NOT plaintext_verified OR (plaintext_key IS NOT NULL AND plaintext_source IN ('credential', 'dpapi_system')))
 );
 
 CREATE TABLE IF NOT EXISTS dpapi.domain_backup_keys (

@@ -5,6 +5,7 @@ from common.logger import get_logger
 
 from .core import MasterKeyType
 from .decryption_pool import get_decryption_pool
+from .exceptions import WriteOnceViolationError
 from .keys import CredKey, CredKeyHashType, MasterKeyEncryptionKey, NtlmHash, Password, Pbkdf2Hash, Sha1Hash
 from .manager import DpapiManager, EncryptionFilter, require_project
 from .types import Sid
@@ -50,13 +51,15 @@ class MasterKeyDecryptorService:
 
             encrypted_masterkeys = await self.dpapi_manager.get_masterkeys(
                 project=project,
-                encryption_filter=EncryptionFilter.ENCRYPTED_ONLY,
+                # Also unverified plaintexts (domain backup key, LSASS, submitted): a credential verifies them, and
+                # replaces a forged one
+                encryption_filter=EncryptionFilter.UNVERIFIED,
                 masterkey_type=[MasterKeyType.USER, MasterKeyType.UNKNOWN],
             )
 
             decrypted_count = 0
 
-            logger.info(f"Attempting to decrypt {len(encrypted_masterkeys)} encrypted master keys")
+            logger.info(f"Attempting to decrypt {len(encrypted_masterkeys)} encrypted or unverified master keys")
             pool = get_decryption_pool()
             for masterkey in encrypted_masterkeys:
                 if not masterkey.encrypted_key_usercred:
@@ -67,7 +70,12 @@ class MasterKeyDecryptorService:
                 if plaintext_mk is None:
                     continue
 
-                await self.dpapi_manager.upsert_masterkey(plaintext_mk, project=project)
+                try:
+                    await self.dpapi_manager.upsert_masterkey(plaintext_mk, project=project)
+                except WriteOnceViolationError as e:
+                    # Logged at error by the manager; keep going with the other masterkeys
+                    logger.error(f"Could not store decrypted master key {masterkey.guid}: {e}")
+                    continue
                 decrypted_count += 1
                 logger.info(f"Successfully decrypted master key {masterkey.guid} with {credential_type.__name__}")
 

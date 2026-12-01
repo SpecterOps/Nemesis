@@ -8,7 +8,7 @@ from uuid import UUID
 
 import asyncpg
 
-from .core import MasterKey, MasterKeyType
+from .core import MasterKey, MasterKeyType, PlaintextSource
 from .exceptions import StorageError, WriteOnceViolationError
 from .keys import DomainBackupKey, DpapiSystemCredential
 from .repositories import EncryptionFilter
@@ -27,6 +27,8 @@ def _row_to_masterkey(row) -> MasterKey:
         plaintext_key=row["plaintext_key"],
         plaintext_key_sha1=row["plaintext_key_sha1"],
         backup_key_guid=row["backup_key_guid"],
+        plaintext_verified=row["plaintext_verified"],
+        plaintext_source=PlaintextSource(row["plaintext_source"]) if row["plaintext_source"] else None,
     )
 
 
@@ -44,35 +46,54 @@ class PostgresMasterKeyRepository:
         """Add or merge a project's masterkey with write-once semantics.
 
         The new record is merged into any stored record for the GUID, mirroring ``merge_masterkey``: NULL columns
-        are filled from the new record, an 'unknown' masterkey_type is replaced by a known one, and a stored non-NULL
-        value is never overwritten. The row is left untouched if any field holds a different non-NULL value (the
-        service layer reports that conflict as a WriteOnceViolationError).
+        are filled from the new record, an 'unknown' masterkey_type is replaced by a known one, a verified plaintext
+        replaces a different unverified one, and any other stored non-NULL value is never overwritten. The row is
+        left untouched if any field holds a different non-NULL value (the service layer reports that conflict as a
+        WriteOnceViolationError).
         """
         t = MASTKEYS_TABLE
+        # Same plaintext (or none on one side) vs. a verified plaintext replacing a different unverified one
+        same_plaintext = (
+            f"(({t}.plaintext_key_sha1 IS NULL OR EXCLUDED.plaintext_key_sha1 IS NULL OR "
+            f"{t}.plaintext_key_sha1 = EXCLUDED.plaintext_key_sha1) AND "
+            f"({t}.plaintext_key IS NULL OR EXCLUDED.plaintext_key IS NULL OR "
+            f"{t}.plaintext_key = EXCLUDED.plaintext_key))"
+        )
+        replace_plaintext = f"(NOT {same_plaintext} AND EXCLUDED.plaintext_verified AND NOT {t}.plaintext_verified)"
+        # Whose provenance the merged row keeps: the new one if it replaces, fills, or verifies the stored plaintext
+        take_new_provenance = (
+            f"({replace_plaintext} OR {t}.plaintext_key_sha1 IS NULL OR "
+            f"(EXCLUDED.plaintext_verified AND NOT {t}.plaintext_verified))"
+        )
         async with self.pool.acquire() as conn:
             await conn.execute(
                 f"""
                 INSERT INTO {t} (project, guid, encrypted_key_usercred, encrypted_key_backup,
-                                      plaintext_key, plaintext_key_sha1, backup_key_guid, masterkey_type)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                                      plaintext_key, plaintext_key_sha1, backup_key_guid, masterkey_type,
+                                      plaintext_verified, plaintext_source)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                 ON CONFLICT (project, guid) DO UPDATE SET
                     encrypted_key_usercred = COALESCE({t}.encrypted_key_usercred, EXCLUDED.encrypted_key_usercred),
                     encrypted_key_backup = COALESCE({t}.encrypted_key_backup, EXCLUDED.encrypted_key_backup),
-                    plaintext_key = COALESCE({t}.plaintext_key, EXCLUDED.plaintext_key),
-                    plaintext_key_sha1 = COALESCE({t}.plaintext_key_sha1, EXCLUDED.plaintext_key_sha1),
+                    plaintext_key = CASE WHEN {replace_plaintext} THEN EXCLUDED.plaintext_key
+                                         ELSE COALESCE({t}.plaintext_key, EXCLUDED.plaintext_key) END,
+                    plaintext_key_sha1 = CASE WHEN {replace_plaintext} THEN EXCLUDED.plaintext_key_sha1
+                                              ELSE COALESCE({t}.plaintext_key_sha1, EXCLUDED.plaintext_key_sha1) END,
+                    plaintext_verified = {t}.plaintext_verified OR EXCLUDED.plaintext_verified,
+                    plaintext_source = CASE WHEN {take_new_provenance}
+                                            THEN COALESCE(EXCLUDED.plaintext_source, {t}.plaintext_source)
+                                            ELSE COALESCE({t}.plaintext_source, EXCLUDED.plaintext_source) END,
                     backup_key_guid = COALESCE({t}.backup_key_guid, EXCLUDED.backup_key_guid),
                     masterkey_type = CASE WHEN {t}.masterkey_type = 'unknown'
                                           THEN EXCLUDED.masterkey_type ELSE {t}.masterkey_type END
                 WHERE
-                    -- Write-once: a NULL on either side never conflicts; two different non-NULL values do.
+                    -- Write-once: a NULL on either side never conflicts; two different non-NULL values do,
+                    -- except that a verified plaintext replaces a different unverified one.
                     ({t}.encrypted_key_usercred IS NULL OR EXCLUDED.encrypted_key_usercred IS NULL OR
                      {t}.encrypted_key_usercred = EXCLUDED.encrypted_key_usercred)
                     AND ({t}.encrypted_key_backup IS NULL OR EXCLUDED.encrypted_key_backup IS NULL OR
                          {t}.encrypted_key_backup = EXCLUDED.encrypted_key_backup)
-                    AND ({t}.plaintext_key IS NULL OR EXCLUDED.plaintext_key IS NULL OR
-                         {t}.plaintext_key = EXCLUDED.plaintext_key)
-                    AND ({t}.plaintext_key_sha1 IS NULL OR EXCLUDED.plaintext_key_sha1 IS NULL OR
-                         {t}.plaintext_key_sha1 = EXCLUDED.plaintext_key_sha1)
+                    AND ({same_plaintext} OR {replace_plaintext})
                     AND ({t}.backup_key_guid IS NULL OR EXCLUDED.backup_key_guid IS NULL OR
                          {t}.backup_key_guid = EXCLUDED.backup_key_guid)
                     AND ({t}.masterkey_type = 'unknown' OR EXCLUDED.masterkey_type = 'unknown' OR
@@ -86,6 +107,8 @@ class PostgresMasterKeyRepository:
                 masterkey.plaintext_key_sha1,
                 str(masterkey.backup_key_guid) if masterkey.backup_key_guid else None,
                 masterkey.masterkey_type.value,
+                masterkey.plaintext_verified,
+                masterkey.plaintext_source.value if masterkey.plaintext_source else None,
             )
 
     async def get_masterkeys(
@@ -138,6 +161,8 @@ class PostgresMasterKeyRepository:
                 masterkeys = [mk for mk in masterkeys if not mk.is_decrypted]
             elif encryption_filter == EncryptionFilter.DECRYPTED_ONLY:
                 masterkeys = [mk for mk in masterkeys if mk.is_decrypted]
+            elif encryption_filter == EncryptionFilter.UNVERIFIED:
+                masterkeys = [mk for mk in masterkeys if not mk.plaintext_verified]
 
             return masterkeys
 

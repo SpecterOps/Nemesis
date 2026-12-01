@@ -4,15 +4,18 @@ Everything here runs in a resource-limited child process (see RegistryHiveAnalyz
 must stay importable without the storage/database/DPAPI stack and must return JSON-serializable data.
 """
 
+import hashlib
 import os
 import shutil
 import struct
 import tempfile
 from datetime import UTC, datetime
 
+from aiowinreg.hive import AIOWinRegHive
 from common.logger import get_logger
+from Cryptodome.Cipher import AES, ARC4
 from pypykatz.registry.offline_parser import OffineRegistry as OfflineRegistry
-from pypykatz.registry.sam.structures import USER_ACCOUNT_V
+from pypykatz.registry.sam.structures import DOMAIN_ACCOUNT_F, SAM_KEY_DATA, SAM_KEY_DATA_AES, USER_ACCOUNT_V
 from regipy.registry import RegistryHive
 
 logger = get_logger(__name__)
@@ -90,6 +93,103 @@ def extract_bootkey(registry: OfflineRegistry) -> str | None:
     except Exception as e:
         logger.error(f"Failed to extract bootkey: {e}")
         return None
+
+
+def _sha256_rounds(key: bytes, value: bytes, rounds: int = 1000) -> bytes:
+    """The LSA secret key derivation pypykatz/impacket use: SHA-256(key || value * rounds)."""
+    ctx = hashlib.sha256(key)
+    for _ in range(rounds):
+        ctx.update(value)
+    return ctx.digest()
+
+
+def _read_hive_value(hive_path: str, value_path: str) -> bytes | None:
+    """Read one raw registry value with aiowinreg (the reader pypykatz uses), or None if it is missing."""
+    with open(hive_path, "rb") as f:
+        value = AIOWinRegHive(f).get_value(value_path, False)
+    if not value or not isinstance(value[1], bytes):
+        return None
+    return value[1]
+
+
+def verify_lsa_key(security_file: str, bootkey: bytes) -> bool | None:
+    """Check that ``bootkey`` really decrypts this SECURITY hive's LSA key (pypykatz does not check).
+
+    pypykatz decrypts Policy\\PolEKList with AES-ECB under a bootkey-derived key and takes 32 bytes at a fixed
+    offset, so a SYSTEM hive from another machine silently yields a garbage LSA key and garbage LSA secrets
+    (DPAPI_SYSTEM, NL$KM, cached domain credentials). The decrypted LSA_SECRET_BLOB has a length field and holds an
+    LSA key list (unknown(4) | current key GUID(16) | unknown(4) | key count(4) | keys: GUID(16) | type(4) | size(4)
+    | key): the length must fit the decrypted data, there must be a key, the first key (the one pypykatz uses) must
+    be the current key, and it must be 32 bytes. A wrong bootkey passes these checks with negligible probability.
+
+    Returns:
+        True if the LSA key list decrypts correctly, False if it does not (wrong bootkey or corrupt hive), None if
+        the hive has no Vista+ PolEKList (pre-Vista PolSecretEncryptionKey has no structure to check) or it
+        cannot be read.
+    """
+    try:
+        data = _read_hive_value(security_file, "Policy\\PolEKList\\default")
+    except Exception as e:
+        logger.warning(f"Could not read PolEKList to verify the LSA key: {e}")
+        return None
+    if data is None:
+        return None
+
+    # LSA_SECRET: version(4) | key id(16) | algorithm(4) | flags(4) | data; data = salt(32) | AES-ECB ciphertext
+    encrypted = data[28:]
+    if len(encrypted) < 32 + 16:
+        return False
+    ciphertext = encrypted[32:]
+    ciphertext += b"\x00" * (-len(ciphertext) % 16)
+    plaintext = AES.new(_sha256_rounds(bootkey, encrypted[:32]), AES.MODE_ECB).decrypt(ciphertext)
+
+    # LSA_SECRET_BLOB: length(4) | unknown(12) | secret(length)
+    secret_len = struct.unpack_from("<I", plaintext)[0]
+    if secret_len > len(plaintext) - 16 or secret_len < 52 + 32:
+        return False
+    secret = plaintext[16 : 16 + secret_len]
+    current_key_id = secret[4:20]
+    key_count = struct.unpack_from("<I", secret, 24)[0]
+    first_key_id = secret[28:44]
+    first_key_size = struct.unpack_from("<I", secret, 48)[0]
+    return key_count >= 1 and first_key_id == current_key_id and first_key_size == 32
+
+
+def verify_sam_key(sam_file: str, bootkey: bytes) -> bool | None:
+    """Check that ``bootkey`` really decrypts this SAM hive's SAM key (the hashed bootkey).
+
+    - RC4 (pre-Windows 10 1607): MD5 checksum over the decrypted key, the check pypykatz also does.
+    - AES (Windows 10 1607+): pypykatz does not check. The 32-byte data is AES-CBC(SAM key(16) | PKCS#7 padding),
+      so a correct bootkey yields a full 16-byte padding block of 0x10; a wrong one does so with negligible
+      probability.
+
+    Returns:
+        True if the SAM key decrypts correctly, False if not (wrong bootkey or corrupt hive), None if the key
+        data cannot be read or has an unknown layout.
+    """
+    try:
+        f_value = _read_hive_value(sam_file, "SAM\\Domains\\Account\\F")
+        if f_value is None:
+            return None
+        key = DOMAIN_ACCOUNT_F.from_bytes(f_value).key_0
+    except Exception as e:
+        logger.warning(f"Could not read the SAM key to verify the bootkey: {e}")
+        return None
+
+    if isinstance(key, SAM_KEY_DATA_AES):
+        if key.data_length != 32 or len(key.data) != 32:
+            return False
+        plaintext = AES.new(bootkey, AES.MODE_CBC, key.salt).decrypt(key.data)
+        return plaintext[16:] == bytes([16]) * 16
+
+    if isinstance(key, SAM_KEY_DATA):
+        qwerty = b"!@#$%^&*()qwertyUIOPAzxcvbnmQQQQQQQQQQQQ)(*@&%\0"
+        digits = b"0123456789012345678901234567890123456789\0"
+        rc4_key = hashlib.md5(key.salt + qwerty + bootkey + digits).digest()
+        hashed = ARC4.new(rc4_key).encrypt(key.key + key.checksum)
+        return hashlib.md5(hashed[:16] + digits + hashed[:16] + qwerty).digest() == hashed[16:]
+
+    return None
 
 
 def extract_machine_sid(sam_file: str) -> str | None:
@@ -267,6 +367,13 @@ def process_sam_hive(sam_file: str, system_file: str | None) -> dict:
             registry = OfflineRegistry.from_files(system_path=system_file, sam_path=sam_file)
             bootkey = extract_bootkey(registry)
             results["bootkey"] = bootkey
+            # pypykatz does not check an AES SAM key: a SYSTEM hive from another machine yields garbage hashes
+            sam_key_verified = verify_sam_key(sam_file, bytes.fromhex(bootkey)) if bootkey else None
+            results["sam_key_verified"] = sam_key_verified
+            if sam_key_verified is False:
+                logger.error("The SYSTEM hive's bootkey does not decrypt this SAM hive; not reporting its hashes")
+                results["error"] = "SAM hive does not match the SYSTEM hive (bootkey verification failed)"
+                return results
         else:
             # Cannot parse SAM without SYSTEM - pypykatz requires SYSTEM hive for proper parsing
             logger.warning("Cannot process SAM hive without SYSTEM hive - pypykatz requires both")
@@ -376,6 +483,14 @@ def process_security_hive(security_file: str, system_file: str | None) -> dict:
         else:
             logger.warning("Failed to extract bootkey from SYSTEM hive")
 
+        # pypykatz does not check the LSA key: a SYSTEM hive from another machine yields garbage LSA secrets
+        lsa_key_verified = verify_lsa_key(security_copy_path, bytes.fromhex(bootkey)) if bootkey else None
+        results["lsa_key_verified"] = lsa_key_verified
+        if lsa_key_verified is False:
+            logger.error("The SYSTEM hive's bootkey does not decrypt this SECURITY hive; not reporting LSA secrets")
+            results["error"] = "SECURITY hive does not match the SYSTEM hive (LSA key verification failed)"
+            return results
+
         # Extract LSA secrets from parsed SECURITY hive
         if hasattr(registry, "security") and registry.security:
             security_obj = registry.security
@@ -416,7 +531,13 @@ def process_security_hive(security_file: str, system_file: str | None) -> dict:
                                 if not secret_value and "machine_key" in secret_data and "user_key" in secret_data:
                                     machine_key = secret_data["machine_key"]
                                     user_key = secret_data["user_key"]
-                                    if isinstance(machine_key, bytes) and isinstance(user_key, bytes):
+                                    # DPAPI_SYSTEM is version(4) | machine key(20) | user key(20)
+                                    if (
+                                        isinstance(machine_key, bytes)
+                                        and isinstance(user_key, bytes)
+                                        and len(machine_key) == 20
+                                        and len(user_key) == 20
+                                    ):
                                         secret_value = {
                                             "machine_key": machine_key.hex(),
                                             "user_key": user_key.hex(),

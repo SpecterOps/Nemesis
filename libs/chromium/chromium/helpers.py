@@ -322,8 +322,17 @@ def parse_abe_blob(abe_data: bytes, chromekey: bytes | None = None) -> dict | No
         content_len = struct.unpack("<I", abe_data[4 + header_len : 4 + header_len + 4])[0]
         content = abe_data[8 + header_len : 8 + header_len + content_len]
 
+        if len(content) != content_len or content_len < 1:
+            logger.warning("Truncated ABE blob", content_len=content_len, available=len(content))
+            return None
         abe_parsed["version"] = int(content[0])
         content = content[1:]
+        # A truncated blob would otherwise hand short IV/ciphertext/tag slices to the AEAD (and, for version 3, a
+        # short AES key to the chromekey step); refuse it instead.
+        needed = 12 + 32 + 16 if abe_parsed["version"] <= 2 else 32 + 12 + 32 + 16
+        if len(content) < needed:
+            logger.warning("Truncated ABE blob", version=abe_parsed["version"], needed=needed, available=len(content))
+            return None
         if abe_parsed["version"] <= 2:  # Versions 1 and 2
             # Version|IV|ciphertext|tag, 1|12|32|16 bytes
             abe_parsed["iv"] = content[:12]
@@ -384,7 +393,13 @@ def derive_abe_key(abe_data: dict) -> bytes | None:
             logger.warning("Unknown ABE version", version=abe_data["version"])
             return None
 
-        return cipher.decrypt_and_verify(abe_data["cipherdata"], abe_data["tag"])
+        # The AEAD tag authenticates the result: with version 3 it is also what proves the unauthenticated
+        # chromekey AES-CBC + XOR step produced the right key (a wrong chromekey fails the tag check).
+        abe_key = cipher.decrypt_and_verify(abe_data["cipherdata"], abe_data["tag"])
+        if len(abe_key) != 32:
+            logger.warning("Derived ABE key has an unexpected length", length=len(abe_key))
+            return None
+        return abe_key
     except Exception as e:
         logger.warning("Failed to derive ABE key", error=str(e))
         return None

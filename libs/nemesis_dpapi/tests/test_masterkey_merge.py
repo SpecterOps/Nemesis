@@ -87,8 +87,9 @@ async def test_lsass_plaintext_then_masterkey_file_merges(get_file_path, blob_wi
         await manager.upsert_masterkey(file_record, project=PROJECT)
 
         await assert_merged_and_decrypts(manager, file_record, blob_without_entropy)
-        # The plaintext was announced once; adding the encrypted half of a decrypted key announces nothing new
-        assert [type(e) for e in observer.events] == [NewPlaintextMasterKeyEvent]
+        # The plaintext was announced once; the encrypted half of an unverified key is announced so that the
+        # credential/DPAPI_SYSTEM decryptors can verify it
+        assert [type(e) for e in observer.events] == [NewPlaintextMasterKeyEvent, NewEncryptedMasterKeyEvent]
 
 
 @pytest.mark.asyncio
@@ -126,7 +127,9 @@ async def test_conflicting_plaintext_is_rejected_and_first_kept(get_file_path):
         with pytest.raises(WriteOnceViolationError) as exc_info:
             await manager.upsert_masterkey(forged, project=PROJECT)
 
-        assert set(exc_info.value.fields) == {"plaintext_key", "plaintext_key_sha1"}
+        assert exc_info.value.fields == ["plaintext_key"]
+        assert exc_info.value.plaintext_conflict is not None
+        assert exc_info.value.plaintext_conflict.replaced is False
         stored = (await manager.get_masterkeys(guid=MASTERKEY_GUID, project=PROJECT))[0]
         assert stored.plaintext_key == MASTERKEY_BYTES
 
@@ -141,7 +144,7 @@ async def test_conflicting_sha1_only_is_rejected():
         )
         with pytest.raises(WriteOnceViolationError) as exc_info:
             await manager.upsert_masterkey(sha1_only, project=PROJECT)
-        assert exc_info.value.fields == ["plaintext_key_sha1"]
+        assert exc_info.value.fields == ["plaintext_key"]
 
 
 @pytest.mark.asyncio
@@ -195,9 +198,10 @@ class TestMergeMasterkey:
         existing = MasterKey(guid=guid, masterkey_type=MasterKeyType.USER, encrypted_key_usercred=b"enc")
         new = MasterKey(guid=guid, masterkey_type=MasterKeyType.UNKNOWN, plaintext_key=b"pt")
 
-        merged, conflicts = merge_masterkey(existing, new)
+        merged, conflicts, plaintext_conflict = merge_masterkey(existing, new)
 
         assert conflicts == []
+        assert plaintext_conflict is None
         assert merged.encrypted_key_usercred == b"enc"
         assert merged.plaintext_key == b"pt"
         assert merged.plaintext_key_sha1 == new.plaintext_key_sha1
@@ -205,7 +209,7 @@ class TestMergeMasterkey:
 
     def test_two_known_types_conflict(self):
         guid = uuid4()
-        merged, conflicts = merge_masterkey(
+        merged, conflicts, _ = merge_masterkey(
             MasterKey(guid=guid, masterkey_type=MasterKeyType.USER),
             MasterKey(guid=guid, masterkey_type=MasterKeyType.SYSTEM_USER),
         )
@@ -214,7 +218,7 @@ class TestMergeMasterkey:
 
     def test_identical_records_merge_to_same_record(self):
         mk = MasterKey(guid=uuid4(), masterkey_type=MasterKeyType.USER, encrypted_key_usercred=b"e", plaintext_key=b"p")
-        merged, conflicts = merge_masterkey(mk, mk)
+        merged, conflicts, _ = merge_masterkey(mk, mk)
         assert conflicts == []
         assert merged == mk
 
@@ -252,9 +256,14 @@ async def test_postgres_upsert_merges_with_coalesce():
     await PostgresMasterKeyRepository(pool).upsert_masterkey(lsass_record(), project=PROJECT)
 
     sql, *params = conn.execute.await_args.args
-    for column in ("encrypted_key_usercred", "encrypted_key_backup", "plaintext_key", "plaintext_key_sha1"):
+    for column in ("encrypted_key_usercred", "encrypted_key_backup"):
         assert f"{column} = COALESCE(dpapi.masterkeys.{column}, EXCLUDED.{column})" in sql
         assert f"EXCLUDED.{column} IS NULL" in sql
+    for column in ("plaintext_key", "plaintext_key_sha1"):
+        assert f"ELSE COALESCE(dpapi.masterkeys.{column}, EXCLUDED.{column}) END" in sql
+    assert "EXCLUDED.plaintext_key_sha1 IS NULL" in sql
+    assert "EXCLUDED.plaintext_verified AND NOT dpapi.masterkeys.plaintext_verified" in sql
     assert "masterkey_type = 'unknown'" in sql
     assert params[0] == PROJECT
-    assert params[-1] == "unknown"
+    assert params[7] == "unknown"
+    assert params[8] is False  # plaintext_verified

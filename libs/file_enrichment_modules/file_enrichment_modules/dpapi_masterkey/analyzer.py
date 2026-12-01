@@ -10,6 +10,7 @@ from common.models import EnrichmentResult
 from common.models2.api import is_known_source
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
+from file_enrichment_modules.dpapi_masterkey.conflicts import masterkey_conflict_details, masterkey_conflict_finding
 from file_enrichment_modules.module_loader import EnrichmentModule
 from file_linking.helpers import add_file_linking
 from nemesis_dpapi import DpapiManager, MasterKey, MasterKeyFile, MasterKeyType
@@ -226,7 +227,18 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
             )
 
             # The DPAPI manager handles all decryption automatically
-            await self.dpapi_manager.upsert_masterkey(mk, project=file_enriched.project)
+            try:
+                await self.dpapi_manager.upsert_masterkey(mk, project=file_enriched.project)
+            except WriteOnceViolationError as e:
+                # Another file already supplied different data for this GUID: one of them is corrupted or planted
+                logger.error(
+                    "Masterkey file conflicts with the stored masterkey",
+                    masterkey_guid=str(masterkey_file.masterkey_guid),
+                    fields=e.fields,
+                )
+                enrichment_result.findings = [
+                    masterkey_conflict_finding(self.name, file_enriched.object_id, [masterkey_conflict_details(e)])
+                ]
 
             # Check if it was decrypted
             stored_mks = await self.dpapi_manager.get_masterkeys(
@@ -255,8 +267,6 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
             enrichment_result.results = results_data
             return enrichment_result
 
-        except WriteOnceViolationError as e:
-            logger.warning(str(e))
         except Exception:
             logger.exception(message="Error in DPAPI masterkey process()")
 

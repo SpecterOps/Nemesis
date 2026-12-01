@@ -1,10 +1,12 @@
 """Validation helpers for DPAPI operations."""
 
+from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
 from Crypto.Hash import SHA1
 
-from .core import MasterKey, MasterKeyType
+from .core import MasterKey, MasterKeyType, PlaintextSource
 from .keys import DomainBackupKey
 
 
@@ -121,31 +123,99 @@ def check_write_once_conflicts(
 
 # Masterkey fields merged by merge_masterkey. A NULL on either side never conflicts: the stored record keeps its
 # value or takes the new one. Two different non-NULL values do conflict, so the first write of each field wins.
+# The plaintext fields are merged separately (see resolve_plaintext).
 MASTERKEY_MERGE_FIELDS = (
     "encrypted_key_usercred",
     "encrypted_key_backup",
-    "plaintext_key",
-    "plaintext_key_sha1",
     "backup_key_guid",
 )
 
 
-def merge_masterkey(existing: MasterKey, new: MasterKey) -> tuple[MasterKey, list[str]]:
+@dataclass(frozen=True)
+class PlaintextConflict:
+    """Two different plaintexts for one masterkey GUID. Holds provenance only, never key material."""
+
+    guid: UUID
+    existing_source: PlaintextSource | None
+    existing_verified: bool
+    new_source: PlaintextSource | None
+    new_verified: bool
+    # True if the new (verified) plaintext replaced the stored unverified one; False if the stored one was kept
+    replaced: bool
+
+    def describe(self) -> dict[str, Any]:
+        return {
+            "masterkey_guid": str(self.guid),
+            "existing_source": self.existing_source.value if self.existing_source else None,
+            "existing_verified": self.existing_verified,
+            "new_source": self.new_source.value if self.new_source else None,
+            "new_verified": self.new_verified,
+            "resolution": "replaced_with_verified" if self.replaced else "kept_existing",
+        }
+
+
+def resolve_plaintext(existing: MasterKey, new: MasterKey) -> tuple[dict[str, Any], PlaintextConflict | None]:
+    """Decide which plaintext a merged masterkey record keeps.
+
+    - No plaintext on one side: keep / take the other side's.
+    - Same key (same SHA1): fill a missing plaintext_key; verified if either side is verified.
+    - Different keys: a verified plaintext replaces an unverified one; otherwise the stored plaintext is kept.
+      Either way a PlaintextConflict is returned so the caller can surface it.
+
+    Returns:
+        ``(update, conflict)``: the plaintext fields to set on the stored record, and the conflict if any.
+    """
+    fields = ("plaintext_key", "plaintext_key_sha1", "plaintext_verified", "plaintext_source")
+    if new.plaintext_key_sha1 is None:
+        return {}, None
+    if existing.plaintext_key_sha1 is None:
+        return {f: getattr(new, f) for f in fields}, None
+
+    if existing.plaintext_key_sha1 == new.plaintext_key_sha1:
+        update: dict[str, Any] = {}
+        if existing.plaintext_key is None and new.plaintext_key is not None:
+            update["plaintext_key"] = new.plaintext_key
+        if new.plaintext_verified and not existing.plaintext_verified:
+            update["plaintext_verified"] = True
+            update["plaintext_source"] = new.plaintext_source
+        elif existing.plaintext_source is None and new.plaintext_source is not None:
+            update["plaintext_source"] = new.plaintext_source
+        return update, None
+
+    replaced = new.plaintext_verified and not existing.plaintext_verified
+    conflict = PlaintextConflict(
+        guid=existing.guid,
+        existing_source=existing.plaintext_source,
+        existing_verified=existing.plaintext_verified,
+        new_source=new.plaintext_source,
+        new_verified=new.plaintext_verified,
+        replaced=replaced,
+    )
+    if replaced:
+        return {f: getattr(new, f) for f in fields}, conflict
+    return {}, conflict
+
+
+def merge_masterkey(existing: MasterKey, new: MasterKey) -> tuple[MasterKey, list[str], PlaintextConflict | None]:
     """Merge a new masterkey record into the stored record for the same GUID.
 
     Each source (the ``{GUID}`` masterkey file, an LSASS dump, a domain backup key decryption, ...) supplies part of
     a masterkey, so records are merged rather than replaced:
 
     - A field that is NULL on one side takes the other side's value; NULL never conflicts.
-    - Two different non-NULL values for a field conflict; the stored value is kept (first write wins).
+    - Two different non-NULL values for an encrypted field or the backup key GUID conflict; the stored value is kept.
     - ``masterkey_type`` UNKNOWN never conflicts and is replaced by a known type; two different known types conflict.
+    - The plaintext follows ``resolve_plaintext``: a verified plaintext replaces a different unverified one;
+      any other disagreement keeps the stored plaintext and is reported as a ``plaintext_key`` conflict.
 
     Args:
         existing: The stored masterkey record
         new: The incoming masterkey record (same GUID)
 
     Returns:
-        ``(merged, conflicts)``: the merged record and the names of conflicting fields (empty if none).
+        ``(merged, conflicts, plaintext_conflict)``: the merged record, the names of conflicting fields that block
+        the write (empty if none), and the plaintext disagreement if there was one (also when it was resolved by
+        replacing an unverified plaintext with a verified one).
     """
     conflicts: list[str] = []
     update: dict[str, Any] = {}
@@ -164,7 +234,12 @@ def merge_masterkey(existing: MasterKey, new: MasterKey) -> tuple[MasterKey, lis
     elif new_type != MasterKeyType.UNKNOWN and new_type != existing_type:
         conflicts.append("masterkey_type")
 
-    return existing.model_copy(update=update), conflicts
+    plaintext_update, plaintext_conflict = resolve_plaintext(existing, new)
+    update.update(plaintext_update)
+    if plaintext_conflict is not None and not plaintext_conflict.replaced:
+        conflicts.append("plaintext_key")
+
+    return existing.model_copy(update=update), conflicts, plaintext_conflict
 
 
 def merge_backup_key(existing: DomainBackupKey, new: DomainBackupKey) -> tuple[DomainBackupKey, list[str]]:

@@ -22,16 +22,17 @@ class InMemoryMasterKeyRepository:
         """Add or merge a project's masterkey with write-once semantics.
 
         The new record is merged into any stored record for the GUID (see ``merge_masterkey``): NULL fields are
-        filled, an UNKNOWN masterkey_type is replaced by a known one, and a different non-NULL value is rejected.
+        filled, an UNKNOWN masterkey_type is replaced by a known one, a verified plaintext replaces a different
+        unverified one, and any other different non-NULL value is rejected.
 
         Raises:
             WriteOnceViolationError: If a field already holds a different non-NULL value
         """
         key = (project, masterkey.guid)
         if key in self._masterkeys:
-            masterkey, conflicts = merge_masterkey(self._masterkeys[key], masterkey)
+            masterkey, conflicts, plaintext_conflict = merge_masterkey(self._masterkeys[key], masterkey)
             if conflicts:
-                raise WriteOnceViolationError("masterkey", str(masterkey.guid), conflicts)
+                raise WriteOnceViolationError("masterkey", str(masterkey.guid), conflicts, plaintext_conflict)
 
         self._masterkeys[key] = masterkey
 
@@ -69,6 +70,8 @@ class InMemoryMasterKeyRepository:
             masterkeys = [mk for mk in masterkeys if not mk.is_decrypted]
         elif encryption_filter == EncryptionFilter.DECRYPTED_ONLY:
             masterkeys = [mk for mk in masterkeys if mk.is_decrypted]
+        elif encryption_filter == EncryptionFilter.UNVERIFIED:
+            masterkeys = [mk for mk in masterkeys if not mk.plaintext_verified]
 
         # Filter by backup key GUID
         if backup_key_guid is not None:

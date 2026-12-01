@@ -966,7 +966,9 @@ async def retry_decrypt_state_keys_for_chromekey(
                 logger.debug(
                     "[retry_decrypt_state_keys_for_chromekey] Parsed ABE blob",
                     state_key_id=state_key_id,
-                    abe_parsed=abe_parsed,
+                    # Never the parsed fields themselves: they hold key material
+                    parsed=bool(abe_parsed),
+                    abe_version=abe_parsed.get("version") if abe_parsed else None,
                 )
 
                 if abe_parsed:

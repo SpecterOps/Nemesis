@@ -1,5 +1,6 @@
 """Main DPAPI manager class."""
 
+from logging import getLogger
 from typing import TYPE_CHECKING, Self
 from uuid import UUID
 
@@ -45,6 +46,8 @@ if TYPE_CHECKING:
 
 from .protocols import DpapiManagerProtocol
 from .repositories import EncryptionFilter
+
+logger = getLogger(__name__)
 
 
 def require_project(project: str) -> str:
@@ -143,7 +146,9 @@ class DpapiManager(DpapiManagerProtocol):
 
         The new record is merged into any stored record for the same GUID: NULL fields are filled from whichever
         side has a value and an UNKNOWN masterkey_type is replaced by a known one. Once a field holds a non-NULL
-        value it cannot be changed to a different non-NULL value (write-once).
+        value it cannot be changed to a different non-NULL value (write-once), with one exception: a verified
+        plaintext (from an HMAC-checked MASTERKEY decryption) replaces a different unverified one (domain backup
+        key, LSASS, submitted). Every plaintext disagreement is logged at error level.
 
         Args:
             masterkey: MasterKey object to add or update
@@ -152,7 +157,8 @@ class DpapiManager(DpapiManagerProtocol):
         Raises:
             ValueError: If plaintext_key and plaintext_key_sha1 don't match, or project is empty
             WriteOnceViolationError: If a field already holds a different non-NULL value, or the record's known
-                masterkey_type differs from the new known type
+                masterkey_type differs from the new known type. For a plaintext disagreement that kept the stored
+                plaintext, ``plaintext_conflict`` describes both sides.
         """
         require_project(project)
         if not self._initialized:
@@ -177,25 +183,40 @@ class DpapiManager(DpapiManagerProtocol):
         # values (or two different known masterkey types) are a write-once conflict.
         existing_list = await self._masterkey_repo.get_masterkeys(guid=new_masterkey.guid, project=project)
         existing = existing_list[0] if existing_list else None
+        plaintext_replaced = False
         if existing is not None:
-            new_masterkey, conflicts = merge_masterkey(existing, new_masterkey)
+            new_masterkey, conflicts, plaintext_conflict = merge_masterkey(existing, new_masterkey)
+            if plaintext_conflict is not None:
+                plaintext_replaced = plaintext_conflict.replaced
+                logger.error(
+                    "Conflicting plaintexts for DPAPI masterkey %s in project %r: %s",
+                    plaintext_conflict.guid,
+                    project,
+                    plaintext_conflict.describe(),
+                )
             if conflicts:
-                raise WriteOnceViolationError("masterkey", str(new_masterkey.guid), conflicts)
+                raise WriteOnceViolationError("masterkey", str(new_masterkey.guid), conflicts, plaintext_conflict)
             if new_masterkey == existing:
                 return  # Nothing new (e.g. the same masterkey file ingested again)
 
         # Call repository to perform the upsert (repository layer also enforces write-once at SQL level)
         await self._masterkey_repo.upsert_masterkey(new_masterkey, project=project)
 
-        # Publish appropriate event based on what was added
+        # Publish appropriate event based on what was added. A replaced plaintext is a new key for the GUID, so
+        # data that failed to decrypt with the old one is retried.
+        # An unverified plaintext that just gained its encrypted MASTERKEY can now be verified with a credential.
         had_plaintext = existing is not None and existing.is_decrypted
-        if new_masterkey.is_decrypted and not had_plaintext:
+        gained_usercred = new_masterkey.encrypted_key_usercred is not None and (
+            existing is None or existing.encrypted_key_usercred is None
+        )
+        if new_masterkey.is_decrypted and (not had_plaintext or plaintext_replaced):
             await self._publisher.publish_event(
                 NewPlaintextMasterKeyEvent(project=project, masterkey_guid=new_masterkey.guid)
             )
-        elif not new_masterkey.is_decrypted and (
-            new_masterkey.encrypted_key_usercred or new_masterkey.encrypted_key_backup
-        ):
+        if (
+            not new_masterkey.is_decrypted
+            and (new_masterkey.encrypted_key_usercred or new_masterkey.encrypted_key_backup)
+        ) or (new_masterkey.is_decrypted and not new_masterkey.plaintext_verified and gained_usercred):
             await self._publisher.publish_event(
                 NewEncryptedMasterKeyEvent(project=project, masterkey_guid=new_masterkey.guid)
             )
