@@ -16,7 +16,7 @@ spec:
       labels:
         {{- include "nemesis.selectorLabels" (dict "name" "decompiler-service" "context" .) | nindent 8 }}
       annotations:
-        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.decompilerService.dapr.appId "appPort" (toString .Values.decompilerService.port) "config" .Values.decompilerService.dapr.config "sidecarImage" .Values.dapr.sidecarImage "maxConcurrency" (toString .Values.decompilerService.dapr.maxConcurrency)) | nindent 8 }}
+        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.decompilerService.dapr.appId "appPort" (toString .Values.decompilerService.port) "config" .Values.decompilerService.dapr.config "sidecarImage" .Values.dapr.sidecarImage) | nindent 8 }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
       serviceAccountName: decompiler-service

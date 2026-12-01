@@ -616,7 +616,8 @@ decompilerService:
   dapr:
     appId: decompiler-service
     config: decompiler-service-config
-    maxConcurrency: "1"
+    # No app-max-concurrency: GET /decompilers must answer while a run is in progress. Runs are limited by the
+    # decompiler pubsub's prefetchCount (1) and env.maxConcurrent.
   env:
     decompilers: "kuna"
     maxConcurrent: "1"

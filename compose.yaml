@@ -373,8 +373,6 @@ services:
         "${DAPR_LOG_LEVEL:-info}",
         "--config",
         "/dapr/configuration/config.yaml",
-        "--app-max-concurrency",
-        "1",
         "--enable-metrics",
         "--dapr-graceful-shutdown-seconds",
         "5",
