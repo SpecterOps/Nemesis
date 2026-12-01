@@ -1,5 +1,5 @@
 """Stores results that external analysis services publish (titus_scanner on titus_output, dotnet_service on
-dotnet_output).
+dotnet_output, decompiler_service on decompile_output).
 
 The services build the findings, summaries and transforms themselves; this handler only stores what they send (with
 the same writer as the enrichment modules), records the module's outcome on the workflow, submits derived files (the
@@ -15,6 +15,7 @@ from common.helpers import nesting_limit_reached
 from common.logger import get_logger
 from common.models import (
     CloudEvent,
+    DecompilerEnrichmentResult,
     DerivedFile,
     DotNetEnrichmentResult,
     ExternalEnrichmentResult,
@@ -58,11 +59,15 @@ async def external_result_subscription_handler(event: dict[str, Any] = Body(...)
     return SUCCESS
 
 
-async def store_external_result(result: TitusEnrichmentResult | DotNetEnrichmentResult) -> None:
+async def store_external_result(
+    result: TitusEnrichmentResult | DotNetEnrichmentResult | DecompilerEnrichmentResult,
+) -> None:
     """Store a result, track the module's success, submit derived files and alert. Raises on failure."""
     assert global_vars.asyncpg_pool is not None and global_vars.tracking_service is not None
     pool = global_vars.asyncpg_pool
-    object_id, module_name = result.object_id, result.module_name
+    object_id = result.object_id
+    # A decompilation is stored per backend (decompiler:<name>), so re-running one backend replaces only its output
+    module_name = result.storage_module_name if isinstance(result, DecompilerEnrichmentResult) else result.module_name
 
     if result.has_results:
         enrichment_result = result.to_enrichment_result()
@@ -71,8 +76,11 @@ async def store_external_result(result: TitusEnrichmentResult | DotNetEnrichment
                 replaced_files = await store_enrichment_result(conn, object_id, module_name, enrichment_result)
         await delete_unused_transform_files(pool, global_vars.storage, replaced_files)
 
-    # After the commit: the workflow shows the module as done only once its results are stored
-    if isinstance(result, TitusEnrichmentResult):
+    # After the commit: the workflow shows the module as done only once its results are stored. A decompilation is
+    # requested later, from the file's page: its outcome is in its transforms, not on the file's (finished) workflow.
+    if isinstance(result, DecompilerEnrichmentResult):
+        pass
+    elif isinstance(result, TitusEnrichmentResult):
         await global_vars.tracking_service.update_enrichment_results(
             instance_id=result.workflow_id, success_list=[module_name]
         )

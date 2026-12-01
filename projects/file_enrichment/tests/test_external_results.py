@@ -293,3 +293,39 @@ def test_cloud_event_typing():
     """The handler's event model accepts both producers' payloads."""
     adapter = TypeAdapter(CloudEvent[ExternalEnrichmentResult])
     assert isinstance(adapter.validate_python(event(fixture("dotnet_result.json"))).data, DotNetEnrichmentResult)
+
+
+# --- decompiler_service results ---
+
+
+def _decompiler_result(status="completed"):
+    meta = {"decompiler": "kuna", "status": status, "file_name": "a.dll.c", "display_title": "Decompiled source (kuna)"}
+    return {
+        "object_id": str(OBJECT_ID),
+        "module_name": "decompiler",
+        "decompiler": "kuna",
+        "status": status,
+        "transforms": [
+            {"type": "decompiled_source", "object_id": "4f7a2b9c-0d1e-5f60-8a7b-9c0d1e2f3a4b", "metadata": meta}
+        ],
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["completed", "failed"])
+async def test_decompilation_is_stored_per_backend_without_workflow_tracking(env, status):
+    assert (
+        await external.external_result_subscription_handler(event(_decompiler_result(status), "decompile_output"))
+        == external.SUCCESS
+    )
+
+    (enrichment,) = _inserted(env.conn, "enrichments")
+    assert enrichment[:2] == (OBJECT_ID, "decompiler:kuna")
+    (transform,) = _inserted(env.conn, "transforms")
+    assert transform[1] == "decompiled_source" and transform[4] == "decompiler:kuna"
+    assert json.loads(transform[3])["status"] == status
+    # The file's workflows finished long before; a decompilation doesn't touch them, submits nothing and alerts nothing
+    env.tracking.update_enrichment_results.assert_not_awaited()
+    env.tracking.update_enrichment_results_by_object_id.assert_not_awaited()
+    env.dapr.publish_event.assert_not_awaited()
+    env.alerts.assert_not_awaited()

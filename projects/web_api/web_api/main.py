@@ -20,10 +20,10 @@ import psycopg
 from common.dapr_auth import dapr_api_headers
 from common.data_issues import DataIssueKind, log_data_issue, log_rejected_validation
 from common.db import get_postgres_connection_str
-from common.helpers import as_uuid, get_drive_from_path
+from common.helpers import as_uuid, binary_format, get_drive_from_path
 from common.log_safety import mask
 from common.logger import get_logger
-from common.models import BulkEnrichmentEvent, CloudEvent
+from common.models import BulkEnrichmentEvent, CloudEvent, DecompileRequest
 from common.models import File as FileModel
 from common.models2.api import (
     APIInfo,
@@ -35,6 +35,8 @@ from common.models2.api import (
 from common.models2.dpapi import DpapiCredentialRequest
 from common.models2.enrichments import EnrichmentRequest
 from common.queues import (
+    DECOMPILE_REQUEST_TOPIC,
+    DECOMPILER_PUBSUB,
     FILES_BULK_ENRICHMENT_TASK_TOPIC,
     FILES_NEW_FILE_TOPIC,
     FILES_PUBSUB,
@@ -64,6 +66,8 @@ from web_api.models.requests import ChatbotRequest, CleanupRequest
 from web_api.models.responses import (
     ContainerStatusResponse,
     ContainerSubmissionResponse,
+    DecompileResponse,
+    DecompilersResponse,
     EnrichmentResponse,
     EnrichmentsListResponse,
     FailedWorkflowsResponse,
@@ -976,6 +980,88 @@ async def list_enrichments():
     except Exception as e:
         logger.exception(message="Error listing enrichment modules")
         raise HTTPException(status_code=500, detail=str(e)) from e
+
+
+async def _decompilers() -> DecompilersResponse:
+    """The decompilers the decompiler service offers (Dapr service invocation)."""
+    url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/decompiler-service/method/decompilers"
+    try:
+        response = await _dapr_request("GET", url, timeout=10)
+    except UPSTREAM_ERRORS as e:
+        raise HTTPException(status_code=503, detail="Decompiler service unavailable") from e
+    if response.status_code != 200:
+        raise HTTPException(status_code=503, detail="Decompiler service unavailable")
+    return DecompilersResponse.model_validate(response.json())
+
+
+@app.get(
+    "/decompilers",
+    response_model=DecompilersResponse,
+    tags=["decompilation"],
+    responses={503: {"model": ErrorResponse}},
+    summary="List decompilers",
+    description="The decompilers the Decompile button offers, the file formats each one loads, and whether it is installed",
+)
+async def list_decompilers() -> DecompilersResponse:
+    return await _decompilers()
+
+
+@app.post(
+    "/decompile",
+    response_model=DecompileResponse,
+    status_code=202,
+    tags=["decompilation"],
+    responses={400: {"model": ErrorResponse}, 404: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+    summary="Decompile a file",
+    description="Start decompiling a PE, ELF or Mach-O file. With resolve_symbols (the default), the PDB of a PE is "
+    "fetched from the enabled symbol stores first. The output appears as the file's transforms.",
+)
+async def start_decompilation(request: DecompileRequest = Body(...)) -> DecompileResponse:
+    def magic_type() -> tuple[str | None] | None:
+        with get_db_pool().connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT magic_type FROM files_enriched WHERE object_id = %s", (request.object_id,))
+                return cur.fetchone()
+
+    row = await asyncio.to_thread(magic_type)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"File {request.object_id} not found")
+    fmt = binary_format(row[0])
+    if fmt is None:
+        raise HTTPException(status_code=400, detail="Only PE, ELF and Mach-O files can be decompiled")
+
+    info = next((d for d in (await _decompilers()).decompilers if d.name == request.decompiler), None)
+    if info is None:
+        raise HTTPException(status_code=404, detail=f"Decompiler '{request.decompiler}' not found")
+    if not info.available:
+        raise HTTPException(status_code=503, detail=f"Decompiler '{request.decompiler}' is not installed")
+    if fmt not in info.formats:
+        raise HTTPException(status_code=400, detail=f"{info.display_name} does not decompile {fmt} files")
+
+    try:
+        async with DaprClient() as client:
+            await client.publish_event(
+                pubsub_name=DECOMPILER_PUBSUB,
+                topic_name=DECOMPILE_REQUEST_TOPIC,
+                data=request.model_dump_json(),
+                data_content_type="application/json",
+            )
+    except Exception as e:
+        logger.exception(message="Could not queue the decompilation", object_id=request.object_id)
+        raise HTTPException(status_code=503, detail="Could not queue the decompilation") from e
+
+    logger.info(
+        "Decompilation requested",
+        object_id=request.object_id,
+        decompiler=request.decompiler,
+        resolve_symbols=request.resolve_symbols,
+    )
+    return DecompileResponse(
+        status="started",
+        object_id=request.object_id,
+        decompiler=request.decompiler,
+        resolve_symbols=request.resolve_symbols,
+    )
 
 
 def _upstream_detail(response, default: str) -> str:

@@ -6,7 +6,7 @@ import os
 import posixpath
 import re
 from dataclasses import asdict, dataclass
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Literal
 from uuid import UUID
 
 from common.data_issues import DataIssueKind, log_data_issue
@@ -471,3 +471,15 @@ def jsonb_dumps(obj: Any, *, column: str, object_id: UUID | None = None, **conte
     if report.changed:
         log_data_issue(DataIssueKind.JSONB_SANITIZED, field=column, object_id=object_id, **report.as_dict(), **context)
     return json.dumps(clean)
+
+
+def binary_format(magic_type: str | None) -> Literal["pe", "elf", "macho"] | None:
+    """The executable format a decompiler loads, from libmagic's description of the file; None when it isn't one."""
+    magic = magic_type or ""
+    if magic.startswith("PE32") or "PE32+" in magic or magic.startswith("MS-DOS executable PE"):
+        return "pe"
+    if magic.startswith("ELF "):
+        return "elf"
+    if magic.startswith("Mach-O"):
+        return "macho"
+    return None

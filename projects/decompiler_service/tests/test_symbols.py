@@ -31,7 +31,9 @@ class FakePool:
         if query.startswith("INSERT INTO symbol_stores"):
             if any(r["name"] == args[0] for r in self.rows):
                 return "INSERT 0 0"
-            self.rows.append(dict(zip(["name", "url", "enabled", "priority", "auth_type", "auth_secret"], args, strict=True)))
+            self.rows.append(
+                dict(zip(["name", "url", "enabled", "priority", "auth_type", "auth_secret"], args, strict=True))
+            )
             self.inserted.append(args)
             return "INSERT 0 1"
         raise AssertionError(query)

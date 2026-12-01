@@ -7,6 +7,8 @@ from common.dapr_auth import dapr_stream_interceptors
 from common.db import create_connection_pool, pool_stats_logger
 from common.logger import WORKFLOW_CLIENT_LOG_LEVEL, get_logger
 from common.queues import (
+    DECOMPILE_OUTPUT_TOPIC,
+    DECOMPILER_PUBSUB,
     DOTNET_OUTPUT_TOPIC,
     DOTNET_PUBSUB,
     FILES_BULK_ENRICHMENT_TASK_TOPIC,
@@ -218,6 +220,7 @@ dapr_app.subscribe(pubsub=FILES_PUBSUB, topic=FILES_BULK_ENRICHMENT_TASK_TOPIC)(
 # Results of the external analysis services (they build the findings; one handler stores both)
 dapr_app.subscribe(pubsub=TITUS_PUBSUB, topic=TITUS_OUTPUT_TOPIC)(external_result_subscription_handler)
 dapr_app.subscribe(pubsub=DOTNET_PUBSUB, topic=DOTNET_OUTPUT_TOPIC)(external_result_subscription_handler)
+dapr_app.subscribe(pubsub=DECOMPILER_PUBSUB, topic=DECOMPILE_OUTPUT_TOPIC)(external_result_subscription_handler)
 
 # region API Routers/Endpoints
 app.include_router(dpapi_router)

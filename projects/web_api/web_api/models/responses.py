@@ -27,6 +27,25 @@ class EnrichmentResponse(BaseModel):
     object_id: UUID
 
 
+class DecompilerInfo(BaseModel):
+    name: str
+    display_name: str
+    formats: list[Literal["pe", "elf", "macho"]]
+    available: bool
+    version: str | None = None
+
+
+class DecompilersResponse(BaseModel):
+    decompilers: list[DecompilerInfo]
+
+
+class DecompileResponse(BaseModel):
+    status: Literal["started"]
+    object_id: UUID
+    decompiler: str
+    resolve_symbols: bool
+
+
 class BulkEnrichmentResponse(BaseModel):
     status: str
     message: str

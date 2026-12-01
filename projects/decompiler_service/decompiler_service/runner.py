@@ -23,6 +23,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 import asyncpg
+from common.helpers import binary_format
 from common.logger import get_logger
 from common.models import (
     CodeViewInfo,
@@ -56,18 +57,6 @@ class Storage(Protocol):
 class RunConfig:
     limits: Limits
     workdir: str | None = None
-
-
-def binary_format(magic_type: str) -> BinaryFormat | None:
-    """The format kuna-style decompilers load, from libmagic's description; None when unsupported."""
-    magic = magic_type or ""
-    if magic.startswith("PE32") or "PE32+" in magic or magic.startswith("MS-DOS executable PE"):
-        return "pe"
-    if magic.startswith("ELF "):
-        return "elf"
-    if magic.startswith("Mach-O"):
-        return "macho"
-    return None
 
 
 def safe_file_name(name: str) -> str:

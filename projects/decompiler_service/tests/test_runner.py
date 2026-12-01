@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
+from common.helpers import binary_format
 from common.models import CodeViewInfo, DecompilerEnrichmentResult, DecompileRequest
 from decompiler_service import runner as runner_mod
 from decompiler_service import symbols
@@ -239,7 +240,7 @@ async def test_unknown_file_raises_for_redelivery(store):
     ],
 )
 def test_binary_format(magic, fmt):
-    assert runner_mod.binary_format(magic) == fmt
+    assert binary_format(magic) == fmt
 
 
 @pytest.mark.parametrize(
