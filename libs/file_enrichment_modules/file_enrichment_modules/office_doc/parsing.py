@@ -4,6 +4,7 @@ Everything here runs in a resource-limited child process (see OfficeAnalyzer.pro
 must stay importable without the storage/database stack.
 """
 
+import codecs
 import datetime
 import io
 import xml.dom.minidom
@@ -149,6 +150,48 @@ def extract_macros(file_path: str) -> list[dict[str, Any]]:
         return []
 
 
+# Codepage numbers that do not map to a "cp<N>" Python codec
+_CODEPAGE_CODECS = {
+    1200: "utf-16-le",
+    1201: "utf-16-be",
+    65001: "utf-8",
+    10000: "mac_roman",
+    20127: "ascii",
+    28591: "latin-1",
+}
+
+
+def _codec_for_codepage(codepage: int | None) -> str | None:
+    if not isinstance(codepage, int) or isinstance(codepage, bool) or not codepage & 0xFFFF:
+        return None
+    # Property sets store the codepage as a signed 16-bit value: 65001 (UTF-8) reads back as -535
+    codec = _CODEPAGE_CODECS.get(codepage & 0xFFFF, f"cp{codepage & 0xFFFF}")
+    try:
+        codecs.lookup(codec)
+    except LookupError:
+        return None
+    return codec
+
+
+def decode_ole_string(value: Any, codepage: int | None) -> str | None:
+    """Decode an OLE property string using the property set's codepage, falling back to cp1252 then latin-1."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, (bytes, bytearray)):
+        return str(value)
+    value = bytes(value)
+    for codec in (_codec_for_codepage(codepage), "cp1252"):
+        if codec is None:
+            continue
+        try:
+            return value.decode(codec).rstrip("\x00")
+        except UnicodeDecodeError:
+            continue
+    return value.decode("latin-1").rstrip("\x00")
+
+
 def parse_office_ole_file(file_path: str) -> dict[str, Any]:
     """
     Parse an OLE Office file (doc, xls, ppt) and return its metadata.
@@ -209,12 +252,11 @@ def parse_office_ole_file(file_path: str) -> dict[str, Any]:
                 "creating_application": ("creating_application", str),
             }
 
+            # SummaryInformation strings are 8-bit strings in the property set's codepage (PID 1), not UTF-8
+            codepage = getattr(meta, "codepage", None)
             for field, (meta_attr, type_converter) in metadata_fields.items():
-                try:
-                    value = getattr(meta, meta_attr).decode("utf-8")
-                    parsed_data[field] = type_converter(value) if value else None
-                except (AttributeError, UnicodeDecodeError):
-                    continue
+                value = decode_ole_string(getattr(meta, meta_attr, None), codepage)
+                parsed_data[field] = type_converter(value) if value else None
 
             # Handle numeric fields
             numeric_fields = ["total_edit_time", "num_pages", "num_slides", "num_chars"]
