@@ -14,6 +14,7 @@ import os
 from importlib.metadata import PackageNotFoundError, version
 from uuid import UUID
 
+from common.settings import TracingSettings, load_settings
 from fastapi import FastAPI
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
@@ -33,12 +34,11 @@ _instrumented = False
 
 
 def monitoring_enabled() -> bool:
-    return os.getenv("NEMESIS_MONITORING", "").lower() == "enabled"
+    return load_settings(TracingSettings).monitoring_enabled
 
 
 def get_instance_id() -> str:
-    hostname = os.getenv("HOSTNAME", "unknown-host")  # Docker: container ID, K8s: pod name
-    return f"{hostname}-{os.getpid()}"
+    return f"{load_settings(TracingSettings).hostname}-{os.getpid()}"
 
 
 def _service_version(service_name: str) -> str:
@@ -62,9 +62,10 @@ def _create_provider(service_name: str) -> TracerProvider:
         return TracerProvider(resource=resource, sampler=ALWAYS_OFF)
 
     provider = TracerProvider(resource=resource)
+    settings = load_settings(TracingSettings)
     exporter = OTLPSpanExporter(
-        endpoint=os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", DEFAULT_OTLP_ENDPOINT),
-        insecure=os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT_INSECURE", "true").lower() == "true",
+        endpoint=settings.otel_exporter_otlp_traces_endpoint,
+        insecure=settings.otel_exporter_otlp_traces_endpoint_insecure,
     )
     provider.add_span_processor(BatchSpanProcessor(exporter))
     return provider

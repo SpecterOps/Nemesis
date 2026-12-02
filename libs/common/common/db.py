@@ -1,11 +1,11 @@
 import asyncio
-import os
 import time
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from urllib.parse import quote
 
 import asyncpg
+from common.settings import DbPoolSettings, load_settings
 from dapr.aio.clients import DaprClient as AsyncDaprClient
 from dapr.clients import DaprClient
 from prometheus_client import Gauge, Histogram
@@ -105,8 +105,8 @@ async def create_connection_pool(dapr_client: AsyncDaprClient):
         "POSTGRES_DB"
     ]
 
-    max_size = int(os.environ.get("DB_POOL_MAX_SIZE", "20"))
-    min_size = int(os.environ.get("DB_POOL_MIN_SIZE", "2"))
+    pool_settings = load_settings(DbPoolSettings)  # DB_POOL_MIN_SIZE, DB_POOL_MAX_SIZE
+    max_size, min_size = pool_settings.db_pool_max_size, pool_settings.db_pool_min_size
 
     return await asyncpg.create_pool(
         host=postgres_host,

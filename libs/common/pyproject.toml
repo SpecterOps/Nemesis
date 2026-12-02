@@ -28,6 +28,7 @@ dependencies = [
     "opentelemetry-instrumentation-urllib3>=0.66b2",
     "opentelemetry-instrumentation-aiohttp-client>=0.66b2",
     "opentelemetry-instrumentation-httpx>=0.66b2",
+    "pydantic-settings>=2.16.3,<3",
 ]
 
 [dependency-groups]

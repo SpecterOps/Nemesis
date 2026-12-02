@@ -544,6 +544,7 @@ dependencies = [
     { name = "prometheus-client" },
     { name = "psycopg", extra = ["pool"] },
     { name = "pydantic" },
+    { name = "pydantic-settings" },
     { name = "pytest" },
     { name = "structlog" },
 ]
@@ -569,6 +570,7 @@ requires-dist = [
     { name = "prometheus-client", specifier = ">=0.22.0,<1.0.0" },
     { name = "psycopg", extras = ["pool"], specifier = ">=3.2.9,<4.0.0" },
     { name = "pydantic", specifier = ">=2.10.5,<3.0.0" },
+    { name = "pydantic-settings", specifier = ">=2.16.3,<3" },
     { name = "pytest", specifier = ">=9.0.3" },
     { name = "structlog", specifier = ">=25.1.0,<26.0.0" },
 ]

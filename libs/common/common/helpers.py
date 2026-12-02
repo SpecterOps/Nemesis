@@ -2,7 +2,6 @@ import hashlib
 import io
 import json
 import math
-import os
 import posixpath
 import re
 from dataclasses import asdict, dataclass
@@ -10,6 +9,7 @@ from typing import Any, BinaryIO, Literal
 from uuid import UUID
 
 from common.data_issues import DataIssueKind, log_data_issue
+from common.settings import ExtractionSettings, cached_settings
 from pydantic import BaseModel
 from pydantic_core import to_jsonable_python
 
@@ -75,7 +75,7 @@ def is_container(mime_type: str) -> bool:
 
 # Files extracted from containers, or carved out of other files, are republished with nesting_level + 1.
 # Stop producing children past this depth, so a self-reproducing archive cannot recurse forever.
-MAX_EXTRACTION_NESTING_LEVEL = int(os.getenv("MAX_EXTRACTION_NESTING_LEVEL", "8"))
+MAX_EXTRACTION_NESTING_LEVEL = cached_settings(ExtractionSettings).max_extraction_nesting_level
 
 
 def nesting_limit_reached(nesting_level: int | None) -> bool:

@@ -1,11 +1,11 @@
 import asyncio
-import os
 import tempfile
 import uuid
 from datetime import datetime
 from io import BytesIO
 from uuid import UUID
 
+from common.settings import StorageSettings, load_settings
 from dapr.clients import DaprClient
 from fastapi import UploadFile
 from minio import Minio
@@ -33,7 +33,7 @@ class StorageS3:
         bucket_name: str = "files",
         data_download_dir: str = "/tmp/",
     ) -> None:
-        endpoint = os.getenv("S3_ENDPOINT", "seaweedfs:8333")
+        endpoint = load_settings(StorageSettings).s3_endpoint
 
         with DaprClient() as client:
             secret = client.get_secret(store_name="nemesis-secret-store", key="S3_ACCESS_KEY")

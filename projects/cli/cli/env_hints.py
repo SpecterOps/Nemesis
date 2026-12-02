@@ -1,4 +1,5 @@
-"""Warnings for environment variables that look meant for Nemesis but are not read: old names (MYTHIC_SYNC_*), names
+"""Warnings for environment variables that look meant for Nemesis but are not read (the CLI's registry, on top of
+the shared matching in common/env_hints.py): old names (MYTHIC_SYNC_*), names
 off by case or underscores (a single "_" where nested keys need "__"), and near-miss typos. Printed by the CLI before
 any command runs; nothing here changes what is read.
 
@@ -12,6 +13,7 @@ import difflib
 import re
 from collections.abc import Iterable, Mapping
 
+from common.env_hints import canonical, suggest
 from pydantic import BaseModel
 
 OLD_PREFIX, NEW_PREFIX = "MYTHIC_SYNC", "NEMESIS_MYTHIC__"
@@ -33,11 +35,6 @@ CONNECTOR_PREFIXES = {
     "NEMESIS_OUTFLANK__": "Outflank",
     "NEMESIS_COBALTSTRIKE__": "Cobalt Strike",
 }
-
-
-def canonical(name: str) -> str:
-    """The name upper-cased with every run of underscores as one: how names that differ only there compare."""
-    return re.sub(r"_+", "_", name.upper()).strip("_")
 
 
 def model_env_names(prefix: str, model: type[BaseModel]) -> set[str]:
@@ -97,15 +94,8 @@ def hint(name: str, known: set[str]) -> str | None:
             f"{name} is no longer read: the Mythic connector's variables are now "
             f"{NEW_PREFIX}<SECTION>__<KEY> (e.g. NEMESIS_MYTHIC__DB__PATH)."
         )
-    same = sorted(k for k in known if canonical(k) == canonical(name))
-    if len(same) == 1:
-        target = same[0]
-        if "__" in target and name.count("_") != target.count("_"):
-            return f"{name} is not read: did you mean {target}? Nested keys are separated by a double underscore (__)."
-        return f"{name} is not read: did you mean {target}?"
-    close = difflib.get_close_matches(upper, sorted(known), n=1, cutoff=0.85)
-    if close:
-        return f"{name} is not read: did you mean {close[0]}?"
+    if message := suggest(name, known):
+        return message
     if label := _connector(name):
         prefix = next(p for p, lab in CONNECTOR_PREFIXES.items() if lab == label)
         return (
