@@ -6,7 +6,6 @@ then alerts through the findings_triage_history subscription).
 """
 
 import asyncio
-import os
 import time
 from collections.abc import Callable
 
@@ -15,6 +14,7 @@ from common.dapr_auth import dapr_api_headers
 from common.helpers import sanitize_file_path
 from common.logger import get_logger
 from common.models import Alert, FindingAlert, FindingCategory
+from common.settings import DaprSettings, load_settings
 
 logger = get_logger(__name__)
 
@@ -54,7 +54,7 @@ def build_finding_alert(finding: FindingAlert, nemesis_url: str) -> Alert:
 
 async def probe_agents() -> bool:
     """Probe the agents service once via Dapr; True means LLM functionality is enabled."""
-    dapr_port = os.getenv("DAPR_HTTP_PORT", "3500")
+    dapr_port = load_settings(DaprSettings).dapr_http_port
     url = f"http://localhost:{dapr_port}/v1.0/invoke/agents/method/healthz"
     try:
         async with aiohttp.ClientSession() as session:

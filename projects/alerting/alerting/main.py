@@ -1,5 +1,4 @@
 import asyncio
-import os
 import re
 from contextlib import asynccontextmanager
 
@@ -7,6 +6,8 @@ import apprise
 import common.helpers as helpers
 from alerting.finding_alerts import LLM_STATUS_TTL_SECONDS, build_finding_alert, is_llm_enabled, left_to_llm_triage
 from alerting.mentions import neutralize_mentions
+from alerting.settings import AppriseSettings, Settings, get_settings
+from common.env_hints import warn_unknown_env
 from common.log_safety import mask
 from common.logger import get_logger
 from common.models import Alert, CloudEvent, FindingAlert
@@ -15,6 +16,7 @@ from common.queues import (
     ALERTING_NEW_ALERT_TOPIC,
     ALERTING_PUBSUB,
 )
+from common.settings import load_settings
 from dapr.clients import DaprClient
 from dapr.ext.fastapi import DaprApp
 from fastapi import FastAPI, HTTPException
@@ -44,20 +46,19 @@ llm_enabled = False
 # Set once the alert settings have been loaded (or the load failed and the defaults apply): alerts wait for it, so
 # none is filtered with settings that aren't loaded yet. Startup does not wait for it: see lifespan.
 settings_loaded = asyncio.Event()
-SETTINGS_WAIT_SECONDS = float(os.getenv("ALERT_SETTINGS_WAIT_SECONDS", "120"))
+SETTINGS_WAIT_SECONDS = get_settings().alert_settings_wait_seconds
 background_tasks: set[asyncio.Task] = set()
 LLM_EXCLUDED_CATEGORIES = ["extracted_hash", "yara_match", "extracted_data"]
 
 # Alert pool configuration
-MAX_CONCURRENT_ALERTS = int(os.getenv("MAX_CONCURRENT_ALERTS", "10"))
-MAX_ALERT_RETRIES = int(os.getenv("MAX_ALERT_RETRIES", "5"))
-RETRY_DELAY_SECONDS = int(os.getenv("RETRY_DELAY_SECONDS", "30"))
+MAX_CONCURRENT_ALERTS = get_settings().max_concurrent_alerts
+MAX_ALERT_RETRIES = get_settings().max_alert_retries
+RETRY_DELAY_SECONDS = get_settings().retry_delay_seconds
 
 # Create a semaphore to limit concurrent alert processing
 alert_semaphore = asyncio.Semaphore(MAX_CONCURRENT_ALERTS)
 
-nemesis_url = os.getenv("NEMESIS_URL", "http://localhost/")
-nemesis_url = f"{nemesis_url}/" if not nemesis_url.endswith("/") else nemesis_url
+nemesis_url = get_settings().nemesis_url  # ends with "/"
 
 
 with DaprClient() as client:
@@ -158,9 +159,11 @@ async def load_alert_settings():
 async def lifespan(app: FastAPI):
     """Lifespan manager for FastAPI - handles startup and shutdown events"""
     global is_initialized
+    # Variables that look meant for this service but aren't read as written (typos, wrong case or underscores)
+    warn_unknown_env(Settings, logger)
 
     try:
-        apprise_urls = os.getenv("APPRISE_URLS", "")
+        apprise_urls = load_settings(AppriseSettings).apprise_urls
         if apprise_urls:
             for apprise_url in apprise_urls.split(","):
                 # make sure we grab a passed tag if one exists
@@ -764,7 +767,7 @@ dapr_app.subscribe(pubsub=ALERTING_PUBSUB, topic=ALERTING_FINDING_ALERT_TOPIC)(h
 @app.get("/apprise-info")
 async def get_apprise_info():
     """Get information about configured Apprise URLs, specifically Slack channels."""
-    apprise_urls = os.getenv("APPRISE_URLS", "")
+    apprise_urls = load_settings(AppriseSettings).apprise_urls
 
     if not apprise_urls:
         return {"channels": []}
