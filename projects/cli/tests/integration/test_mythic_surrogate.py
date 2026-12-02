@@ -358,7 +358,7 @@ async def test_legacy_completed_cursor_subscription_reproduces_missed_older_row(
 async def test_real_cli_dry_run_downloads_without_touching_configured_database(servers, tmp_path, monkeypatch):
     mythic_server, _ = servers
     row = mythic_server.add_file(b"preview bytes", name="preview.txt", path="C:\\evidence\\preview.txt")
-    monkeypatch.setenv("MYTHIC_SYNC_PROJECT", "inherited-environment-override")
+    monkeypatch.setenv("NEMESIS_MYTHIC__PROJECT", "inherited-environment-override")
     production_db = tmp_path / "production-state"
     sentinel_db = plyvel.DB(str(production_db), create_if_missing=True)
     sentinel_db.put(b"sentinel", b"preserve-me")
@@ -381,7 +381,7 @@ async def test_real_cli_dry_run_downloads_without_touching_configured_database(s
         ),
         encoding="utf-8",
     )
-    child_env = {key: value for key, value in os.environ.items() if not key.startswith("MYTHIC_SYNC_")}
+    child_env = {key: value for key, value in os.environ.items() if not key.startswith("NEMESIS_MYTHIC__")}
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",

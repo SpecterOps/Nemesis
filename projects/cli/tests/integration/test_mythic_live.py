@@ -325,7 +325,7 @@ async def test_real_cli_dry_run_downloads_without_nemesis(cfg, files, tmp_path):
         )
     )
     output = tmp_path / "connector.log"
-    child_env = {key: value for key, value in os.environ.items() if not key.startswith("MYTHIC_SYNC_")}
+    child_env = {key: value for key, value in os.environ.items() if not key.startswith("NEMESIS_MYTHIC__")}
     with output.open("w") as stream:
         process = subprocess.Popen(
             [sys.executable, "-m", "cli", "connect-mythic", "--config", str(settings), "--dry-run"],

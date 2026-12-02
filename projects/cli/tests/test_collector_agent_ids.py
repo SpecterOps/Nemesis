@@ -21,7 +21,6 @@ from cli.mythic_connector.handlers import FileHandler
 from cli.mythic_connector.sync import SyncService
 from cli.stage1_connector import stage1_connector as stage1
 from common.models2.api import FileWithMetadataResponse
-from dynaconf import ValidationError as SettingsValidationError
 from pydantic import ValidationError
 
 SETTINGS_DIR = Path(__file__).resolve().parent.parent
@@ -40,16 +39,8 @@ def test_invalid_agent_id(model, agent_id):
 def mythic_settings(tmp_path, monkeypatch, agent_id):
     # Keep tests independent of local credentials and environment overrides.
     for key in list(os.environ):
-        if key.startswith("MYTHIC_SYNC_"):
+        if key.startswith("NEMESIS_MYTHIC__"):
             monkeypatch.delenv(key)
-    from cli.mythic_connector import config
-
-    original_dynaconf = config.Dynaconf
-
-    def without_dotenv(**kwargs):
-        return original_dynaconf(**{**kwargs, "load_dotenv": False})
-
-    monkeypatch.setattr(config, "Dynaconf", without_dotenv)
     data = yaml.safe_load((SETTINGS_DIR / "settings_mythic.yaml").read_text())
     data["mythic"].pop("agent_id", None)
     if agent_id is not ...:
@@ -63,7 +54,7 @@ def mythic_settings(tmp_path, monkeypatch, agent_id):
 
 @pytest.mark.parametrize("agent_id", ["", " \t\n", None, 123])
 def test_mythic_loader_rejects_invalid_id(tmp_path, monkeypatch, agent_id):
-    with pytest.raises(SettingsValidationError):
+    with pytest.raises(ValidationError):
         mythic_settings(tmp_path, monkeypatch, agent_id)
 
 
@@ -127,7 +118,7 @@ async def test_configured_collectors_upload_and_isolate_state(tmp_path, monkeypa
     data[framework].append({**entry, "url": "https://second.local:7443"})
     config_path = tmp_path / "settings.yaml"
     config_path.write_text(yaml.safe_dump(data))
-    cfg = load_config(str(config_path))
+    cfg = load_config(str(config_path), framework)
     client = MagicMock()
     client.authenticate = AsyncMock(return_value=True)
     client.get_project_info = AsyncMock(return_value={"name": "assessment"})

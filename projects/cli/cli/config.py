@@ -1,11 +1,22 @@
-import os
+"""Settings of the Outflank and Cobalt Strike connectors (connect-outflank, connect-cobaltstrike).
+
+Layered like every CLI setting (cli/settings_base.py): command-line flags > environment variables
+NEMESIS_OUTFLANK__<KEY> / NEMESIS_COBALTSTRIKE__<KEY> (nested keys joined by "__", e.g.
+NEMESIS_OUTFLANK__NEMESIS__URL; lists and tables as JSON) > the YAML file given with -c > defaults.
+"""
+
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
-import yaml
+from cli import xdg
+from cli.settings_base import load_yaml_settings
 from cli.tls_trust import resolve_ca_file
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, GetCoreSchemaHandler, field_validator
+from pydantic_core import core_schema
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+Connector = Literal["outflank", "cobaltstrike"]
 
 
 class BaseConfig(BaseModel):
@@ -22,11 +33,11 @@ CaFile = Annotated[
 
 class StrictHttpUrl(str):
     @classmethod
-    def __get_validators__(cls):
-        yield cls.validate
+    def __get_pydantic_core_schema__(cls, source: type[Any], handler: GetCoreSchemaHandler) -> core_schema.CoreSchema:
+        return core_schema.no_info_plain_validator_function(cls.validate)
 
     @classmethod
-    def validate(cls, v: str, info) -> "StrictHttpUrl":
+    def validate(cls, v: str, info: object = None) -> "StrictHttpUrl":
         if not isinstance(v, str):
             raise ValueError("URL must be a string")
 
@@ -127,16 +138,18 @@ class CobaltStrikeConfig(BaseConfig):
 
 
 def default_state_dir() -> Path:
-    """Per-user connector state directory: $XDG_STATE_HOME/nemesis/connectors or ~/.local/state/nemesis/connectors.
+    """Per-user connector state directory: $XDG_STATE_HOME/nemesis/connectors or ~/.local/state/nemesis/connectors
+    (the same on Linux and macOS).
 
     A per-user default avoids a shared, predictable /tmp path that another local user could pre-create to read,
     poison or block connector state.
     """
-    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-    return Path(base) / "nemesis" / "connectors"
+    return xdg.state_home() / "nemesis" / "connectors"
 
 
-class Config(BaseConfig):
+class Config(BaseSettings):
+    model_config = SettingsConfigDict(extra="forbid")
+
     cache_db_path: Path = Field(default_factory=default_state_dir, description="LevelDB cache path")
     conn_timeout_sec: Annotated[int, Field(gt=0, description="Connection timeout in seconds")] = 30
     validate_https_certs: bool = Field(True, description="Whether to validate HTTPS certificates")
@@ -161,8 +174,13 @@ class Config(BaseConfig):
         return Path(v).expanduser()
 
 
-def load_config(config_path: str) -> Config:
-    """Load and validate configuration from YAML file"""
-    with open(config_path) as f:
-        config_dict = yaml.safe_load(f)
-    return Config(**config_dict)
+def env_prefix(connector: Connector) -> str:
+    """NEMESIS_OUTFLANK__ / NEMESIS_COBALTSTRIKE__: the environment variables that override that connector's file."""
+    return f"NEMESIS_{connector.upper()}__"
+
+
+def load_config(config_path: str | Path, connector: Connector) -> Config:
+    """Load and validate a connector's settings: the YAML file, under its NEMESIS_<CONNECTOR>__* variables."""
+    if not Path(config_path).is_file():
+        raise FileNotFoundError(f"Config file not found: {config_path}")
+    return load_yaml_settings(Config, config_path, env_prefix(connector))

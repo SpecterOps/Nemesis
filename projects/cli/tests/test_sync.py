@@ -22,6 +22,7 @@ from cli.mythic_connector.config import (
 from cli.mythic_connector.sync import SyncService
 from cli.nemesis_client import PreviewNemesisClient
 from common.models2.api import ErrorResponse, HealthResponse
+from pydantic import ValidationError
 
 
 def _make_settings(
@@ -435,7 +436,7 @@ SETTINGS_DIR = Path(__file__).resolve().parent.parent
 
 
 class TestSettingsMythic:
-    """Validate settings_mythic.yaml parses correctly through the Dynaconf-based config."""
+    """Validate settings_mythic.yaml parses correctly through the pydantic-settings config."""
 
     def test_load_settings_file(self):
         get_settings.cache_clear()
@@ -521,7 +522,7 @@ networking:
         )
 
         get_settings.cache_clear()
-        with pytest.raises(Exception, match="mythic\\.credential\\.(username|password) cannot exists"):
+        with pytest.raises(ValidationError, match="either a token or a username and password, not both"):
             get_settings(str(config_file))
 
     def test_nemesis_section(self):

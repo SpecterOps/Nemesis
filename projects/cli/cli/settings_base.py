@@ -10,10 +10,13 @@ The label of the layer that supplied each value is kept, for `config show`.
 
 from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
-from typing import Any, Self
+from pathlib import Path
+from typing import Any, Self, cast
 
 from pydantic.fields import FieldInfo
-from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict, YamlConfigSettingsSource
+
+ENV_NESTED_DELIMITER = "__"
 
 Layer = tuple[str, Mapping[str, Any]]
 FLAG = "flag"
@@ -75,3 +78,35 @@ def value_sources(layers: Sequence[Layer], flags: Mapping[str, Any] | None = Non
             else:
                 sources[key] = label
     return sources
+
+
+def load_yaml_settings[S: BaseSettings](
+    settings_cls: type[S], yaml_file: str | Path, env_prefix: str, **flags: Any
+) -> S:
+    """A connector's settings from its YAML file, with the same precedence as every other CLI setting: `flags`
+    (command-line values) > environment variables `<env_prefix><KEY>` (nested keys joined by "__", e.g.
+    NEMESIS_MYTHIC__DB__PATH; lists and tables as JSON) > the YAML file > the model's defaults."""
+
+    class _Bound(settings_cls):  # type: ignore[misc,valid-type]
+        model_config = SettingsConfigDict(
+            **{
+                **settings_cls.model_config,
+                "env_prefix": env_prefix,
+                "env_nested_delimiter": ENV_NESTED_DELIMITER,
+                "yaml_file": str(yaml_file),
+            }
+        )
+
+        @classmethod
+        def settings_customise_sources(
+            cls,
+            settings_cls: type[BaseSettings],
+            init_settings: PydanticBaseSettingsSource,
+            env_settings: PydanticBaseSettingsSource,
+            dotenv_settings: PydanticBaseSettingsSource,
+            file_secret_settings: PydanticBaseSettingsSource,
+        ) -> tuple[PydanticBaseSettingsSource, ...]:
+            return (init_settings, env_settings, YamlConfigSettingsSource(settings_cls))
+
+    _Bound.__name__ = _Bound.__qualname__ = settings_cls.__name__
+    return cast(S, _Bound(**flags))

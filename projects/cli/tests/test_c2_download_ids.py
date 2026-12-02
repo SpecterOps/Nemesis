@@ -256,5 +256,5 @@ def test_outflank_sample_commented_field_is_valid_when_uncommented(tmp_path):
     assert uncommented != sample
     path = tmp_path / "settings.yaml"
     path.write_text(uncommented)
-    cfg = load_config(str(path))
+    cfg = load_config(str(path), "outflank")
     assert cfg.outflank[0].downloads_dir_path == Path(yaml.safe_load(uncommented)["outflank"][0]["downloads_dir_path"])

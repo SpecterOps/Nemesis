@@ -1,20 +1,25 @@
+"""Settings of the Mythic connector (connect-mythic).
+
+Layered like every CLI setting (cli/settings_base.py): command-line flags > environment variables
+NEMESIS_MYTHIC__<SECTION>__<KEY> (e.g. NEMESIS_MYTHIC__DB__PATH, NEMESIS_MYTHIC__NETWORKING__CA_FILE) > the YAML file
+given with -c > defaults. MythicSyncSettings validates them; the connector uses the dataclasses below (Settings).
+"""
+
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated, Any
 from urllib.parse import ParseResult, urlparse
 
 from cli.config import default_state_dir
+from cli.settings_base import load_yaml_settings
 from cli.tls_trust import resolve_ca_file
-from dynaconf import Dynaconf, Validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
+ENV_PREFIX = "NEMESIS_MYTHIC__"
 DEFAULT_PENDING_GIVE_UP_DAYS = 7
 DEFAULT_MAX_PENDING_SUBSCRIPTIONS = 10
-
-
-def _lower_keys(data: dict) -> dict:
-    """Lowercase keys recursively. Dynaconf keeps keys set by MYTHIC_SYNC_<SECTION>__<KEY> environment variables in
-    upper case (e.g. ``CA_FILE``), while keys from the YAML file keep their own case."""
-    return {str(k).lower(): _lower_keys(v) if isinstance(v, dict) else v for k, v in data.items()}
 
 
 @dataclass
@@ -45,7 +50,7 @@ class MythicConfig:
             url_value = url_value[0]
 
         cred_data = data["credential"]
-        if "token" in cred_data:
+        if cred_data.get("token") is not None:
             credential = TokenCredential(token=cred_data["token"])
         else:
             credential = UsernamePasswordCredential(username=cred_data["username"], password=cred_data["password"])
@@ -156,65 +161,101 @@ class Settings:
     sync: SyncConfig = field(default_factory=SyncConfig)
 
     @classmethod
-    def from_dynaconf(cls, dynaconf: Dynaconf) -> "Settings":
-        sync = dynaconf.get("sync")
+    def from_settings(cls, settings: "MythicSyncSettings") -> "Settings":
+        data = settings.model_dump()
         return cls(
-            project=dynaconf.project,
-            mythic=MythicConfig.from_dict(_lower_keys(dynaconf.mythic.to_dict())),
-            nemesis=NemesisConfig.from_dict(_lower_keys(dynaconf.nemesis.to_dict())),
-            db=DatabaseConfig.from_dict(_lower_keys(dynaconf.db.to_dict())),
-            networking=NetworkingConfig.from_dict(_lower_keys(dynaconf.networking.to_dict())),
-            sync=SyncConfig.from_dict(_lower_keys(sync.to_dict()) if sync is not None else None),
+            project=data["project"],
+            mythic=MythicConfig.from_dict(data["mythic"]),
+            nemesis=NemesisConfig.from_dict(data["nemesis"]),
+            db=DatabaseConfig.from_dict(data["db"]),
+            networking=NetworkingConfig.from_dict(data["networking"]),
+            sync=SyncConfig.from_dict(data["sync"]),
         )
 
 
-VALIDATORS = [
-    # Mythic validators
-    Validator("project", default="ASSESS-TEST", is_type_of=str),
-    Validator("mythic.url", must_exist=True),
-    Validator("mythic.credential", must_exist=True),
-    Validator(
-        "mythic.credential.username", must_exist=True, when=Validator("mythic.credential.token", must_exist=False)
-    ),
-    Validator(
-        "mythic.credential.password", must_exist=True, when=Validator("mythic.credential.token", must_exist=False)
-    ),
-    Validator(
-        "mythic.credential.username", must_exist=False, when=Validator("mythic.credential.token", must_exist=True)
-    ),
-    Validator(
-        "mythic.credential.password", must_exist=False, when=Validator("mythic.credential.token", must_exist=True)
-    ),
-    Validator(
-        "mythic.agent_id", default="mythic", is_type_of=str, condition=lambda v: isinstance(v, str) and bool(v.strip())
-    ),
-    # Nemesis validators
-    Validator("nemesis.url", must_exist=True),
-    Validator("nemesis.credential", must_exist=True),
-    Validator("nemesis.credential.username", must_exist=True),
-    Validator("nemesis.credential.password", must_exist=True),
-    Validator("nemesis.expiration_days", default=100, is_type_of=int),
-    Validator("nemesis.max_file_size", default=1_000_000_000, is_type_of=int),  # Default 1GB
-    # Database validators
-    # Per-user state directory, the same default as the Cobalt Strike and Outflank connectors.
-    Validator("db.path", default=lambda _settings, _validator: str(default_state_dir())),
-    # Networking validators
-    Validator("networking.timeout_sec", default=30, is_type_of=int),
-    Validator("networking.validate_https_certs", default=True, is_type_of=bool),
-    # Sync validators
-    Validator("sync.pending_give_up_days", default=DEFAULT_PENDING_GIVE_UP_DAYS, is_type_of=int, gt=0),
-    Validator("sync.max_pending_subscriptions", default=DEFAULT_MAX_PENDING_SUBSCRIPTIONS, is_type_of=int, gt=0),
-]
+# --- validation: the settings file and environment, before they become the dataclasses above ---
+
+
+def _not_bool(value: object) -> object:
+    if isinstance(value, bool):
+        raise ValueError("must be a whole number, not true/false")
+    return value
+
+
+# A whole number from the file or an environment variable ("9"); true/false is refused (YAML would read it as 1/0)
+WholeNumber = Annotated[int, BeforeValidator(_not_bool)]
+
+
+class _Section(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class _Credential(_Section):
+    """Either username and password, or a token alone."""
+
+    username: str | None = None
+    password: str | None = None
+    token: str | None = None
+
+    @model_validator(mode="after")
+    def _one_kind(self) -> "_Credential":
+        if self.token is not None:
+            if self.username is not None or self.password is not None:
+                raise ValueError("a credential is either a token or a username and password, not both")
+        elif self.username is None or self.password is None:
+            raise ValueError("a credential needs a username and password (or a token)")
+        return self
+
+
+class _UserCredential(_Section):
+    username: str
+    password: str
+
+
+class _Mythic(_Section):
+    url: str | list[str]
+    credential: _Credential
+    agent_id: Annotated[str, Field(min_length=1, pattern=r"\S")] = "mythic"
+
+
+class _Nemesis(_Section):
+    url: str | list[str]
+    credential: _UserCredential
+    expiration_days: WholeNumber = 100
+    max_file_size: WholeNumber = 1_000_000_000
+    ca_file: str | None = None
+
+
+class _Database(_Section):
+    # Per-user state directory, the same default as the Cobalt Strike and Outflank connectors
+    path: str = Field(default_factory=lambda: str(default_state_dir()))
+
+
+class _Networking(_Section):
+    timeout_sec: WholeNumber = 30
+    validate_https_certs: bool = True
+    ca_file: str | None = None
+
+
+class _Sync(_Section):
+    pending_give_up_days: Annotated[WholeNumber, Field(gt=0)] = DEFAULT_PENDING_GIVE_UP_DAYS
+    max_pending_subscriptions: Annotated[WholeNumber, Field(gt=0)] = DEFAULT_MAX_PENDING_SUBSCRIPTIONS
+
+
+class MythicSyncSettings(BaseSettings):
+    model_config = SettingsConfigDict(extra="forbid")
+
+    project: str = "ASSESS-TEST"
+    mythic: _Mythic
+    nemesis: _Nemesis
+    db: _Database = Field(default_factory=_Database)
+    networking: _Networking = Field(default_factory=_Networking)
+    sync: _Sync = Field(default_factory=_Sync)
 
 
 @lru_cache
-def get_settings(config_file: str) -> Settings:
-    dynaconf = Dynaconf(
-        envvar_prefix="MYTHIC_SYNC",
-        settings_files=[config_file],
-        environments=False,
-        load_dotenv=False,
-        validators=VALIDATORS,
-    )
-    dynaconf.validators.validate()
-    return Settings.from_dynaconf(dynaconf)
+def get_settings(config_file: str, **flags: Any) -> Settings:
+    """The connector's settings: the YAML file, under the NEMESIS_MYTHIC__* variables (and `flags` above both)."""
+    if not Path(config_file).is_file():
+        raise FileNotFoundError(f"Config file not found: {config_file}")
+    return Settings.from_settings(load_yaml_settings(MythicSyncSettings, config_file, ENV_PREFIX, **flags))

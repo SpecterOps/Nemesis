@@ -66,8 +66,9 @@ export NEMESIS_IGNORE_CERT_ERRORS=1
 ```
 
 For connectors, `--ignore-cert-errors` overrides the config file's `validate_https_certs` setting, which applies to both
-the Nemesis and C2 connections. The Mythic connector also honors
-`MYTHIC_SYNC_NETWORKING__VALIDATE_HTTPS_CERTS=false`.
+the Nemesis and C2 connections. Any connector setting can also be set with an environment variable, which wins over
+the config file: `NEMESIS_MYTHIC__`, `NEMESIS_OUTFLANK__` or `NEMESIS_COBALTSTRIKE__` followed by the setting's keys
+joined by `__` (e.g. `NEMESIS_MYTHIC__NETWORKING__VALIDATE_HTTPS_CERTS=false`, `NEMESIS_OUTFLANK__CONN_TIMEOUT_SEC=60`).
 
 **Disabling verification is insecure:** anyone positioned on the network path can intercept the Basic-auth credentials
 and every uploaded file. Prefer a CA file or a trusted certificate on Nemesis.

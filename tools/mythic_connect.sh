@@ -52,10 +52,10 @@ add_ca_file() { # add_ca_file LOCAL_PATH CONTAINER_PATH DYNACONF_ENVVAR
     ENV_ARGS+=(-e "$3=$2")
 }
 if [[ -n "${NEMESIS_CA_FILE:-}" ]]; then
-    add_ca_file "$NEMESIS_CA_FILE" /certs/nemesis-ca.pem MYTHIC_SYNC_NEMESIS__CA_FILE
+    add_ca_file "$NEMESIS_CA_FILE" /certs/nemesis-ca.pem NEMESIS_MYTHIC__NEMESIS__CA_FILE
 fi
 if [[ -n "${MYTHIC_CA_FILE:-}" ]]; then
-    add_ca_file "$MYTHIC_CA_FILE" /certs/mythic-ca.pem MYTHIC_SYNC_NETWORKING__CA_FILE
+    add_ca_file "$MYTHIC_CA_FILE" /certs/mythic-ca.pem NEMESIS_MYTHIC__NETWORKING__CA_FILE
 fi
 
 echo "Connector state is kept in the Docker volume '$NEMESIS_CONNECTOR_STATE_VOLUME' (/state in the container)" >&2
@@ -67,7 +67,7 @@ docker run \
   --network "$NEMESIS_NETWORK" \
   -e NEMESIS_IGNORE_CERT_ERRORS \
   -e XDG_STATE_HOME=/state \
-  -e MYTHIC_SYNC_DB__PATH=/state/nemesis/connectors \
+  -e NEMESIS_MYTHIC__DB__PATH=/state/nemesis/connectors \
   -v "$NEMESIS_CONNECTOR_STATE_VOLUME:/state" \
   "${ENV_ARGS[@]}" \
   "${DOCKER_VOLUMES[@]}" \

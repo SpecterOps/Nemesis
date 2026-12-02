@@ -138,7 +138,7 @@ def connect_outflank(config: str, debug: bool, showconfig: bool, dry_run: bool, 
         abs_path = click.format_filename(config)
 
         logger.info("Starting Outflank connector using the config file: %s", abs_path)
-        cfg = apply_ignore_cert_errors(load_config(config), ignore_cert_errors)
+        cfg = apply_ignore_cert_errors(load_config(config, "outflank"), ignore_cert_errors)
         asyncio.run(run_outflank_connector(cfg, logger, dry_run=dry_run))
     except Exception as e:
         logger.exception("Outflank connector failed: %s", e)
@@ -180,7 +180,7 @@ def connect_cobaltstrike(config: str, debug: bool, showconfig: bool, dry_run: bo
         abs_path = click.format_filename(config)
 
         logger.info("Starting Cobalt Strike connector using the config file: %s", abs_path)
-        cfg = apply_ignore_cert_errors(load_config(config), ignore_cert_errors)
+        cfg = apply_ignore_cert_errors(load_config(config, "cobaltstrike"), ignore_cert_errors)
         asyncio.run(run_cobaltstrike_connector(cfg, logger, dry_run=dry_run))
     except Exception as e:
         logger.exception("Cobalt Strike connector failed: %s", e)
