@@ -4,7 +4,6 @@ To add a decompiler (IDA, Binary Ninja, Ghidra headless...): implement Decompile
 in BACKEND_TYPES, install the tool in the image (or mount it, for licensed tools), and add its name to DECOMPILERS.
 """
 
-import os
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -12,6 +11,9 @@ from typing import Literal, Protocol
 
 from common.logger import get_logger
 from common.models import DecompilationProgress, DecompilerOption
+from common.settings import load_settings
+
+from decompiler_service.settings import RunSettings
 
 logger = get_logger(__name__)
 
@@ -121,7 +123,7 @@ class Registry:
         """Backends named in DECOMPILERS (comma-separated, default "kuna"); unknown names are logged and skipped."""
         types = _backend_types()
         backends: list[DecompilerBackend] = []
-        for name in (names if names is not None else os.getenv("DECOMPILERS", "kuna")).split(","):
+        for name in (names if names is not None else load_settings(RunSettings).decompilers).split(","):
             name = name.strip()
             if not name:
                 continue

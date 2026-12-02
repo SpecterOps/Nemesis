@@ -6,12 +6,12 @@ file's transforms.
 """
 
 import asyncio
-import os
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 from common.dapr_auth import dapr_stream_interceptors
 from common.db import create_connection_pool
+from common.env_hints import warn_unknown_env
 from common.logger import get_logger
 from common.models import CloudEvent, DecompileRequest
 from common.queues import DECOMPILE_OUTPUT_TOPIC, DECOMPILE_REQUEST_TOPIC, DECOMPILER_PUBSUB
@@ -21,6 +21,8 @@ from dapr.aio.clients import DaprClient
 from dapr.ext.fastapi import DaprApp
 from fastapi import Body, FastAPI, HTTPException
 from pydantic import ValidationError
+
+from decompiler_service.settings import Settings, get_settings
 
 from . import symbols
 from .backends import Limits, Registry
@@ -32,12 +34,13 @@ logger = get_logger(__name__)
 SUCCESS = {"status": "SUCCESS"}
 DROP = {"status": "DROP"}
 
-MAX_CONCURRENT = int(os.getenv("DECOMPILER_MAX_CONCURRENT", "1"))
+_settings = get_settings()
+MAX_CONCURRENT = _settings.decompiler_max_concurrent
 LIMITS = Limits(
-    timeout_seconds=float(os.getenv("DECOMPILER_TIMEOUT_SECONDS", "1200")),
-    jobs=int(os.getenv("DECOMPILER_JOBS", "2")),
-    max_function_seconds=int(os.getenv("DECOMPILER_MAX_FUNCTION_SECONDS", "60")),
-    max_function_memory_mb=int(v) if (v := os.getenv("DECOMPILER_MAX_FUNCTION_MEMORY_MB")) else None,
+    timeout_seconds=_settings.decompiler_timeout_seconds,
+    jobs=_settings.decompiler_jobs,
+    max_function_seconds=_settings.decompiler_max_function_seconds,
+    max_function_memory_mb=_settings.decompiler_max_function_memory_mb,
 )
 
 registry = Registry.from_config()
@@ -47,6 +50,8 @@ slots = asyncio.Semaphore(MAX_CONCURRENT)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Variables that look meant for this service but aren't read as written (typos, wrong case or underscores)
+    warn_unknown_env(Settings, logger)
     async with AsyncExitStack() as stack:
         dapr = await stack.enter_async_context(DaprClient(interceptors=dapr_stream_interceptors()))
         pool = await create_connection_pool(dapr)
@@ -59,7 +64,7 @@ async def lifespan(app: FastAPI):
                 pool,
                 storage,
                 registry,
-                RunConfig(limits=LIMITS, workdir=os.getenv("DECOMPILER_WORKDIR")),
+                RunConfig(limits=LIMITS, workdir=_settings.decompiler_workdir),
                 pdb_cache=PdbCache.from_env(),
             ),
         )

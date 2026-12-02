@@ -11,7 +11,6 @@ symbol resolution off per decompilation.
 
 import asyncio
 import json
-import os
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,7 +21,10 @@ import asyncpg
 import httpx
 from common.logger import get_logger
 from common.models import CodeViewInfo, SymbolStore
+from common.settings import load_settings
 from pydantic import TypeAdapter, ValidationError
+
+from decompiler_service.settings import SymbolSettings
 
 logger = get_logger(__name__)
 
@@ -70,7 +72,7 @@ class SymbolStoreConfig(SymbolStore):
 
 
 def max_pdb_bytes() -> int:
-    return int(os.getenv("SYMBOL_MAX_PDB_MB", "1024")) * 1024 * 1024
+    return load_settings(SymbolSettings).symbol_max_pdb_mb * 1024 * 1024
 
 
 def symbol_urls(store_url: str, codeview: CodeViewInfo) -> tuple[str, str, str]:
@@ -132,7 +134,7 @@ DEFAULT_SYMBOL_STORES = json.dumps(
 async def seed_stores(pool: asyncpg.Pool, configured: str | None = None) -> int:
     """Insert the SYMBOL_STORES (JSON list) entries missing by name, or DEFAULT_SYMBOL_STORES when it is unset or
     empty; existing rows keep their (UI) settings, so a store disabled on the Settings page stays disabled."""
-    raw = configured if configured is not None else os.getenv("SYMBOL_STORES", "")
+    raw = configured if configured is not None else load_settings(SymbolSettings).symbol_stores
     if not raw.strip():
         raw = DEFAULT_SYMBOL_STORES
     try:

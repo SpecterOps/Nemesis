@@ -14,6 +14,9 @@ from pathlib import Path
 
 from common.logger import get_logger
 from common.models import CodeViewInfo
+from common.settings import load_settings
+
+from decompiler_service.settings import PdbCacheSettings
 
 from .symbols import MSF7_MAGIC
 
@@ -43,9 +46,10 @@ class PdbCache:
 
     @classmethod
     def from_env(cls) -> "PdbCache":
-        root = os.getenv("DECOMPILER_PDB_CACHE_DIR", "/var/cache/decompiler/pdb")
-        max_mb = int(os.getenv("DECOMPILER_PDB_CACHE_MB", "4096"))
-        run_seconds = float(os.getenv("DECOMPILER_TIMEOUT_SECONDS", "1200"))
+        settings = load_settings(PdbCacheSettings)
+        root = settings.decompiler_pdb_cache_dir
+        max_mb = settings.decompiler_pdb_cache_mb
+        run_seconds = settings.decompiler_timeout_seconds
         return cls(Path(root) if root else None, max_mb * 1024 * 1024, in_use_seconds=run_seconds)
 
     @property

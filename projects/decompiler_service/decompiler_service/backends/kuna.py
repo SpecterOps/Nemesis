@@ -25,7 +25,10 @@ from pathlib import Path
 
 from common.logger import get_logger
 from common.models import DecompilationProgress, DecompilerOption, DecompilerOptionChoice
+from common.settings import load_settings
 from pydantic import ValidationError
+
+from decompiler_service.settings import KunaSettings
 
 from . import BinaryFormat, DecompileError, DecompileOutput, Limits, OutputFile, OutputKind, ProgressCallback
 
@@ -87,7 +90,7 @@ class KunaBackend:
     options: tuple[DecompilerOption, ...] = (MODE_OPTION, LANGUAGE_OPTION)
 
     def __init__(self, executable: str | None = None) -> None:
-        self.executable = executable or os.getenv("KUNA_PATH", "/usr/local/bin/kuna")
+        self.executable = executable or load_settings(KunaSettings).kuna_path
 
     def available(self) -> bool:
         return os.path.isfile(self.executable) and os.access(self.executable, os.X_OK)
