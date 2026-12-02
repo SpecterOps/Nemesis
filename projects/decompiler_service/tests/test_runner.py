@@ -151,6 +151,7 @@ async def test_pe_with_pdb_from_a_store(store, tmp_path):
     assert archive.metadata.symbols == result.symbols
     assert result.symbols.model_dump() == {
         "requested": True, "store": "Microsoft", "cached": False, "pdb_name": "Gadget.pdb", "guid": GUID, "age": 1,
+        "lookups": None,
     }  # fmt: skip
     # The PDB is never stored in Nemesis: not uploaded, not in the zip
     assert list(storage.objects) == [archive.object_id]
@@ -382,3 +383,33 @@ async def test_a_failed_run_records_its_options(store):
     run, _, _ = make(backend=FakeBackend(fail=True))
     result = await run.run(DecompileRequest(object_id=OID, decompiler="kuna", options={"language": "rust"}))
     assert result.transforms[0].metadata.options == {"mode": "auto", "language": "rust"}
+
+
+@pytest.mark.asyncio
+async def test_each_stores_answer_is_recorded_when_no_pdb_is_found(store):
+    store["result"] = symbols.Unresolved(
+        [
+            ("Corp", "missing", None),
+            ("Microsoft", "blocked", "blocked by egress proxy: add msdl.microsoft.com " + "x" * 600),
+        ]
+    )
+    run, _, _ = make()
+    result = await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
+    corp, microsoft = result.symbols.lookups
+    assert (corp.store, corp.status, corp.error) == ("Corp", "missing", None)
+    assert (microsoft.store, microsoft.status) == ("Microsoft", "blocked") and len(microsoft.error) == 500
+    assert result.transforms[0].metadata.symbols.lookups == result.symbols.lookups  # what the file page reads
+
+
+@pytest.mark.asyncio
+async def test_no_enabled_store_is_recorded_as_no_lookups(store):
+    store["result"] = symbols.Unresolved([])
+    run, _, _ = make()
+    result = await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
+    assert result.symbols.lookups == [] and result.symbols.store is None
+
+
+@pytest.mark.asyncio
+async def test_a_found_pdb_records_no_lookups(store):
+    run, _, _ = make()
+    assert (await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))).symbols.lookups is None

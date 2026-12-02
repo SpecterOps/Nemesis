@@ -175,7 +175,7 @@ def test_symbols_report_a_cached_pdb():
     from common.models import DecompilerSymbols
 
     assert DecompilerSymbols(requested=True).model_dump() == {
-        "requested": True, "store": None, "cached": False, "pdb_name": None, "guid": None, "age": None,
+        "requested": True, "store": None, "cached": False, "pdb_name": None, "guid": None, "age": None, "lookups": None,
     }  # fmt: skip
 
 
@@ -243,3 +243,12 @@ class TestDecompilerOptions:
             ).metadata.options
             is None
         )
+
+
+@pytest.mark.parametrize("status", ["found", "unknown", ""])
+def test_a_symbol_lookup_reports_why_a_store_had_no_pdb(status):
+    from common.models import SymbolLookup
+
+    assert SymbolLookup(store="Microsoft", status="blocked", error="x").status == "blocked"
+    with pytest.raises(ValidationError):
+        SymbolLookup(store="Microsoft", status=status)  # pyright: ignore[reportArgumentType]

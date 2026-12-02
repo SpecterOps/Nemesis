@@ -128,7 +128,20 @@ export function describeSymbols(symbols) {
   if (!symbols) return null;
   if (!symbols.requested) return 'without symbols';
   if (!symbols.pdb_name) return 'no PDB reference in the file';
-  if (!symbols.store) return `${symbols.pdb_name} not found in the symbol stores`;
+  if (!symbols.store) {
+    const lookups = symbols.lookups;
+    if (!lookups) return `${symbols.pdb_name} not found in the symbol stores`;
+    if (lookups.length === 0) {
+      return `${symbols.pdb_name} not looked up: no symbol store is enabled (Settings → Symbol Stores)`;
+    }
+    // Why each store had no PDB: missing, or a problem reaching it (blocked by the egress proxy, an error)
+    const missing = lookups.filter((l) => l.status === 'missing').map((l) => l.store);
+    const problems = lookups
+      .filter((l) => l.status !== 'missing')
+      .map((l) => `${l.store}: ${l.error || (l.status === 'blocked' ? 'blocked by the egress proxy' : 'error')}`);
+    const parts = [...(missing.length ? [`not in ${missing.join(', ')}`] : []), ...problems];
+    return `${symbols.pdb_name} not found (${parts.join('; ')})`;
+  }
   return symbols.cached
     ? `symbols: ${symbols.pdb_name} (from ${symbols.store}, cached)`
     : `symbols: ${symbols.pdb_name} from ${symbols.store}`;

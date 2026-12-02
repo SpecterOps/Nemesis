@@ -214,3 +214,26 @@ test('the Rust pass shows as writing Rust', () => {
   assert.equal(describeProgress({ state: 'running', progress: { phase: 'rendering' }, options: { language: 'auto' } }), 'Writing code');
   assert.equal(progressFraction(rust({ phase: 'rendering', functions_done: 150, functions_total: 300 })), 0.5);
 });
+
+test('describeSymbols says why no PDB was found', () => {
+  const pdb = { requested: true, pdb_name: 'ntdll.pdb' };
+  assert.equal(
+    describeSymbols({ ...pdb, lookups: [] }),
+    'ntdll.pdb not looked up: no symbol store is enabled (Settings → Symbol Stores)',
+  );
+  assert.equal(
+    describeSymbols({ ...pdb, lookups: [{ store: 'Corp', status: 'missing' }, { store: 'Mozilla', status: 'missing' }] }),
+    'ntdll.pdb not found (not in Corp, Mozilla)',
+  );
+  assert.equal(
+    describeSymbols({ ...pdb, lookups: [
+      { store: 'Corp', status: 'missing' },
+      { store: 'Microsoft', status: 'blocked', error: 'blocked by egress proxy: add msdl.microsoft.com to EGRESS_PROXY_SYMBOLS_ALLOW and restart Nemesis' },
+      { store: 'Other', status: 'error' },
+    ] }),
+    'ntdll.pdb not found (not in Corp; Microsoft: blocked by egress proxy: add msdl.microsoft.com to EGRESS_PROXY_SYMBOLS_ALLOW and restart Nemesis; Other: error)',
+  );
+  assert.equal(describeSymbols({ ...pdb, lookups: [{ store: 'M', status: 'blocked' }] }), 'ntdll.pdb not found (M: blocked by the egress proxy)');
+  // Runs from before lookups were recorded
+  assert.equal(describeSymbols(pdb), 'ntdll.pdb not found in the symbol stores');
+});

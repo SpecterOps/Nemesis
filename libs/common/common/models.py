@@ -611,12 +611,22 @@ class DecompileRequest(NemesisModel):
     options: Annotated[dict[DecompilerOptionName, DecompilerOptionValue], Field(max_length=16)] = {}
 
 
+class SymbolLookup(NemesisModel):
+    """One symbol store's answer for a run's PDB (when no store had it)."""
+
+    store: str
+    status: Literal["missing", "error", "blocked"]
+    error: str | None = None
+
+
 class DecompilerSymbols(NemesisModel):
     """What symbol resolution did for a run."""
 
     requested: bool
     store: str | None = None  # the store the PDB came from
     cached: bool = False  # the PDB came from the decompiler service's own cache (no store queried)
+    # When no PDB was found: each enabled store's answer, in priority order (empty: no store is enabled)
+    lookups: list[SymbolLookup] | None = None
     pdb_name: str | None = None
     guid: str | None = None
     age: int | None = None

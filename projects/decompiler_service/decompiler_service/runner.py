@@ -36,6 +36,7 @@ from common.models import (
     DecompilerSymbols,
     DecompilerTransform,
     DerivedFile,
+    SymbolLookup,
     resolve_decompiler_options,
 )
 from pydantic import ValidationError
@@ -190,7 +191,12 @@ class Runner:
         resolved = await symbols.resolve(self.pool, codeview, workdir / "symbols")
         if isinstance(resolved, symbols.Unresolved):
             logger.info("No PDB found", object_id=request.object_id, pdb=codeview.pdb_name, tried=resolved.tried)
-            return None, base
+            lookups = [
+                SymbolLookup(store=store, status=status, error=error[:500] if error else None)
+                for store, status, error in resolved.tried
+                if status != "found"
+            ]
+            return None, base.model_copy(update={"lookups": lookups})
         path = await asyncio.to_thread(self.pdb_cache.put, codeview, resolved.path, resolved.store)
         return path, base.model_copy(update={"store": resolved.store})
 
