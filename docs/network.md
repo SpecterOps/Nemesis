@@ -31,7 +31,7 @@ Five services may use the proxy. Each one logs in as its own role:
 | `alerting` | alerting (Apprise notifications) | nothing |
 | `titus` | Titus secret validation (only with `ENABLE_VALIDATION=true`) | nothing |
 | `jupyter` | Jupyter (`pip`) | `pypi.org`, `files.pythonhosted.org` |
-| `symbols` | decompiler-service (PDBs from symbol stores) | `msdl.microsoft.com`, `*.blob.core.windows.net` (Microsoft's public store, enabled by default, and where it redirects downloads; with `nemesis start` and `[symbols]` stores: their hosts) |
+| `symbols` | decompiler-service (PDBs from symbol stores) | `msdl.microsoft.com` and its Azure blob download shards, exactly those that exist (a regex: `vsblobprodscussu1shard1`-`24`, `vsblobprodscussu5shard1`-`90`); Microsoft's public store is enabled by default. With `nemesis start` and `[symbols]` stores: their hosts |
 
 The proxy always refuses:
 
@@ -65,8 +65,10 @@ EGRESS_PROXY_LLM_ALLOW="bedrock-runtime.us-east-1.amazonaws.com,api.openai.com"
 EGRESS_PROXY_ALERTING_ALLOW="hooks.slack.com,discord.com"
 ```
 
-Each entry is an exact host (`api.openai.com`), a domain and its subdomains (`*.openai.azure.com`) or `*` (any
-public host). Prefer exact hosts: a wildcard also lets the role look up any name under that domain.
+Each entry is an exact host (`api.openai.com`), a domain and its subdomains (`*.openai.azure.com`), a regex over
+host names (`~^cdn[0-9]+\.example\.com$`: anchored with `^` and `$`, no commas, quotes or spaces; in compose files
+write `$` as `$$`, in `.env` single-quote the value) or `*` (any public host). Prefer exact hosts: a wildcard also lets the role look up any name under
+that domain, and a regex only allows what it matches, so keep it as narrow as the names you need.
 
 With `nemesis start`, you can set the lists in `nemesis.toml` instead (`nemesis config init`, then
 `nemesis config show` to check):

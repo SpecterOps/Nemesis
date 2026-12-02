@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 import yaml
 from cli.ctl import sizing
+from cli.ctl.config import MICROSOFT_SYMBOL_SHARDS
 
 REPO = Path(__file__).resolve().parents[3]
 COMPOSE = REPO / "compose.yaml"
@@ -328,10 +329,10 @@ def test_egress_proxy_is_hardened():
     assert env["EGRESS_PROXY_LLM_ALLOW"] == "${EGRESS_PROXY_LLM_ALLOW:-}"
     assert env["EGRESS_PROXY_ALERTING_ALLOW"] == "${EGRESS_PROXY_ALERTING_ALLOW:-}"
     assert env["EGRESS_PROXY_JUPYTER_ALLOW"] == "${EGRESS_PROXY_JUPYTER_ALLOW-pypi.org,files.pythonhosted.org}"
-    # Microsoft's public symbol store (enabled by default) and the Azure blob hosts it redirects downloads to
-    assert (
-        env["EGRESS_PROXY_SYMBOLS_ALLOW"] == "${EGRESS_PROXY_SYMBOLS_ALLOW-msdl.microsoft.com,*.blob.core.windows.net}"
-    )
+    # Microsoft's public symbol store (enabled by default) and exactly the Azure blob shards it redirects downloads to
+    # ($$: a literal $ for Compose), the same as the entrypoint's own default
+    shards = MICROSOFT_SYMBOL_SHARDS.replace("$", "$$")
+    assert env["EGRESS_PROXY_SYMBOLS_ALLOW"] == "${EGRESS_PROXY_SYMBOLS_ALLOW-msdl.microsoft.com," + shards + "}"
     assert env["ENABLE_VALIDATION"] == "${ENABLE_VALIDATION:-false}"
     for role in ("LLM", "ALERTING", "TITUS", "JUPYTER"):
         assert env[f"EGRESS_PROXY_{role}_PASSWORD"].startswith(f"${{EGRESS_PROXY_{role}_PASSWORD:?"), role
@@ -489,3 +490,38 @@ def test_seaweedfs_and_the_scheduler_stay_reachable_on_any_network():
     compose_text = (root / "compose.yaml").read_text()
     assert "command: server -ip.bind=0.0.0.0 " in compose_text
     assert '"--override-broadcast-host-port",\n        "scheduler:50007",' in compose_text
+
+
+def test_the_default_symbols_allowlist_is_the_same_everywhere():
+    """Compose, the entrypoint (and its Helm copy) and Helm values default to Microsoft's store and shards."""
+    import yaml
+
+    default = "msdl.microsoft.com," + MICROSOFT_SYMBOL_SHARDS
+    for entrypoint in ("infra/egress-proxy/entrypoint.sh", "k8s/helm/nemesis/files/egress-proxy-entrypoint.sh"):
+        assert (
+            f'"symbols:EGRESS_PROXY_SYMBOLS_PASSWORD:EGRESS_PROXY_SYMBOLS_ALLOW:{default}"'
+            in (REPO / entrypoint).read_text()
+        )
+    values = yaml.safe_load((REPO / "k8s/helm/nemesis/values.yaml").read_text())
+    assert values["egressProxy"]["allow"]["symbols"] == default
+
+
+@pytest.mark.parametrize(
+    ("host", "allowed"),
+    [
+        ("vsblobprodscussu5shard1.blob.core.windows.net", True),
+        ("vsblobprodscussu5shard47.blob.core.windows.net", True),
+        ("vsblobprodscussu5shard90.blob.core.windows.net", True),
+        ("vsblobprodscussu1shard24.blob.core.windows.net", True),
+        ("vsblobprodscussu5shard91.blob.core.windows.net", False),
+        ("vsblobprodscussu5shard0.blob.core.windows.net", False),
+        ("vsblobprodscussu5shard047.blob.core.windows.net", False),
+        ("vsblobprodscussu1shard25.blob.core.windows.net", False),
+        ("vsblobprodscussu3shard1.blob.core.windows.net", False),
+        ("attackerstore.blob.core.windows.net", False),
+        ("vsblobprodscussu5shard1.blob.core.windows.net.evil.example", False),
+        ("xvsblobprodscussu5shard1.blob.core.windows.net", False),
+    ],
+)
+def test_microsofts_shard_pattern_allows_only_the_shards_that_exist(host, allowed):
+    assert bool(re.match(MICROSOFT_SYMBOL_SHARDS[1:], host)) is allowed

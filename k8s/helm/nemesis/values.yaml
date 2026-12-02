@@ -732,9 +732,10 @@ egressProxy:
     # pip in Jupyter
     jupyter: "pypi.org,files.pythonhosted.org"
     # Symbol stores the decompiler service queries for PDBs (decompilerService.env.symbolStores and the Settings
-    # page): their hosts and the hosts they redirect downloads to. Default: Microsoft's public store (seeded and
-    # enabled by default) and the Azure blob hosts it redirects downloads to
-    symbols: "msdl.microsoft.com,*.blob.core.windows.net"
+    # page): their hosts and the hosts they redirect downloads to ("~^regex$" entries match host names). Default:
+    # Microsoft's public store (seeded and enabled by default) and the Azure blob shards it redirects downloads to:
+    # exactly the storage accounts that exist (vsblobprodscussu1shard1-24, vsblobprodscussu5shard1-90)
+    symbols: 'msdl.microsoft.com,~^vsblobprodscussu(1shard([1-9]|1[0-9]|2[0-4])|5shard([1-9]|[1-8][0-9]|90))\.blob\.core\.windows\.net$'
   # Never reached by the proxy's NetworkPolicy (the proxy refuses these resolved addresses itself as well)
   blockedCidrs:
     - 0.0.0.0/8

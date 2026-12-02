@@ -14,7 +14,8 @@
 #   EGRESS_PROXY_<ROLE>_PASSWORD   password of the role's user (ROLE: LLM, ALERTING, TITUS, JUPYTER, SYMBOLS)
 #   EGRESS_PROXY_<ROLE>_ALLOW      destinations the role may reach: comma/space-separated host names;
 #                                  "*.example.com" allows example.com and every subdomain of it,
-#                                  "*" allows every public destination. Empty: nothing.
+#                                  "~^regex$" allows the host names the anchored regex matches (no commas,
+#                                  quotes or whitespace), "*" allows every public destination. Empty: nothing.
 #   EGRESS_PROXY_ALLOWED_PORTS     destination ports every role may reach (default: 443,80)
 #   ENABLE_VALIDATION              the titus user exists only when this is true (Titus secret validation; true/1/yes,
 #                                  as the scanner reads it)
@@ -35,6 +36,9 @@ die() {
 
 # Host name, "*.domain" or "*" (validated so a value can't inject YAML)
 HOST_RE='^(\*|(\*\.)?[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?(\.[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?)*)$'
+# "~^regex$": an anchored regex over host names, of regex characters only (no quote, comma or space: it is written
+# single-quoted into the config, and the list is comma/space-separated); vey-proxy refuses one that doesn't compile
+REGEX_RE='^~\^[]A-Za-z0-9_.\\()|?*+{}[-]+\$$'
 
 # Never reached, whatever a role's allowlist says (checked on the resolved address of every connection)
 BLOCKED_NETWORKS=(
@@ -57,11 +61,16 @@ ports_yaml() {
 
 # Print a static_users entry for one role
 user_yaml() {
-  local role=$1 password=$2 allow=$3 entry entries=() exact=() suffix=() any=false hash salt
+  local role=$1 password=$2 allow=$3 entry entries=() exact=() suffix=() regex=() any=false hash salt
   # Split on commas and whitespace (read, not word splitting: "*" must not glob)
   IFS=$', \t\n' read -r -a entries <<< "$allow" || true
   for entry in "${entries[@]}"; do
-    [[ "$entry" =~ $HOST_RE ]] || die "invalid destination '${entry}' for the ${role} role (use host names, *.domain or *)"
+    if [[ "$entry" == "~"* ]]; then
+      [[ "$entry" =~ $REGEX_RE ]] || die "invalid destination '${entry}' for the ${role} role (a regex is ~^...\$)"
+      regex+=("${entry#\~}")
+      continue
+    fi
+    [[ "$entry" =~ $HOST_RE ]] || die "invalid destination '${entry}' for the ${role} role (use host names, *.domain, ~^regex\$ or *)"
     entry="${entry,,}"
     case "$entry" in
       "*") any=true ;;
@@ -92,6 +101,13 @@ EOF
   if [ ${#suffix[@]} -gt 0 ]; then
     echo "            permit: [$(IFS=,; echo "${suffix[*]}" | sed 's/,/, /g')]"
   fi
+  if [ ${#regex[@]} -gt 0 ]; then
+    echo "          regex_match:"
+    echo "            default: forbid"
+    local quoted=() r
+    for r in "${regex[@]}"; do quoted+=("'${r}'"); done
+    echo "            permit: [$(IFS=,; echo "${quoted[*]}" | sed "s/','/', '/g")]"
+  fi
 }
 
 render() {
@@ -101,7 +117,7 @@ render() {
     "alerting:EGRESS_PROXY_ALERTING_PASSWORD:EGRESS_PROXY_ALERTING_ALLOW:" \
     "titus:EGRESS_PROXY_TITUS_PASSWORD:EGRESS_PROXY_TITUS_ALLOW:" \
     "jupyter:EGRESS_PROXY_JUPYTER_PASSWORD:EGRESS_PROXY_JUPYTER_ALLOW:pypi.org,files.pythonhosted.org" \
-    "symbols:EGRESS_PROXY_SYMBOLS_PASSWORD:EGRESS_PROXY_SYMBOLS_ALLOW:msdl.microsoft.com,*.blob.core.windows.net"; do
+    "symbols:EGRESS_PROXY_SYMBOLS_PASSWORD:EGRESS_PROXY_SYMBOLS_ALLOW:msdl.microsoft.com,~^vsblobprodscussu(1shard([1-9]|1[0-9]|2[0-4])|5shard([1-9]|[1-8][0-9]|90))\.blob\.core\.windows\.net$"; do
     IFS=: read -r role pw_var allow_var default_allow <<< "$spec"
     password="${!pw_var:-}"
     if [ -z "$password" ]; then

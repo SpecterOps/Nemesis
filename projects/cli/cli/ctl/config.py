@@ -46,6 +46,21 @@ _EGRESS_KEYS = {*EGRESS_ROLES, "ports"}
 # The entrypoint's HOST_RE: a host name, "*.domain" (the domain and its subdomains) or "*" (every public destination)
 _LABEL = r"[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?"
 EGRESS_HOST_RE = re.compile(rf"^(\*|(\*\.)?{_LABEL}(\.{_LABEL})*)$")
+# The entrypoint's REGEX_RE: "~^regex$", an anchored regex over host names (no quote, comma or space)
+EGRESS_REGEX_RE = re.compile(r"^~\^[\]A-Za-z0-9_.\\()|?*+{}\[-]+\$$")
+
+
+def egress_entry_error(entry: str) -> str | None:
+    """Why `entry` can't be an egress destination, or None (a regex must also compile)."""
+    if entry.startswith("~"):
+        if not EGRESS_REGEX_RE.match(entry):
+            return "a regex is ~^...$, of regex characters only"
+        try:
+            re.compile(entry[1:])
+        except re.error as e:
+            return f"the regex doesn't compile: {e}"
+        return None
+    return None if EGRESS_HOST_RE.match(entry) else "use host names, *.domain, ~^regex$ or *"
 
 
 class ConfigError(Exception):
@@ -155,11 +170,9 @@ def _load_egress(egress: object, cfg: DeployConfig, path: Path) -> None:
         if not isinstance(hosts, list) or not all(isinstance(h, str) for h in hosts):
             raise ConfigError(f"{path}: egress.{role} must be a list of host names, got {hosts!r}")
         for host in hosts:
-            if not EGRESS_HOST_RE.match(host):
-                raise ConfigError(
-                    f"{path}: egress.{role}: invalid destination {host!r} (use host names, *.domain or *)"
-                )
-        cfg.egress_allow[role] = [h.lower() for h in hosts]
+            if error := egress_entry_error(host):
+                raise ConfigError(f"{path}: egress.{role}: invalid destination {host!r} ({error})")
+        cfg.egress_allow[role] = [h if h.startswith("~") else h.lower() for h in hosts]
     if "ports" in egress:
         ports = egress["ports"]
         if (
@@ -226,8 +239,12 @@ def _load_symbols(symbols: object, cfg: DeployConfig, path: Path) -> None:
     cfg.symbol_stores = stores
 
 
-# Where well-known stores redirect their downloads (msdl.microsoft.com: Azure blob shards whose names vary)
-SYMBOL_STORE_REDIRECT_HOSTS = {"msdl.microsoft.com": ("*.blob.core.windows.net",)}
+# Where well-known stores redirect their downloads (msdl.microsoft.com: the Azure blob shards that exist,
+# vsblobprodscussu1shard1-24 and vsblobprodscussu5shard1-90; the entrypoint's default symbols allowlist)
+MICROSOFT_SYMBOL_SHARDS = (
+    r"~^vsblobprodscussu(1shard([1-9]|1[0-9]|2[0-4])|5shard([1-9]|[1-8][0-9]|90))\.blob\.core\.windows\.net$"
+)
+SYMBOL_STORE_REDIRECT_HOSTS = {"msdl.microsoft.com": (MICROSOFT_SYMBOL_SHARDS,)}
 
 
 def symbol_store_hosts(cfg: DeployConfig) -> list[str]:
@@ -342,7 +359,8 @@ wait = false
 # project_dir = "~/Nemesis"
 
 # Destinations the egress proxy lets each role reach (docs/network.md). Host names, "*.domain" (the domain and its
-# subdomains) or "*" (every public destination); private and cloud-metadata addresses are always refused.
+# subdomains), "~^regex$" (host names the anchored regex matches) or "*" (every public destination); private and
+# cloud-metadata addresses are always refused.
 # A role left out keeps its .env value (EGRESS_PROXY_<ROLE>_ALLOW); an empty list allows nothing.
 # $EGRESS_PROXY_<ROLE>_ALLOW in the environment overrides this. tools/nemesis-ctl.sh does not read this file.
 [egress]
@@ -350,7 +368,8 @@ wait = false
 # alerting = ["hooks.slack.com", "*.webhook.office.com"] # Apprise notification services
 # jupyter = ["pypi.org", "files.pythonhosted.org"]
 # titus = ["api.github.com"]                             # secret validation (only with ENABLE_VALIDATION)
-# symbols = ["msdl.microsoft.com", "*.blob.core.windows.net"]  # symbol stores (default: Microsoft's, or the enabled [symbols] stores' hosts)
+# symbols = ['symbols.corp.example', '~^sym[0-9]+\\.corp\\.example$']  # symbol stores ('~^regex$': host names it matches;
+#                                                     # default: Microsoft's store and shards, or the enabled [symbols] stores' hosts)
 # ports = [443, 80]                                      # destination ports for every role
 
 # Symbol stores (SYMSRV-layout HTTP(S) servers) the decompiler service queries for PDBs, added at startup when no store

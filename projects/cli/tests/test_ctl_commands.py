@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from cli.ctl import compose
 from cli.ctl.compose import Controller, Deployment, compose_command
-from cli.ctl.config import ConfigError, egress_environment, load_config, load_effective_config
+from cli.ctl.config import MICROSOFT_SYMBOL_SHARDS, ConfigError, egress_environment, load_config, load_effective_config
 from cli.main import cli
 from click.testing import CliRunner
 
@@ -301,6 +301,11 @@ def test_egress_environment_and_precedence(tmp_path):
         ('[egress]\nllm = ["api.openai.com\\nmalicious: true"]\n', "invalid destination"),
         ('[egress]\nllm = ["a b"]\n', "invalid destination"),
         ('[egress]\nllm = ["*example.com"]\n', "invalid destination"),
+        ('[egress]\nsymbols = ["~cdn[0-9]+.example"]\n', "a regex is ~^...$"),
+        ('[egress]\nsymbols = ["~^cdn.example"]\n', "a regex is ~^...$"),
+        ('[egress]\nsymbols = ["~^a\'b$"]\n', "a regex is ~^...$"),
+        ('[egress]\nsymbols = ["~^a,b$"]\n', "a regex is ~^...$"),
+        ('[egress]\nsymbols = ["~^(cdn$"]\n', "the regex doesn't compile"),
         ('[egress]\nopenai = ["api.openai.com"]\n', "unknown key(s) in [egress]: openai"),
         ("[egress]\nports = []\n", "non-empty list of port numbers"),
         ("[egress]\nports = [0]\n", "non-empty list of port numbers"),
@@ -358,7 +363,7 @@ def test_symbol_stores_become_symbol_stores_and_the_default_allowlist(tmp_path):
     env = egress_environment(cfg, {})
     assert [s["name"] for s in json.loads(env["SYMBOL_STORES"])] == ["Microsoft", "Corp", "Off"]
     # Only the enabled stores' hosts, and the Azure blob hosts Microsoft's redirects downloads to
-    assert env["EGRESS_PROXY_SYMBOLS_ALLOW"] == "*.blob.core.windows.net,msdl.microsoft.com,symbols.corp.example"
+    assert env["EGRESS_PROXY_SYMBOLS_ALLOW"] == f"msdl.microsoft.com,symbols.corp.example,{MICROSOFT_SYMBOL_SHARDS}"
 
 
 def test_microsofts_redirect_hosts_only_with_microsofts_store_enabled(tmp_path):
@@ -421,3 +426,11 @@ def test_invalid_symbol_stores_are_rejected(tmp_path, body, message):
 def test_example_config_symbols_section_is_valid_and_empty(checkout):
     assert invoke("config", "init", "--project-dir", str(checkout)).exit_code == 0
     assert load_config(checkout / "nemesis.toml").symbol_stores is None
+
+
+def test_regex_destinations_are_kept_as_written(tmp_path):
+    body = "[egress]\nsymbols = ['Sym.Corp.Example', '~^cdn[0-9]+\\.Corp\\.example$']\n"
+    cfg = load_config(write_toml(tmp_path / "n.toml", body))
+    # Host names are lowercased; a regex isn't (its classes and escapes would change)
+    assert cfg.egress_allow["symbols"] == ["sym.corp.example", r"~^cdn[0-9]+\.Corp\.example$"]
+    assert egress_environment(cfg, {})["EGRESS_PROXY_SYMBOLS_ALLOW"] == r"sym.corp.example,~^cdn[0-9]+\.Corp\.example$"

@@ -121,8 +121,9 @@ async def record_status(pool: asyncpg.Pool, name: str, result: FetchResult) -> N
         logger.warning("Could not record symbol store status", store=name, error=str(e))
 
 
-# Seeded when SYMBOL_STORES is unset or empty: Microsoft's public store, enabled (its downloads redirect to
-# *.blob.core.windows.net, in the default symbols egress allowlist). SYMBOL_STORES="[]" seeds nothing.
+# Seeded when SYMBOL_STORES is unset or empty: Microsoft's public store, enabled (its downloads redirect to Azure blob
+# shards, vsblobprodscussu{1,5}shardN.blob.core.windows.net, in the default symbols egress allowlist).
+# SYMBOL_STORES="[]" seeds nothing.
 DEFAULT_SYMBOL_STORES = json.dumps(
     [{"name": "Microsoft", "url": "https://msdl.microsoft.com/download/symbols", "enabled": True, "priority": 100}]
 )

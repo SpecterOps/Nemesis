@@ -50,8 +50,9 @@ One run per file and backend at a time: another request gets 409 until the place
 
 SYMSRV-layout HTTP(S) stores in the `symbol_stores` table, one row per store, edited on the Settings page and seeded
 at startup from `SYMBOL_STORES` (a JSON list; existing rows are never overwritten). By default (`SYMBOL_STORES` unset or
-empty) that is Microsoft's public store, enabled, with `msdl.microsoft.com` and `*.blob.core.windows.net` (where it
-redirects downloads) on the default allowlist; disable it on the Settings page to stop querying it (deleting it brings
+empty) that is Microsoft's public store, enabled, with `msdl.microsoft.com` and the Azure blob shards it redirects
+downloads to on the default allowlist (a regex matching exactly the shards that exist, `vsblobprodscussu1shard1`-`24`
+and `vsblobprodscussu5shard1`-`90`; a new shard shows as "blocked: add <host>" and needs the regex widened); disable it on the Settings page to stop querying it (deleting it brings
 it back at the next start), or set `SYMBOL_STORES="[]"`. A store listed in `SYMBOL_STORES` is disabled unless
 `"enabled": true`: querying a store tells it the PDB name and GUID/age of the binary. Requests go out through the egress proxy (role
 `symbols`): a store host must be on `EGRESS_PROXY_SYMBOLS_ALLOW`, or the store shows "blocked by egress proxy" on the
