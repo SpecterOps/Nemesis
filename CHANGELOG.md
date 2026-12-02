@@ -59,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Titus and .NET no longer retry hopeless files forever
 - Bulk enrichment failed every task
 - JSON views rounded integers above 2^53
+- SeaweedFS used up to 200% CPU while idle (#120)
+- File page tab bar overflowed with many tabs (#110)
 - Various UI bugs
 
 ### Security
