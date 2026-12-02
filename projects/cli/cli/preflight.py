@@ -2,12 +2,15 @@
 
 import logging
 
-from cli.nemesis_client import NemesisClient
+from cli.nemesis_client import NemesisClient, PreviewNemesisClient
 from common.models2.api import ErrorResponse
 
 
 async def check_nemesis_availability(client: NemesisClient, *, timeout: float, logger: logging.Logger) -> None:
     """Require a healthy Nemesis API before starting a connector."""
+    # Dry runs must never reach Nemesis; fail locally if a preview backend is passed in by mistake.
+    if isinstance(client, PreviewNemesisClient):
+        raise RuntimeError("Preview uploads have no Nemesis health endpoint")
     logger.info("Checking Nemesis availability at %s", client.cfg.url)
     health = await client.get_health(timeout=timeout)
     if isinstance(health, ErrorResponse):
