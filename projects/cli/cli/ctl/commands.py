@@ -23,11 +23,10 @@ from cli.ctl.config import (
     PROJECT_CONFIG_NAME,
     PROJECT_DIR_ENVVAR,
     ConfigError,
-    DeployConfig,
     egress_environment,
-    load_effective_config,
     user_config_path,
 )
+from cli.ctl.settings import FLAG, DeploySettings, load_effective_config
 from cli.ctl.sizing import AUTO, REPLICAS_ENVVAR, SizingError, parse_replicas
 
 _PROFILE_HELP = {
@@ -37,14 +36,14 @@ _PROFILE_HELP = {
 }
 
 _EPILOG = (
-    f"Defaults for the environment, profiles and --build come from {PROJECT_CONFIG_NAME} "
-    "(see `config init`); flags override it."
+    f"Settings come from flags, then NEMESIS_* environment variables, then {PROJECT_CONFIG_NAME} files (--config, the "
+    "project's, the user's, the system's), then defaults; `config show` lists each value and where it came from."
 )
 
 
 @dataclass
 class Resolved:
-    cfg: DeployConfig
+    cfg: DeploySettings
     project_dir: Path
     environment: str
     profiles: frozenset[str]
@@ -64,7 +63,7 @@ def _location_options(f: Callable) -> Callable:
         type=click.Path(exists=True, dir_okay=False, path_type=Path),
         envvar=CONFIG_ENVVAR,
         show_envvar=True,
-        help=f"{PROJECT_CONFIG_NAME} to use instead of the project or user config.",
+        help=f"A {PROJECT_CONFIG_NAME} layered over the system, user and project ones (its values win over theirs).",
     )(f)
     return f
 
@@ -82,17 +81,24 @@ def _deploy_options(f: Callable) -> Callable:
 
 
 def _resolve(
-    config_path: Path | None, project_dir: Path | None, environment: str | None, profile_flags: dict[str, bool | None]
+    config_path: Path | None,
+    project_dir: Path | None,
+    environment: str | None,
+    profile_flags: dict[str, bool | None],
+    flags: dict[str, object] | None = None,
 ) -> Resolved:
+    """Merge every settings layer; the command-line flags (`flags`, and ENVIRONMENT) are the top one, and the profile
+    switches turn the merged profiles on or off."""
     try:
-        cfg, project = load_effective_config(config_path, project_dir)
+        cfg, project = load_effective_config(
+            config_path, project_dir, flags={"environment": environment, **(flags or {})}
+        )
     except ConfigError as e:
         raise click.ClickException(str(e)) from e
-    environment = environment or cfg.environment
-    if environment is None:
+    if cfg.environment is None:
         raise click.UsageError(
-            f"Missing ENVIRONMENT ({' or '.join(ENVIRONMENTS)}); pass it or set deploy.environment "
-            f"in {PROJECT_CONFIG_NAME}."
+            f"Missing ENVIRONMENT ({' or '.join(ENVIRONMENTS)}); pass it, set $NEMESIS_ENVIRONMENT or set "
+            f"deploy.environment in {PROJECT_CONFIG_NAME}."
         )
     profiles = set(cfg.profiles)
     for name, enabled in profile_flags.items():
@@ -100,11 +106,13 @@ def _resolve(
             profiles.add(name)
         elif enabled is False:
             profiles.discard(name)
-    return Resolved(cfg, project, environment, frozenset(profiles))
+    if profiles != set(cfg.profiles):
+        cfg.sources["profiles"] = FLAG
+    return Resolved(cfg, project, cfg.environment, frozenset(profiles))
 
 
 def _describe(r: Resolved) -> None:
-    source = r.cfg.source or "none"
+    source = r.cfg.source or "none"  # the config files read
     profiles = ", ".join(ordered_profiles(r.profiles)) or "none"
     click.echo(f"Project: {r.project_dir}  Config: {source}  Profiles: {profiles}", err=True)
 
@@ -116,14 +124,12 @@ def _run(r: Resolved, dry_run: bool, action: Callable[[Controller], object]) -> 
         raise click.ClickException(str(e)) from e
 
 
-def _deployment(
-    r: Resolved, build: bool, wait: bool = False, wait_timeout: int | None = None, replicas: int | None = None
-) -> Deployment:
+def _deployment(r: Resolved, build: bool, wait: bool = False, replicas: int | None = None) -> Deployment:
     try:
         phoenix = resolve_phoenix_enabled(os.environ, r.cfg.phoenix_enabled) if "llm" in r.profiles else True
     except CtlError as e:
         raise click.ClickException(str(e)) from e
-    timeout = wait_timeout or r.cfg.wait_timeout or DEFAULT_WAIT_TIMEOUT
+    timeout = r.cfg.wait_timeout or DEFAULT_WAIT_TIMEOUT
     return Deployment(
         r.environment,
         r.profiles,
@@ -136,43 +142,67 @@ def _deployment(
     )
 
 
-def _replicas(flag: str | None, r: Resolved) -> int | None:
-    """--enrichment-replicas / $NEMESIS_ENRICHMENT_REPLICAS, then nemesis.toml, then auto (None)."""
-    value = flag if flag is not None else r.cfg.enrichment_replicas
+def _replicas_flag(flag: str | None) -> str | None:
+    """--enrichment-replicas, checked before it joins the settings (a bad value is a usage error)."""
+    if flag is not None:
+        try:
+            parse_replicas(flag)
+        except SizingError as e:
+            raise click.BadParameter(str(e), param_hint="--enrichment-replicas") from e
+    return flag
+
+
+def _replicas(r: Resolved) -> int | None:
+    """The merged enrichment_replicas (flag, $NEMESIS_ENRICHMENT_REPLICAS, nemesis.toml), else auto (None)."""
+    value = r.cfg.enrichment_replicas
     try:
         return parse_replicas(AUTO if value is None else value)
     except SizingError as e:
         raise click.BadParameter(str(e), param_hint="--enrichment-replicas") from e
 
 
+def _start_options(f: Callable) -> Callable:
+    """--build, --wait, --wait-timeout and --enrichment-replicas (start, and config show)."""
+    f = click.option(
+        "--enrichment-replicas",
+        default=None,
+        metavar="auto|N",
+        help=f"prod: file-enrichment replicas, each with its own Dapr sidecar (default: auto, sized to the CPUs; "
+        f"${REPLICAS_ENVVAR} sets it, $NEMESIS_CPUS overrides the detected count).",
+    )(f)
+    f = click.option(
+        "--wait-timeout",
+        type=click.IntRange(min=1),
+        default=None,
+        metavar="SECONDS",
+        help=f"How long --wait waits (default: {DEFAULT_WAIT_TIMEOUT}; $NEMESIS_WAIT_TIMEOUT).",
+    )(f)
+    f = click.option(
+        "--wait/--no-wait",
+        default=None,
+        help="After starting, wait until every service is healthy; fail if one exits with an error or times out "
+        "($NEMESIS_WAIT).",
+    )(f)
+    f = click.option(
+        "--build/--no-build",
+        default=None,
+        help="Build images before starting (prod; dev always builds; $NEMESIS_BUILD).",
+    )(f)
+    return f
+
+
+def _start_flags(build, wait, wait_timeout, enrichment_replicas) -> dict[str, object]:
+    return {
+        "build": build,
+        "wait": wait,
+        "wait_timeout": wait_timeout,
+        "enrichment_replicas": _replicas_flag(enrichment_replicas),
+    }
+
+
 @click.command(epilog=_EPILOG)
 @_deploy_options
-@click.option(
-    "--build/--no-build",
-    default=None,
-    help="Build images before starting (prod; dev always builds).",
-)
-@click.option(
-    "--wait/--no-wait",
-    default=None,
-    help="After starting, wait until every service is healthy; fail if one exits with an error or times out.",
-)
-@click.option(
-    "--wait-timeout",
-    type=click.IntRange(min=1),
-    default=None,
-    metavar="SECONDS",
-    help=f"How long --wait waits (default: {DEFAULT_WAIT_TIMEOUT}).",
-)
-@click.option(
-    "--enrichment-replicas",
-    envvar=REPLICAS_ENVVAR,
-    show_envvar=True,
-    default=None,
-    metavar="auto|N",
-    help="prod: file-enrichment replicas, each with its own Dapr sidecar (default: auto, sized to the CPUs; "
-    "$NEMESIS_CPUS overrides the detected count).",
-)
+@_start_options
 def start(
     environment,
     monitoring,
@@ -187,12 +217,16 @@ def start(
     enrichment_replicas,
 ):
     """Build (optional) and start the Nemesis services in the background."""
-    r = _resolve(config_path, project_dir, environment, {"monitoring": monitoring, "jupyter": jupyter, "llm": llm})
+    r = _resolve(
+        config_path,
+        project_dir,
+        environment,
+        {"monitoring": monitoring, "jupyter": jupyter, "llm": llm},
+        _start_flags(build, wait, wait_timeout, enrichment_replicas),
+    )
     _describe(r)
-    build = build if build is not None else bool(r.cfg.build)
-    wait = wait if wait is not None else bool(r.cfg.wait)
-    replicas = _replicas(enrichment_replicas, r)
-    _run(r, dry_run, lambda c: c.start(_deployment(r, build, wait, wait_timeout, replicas)))
+    replicas = _replicas(r)
+    _run(r, dry_run, lambda c: c.start(_deployment(r, bool(r.cfg.build), bool(r.cfg.wait), replicas=replicas)))
 
 
 def _reject_build(ctx: click.Context, _param: click.Parameter, value: bool) -> bool:
@@ -254,35 +288,50 @@ def config_group():
 
 
 @config_group.command("show")
+@click.argument("environment", type=click.Choice(ENVIRONMENTS), required=False)
 @_location_options
-def config_show(config_path, project_dir):
-    """Show the settings start/stop/clean would use, and where they came from."""
+@_start_options
+def config_show(environment, config_path, project_dir, build, wait, wait_timeout, enrichment_replicas):
+    """Show the settings `start` would use with these flags, and where each one came from (a flag, an environment
+    variable, a file, or the default)."""
     try:
-        cfg, project = load_effective_config(config_path, project_dir)
+        cfg, project = load_effective_config(
+            config_path,
+            project_dir,
+            flags={"environment": environment, **_start_flags(build, wait, wait_timeout, enrichment_replicas)},
+        )
     except ConfigError as e:
         raise click.ClickException(str(e)) from e
-    click.echo(f"project_dir     = {project}")
-    click.echo(f"config file     = {cfg.source or '(none found)'}")
-    click.echo(f"environment     = {cfg.environment or '(not set: pass dev or prod)'}")
-    click.echo(f"profiles        = {', '.join(cfg.profiles) or '(none)'}")
-    click.echo(f"build           = {bool(cfg.build)}")
-    click.echo(f"wait            = {bool(cfg.wait)} (timeout {cfg.wait_timeout or DEFAULT_WAIT_TIMEOUT}s)")
-    click.echo(f"phoenix_enabled = {'(default: true)' if cfg.phoenix_enabled is None else cfg.phoenix_enabled}")
+
+    def line(name: str, value: object, key: str | None = None, width: int = 15) -> None:
+        source = cfg.source_of(key) if key else None
+        click.echo(f"{name:<{width}} = {value}" + (f"  (from: {source})" if source and source != "default" else ""))
+
+    line("project_dir", project)
+    line("config files", cfg.source or "(none found)")
+    line("environment", cfg.environment or "(not set: pass dev or prod)", "environment")
+    line("profiles", ", ".join(cfg.profiles) or "(none)", "profiles")
+    line("build", bool(cfg.build), "build")
+    line("wait", bool(cfg.wait), "wait")
+    line("wait_timeout", f"{cfg.wait_timeout or DEFAULT_WAIT_TIMEOUT}s", "wait_timeout")
+    line(
+        "phoenix_enabled", "(default: true)" if cfg.phoenix_enabled is None else cfg.phoenix_enabled, "phoenix_enabled"
+    )
     replicas = AUTO if cfg.enrichment_replicas is None else cfg.enrichment_replicas
-    click.echo(f"enrichment_replicas = {replicas} (prod)")
+    line("enrichment_replicas", f"{replicas} (prod)", "enrichment_replicas")
     for role in EGRESS_ROLES:
         if role in cfg.egress_allow:
-            click.echo(f"egress.{role:<9} = {', '.join(cfg.egress_allow[role]) or '(nothing)'}")
+            line(f"egress.{role}", ", ".join(cfg.egress_allow[role]) or "(nothing)", f"egress_allow.{role}", 16)
         else:
-            click.echo(f"egress.{role:<9} = (not set: .env EGRESS_PROXY_{role.upper()}_ALLOW)")
+            line(f"egress.{role}", f"(not set: Compose's default, or .env EGRESS_PROXY_{role.upper()}_ALLOW)", width=16)
     if cfg.egress_ports is not None:
-        click.echo(f"egress.ports     = {', '.join(str(p) for p in cfg.egress_ports)}")
+        line("egress.ports", ", ".join(str(p) for p in cfg.egress_ports), "egress_ports", 16)
     if cfg.symbol_stores is None:
-        click.echo("symbols.stores  = (not set: .env SYMBOL_STORES)")
+        line("symbols.stores", "(not set: the decompiler service's default, or .env SYMBOL_STORES)")
     else:
         for store in cfg.symbol_stores:
             state = "enabled" if store.get("enabled", False) else "disabled"
-            click.echo(f"symbols.stores  = {store['name']}: {store['url']} ({state})")
+            line("symbols.stores", f"{store['name']}: {store['url']} ({state})", "symbol_stores")
 
 
 @config_group.command("init")

@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 from cli.ctl import compose
 from cli.ctl.compose import Controller, Deployment, compose_command
-from cli.ctl.config import MICROSOFT_SYMBOL_SHARDS, ConfigError, egress_environment, load_config, load_effective_config
+from cli.ctl.config import MICROSOFT_SYMBOL_SHARDS, ConfigError, egress_environment, load_config
+from cli.ctl.settings import load_effective_config
 from cli.main import cli
 from click.testing import CliRunner
 
@@ -92,13 +93,16 @@ def test_invalid_config_is_rejected(tmp_path, body, message):
         load_config(write_toml(tmp_path / "n.toml", body))
 
 
-def test_project_config_beats_user_config(checkout, tmp_path):
-    write_toml(tmp_path / "xdg" / "nemesis" / "nemesis.toml", '[deploy]\nenvironment = "dev"\n')
+def test_project_config_layers_over_user_config(checkout, tmp_path):
+    user = write_toml(tmp_path / "xdg" / "nemesis" / "nemesis.toml", '[deploy]\nenvironment = "dev"\nbuild = true\n')
     cfg, project = load_effective_config(None, None, cwd=checkout)
     assert cfg.environment == "dev" and project == checkout
     write_toml(checkout / "nemesis.toml", '[deploy]\nenvironment = "prod"\n')
     cfg, _ = load_effective_config(None, None, cwd=checkout)
-    assert cfg.environment == "prod" and cfg.source == checkout / "nemesis.toml"
+    # The project file wins for what it sets; the user file's other keys stay (merged key by key)
+    assert cfg.environment == "prod" and cfg.build is True
+    assert cfg.files == [user, checkout / "nemesis.toml"]
+    assert cfg.sources == {"environment": str(checkout / "nemesis.toml"), "build": str(user)}
 
 
 def test_user_config_project_dir_used_outside_checkout(checkout, tmp_path):
@@ -336,7 +340,7 @@ def test_start_passes_egress_allowlists_to_compose(checkout, calls, monkeypatch)
     assert env["EGRESS_PROXY_ALERTING_ALLOW"] == "from-environment.example"  # the environment wins
     shown = invoke("config", "show", "--project-dir", str(checkout))
     assert "egress.llm       = bedrock-runtime.us-east-1.amazonaws.com, api.openai.com" in shown.output
-    assert "egress.jupyter   = (not set: .env EGRESS_PROXY_JUPYTER_ALLOW)" in shown.output
+    assert "egress.jupyter   = (not set: Compose's default, or .env EGRESS_PROXY_JUPYTER_ALLOW)" in shown.output
 
 
 def test_example_config_egress_section_is_valid_and_empty(checkout):

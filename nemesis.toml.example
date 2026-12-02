@@ -1,5 +1,8 @@
 # nemesis.toml - defaults for the nemesis CLI (`nemesis start|stop|clean`, which replaces tools/nemesis-ctl.sh).
-# Copy it to nemesis.toml (or run `nemesis config init`); flags on the command line always override these values.
+# Copy it to nemesis.toml (or run `nemesis config init`). Settings are layered, highest first: command-line flags,
+# environment variables (NEMESIS_ENVIRONMENT, NEMESIS_PROFILES, ...), --config/$NEMESIS_CONFIG, <checkout>/nemesis.toml,
+# ~/.config/nemesis/nemesis.toml, /etc/xdg/nemesis/nemesis.toml (XDG paths), then built-in defaults; files merge key by
+# key, and `nemesis config show` lists each value and where it came from.
 # Secrets and service settings stay in .env; this file only controls how the deployment is run.
 
 [deploy]

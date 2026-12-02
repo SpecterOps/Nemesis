@@ -1,21 +1,26 @@
-"""nemesis.toml: defaults for `nemesis-ctl`, so start/stop/clean don't need the same flags every time.
+"""nemesis.toml: defaults for `nemesis start|stop|clean`, so they don't need the same flags every time.
 
-Lookup order for the config file (the first one found is used, files are not merged):
-  1. --config PATH, or $NEMESIS_CONFIG
-  2. <project dir>/nemesis.toml
-  3. $XDG_CONFIG_HOME/nemesis/nemesis.toml (default ~/.config/nemesis/nemesis.toml)
-
-Command-line flags always win over the file.
+This module parses and validates one file (a layer); cli/ctl/settings.py merges the layers, key by key, with this
+precedence (highest first):
+  1. command-line flags
+  2. environment variables (NEMESIS_ENVIRONMENT, NEMESIS_PROFILES, ...; see cli/ctl/settings.py)
+  3. --config PATH, or $NEMESIS_CONFIG
+  4. <project dir>/nemesis.toml
+  5. $XDG_CONFIG_HOME/nemesis/nemesis.toml (default ~/.config/nemesis/nemesis.toml)
+  6. $XDG_CONFIG_DIRS/nemesis/nemesis.toml (default /etc/xdg/nemesis/nemesis.toml)
+  7. built-in defaults
 """
 
 import json
-import os
 import re
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, Protocol
 from urllib.parse import urlsplit
 
+from cli import xdg
 from cli.ctl.sizing import SizingError, parse_replicas
 
 ENVIRONMENTS = ("dev", "prod")
@@ -69,7 +74,8 @@ class ConfigError(Exception):
 
 @dataclass
 class DeployConfig:
-    """The [deploy] table. None means "not set": the command line or built-in default applies."""
+    """One layer's settings (a file's, or an environment variable's). None means "not set" (a lower layer or the
+    built-in default applies); `keys` names the settings this layer sets."""
 
     environment: str | None = None
     build: bool | None = None
@@ -85,14 +91,23 @@ class DeployConfig:
     # [symbols] stores: symbol stores the decompiler service adds at startup (SYMBOL_STORES); None: not set
     symbol_stores: list[dict[str, object]] | None = None
     source: Path | None = None  # file this was loaded from
+    keys: set[str] = field(default_factory=set)
+
+    def layer_values(self) -> dict[str, object]:
+        """The settings this layer sets, by name (what the layered settings merge)."""
+        return {key: getattr(self, key) for key in self.keys}
 
 
 def user_config_path() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(base) / "nemesis" / PROJECT_CONFIG_NAME
+    return xdg.config_home() / "nemesis" / PROJECT_CONFIG_NAME
 
 
-def _expect(value: object, kind: type, key: str, path: Path) -> None:
+def system_config_paths() -> list[Path]:
+    """$XDG_CONFIG_DIRS/nemesis/nemesis.toml, most important first."""
+    return [directory / "nemesis" / PROJECT_CONFIG_NAME for directory in xdg.config_dirs()]
+
+
+def _expect(value: object, kind: type, key: str, path: Path | str) -> None:
     if not isinstance(value, kind):
         raise ConfigError(f"{path}: deploy.{key} must be a {kind.__name__}, got {value!r}")
 
@@ -106,14 +121,22 @@ def load_config(path: Path) -> DeployConfig:
         raise ConfigError(f"Cannot read config file {path}: {e.strerror}") from e
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path}: invalid TOML: {e}") from e
+    cfg = validate_tables(data, path, path.parent)
+    cfg.source = path
+    return cfg
 
+
+def validate_tables(data: dict, path: Path | str, base_dir: Path) -> DeployConfig:
+    """Validate nemesis.toml tables ([deploy], [egress], [symbols]) from a file or an environment variable; `path`
+    names the layer in error messages, `base_dir` is what a relative project_dir is relative to."""
     deploy = data.get("deploy", {})
     if not isinstance(deploy, dict):
         raise ConfigError(f"{path}: [deploy] must be a table")
     if unknown := sorted(set(deploy) - _DEPLOY_KEYS):
         raise ConfigError(f"{path}: unknown key(s) in [deploy]: {', '.join(unknown)}")
 
-    cfg = DeployConfig(source=path)
+    cfg = DeployConfig()
+    cfg.keys = {key for key in deploy if key in _DEPLOY_KEYS}
     if "environment" in deploy:
         _expect(deploy["environment"], str, "environment", path)
         if deploy["environment"] not in ENVIRONMENTS:
@@ -149,13 +172,19 @@ def load_config(path: Path) -> DeployConfig:
     if "project_dir" in deploy:
         _expect(deploy["project_dir"], str, "project_dir", path)
         # Relative paths are relative to the config file
-        cfg.project_dir = (path.parent / Path(deploy["project_dir"]).expanduser()).resolve()
+        cfg.project_dir = (base_dir / Path(deploy["project_dir"]).expanduser()).resolve()
     _load_egress(data.get("egress", {}), cfg, path)
     _load_symbols(data.get("symbols", {}), cfg, path)
+    if cfg.egress_allow:
+        cfg.keys.add("egress_allow")
+    if cfg.egress_ports is not None:
+        cfg.keys.add("egress_ports")
+    if cfg.symbol_stores is not None:
+        cfg.keys.add("symbol_stores")
     return cfg
 
 
-def _load_egress(egress: object, cfg: DeployConfig, path: Path) -> None:
+def _load_egress(egress: object, cfg: DeployConfig, path: Path | str) -> None:
     """The [egress] table: lists of destinations per role, and `ports`."""
     if not isinstance(egress, dict):
         raise ConfigError(f"{path}: [egress] must be a table")
@@ -188,7 +217,7 @@ _STORE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$")
 _STORE_KEYS = {"name", "url", "enabled", "priority", "auth_type", "secret"}
 
 
-def _load_symbols(symbols: object, cfg: DeployConfig, path: Path) -> None:
+def _load_symbols(symbols: object, cfg: DeployConfig, path: Path | str) -> None:
     """The [symbols] table: `stores`, a list of symbol stores (validated like the decompiler service does)."""
     if not isinstance(symbols, dict):
         raise ConfigError(f"{path}: [symbols] must be a table")
@@ -247,7 +276,15 @@ MICROSOFT_SYMBOL_SHARDS = (
 SYMBOL_STORE_REDIRECT_HOSTS = {"msdl.microsoft.com": (MICROSOFT_SYMBOL_SHARDS,)}
 
 
-def symbol_store_hosts(cfg: DeployConfig) -> list[str]:
+class EgressValues(Protocol):
+    """The settings egress_environment reads (a DeployConfig layer, or the merged DeploySettings)."""
+
+    egress_allow: dict[str, list[str]]
+    egress_ports: list[int] | None
+    symbol_stores: list[dict[str, Any]] | None
+
+
+def symbol_store_hosts(cfg: EgressValues) -> list[str]:
     """The hosts of the enabled [symbols] stores, and those they redirect downloads to: the default symbols egress
     allowlist."""
     hosts = {
@@ -259,7 +296,7 @@ def symbol_store_hosts(cfg: DeployConfig) -> list[str]:
     return sorted(h for h in hosts if h)
 
 
-def egress_environment(cfg: DeployConfig, environ: dict[str, str] | os._Environ) -> dict[str, str]:
+def egress_environment(cfg: EgressValues, environ: Mapping[str, str]) -> dict[str, str]:
     """EGRESS_PROXY_* values for Compose from [egress], and SYMBOL_STORES from [symbols]. A variable already set in
     the environment wins (as with PHOENIX_ENABLED); either one wins over .env, which Compose reads last.
 
@@ -287,12 +324,12 @@ def is_project_dir(path: Path) -> bool:
     return (path / PROJECT_MARKER).is_file()
 
 
-def resolve_project_dir(explicit: Path | None, cfg: DeployConfig | None, cwd: Path | None = None) -> Path:
-    """Locate the Nemesis checkout: --project-dir/$NEMESIS_PROJECT_DIR, then the config's project_dir,
+def resolve_project_dir(explicit: Path | None, configured: Path | None, cwd: Path | None = None) -> Path:
+    """Locate the Nemesis checkout: --project-dir/$NEMESIS_PROJECT_DIR, then a config file's deploy.project_dir,
     then the current directory or a parent, then the checkout this package was installed from."""
     candidates: list[tuple[str, Path | None]] = [
         ("--project-dir", explicit),
-        ("deploy.project_dir", cfg.project_dir if cfg else None),
+        ("deploy.project_dir", configured),
     ]
     for label, path in candidates:
         if path is None:
@@ -310,27 +347,13 @@ def resolve_project_dir(explicit: Path | None, cfg: DeployConfig | None, cwd: Pa
     return found
 
 
-def load_effective_config(
-    config_path: Path | None, project_dir: Path | None, cwd: Path | None = None
-) -> tuple[DeployConfig, Path]:
-    """Find the config file and the project directory together (see the module docstring for the order)."""
-    if config_path is not None:
-        cfg = load_config(config_path)
-        return cfg, resolve_project_dir(project_dir, cfg, cwd)
-
-    user_path = user_config_path()
-    user_cfg = load_config(user_path) if user_path.is_file() else None
-    project = resolve_project_dir(project_dir, user_cfg, cwd)
-    project_path = project / PROJECT_CONFIG_NAME
-    if project_path.is_file():
-        return load_config(project_path), project
-    return user_cfg or DeployConfig(), project
-
-
-# Also checked in as nemesis.toml.example at the repo root (tests/test_config.py keeps the two identical)
+# Also checked in as nemesis.toml.example at the repo root (tests/test_ctl_example_config.py keeps the two identical)
 EXAMPLE_CONFIG = """\
 # nemesis.toml - defaults for the nemesis CLI (`nemesis start|stop|clean`, which replaces tools/nemesis-ctl.sh).
-# Copy it to nemesis.toml (or run `nemesis config init`); flags on the command line always override these values.
+# Copy it to nemesis.toml (or run `nemesis config init`). Settings are layered, highest first: command-line flags,
+# environment variables (NEMESIS_ENVIRONMENT, NEMESIS_PROFILES, ...), --config/$NEMESIS_CONFIG, <checkout>/nemesis.toml,
+# ~/.config/nemesis/nemesis.toml, /etc/xdg/nemesis/nemesis.toml (XDG paths), then built-in defaults; files merge key by
+# key, and `nemesis config show` lists each value and where it came from.
 # Secrets and service settings stay in .env; this file only controls how the deployment is run.
 
 [deploy]
