@@ -79,8 +79,9 @@ Starting with fewer replicas removes the extra ones. Dev always runs one instanc
 using `nemesis stop`: `tools/nemesis-ctl.sh stop` doesn't know about them.
 
 Defaults for the environment, profiles and `--build` can be kept in a `nemesis.toml`, so `stop` and
-`clean` always match what `start` used. `uv run nemesis config init` writes an example to the repo root
-(git-ignored); `--user` writes `~/.config/nemesis/nemesis.toml` instead. The first file found is used:
+`clean` always match what `start` used. `nemesis.toml.example` at the repo root shows every setting; copy it to
+`nemesis.toml` (git-ignored), or let `uv run nemesis config init` write the same file there (`--user` writes
+`~/.config/nemesis/nemesis.toml` instead). The first file found is used:
 `--config`/`$NEMESIS_CONFIG`, then `<repo>/nemesis.toml`, then the user file. Flags override the file,
 and `--no-<profile>` turns off a profile the file enables.
 

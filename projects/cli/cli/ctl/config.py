@@ -327,9 +327,10 @@ def load_effective_config(
     return user_cfg or DeployConfig(), project
 
 
+# Also checked in as nemesis.toml.example at the repo root (tests/test_config.py keeps the two identical)
 EXAMPLE_CONFIG = """\
-# nemesis.toml - defaults for `nemesis-ctl` (the Python version of tools/nemesis-ctl.sh).
-# Flags on the command line always override these values.
+# nemesis.toml - defaults for the nemesis CLI (`nemesis start|stop|clean`, which replaces tools/nemesis-ctl.sh).
+# Copy it to nemesis.toml (or run `nemesis config init`); flags on the command line always override these values.
 # Secrets and service settings stay in .env; this file only controls how the deployment is run.
 
 [deploy]
