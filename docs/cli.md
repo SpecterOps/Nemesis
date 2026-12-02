@@ -334,7 +334,7 @@ sync:
   max_pending_subscriptions: 10  # Websockets watching unfinished downloads (100 each); the rest are polled every 30 s
 ```
 
-The connector keeps its discovery cursor and which files it has uploaded in a LevelDB database under
+The connector keeps its discovery cursor and which files it has uploaded in a SQLite file under
 `db.path`. It logs the exact path at startup. Keep this directory between runs, or every Mythic file is
 uploaded again (see [Connector state in Docker](#connector-state-in-docker)).
 

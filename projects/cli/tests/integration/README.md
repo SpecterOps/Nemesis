@@ -18,7 +18,7 @@ incomplete-file recovery, ordinary GraphQL completion and WebSocket disconnect,
 Mythic server stop/restart on the same port, deletion before and during download,
 missing/forbidden/truncated downloads, valid empty files, Nemesis outage and
 recovery, an accepted upload with a dropped response, restart with successful
-and unfinished LevelDB entries, invalid passwords and API tokens, denied
+and unfinished state entries, invalid passwords and API tokens, denied
 `filemeta` permissions, token revocation, and the real CLI dry run with an
 untouched configured database. Server event logs and recorded byte hashes are
 available on the surrogate instances for assertions.

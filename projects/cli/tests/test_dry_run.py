@@ -128,13 +128,13 @@ async def test_c2_processor_preview_is_successful_without_remote_ids(tmp_path, c
         download = SimpleNamespace(uid="download-1", implant_uid="implant-1", path="C:/download.bin")
         processor._get_downloaded_file = AsyncMock(return_value=OutflankDownloadedFileInfo(source_file, False, True))
         process = processor.process_outflank_download(download, SimpleNamespace(hostname="host-a"))
-        key = b"download:download-1"
+        key = "download:download-1"
     else:
         processor = CobaltStrikeDownloadProcessor(tmp_path / "cobalt.db", preview, "project", cobalt_strike=MagicMock())
         download = SimpleNamespace(id="download-2", bid="beacon-1", path="C:/", name="download.bin")
         processor._get_downloaded_file = AsyncMock(return_value=CobaltDownloadedFileInfo(source_file, False, True))
         process = processor.process_cobaltstrike_download(download, SimpleNamespace(computer="host-b"))
-        key = b"download:download-2"
+        key = "download:download-2"
 
     try:
         await process

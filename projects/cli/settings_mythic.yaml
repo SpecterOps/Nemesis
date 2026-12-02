@@ -24,7 +24,7 @@ nemesis:
   # Optional PEM file of CAs to trust for Nemesis instead of the system trust store.
   # ca_file: "~/nemesis-ca.pem"
 
-# Directory for connector state (one LevelDB database per Mythic URL, project and agent_id).
+# Directory for connector state (one SQLite file per Mythic URL, project and agent_id).
 # Defaults to $XDG_STATE_HOME/nemesis/connectors or ~/.local/state/nemesis/connectors.
 # tools/mythic_connect.sh keeps it in the "nemesis-connector-state" Docker volume.
 # db:

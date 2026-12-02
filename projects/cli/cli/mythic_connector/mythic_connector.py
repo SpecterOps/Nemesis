@@ -3,7 +3,6 @@ import logging
 from dataclasses import replace
 
 import click
-import urllib3
 from cli.mythic_connector.config import get_settings
 
 
@@ -23,7 +22,6 @@ async def start(config_path: str, debug: bool, dry_run: bool = False, ignore_cer
 
     if cfg.networking.validate_https_certs is False:
         logger.warning("HTTPS certificate verification is disabled; connections can be intercepted")
-        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
     try:
         from cli.mythic_connector.sync import SyncService

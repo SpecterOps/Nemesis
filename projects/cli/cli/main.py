@@ -62,7 +62,7 @@ def state_location_help(tool_name: str) -> str:
     """Describe where a connector keeps its processing state, for the command's --help epilog."""
     setting = "db.path" if tool_name == "mythic" else "cache_db_path"
     return (
-        f"State: a per-instance LevelDB directory under the config's {setting} "
+        f"State: a per-instance SQLite file under the config's {setting} "
         f"(default: {default_state_dir()}). The exact path is logged at startup."
     )
 

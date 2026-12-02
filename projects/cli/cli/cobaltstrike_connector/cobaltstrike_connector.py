@@ -4,7 +4,6 @@ import logging
 import tempfile
 from pathlib import Path
 
-import urllib3
 from cli.cobaltstrike_connector.cache import ImplantCache
 from cli.cobaltstrike_connector.cobaltstrike_client import CobaltStrikeClient
 from cli.cobaltstrike_connector.download_monitor import CobaltStrikeDownloadMonitor
@@ -23,7 +22,6 @@ async def run_cobaltstrike_connector(config: Config, logger: logging.Logger, dry
 
     if not config.validate_https_certs:
         logger.warning("HTTPS certificate verification is disabled; connections can be intercepted")
-        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
     tasks = []
     tempdir = None

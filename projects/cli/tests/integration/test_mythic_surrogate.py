@@ -6,12 +6,12 @@ import os
 import sys
 from urllib.parse import urlparse
 
-import plyvel
 import pytest
 import pytest_asyncio
 import yaml
 from cli.config import NemesisConfig as HttpNemesisConfig
 from cli.config import PasswordCredential
+from cli.kvstore import KVStore
 from cli.mythic_connector import handlers
 from cli.mythic_connector.config import (
     DatabaseConfig,
@@ -360,9 +360,8 @@ async def test_real_cli_dry_run_downloads_without_touching_configured_database(s
     row = mythic_server.add_file(b"preview bytes", name="preview.txt", path="C:\\evidence\\preview.txt")
     monkeypatch.setenv("NEMESIS_MYTHIC__PROJECT", "inherited-environment-override")
     production_db = tmp_path / "production-state"
-    sentinel_db = plyvel.DB(str(production_db), create_if_missing=True)
-    sentinel_db.put(b"sentinel", b"preserve-me")
-    sentinel_db.close()
+    with KVStore(production_db) as sentinel_db:
+        sentinel_db.put("sentinel", "preserve-me")
     config_path = tmp_path / "settings.yaml"
     config_path.write_text(
         yaml.safe_dump(
@@ -418,13 +417,10 @@ async def test_real_cli_dry_run_downloads_without_touching_configured_database(s
                 await process.wait()
         if process.stdout:
             output.extend(await process.stdout.read())
-    check_db = plyvel.DB(str(production_db), create_if_missing=False)
-    try:
-        assert check_db.get(b"sentinel") == b"preserve-me"
-        assert check_db.get(b"last_file_id") is None
-        assert check_db.get(f"filemeta{row.agent_file_id}".encode()) is None
-    finally:
-        check_db.close()
+    with KVStore(production_db) as check_db:
+        assert check_db.get("sentinel") == b"preserve-me"
+        assert check_db.get("last_file_id") is None
+        assert check_db.get(f"filemeta{row.agent_file_id}") is None
 
 
 @pytest.mark.asyncio

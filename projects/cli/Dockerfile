@@ -2,16 +2,6 @@ ARG PYTHON_BASE_DEV_IMAGE=nemesis-python-base-dev
 ARG PYTHON_BASE_PROD_IMAGE=nemesis-python-base-prod
 FROM ${PYTHON_BASE_DEV_IMAGE} AS base
 
-# Install build dependencies needed for plyvel and other native packages
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends \
-        build-essential \
-        libleveldb-dev \
-        libleveldb1d \
-        pkg-config && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
-
 # If dependencies change, re-copy all the dependencies
 # In the future we can be more efficient with this an only copy the lib folders
 # that this project uses
@@ -55,13 +45,6 @@ RUN uv export --frozen --no-dev --no-hashes -o requirements.txt && \
     /venv/bin/pip install --no-cache-dir --no-deps /src/libs/common /src/projects/cli
 
 FROM ${PYTHON_BASE_PROD_IMAGE} AS prod
-
-# Install ONLY runtime dependencies for plyvel (not build dependencies)
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends \
-        libleveldb1d && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
 
 COPY --from=bundle /venv /venv
 

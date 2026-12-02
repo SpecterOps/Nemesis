@@ -150,7 +150,9 @@ def default_state_dir() -> Path:
 class Config(BaseSettings):
     model_config = SettingsConfigDict(extra="forbid")
 
-    cache_db_path: Path = Field(default_factory=default_state_dir, description="LevelDB cache path")
+    cache_db_path: Path = Field(
+        default_factory=default_state_dir, description="Directory for per-instance connector state"
+    )
     conn_timeout_sec: Annotated[int, Field(gt=0, description="Connection timeout in seconds")] = 30
     validate_https_certs: bool = Field(True, description="Whether to validate HTTPS certificates")
 

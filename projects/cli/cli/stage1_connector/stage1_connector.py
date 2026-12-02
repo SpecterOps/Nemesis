@@ -4,7 +4,6 @@ import logging
 import tempfile
 from pathlib import Path
 
-import urllib3
 from cli.collector_state import collector_state_path
 from cli.config import Config, OutflankConfig
 from cli.log import setup_logging
@@ -23,7 +22,6 @@ async def run_outflank_connector(config: Config, logger: logging.Logger, dry_run
 
     if not config.validate_https_certs:
         logger.warning("HTTPS certificate verification is disabled; connections can be intercepted")
-        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
     tasks = []
     tempdir = None

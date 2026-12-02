@@ -10,7 +10,6 @@ from typing import Any
 from urllib.parse import urlparse
 
 import aiohttp
-import urllib3
 from cli.c2_metadata import collection_times
 from cli.mythic_connector import tls
 from cli.mythic_connector.config import (
@@ -28,7 +27,6 @@ from gql.transport.exceptions import TransportClosed
 from mythic import mythic, mythic_classes
 
 logger = get_logger(__name__)
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 PENDING_BATCH_SIZE = 100
 RETRY_DELAYS_SEC = (5, 10, 20, 40, 80, 160, 300)
@@ -271,11 +269,11 @@ class FileHandler:
         return result.get("filemeta", [])
 
     def _pending_entries(self) -> list[tuple[str, dict[str, Any]]]:
-        prefix = (self.state_prefix + "pending:").encode()
+        entries = self.db.items_strict(self.state_prefix + "pending:")
         try:
-            return [(key.decode(), json.loads(value)) for key, value in self.db.db.iterator(prefix=prefix)]
-        except Exception as exc:
-            raise DatabaseError("LevelDB pending-state iteration failed") from exc
+            return [(key, json.loads(value)) for key, value in entries]
+        except ValueError as exc:
+            raise DatabaseError("Pending state entry is not valid JSON") from exc
 
     def _track_progress(self, key: str, entry: dict[str, Any], item: dict[str, Any], now: float) -> None:
         """Record chunk progress of an incomplete download, and give up once it has stalled too long."""

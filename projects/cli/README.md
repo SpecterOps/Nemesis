@@ -173,8 +173,7 @@ uv run python -m cli connect-cobaltstrike --config settings_cobaltstrike.yaml --
 ```
 
 The Mythic connector stores its discovery cursor and pending file UUIDs in
-LevelDB, scoped to the Mythic URL and selected operation. Existing
-`filemeta<agent-file-uuid>` success markers remain valid after upgrade. It
+SQLite, scoped to the Mythic URL and selected operation. It
 discovers incomplete file records too, then watches pending files through live
 GraphQL subscriptions in batches of up to 100 IDs. Completion and deletion
 updates arrive over WebSockets; there is no periodic connector metadata polling.
@@ -218,19 +217,17 @@ Set `agent_id` inside each collector's YAML entry to identify the C2 instance on
 When omitted, the defaults are `mythic`, `stage1` (Outflank), and `cobaltstrike`.
 Empty or whitespace-only IDs are rejected.
 
-Collectors keep separate LevelDB databases under `cache_db_path` (Cobalt Strike and Outflank)
+Collectors keep separate SQLite state files under `cache_db_path` (Cobalt Strike and Outflank)
 or `db.path` (Mythic). Both default to `$XDG_STATE_HOME/nemesis/connectors`
 (`~/.local/state/nemesis/connectors`). `tools/mythic_connect.sh` keeps Mythic state on the
 `nemesis-connector-state` Docker volume. Each database is identified by the framework, server URL, project, and
 agent ID, so different instances can run together without sharing download IDs or stream cursors.
-Keep those values stable across restarts. Two processes for the same instance still cannot
-open its database concurrently.
+Keep those values stable across restarts. Two processes for the same instance cannot
+open its database concurrently: the second exits with an "in use by another process" error.
 Each connector logs the resolved path of every instance database at startup, and
 `connect-* --help` shows the default state location.
 
-After upgrading from the shared database layout, the old database is retained and new instance
-databases start empty. Previously collected downloads may be uploaded again once. Changing an
-instance's URL, project, or agent ID also starts fresh processing state.
+Changing an instance's URL, project, or agent ID starts fresh processing state.
 
 ### Retries, limits and metadata
 
@@ -298,16 +295,7 @@ All commands support basic authentication with configurable username and passwor
 cd Nemesis/projects/cli
 ```
 
-2. Install system dependencies required for building native packages:
-```bash
-# Debian/Ubuntu
-sudo apt-get install -y libleveldb-dev
-
-# macOS
-brew install leveldb
-```
-
-3. Install dependencies and run it:
+2. Install dependencies and run it:
 ```bash
 uv sync
 uv run python -m cli

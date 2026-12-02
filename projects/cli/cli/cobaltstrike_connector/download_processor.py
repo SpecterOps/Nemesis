@@ -5,7 +5,6 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-import plyvel
 from cli.c2_download_state import (
     DownloadStateStore,
     PermanentDownloadError,
@@ -18,6 +17,7 @@ from cli.c2_download_state import (
 from cli.c2_ids import is_safe_c2_id
 from cli.c2_metadata import collection_times, join_remote_path
 from cli.cobaltstrike_connector.cobaltstrike_client import Beacon, CobaltStrikeClient, Download
+from cli.kvstore import KVStore
 from cli.nemesis_client import PreviewUploadResult, UploadClient
 from common.models2.api import UNKNOWN_SOURCE, FileMetadata, FileWithMetadataResponse
 
@@ -58,10 +58,10 @@ class CobaltStrikeDownloadProcessor:
         max_file_size: int | None = None,
         expiration_days: int = 100,
     ):
-        """Initialize with LevelDB path and optional components
+        """Initialize with state database path and optional components
 
         Args:
-            db_path: Path to LevelDB database
+            db_path: Path to the SQLite state file
             nemesis: Configured NemesisClient instance
             project: Name of the project
             cobalt_strike: Configured CobaltStrikeClient instance
@@ -85,7 +85,7 @@ class CobaltStrikeDownloadProcessor:
         self.expiration_days = expiration_days
         self.client = nemesis
         self.cobalt_strike = cobalt_strike
-        self.db = plyvel.DB(str(db_path), create_if_missing=True)
+        self.db = KVStore(db_path)
         self.state = DownloadStateStore(self.db)
 
     def is_processed(self, download: Download) -> bool:
@@ -291,5 +291,5 @@ class CobaltStrikeDownloadProcessor:
                 logger.warning(f"Note: Temporary file {temp_file} cleanup error: {e}")
 
     def close(self):
-        """Close the LevelDB connection"""
+        """Close the state database"""
         self.db.close()

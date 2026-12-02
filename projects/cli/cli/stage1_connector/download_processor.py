@@ -5,7 +5,6 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-import plyvel
 from cli.c2_download_state import (
     DownloadStateStore,
     PermanentDownloadError,
@@ -17,6 +16,7 @@ from cli.c2_download_state import (
 )
 from cli.c2_ids import is_safe_c2_id, safe_child_path
 from cli.c2_metadata import collection_times, join_remote_path
+from cli.kvstore import KVStore
 from cli.nemesis_client import PreviewUploadResult, UploadClient
 from cli.stage1_connector.outflankc2_client import Download, Implant, OutflankC2Client
 from common.models2.api import UNKNOWN_SOURCE, FileMetadata, FileWithMetadataResponse
@@ -63,10 +63,10 @@ class OutflankDownloadProcessor:
         max_file_size: int | None = None,
         expiration_days: int = 100,
     ):
-        """Initialize with LevelDB path and optional components
+        """Initialize with state database path and optional components
 
         Args:
-            db_path: Path to LevelDB database
+            db_path: Path to the SQLite state file
             nemesis: Optional configured NemesisClient instance
             project: name of the project
             outflank_downloads_dir_path: Optional directory containing downloaded files (e.g. /opt/stage1/shared/downloads)
@@ -100,7 +100,7 @@ class OutflankDownloadProcessor:
         self.expiration_days = expiration_days
         self.client = nemesis
         self.outflank = outflank
-        self.db = plyvel.DB(str(db_path), create_if_missing=True)
+        self.db = KVStore(db_path)
         self.state = DownloadStateStore(self.db)
 
     def is_processed(self, download: Download) -> bool:
@@ -327,5 +327,5 @@ class OutflankDownloadProcessor:
                 logger.warning(f"Note: Temporary file {temp_file} cleanup error: {e}")
 
     def close(self):
-        """Close the LevelDB connection"""
+        """Close the state database"""
         self.db.close()

@@ -1,6 +1,6 @@
 """Download tracking, retry scheduling, and transfer helpers shared by the Cobalt Strike and Outflank connectors.
 
-State lives in the connector's LevelDB database:
+State lives in the connector's SQLite key-value store (``cli.kvstore``):
 
 * ``download:{id}`` is written once a download is finished: uploaded, or failed permanently (``success: false``).
   Finished downloads are never queued again.
@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import aiohttp
-import plyvel
+from cli.kvstore import KVStore
 
 RETRY_DELAYS_SEC = (5, 10, 20, 40, 80, 160, 300)
 
@@ -110,17 +110,17 @@ def remote_file_path(directory: str | None, name: str | None, join: Callable[[st
 class DownloadStateStore:
     """Finished and retry records for one collector instance's downloads."""
 
-    def __init__(self, db: plyvel.DB, clock: Callable[[], float] = time.time):
+    def __init__(self, db: KVStore, clock: Callable[[], float] = time.time):
         self.db = db
         self.clock = clock
 
     @staticmethod
-    def _done_key(download_id: str) -> bytes:
-        return f"download:{download_id}".encode()
+    def _done_key(download_id: str) -> str:
+        return f"download:{download_id}"
 
     @staticmethod
-    def _retry_key(download_id: str) -> bytes:
-        return f"retry:{download_id}".encode()
+    def _retry_key(download_id: str) -> str:
+        return f"retry:{download_id}"
 
     def is_finished(self, download_id: str) -> bool:
         return self.db.get(self._done_key(download_id)) is not None
@@ -139,14 +139,12 @@ class DownloadStateStore:
     def mark_finished(self, download_id: str, record: dict[str, Any]) -> None:
         """Write the finished record and drop any retry state, atomically."""
         value = {"timestamp": datetime.now(UTC).isoformat(), **record}
-        with self.db.write_batch(transaction=True) as batch:
-            batch.put(self._done_key(download_id), json.dumps(value).encode())
-            batch.delete(self._retry_key(download_id))
+        self.db.write_batch({self._done_key(download_id): json.dumps(value)}, [self._retry_key(download_id)])
 
     def record_transient_failure(self, download_id: str, error: str) -> dict[str, Any]:
         """Schedule the next attempt and return the stored retry state."""
         previous = self.retry_state(download_id) or {}
         attempts = int(previous.get("attempts", 0)) + 1
         state = {"attempts": attempts, "next_at": self.clock() + retry_delay(attempts), "last_error": error[:1000]}
-        self.db.put(self._retry_key(download_id), json.dumps(state).encode())
+        self.db.put(self._retry_key(download_id), json.dumps(state))
         return state

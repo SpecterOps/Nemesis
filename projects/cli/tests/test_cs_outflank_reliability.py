@@ -118,7 +118,7 @@ class Harness:
         import json
 
         key = download.id if self.kind == "cobaltstrike" else download.uid
-        raw = self.processor.db.get(f"download:{key}".encode())
+        raw = self.processor.db.get(f"download:{key}")
         return json.loads(raw) if raw else None
 
     def retry(self, download):

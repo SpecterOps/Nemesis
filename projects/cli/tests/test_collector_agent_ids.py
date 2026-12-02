@@ -9,12 +9,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
-import plyvel
 import pytest
 import yaml
 from cli.cobaltstrike_connector import cobaltstrike_connector as cs
 from cli.collector_state import collector_state_path
 from cli.config import CobaltStrikeConfig, MythicConfig, OutflankConfig, load_config
+from cli.kvstore import KVStore
 from cli.mythic_connector.config import MythicConfig as RuntimeMythicConfig
 from cli.mythic_connector.config import UsernamePasswordCredential, get_settings
 from cli.mythic_connector.handlers import FileHandler
@@ -178,9 +178,9 @@ async def test_configured_collectors_upload_and_isolate_state(tmp_path, monkeypa
     logged = {r.args[-1] for r in caplog.records if "connector state for" in r.msg}
     assert logged == {d.resolve() for d in (tmp_path / "cache").iterdir()}
     # Setup closes the databases; both reopen with their own persisted records.
-    for directory in (tmp_path / "cache").iterdir():
-        with plyvel.DB(str(directory)) as db:
-            assert db.get(b"download:1") is not None
+    for path in (tmp_path / "cache").iterdir():
+        with KVStore(path) as db:
+            assert db.get("download:1") is not None
 
 
 @pytest.mark.asyncio
@@ -221,16 +221,15 @@ def test_state_identity_and_safe_paths(tmp_path, component):
     assert original != collector_state_path(tmp_path, **{**identity, component: "different"})
 
 
-def test_legacy_database_is_retained(tmp_path):
-    root = tmp_path / "legacy"
-    with plyvel.DB(str(root), create_if_missing=True) as db:
-        db.put(b"download:1", b"legacy record")
-    state = collector_state_path(root, "cobaltstrike", "https://c2.local", "assessment", "cobaltstrike")
-    with plyvel.DB(str(state), create_if_missing=True) as db:
-        assert db.get(b"download:1") is None
-        db.put(b"download:1", b"instance record")
-    with plyvel.DB(str(root)) as db:
-        assert db.get(b"download:1") == b"legacy record"
+def test_state_files_are_separate_per_instance(tmp_path):
+    first = collector_state_path(tmp_path, "cobaltstrike", "https://c2.local", "assessment", "cobaltstrike")
+    second = collector_state_path(tmp_path, "cobaltstrike", "https://c2.local", "assessment", "other")
+    with KVStore(first) as db:
+        db.put("download:1", "first")
+    with KVStore(second) as db:
+        assert db.get("download:1") is None
+    with KVStore(first) as db:
+        assert db.get("download:1") == b"first"
 
 
 def test_new_state_root_is_private(tmp_path):
