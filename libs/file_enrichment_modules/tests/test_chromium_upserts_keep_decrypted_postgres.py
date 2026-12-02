@@ -5,7 +5,7 @@ Opt-in: needs a throwaway database named "enrichment" with infra/postgres/01-sch
         -p 127.0.0.1:55433:5432 -v "$PWD/infra/postgres/01-schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro" \
         postgres:18.7
     NEMESIS_TEST_POSTGRES_DSN=postgresql://postgres:test@127.0.0.1:55433/enrichment \
-        libs/file_enrichment_modules/.venv/bin/python -m pytest libs/chromium/tests/test_upserts_keep_decrypted_postgres.py
+        (cd libs/file_enrichment_modules && uv run pytest tests/test_chromium_upserts_keep_decrypted_postgres.py)
 """
 
 import os

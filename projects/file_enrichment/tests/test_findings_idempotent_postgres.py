@@ -1,7 +1,7 @@
 """Replayed results don't duplicate enrichments, findings or alerts (audit #84), against a real Postgres.
 
 Opt-in: NEMESIS_TEST_POSTGRES_DSN pointing at a throwaway "enrichment" database with infra/postgres/01-schema.sql
-loaded (see libs/chromium/tests/test_upserts_keep_decrypted_postgres.py for a docker command).
+loaded (see libs/file_enrichment_modules/tests/test_chromium_upserts_keep_decrypted_postgres.py for a docker command).
 """
 
 import os

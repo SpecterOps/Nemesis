@@ -7,7 +7,7 @@ chromekey, and that malformed data gives None instead of a key cut out of it (or
 import struct
 
 import pytest
-from file_enrichment_modules.cng_file import cng_parser
+from chromium import cng_parser
 
 KEY = bytes(range(32))
 

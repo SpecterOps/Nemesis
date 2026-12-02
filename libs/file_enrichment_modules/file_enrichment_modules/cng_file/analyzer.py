@@ -8,17 +8,17 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 import yara_x
-from chromium.local_state import retry_decrypt_state_keys_for_chromekey
-from common.logger import get_logger
-from common.models import EnrichmentResult
-from common.state_helpers import get_file_enriched_async
-from common.storage import StorageMinio
-from file_enrichment_modules.cng_file.cng_parser import (
+from chromium.cng_parser import (
     check_bcrypt_key_blob,
     extract_dpapi_blob_from_cng_property,
     extract_final_key_material,
     parse_cng_stream,
 )
+from chromium.local_state import retry_decrypt_state_keys_for_chromekey
+from common.logger import get_logger
+from common.models import EnrichmentResult
+from common.state_helpers import get_file_enriched_async
+from common.storage import StorageMinio
 from file_enrichment_modules.module_loader import EnrichmentModule
 from nemesis_dpapi import Blob, BlobDecryptionError, DpapiManager, MasterKeyNotDecryptedError, MasterKeyNotFoundError
 
@@ -222,7 +222,7 @@ class CngFileAnalyzer(EnrichmentModule):
                 logger.info(f"Successfully decrypted private properties! Size: {len(decrypted_props)} bytes")
 
                 # Try to parse decrypted properties
-                from file_enrichment_modules.cng_file.cng_parser import parse_cng_properties
+                from chromium.cng_parser import parse_cng_properties
 
                 properties = parse_cng_properties(decrypted_props)
                 if properties:

@@ -4,12 +4,12 @@ from uuid import UUID
 
 import asyncpg
 from common.logger import get_logger
-from file_enrichment_modules.cng_file.cng_parser import (  # pyright: ignore[reportMissingImports]
+from nemesis_dpapi import Blob, DpapiManager, MasterKeyNotDecryptedError, MasterKeyNotFoundError
+
+from .cng_parser import (
     check_bcrypt_key_blob,
     extract_final_key_material,
 )
-from nemesis_dpapi import Blob, DpapiManager, MasterKeyNotDecryptedError, MasterKeyNotFoundError
-
 from .local_state import retry_decrypt_state_keys_for_chromekey
 
 logger = get_logger(__name__)

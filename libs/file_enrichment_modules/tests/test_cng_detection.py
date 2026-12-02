@@ -5,8 +5,8 @@ import struct
 
 import pytest
 import yara_x
+from chromium.cng_parser import parse_cng_stream
 from file_enrichment_modules.cng_file.analyzer import CNG_KEY_FILE_RULE
-from file_enrichment_modules.cng_file.cng_parser import parse_cng_stream
 
 DPAPI_PROVIDER = bytes.fromhex("d08c9ddf0115d1118c7a00c04fc297eb")
 RULES = yara_x.compile(CNG_KEY_FILE_RULE)
