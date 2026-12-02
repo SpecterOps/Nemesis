@@ -44,8 +44,6 @@ spec:
               value: {{ ternary "enabled" "disabled" .Values.monitoring.enabled | quote }}
             - name: LOG_LEVEL
               value: {{ .Values.nemesis.logLevel | quote }}
-            - name: NEMESIS_URL
-              value: {{ .Values.nemesis.url | quote }}
             - name: TIKA_CONFIG
               {{- $tikaOcr := eq (toString .Values.documentConversion.env.tikaUseOcr) "true" }}
               value: {{ .Values.documentConversion.env.tikaConfig | default (ternary "/tika-config-tesseract.json" "/tika-config.json" $tikaOcr) | quote }}

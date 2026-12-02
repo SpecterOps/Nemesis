@@ -63,8 +63,18 @@ spec:
               value: {{ .Values.fileEnrichment.env.maxParallelWorkflows | quote }}
             - name: MAX_WORKFLOW_EXECUTION_TIME
               value: {{ .Values.fileEnrichment.env.maxWorkflowExecutionTime | quote }}
+            - name: WORKFLOW_RUNTIME_LOG_LEVEL
+              value: {{ .Values.fileEnrichment.env.workflowRuntimeLogLevel | quote }}
+            - name: WORKFLOW_CLIENT_LOG_LEVEL
+              value: {{ .Values.fileEnrichment.env.workflowClientLogLevel | quote }}
             - name: NEMESIS_MONITORING
               value: {{ ternary "enabled" "disabled" .Values.monitoring.enabled | quote }}
+            {{- if .Values.monitoring.enabled }}
+            - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+              value: "http://otel-collector:4317"
+            - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT_INSECURE
+              value: "true"
+            {{- end }}
             {{- range $name, $value := .Values.fileEnrichment.extraEnv }}
             - name: {{ $name }}
               value: {{ $value | quote }}

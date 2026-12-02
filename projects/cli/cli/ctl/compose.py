@@ -224,6 +224,7 @@ class Controller:
 
     def prepare_start_secrets(self) -> None:
         """Generate missing secrets in .env and export the URL-encoded credentials (start only)."""
+        envfile.warn_renamed_names(self.env_file, self.environ)
         if self.dry_run:
             self.echo("(dry run: secrets in .env are not generated)")
             return

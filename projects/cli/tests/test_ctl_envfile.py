@@ -210,3 +210,18 @@ def test_login_errors(tmp_path, content, message):
     env.write_text(content)
     with pytest.raises(envfile.EnvFileError, match=message):
         envfile.nemesis_login_htpasswd(env, {})
+
+
+def test_renamed_names_warn_from_env_file_or_environment(tmp_path, capsys):
+    env = tmp_path / ".env"
+    env.write_text("# DOCUMENTCONVERSION_WORKERS=3 in a comment doesn't count\n  DOCUMENTCONVERSION_WORKERS=3\n")
+    envfile.warn_renamed_names(env, {})
+    assert (
+        "DOCUMENTCONVERSION_WORKERS is no longer read: it was renamed; set DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS"
+        in (capsys.readouterr().err)
+    )
+    env.write_text("DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS=3\n# DOCUMENTCONVERSION_WORKERS=3\n")
+    assert envfile.renamed_names_in_use(env, {}) == []
+    assert envfile.renamed_names_in_use(tmp_path / "missing", {"DOCUMENTCONVERSION_WORKERS": "3"}) == [
+        ("DOCUMENTCONVERSION_WORKERS", "DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS")
+    ]

@@ -35,6 +35,7 @@ dev = [
     "pytest-asyncio>=1.1.0",
     "watchfiles>=1.0.0",
     "pyright>=1.1",
+    "pyyaml>=6.0.2,<7.0.0",
 ]
 
 [build-system]

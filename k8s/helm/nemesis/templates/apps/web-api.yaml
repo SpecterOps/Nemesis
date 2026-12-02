@@ -43,9 +43,7 @@ spec:
             - name: LOG_LEVEL
               value: {{ .Values.nemesis.logLevel | quote }}
             - name: DEFAULT_EXPIRATION_DAYS
-              value: {{ .Values.webApi.env.defaultExpirationDays | quote }}
-            - name: NEMESIS_URL
-              value: {{ .Values.nemesis.url | quote }}
+              value: {{ .Values.nemesis.defaultExpirationDays | quote }}
             - name: DISK_SPACE_ALERTS_ENABLED
               value: {{ .Values.webApi.env.diskSpaceAlertsEnabled | quote }}
             - name: DISK_SPACE_ALERT_THRESHOLD_PERCENT

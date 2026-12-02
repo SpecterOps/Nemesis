@@ -42,8 +42,6 @@ spec:
               value: "3500"
             - name: LOG_LEVEL
               value: {{ .Values.nemesis.logLevel | quote }}
-            - name: NEMESIS_URL
-              value: {{ .Values.nemesis.url | quote }}
             - name: WORKFLOW_RUNTIME_LOG_LEVEL
               value: {{ .Values.llm.agents.env.workflowRuntimeLogLevel | quote }}
             - name: WORKFLOW_CLIENT_LOG_LEVEL
@@ -71,7 +69,7 @@ spec:
                   name: nemesis-secrets
                   key: CHATBOT_DB_PASSWORD
             - name: PHOENIX_ENABLED
-              value: "true"
+              value: {{ .Values.llm.agents.env.phoenixEnabled | quote }}
             - name: PHOENIX_ENDPOINT
               value: "http://phoenix:6006/v1/traces"
             - name: PHOENIX_SQL_DATABASE_URL

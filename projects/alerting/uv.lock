@@ -92,6 +92,7 @@ dev = [
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
+    { name = "pyyaml" },
     { name = "ruff" },
     { name = "watchfiles" },
 ]
@@ -119,6 +120,7 @@ dev = [
     { name = "pyright", specifier = ">=1.1" },
     { name = "pytest", specifier = ">=8.4.2" },
     { name = "pytest-asyncio", specifier = ">=1.2.0" },
+    { name = "pyyaml", specifier = ">=6.0.2,<7.0.0" },
     { name = "ruff", specifier = ">=0.9.2" },
     { name = "watchfiles", specifier = ">=1.0.0" },
 ]
@@ -406,6 +408,7 @@ dev = [
     { name = "pyright", specifier = ">=1.1" },
     { name = "pytest", specifier = ">=8.4.1" },
     { name = "pytest-asyncio", specifier = ">=1.1.0" },
+    { name = "pyyaml", specifier = ">=6.0.2,<7.0.0" },
     { name = "ruff", specifier = ">=0.9.2" },
 ]
 

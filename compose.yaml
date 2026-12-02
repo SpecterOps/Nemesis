@@ -763,7 +763,7 @@ services:
       #   - TIKA_OCR_LANGUAGES=${TIKA_OCR_LANGUAGES:-eng chi_sim chi_tra jpn rus deu spa}
       # Note: each package installed will increase the image size!
       - TIKA_OCR_LANGUAGES=${TIKA_OCR_LANGUAGES:-eng}
-      - MAX_PARALLEL_WORKFLOWS=${DOCUMENTCONVERSION_WORKERS:-5}
+      - MAX_PARALLEL_WORKFLOWS=${DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS:-5}
       - MAX_WORKFLOW_EXECUTION_TIME=${MAX_WORKFLOW_EXECUTION_TIME:-300}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - OMP_THREAD_LIMIT=1 # Limit the number of tesseract instances
@@ -1440,7 +1440,6 @@ services:
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set in .env - tools/nemesis-ctl.sh generates one}
       - DAPR_HTTP_PORT=3509
       - DAPR_GRPC_PORT=50009
-      - NEMESIS_URL=${NEMESIS_URL:?}
       - WORKFLOW_RUNTIME_LOG_LEVEL=${WORKFLOW_RUNTIME_LOG_LEVEL:-WARNING}
       - WORKFLOW_CLIENT_LOG_LEVEL=${WORKFLOW_CLIENT_LOG_LEVEL:-WARNING}
       - LITELLM_ADMIN_KEY=sk-${LITELLM_ADMIN_PASSWORD:?LITELLM_ADMIN_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}

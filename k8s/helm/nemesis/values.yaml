@@ -69,7 +69,8 @@ nemesis:
   url: "https://localhost:7443/"
   port: 7443
   logLevel: INFO
-  defaultExpirationDays: 100
+  # Days before uploaded files expire (web-api's default for uploads, housekeeping's cleanup)
+  defaultExpirationDays: "100"
 
 # ============================================
 # Monitoring Stack
@@ -222,6 +223,8 @@ llm:
       dotnetAnalysisRunTokensLimit: "1000000"
       triageConsensusThreshold: "3"
       mcpMaxResults: "100"
+      # Trace LLM calls to Phoenix (deployed with llm.enabled)
+      phoenixEnabled: "false"
     resources:
       requests:
         cpu: 250m
@@ -477,7 +480,6 @@ webApi:
     appId: web-api
     config: web-api-config
   env:
-    defaultExpirationDays: "100"
     # Low storage warning in the UI: shown while a SeaweedFS data disk has less than this percent free
     diskSpaceAlertsEnabled: "true"
     diskSpaceAlertThresholdPercent: "5"
@@ -510,6 +512,8 @@ fileEnrichment:
     moduleWorkers: "8"
     maxParallelWorkflows: "5"
     maxWorkflowExecutionTime: "300"
+    workflowRuntimeLogLevel: WARNING
+    workflowClientLogLevel: WARNING
   # Other file-enrichment settings as NAME: value, e.g. parser limits (see docs/enrichment_configuration.md):
   #   LSASS_PARSE_TIMEOUT_SECONDS: "150"
   #   DPAPI_MAX_MASTERKEY_ITERATIONS: "100000"
@@ -669,7 +673,7 @@ housekeeping:
     appId: housekeeping
     config: housekeeping-config
   env:
-    cleanupSchedule: "*/3 * * * *"
+    cleanupSchedule: "*/5 * * * *"
   resources:
     requests:
       cpu: 100m

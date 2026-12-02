@@ -107,6 +107,28 @@ def warn_if_env_file_shared(env_file: Path) -> None:
         )
 
 
+# .env variables compose no longer reads -> their new names
+RENAMED_ENV_FILE_NAMES = {
+    "DOCUMENTCONVERSION_WORKERS": "DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS",
+}
+
+
+def renamed_names_in_use(env_file: Path, environ: Mapping[str, str]) -> list[tuple[str, str]]:
+    """(old, new) for each renamed variable set in the shell environment or ENV_FILE (where it no longer has any
+    effect)."""
+    lines = _read_lines(env_file) if env_file.is_file() else []
+    return [
+        (old, new)
+        for old, new in RENAMED_ENV_FILE_NAMES.items()
+        if old in environ or any(_line_pattern(old).match(line) for line in lines)
+    ]
+
+
+def warn_renamed_names(env_file: Path, environ: Mapping[str, str]) -> None:
+    for old, new in renamed_names_in_use(env_file, environ):
+        _warn(f"Warning: {old} is no longer read: it was renamed; set {new} instead (in {env_file.name}).")
+
+
 def set_env_file_value(env_file: Path, name: str, value: str) -> None:
     """Set NAME="VALUE" in ENV_FILE, rewriting existing lines or appending one, then chmod it 0600."""
     lines = _read_lines(env_file)

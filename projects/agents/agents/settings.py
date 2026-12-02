@@ -9,9 +9,11 @@ from typing import Annotated
 
 from common.settings import (
     DaprSettings,
+    DbPoolSettings,
     LoggingSettings,
     PositiveInt,
     ServiceSettings,
+    StorageSettings,
     TracingSettings,
     cached_settings,
 )
@@ -50,7 +52,15 @@ class TaskSettings(ServiceSettings):
 
 
 class Settings(
-    LoggingSettings, TracingSettings, DaprSettings, LlmSettings, PhoenixSettings, ChatbotSettings, TaskSettings
+    LoggingSettings,
+    TracingSettings,
+    DaprSettings,
+    DbPoolSettings,
+    StorageSettings,
+    LlmSettings,
+    PhoenixSettings,
+    ChatbotSettings,
+    TaskSettings,
 ):
     """Every agents setting (checked at startup)."""
 
