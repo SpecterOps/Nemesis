@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import struct
 from enum import IntFlag, StrEnum
@@ -12,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Self
 from uuid import UUID
 
+from common.settings import cached_settings
 from Cryptodome.Cipher import AES, DES3, PKCS1_v1_5
 from Cryptodome.Hash import SHA1, SHA512
 from dpapick3 import blob as dpapick3_blob
@@ -24,6 +24,8 @@ from impacket.dpapi import (
 from impacket.dpapi import MasterKey as ImpacketMasterKey
 from pydantic import BaseModel as PydanticBaseModel
 from pydantic import ConfigDict, model_validator
+
+from nemesis_dpapi.settings import DpapiSettings
 
 from .exceptions import (
     BlobDecryptionError,
@@ -40,7 +42,8 @@ DEFAULT_BLOB_PROVIDER_GUID = UUID("DF9D8CD0-1501-11D1-8C7A-00C04FC297EB")
 
 # Windows derives the masterkey encryption key with 4000-17400 rounds (Windows 10/11 use 8000). The count is read
 # from the (untrusted) masterkey file and impacket derives in pure Python, so a huge count pins a CPU for hours.
-MAX_MASTERKEY_ITERATIONS = int(os.environ.get("DPAPI_MAX_MASTERKEY_ITERATIONS", "100000"))
+_settings = cached_settings(DpapiSettings)
+MAX_MASTERKEY_ITERATIONS = _settings.dpapi_max_masterkey_iterations
 
 # Domain backup keys are 2048-bit RSA. Larger keys only make RSA key construction/decryption slower.
 MAX_BACKUP_KEY_BITS = 8192

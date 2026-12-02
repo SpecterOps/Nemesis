@@ -8,6 +8,8 @@ import plyara
 import yara_x
 from common.dependency_checks import check_directory_exists
 from common.logger import get_logger
+from common.settings import cached_settings
+from file_enrichment_modules.settings import YaraSettings
 from plyara import utils as plyara_utils
 
 if TYPE_CHECKING:
@@ -15,11 +17,12 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
-YARA_RULES_FOLDER_PATH = os.getenv("YARA_RULES_FOLDER_PATH", "/yara_rules/")
+_settings = cached_settings(YaraSettings)
+YARA_RULES_FOLDER_PATH = _settings.yara_rules_folder_path
 # Occurrences yara-x records per string while scanning. Bounds the scan's memory on files that repeat a matched string
 # millions of times; a rule's `#a` count is capped at this value too, so only conditions needing more occurrences of
 # one string than this (`#a > 10000`) behave differently.
-YARA_MAX_MATCHES_PER_PATTERN = int(os.getenv("YARA_MAX_MATCHES_PER_PATTERN", "10000"))
+YARA_MAX_MATCHES_PER_PATTERN = _settings.yara_max_matches_per_pattern
 check_directory_exists(YARA_RULES_FOLDER_PATH)
 
 

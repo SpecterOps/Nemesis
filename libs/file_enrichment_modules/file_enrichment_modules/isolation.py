@@ -27,22 +27,23 @@ import sys
 import threading
 import time
 
+from common.settings import load_settings
+
+from file_enrichment_modules.settings import IsolationSettings
+
 DEFAULT_TIMEOUT_SECONDS = 120.0
 DEFAULT_MEMORY_LIMIT_BYTES = 1024 * 1024 * 1024
 DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 
 
 def _settings_from_env() -> dict[str, int]:
+    """The pool's limits, read when a pool is created (ISOLATED_PARSER_*; see IsolationSettings)."""
+    settings = load_settings(IsolationSettings)
     return {
-        # Worker processes that run calls at the same time
-        "size": int(os.getenv("ISOLATED_PARSER_WORKERS", "3")),
-        # Calls a worker runs before it is replaced
-        "max_calls": int(os.getenv("ISOLATED_PARSER_MAX_CALLS", "200")),
-        # Hard address-space limit of a worker. A call may use its memory_limit on top of what the worker
-        # already maps, up to this.
-        "max_memory": int(os.getenv("ISOLATED_PARSER_MAX_MEMORY_BYTES", str(4 * 1024**3))),
-        # A worker whose resident memory is above this after a call is replaced rather than kept idle.
-        "max_idle_rss": int(os.getenv("ISOLATED_PARSER_MAX_IDLE_RSS_BYTES", str(512 * 1024**2))),
+        "size": settings.isolated_parser_workers,
+        "max_calls": settings.isolated_parser_max_calls,
+        "max_memory": settings.isolated_parser_max_memory_bytes,
+        "max_idle_rss": settings.isolated_parser_max_idle_rss_bytes,
     }
 
 

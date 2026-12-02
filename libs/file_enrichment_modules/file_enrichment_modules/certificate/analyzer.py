@@ -7,18 +7,21 @@ from uuid import UUID
 
 from common.logger import get_logger
 from common.models import EnrichmentResult, FileObject, Finding, FindingCategory, FindingOrigin, Transform
+from common.settings import cached_settings
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
 from file_enrichment_modules.certificate import parsing
 from file_enrichment_modules.isolation import IsolatedCallError, run_isolated
 from file_enrichment_modules.module_loader import EnrichmentModule
+from file_enrichment_modules.settings import CertificateSettings
 
 logger = get_logger(__name__)
 
 # Parsing and password attempts run in an isolated worker process that is killed after this long. The KDF limits are checked
 # before any attempt, but a key bag inside an encrypted part of a PFX can only be checked after that part is
 # decrypted, so its iteration count is bounded by this timeout instead.
-CERTIFICATE_PARSE_TIMEOUT_SECONDS = float(os.getenv("CERTIFICATE_PARSE_TIMEOUT_SECONDS", "60"))
+_settings = cached_settings(CertificateSettings)
+CERTIFICATE_PARSE_TIMEOUT_SECONDS = _settings.certificate_parse_timeout_seconds
 
 
 def _password_label(password: str | None) -> str:

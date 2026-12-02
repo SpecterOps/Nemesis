@@ -19,16 +19,19 @@ import yara_x
 from common.helpers import nesting_limit_reached
 from common.logger import get_logger
 from common.models import PDB_NAME_RE, EnrichmentResult
+from common.settings import cached_settings
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
 from file_enrichment_modules.module_loader import EnrichmentModule
+from file_enrichment_modules.settings import PeSettings
 
 logger = get_logger(__name__)
 
 # pydecipher decompiles with a pool of forked worker processes. Forking the multi-threaded enrichment service (gRPC,
 # workflow worker) can leave that pool dead and the caller blocked forever, so it runs in a fresh interpreter instead,
 # and is killed with its workers if it takes too long.
-PYDECIPHER_TIMEOUT_SECONDS = float(os.getenv("PYDECIPHER_TIMEOUT_SECONDS", "300"))
+_settings = cached_settings(PeSettings)
+PYDECIPHER_TIMEOUT_SECONDS = _settings.pydecipher_timeout_seconds
 _PYDECIPHER_COMMAND = "import sys, pydecipher.main; pydecipher.main.run(sys.argv[1:])"
 
 

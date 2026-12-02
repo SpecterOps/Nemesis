@@ -491,9 +491,7 @@ def process_database(filename, keyfile=None):
                     warn(f"{filename}: error reading header HMAC!")
                     return None
 
-                result = (
-                    f"$keepass$*{kdbx_ver}*{transform_rounds}*{kdf_uuid:08x}*{argon2_m}*{argon2_v}*{argon2_p}*"
-                )
+                result = f"$keepass$*{kdbx_ver}*{transform_rounds}*{kdf_uuid:08x}*{argon2_m}*{argon2_v}*{argon2_p}*"
                 result += bytes_to_hex(master_seed) + "*"
                 result += bytes_to_hex(transform_seed) + "*"
                 result += bytes_to_hex(header_data) + "*"

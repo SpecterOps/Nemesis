@@ -4,28 +4,30 @@ Everything here runs in a resource-limited worker process (see CertificateAnalyz
 module must stay importable without the storage/database stack.
 """
 
-import os
 from datetime import UTC, datetime
 from pathlib import Path
 
 from common.log_safety import mask
 from common.logger import get_logger
+from common.settings import cached_settings
 from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.serialization import pkcs7, pkcs12
 from file_enrichment_modules.certificate.kdf_limits import Asn1Error, check_kdf_limits
 from file_enrichment_modules.certificate.pkcs12_hash import inspect_pkcs12
+from file_enrichment_modules.settings import CertificateSettings
 
 logger = get_logger(__name__)
 
 # Certificates, keys and PFX files are a few KB; anything much larger is not worth reading into memory.
-CERTIFICATE_MAX_FILE_SIZE = int(os.getenv("CERTIFICATE_MAX_FILE_SIZE", str(5 * 1024 * 1024)))
+_settings = cached_settings(CertificateSettings)
+CERTIFICATE_MAX_FILE_SIZE = _settings.certificate_max_file_size
 # Password attempts are skipped when a file asks for more KDF work than this. Typical values:
 # OpenSSL 2048, Windows 2000-10000, cryptography's PKCS12 builder 20000-ish, OWASP PBKDF2-SHA256 600000.
-CERTIFICATE_MAX_KDF_ITERATIONS = int(os.getenv("CERTIFICATE_MAX_KDF_ITERATIONS", "1000000"))
+CERTIFICATE_MAX_KDF_ITERATIONS = _settings.certificate_max_kdf_iterations
 # scrypt N*r*p (OpenSSL's PKCS#8 default is N=16384, r=8, p=1 -> 131072)
-CERTIFICATE_MAX_SCRYPT_WORK = int(os.getenv("CERTIFICATE_MAX_SCRYPT_WORK", str(2**20)))
+CERTIFICATE_MAX_SCRYPT_WORK = _settings.certificate_max_scrypt_work
 
 # Common passwords to try for encrypted certificates/keys
 COMMON_PASSWORDS = (

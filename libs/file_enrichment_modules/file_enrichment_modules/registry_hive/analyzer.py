@@ -1,5 +1,4 @@
 # enrichment_modules/registry_hive/analyzer.py
-import os
 import posixpath
 import tempfile
 import textwrap
@@ -11,11 +10,13 @@ from common.log_safety import mask
 from common.logger import get_logger
 from common.models import EnrichmentResult, FileObject, Finding, FindingCategory, FindingOrigin, Transform
 from common.models2.api import is_known_source
+from common.settings import cached_settings
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
 from file_enrichment_modules.isolation import IsolatedCallError, run_isolated
 from file_enrichment_modules.module_loader import EnrichmentModule
 from file_enrichment_modules.registry_hive import parsing
+from file_enrichment_modules.settings import RegistrySettings
 from file_linking.helpers import add_file_linking
 from nemesis_dpapi import DpapiSystemCredential
 
@@ -28,9 +29,10 @@ logger = get_logger(__name__)
 
 # pypykatz/regipy run in a child process that is killed after this many seconds. A hive can take several such calls
 # (type detection, then SYSTEM, SAM and SECURITY parsing), all within ENRICHMENT_MODULE_TIMEOUT_SECONDS.
-REGISTRY_PARSE_TIMEOUT_SECONDS = float(os.getenv("REGISTRY_PARSE_TIMEOUT_SECONDS", "40"))
+_settings = cached_settings(RegistrySettings)
+REGISTRY_PARSE_TIMEOUT_SECONDS = _settings.registry_parse_timeout_seconds
 # Address-space limit of that child process (regipy reads the whole hive into memory)
-REGISTRY_PARSE_MEMORY_LIMIT_BYTES = int(os.getenv("REGISTRY_PARSE_MEMORY_LIMIT_BYTES", str(2 * 1024 * 1024 * 1024)))
+REGISTRY_PARSE_MEMORY_LIMIT_BYTES = _settings.registry_parse_memory_limit_bytes
 
 # Maximum number of characters to display before truncating LSA secret values
 HEX_BLOB_TRUNCATE_CHARS = 200

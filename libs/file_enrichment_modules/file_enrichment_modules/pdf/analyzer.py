@@ -1,21 +1,23 @@
 # enrichment_modules/pdf/analyzer.py
-import os
 from uuid import UUID
 
 from common.logger import get_logger
 from common.models import EnrichmentResult, FileObject, Finding, FindingCategory, FindingOrigin
+from common.settings import cached_settings
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
 from file_enrichment_modules.isolation import IsolatedCallError, run_isolated
 from file_enrichment_modules.module_loader import EnrichmentModule
 from file_enrichment_modules.pdf import parsing
+from file_enrichment_modules.settings import PdfSettings
 
 logger = get_logger(__name__)
 
 # PyMuPDF and pdf2john run in a child process that is killed after this many seconds
-PDF_PARSE_TIMEOUT_SECONDS = float(os.getenv("PDF_PARSE_TIMEOUT_SECONDS", "60"))
+_settings = cached_settings(PdfSettings)
+PDF_PARSE_TIMEOUT_SECONDS = _settings.pdf_parse_timeout_seconds
 # Address-space limit of that child process
-PDF_PARSE_MEMORY_LIMIT_BYTES = int(os.getenv("PDF_PARSE_MEMORY_LIMIT_BYTES", str(2 * 1024 * 1024 * 1024)))
+PDF_PARSE_MEMORY_LIMIT_BYTES = _settings.pdf_parse_memory_limit_bytes
 
 
 class PDFAnalyzer(EnrichmentModule):

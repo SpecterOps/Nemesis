@@ -1,21 +1,23 @@
 # enrichment_modules/office_doc/analyzer.py
-import os
 import re
 import tempfile
 from uuid import UUID
 
 from common.logger import get_logger
 from common.models import EnrichmentResult, FileObject, Finding, FindingCategory, FindingOrigin, Transform
+from common.settings import cached_settings
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
 from file_enrichment_modules.isolation import run_isolated
 from file_enrichment_modules.module_loader import EnrichmentModule
+from file_enrichment_modules.settings import OfficeSettings
 
 logger = get_logger(__name__)
 
 # olefile/oletools/msoffcrypto can hang or exhaust memory on crafted files, so parsing runs in a child process.
-PARSE_TIMEOUT_SECONDS = float(os.getenv("OFFICE_PARSE_TIMEOUT_SECONDS", "120"))
-PARSE_MEMORY_LIMIT_BYTES = int(os.getenv("OFFICE_PARSE_MEMORY_LIMIT_BYTES", str(1024 * 1024 * 1024)))
+_settings = cached_settings(OfficeSettings)
+PARSE_TIMEOUT_SECONDS = _settings.office_parse_timeout_seconds
+PARSE_MEMORY_LIMIT_BYTES = _settings.office_parse_memory_limit_bytes
 
 OFFICE_EXTENSIONS = (".doc", ".docx", ".docm", ".dotm", ".ppt", ".pptx", ".pptm", ".xls", ".xlsx", ".xlsm")
 # libmagic names: "Microsoft Word 2007+", "Microsoft OOXML", "CDFV2 Encrypted" (encrypted OOXML), and for

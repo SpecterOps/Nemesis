@@ -1,14 +1,15 @@
 # enrichment_modules/pii/analyzer.py
-import os
 import tempfile
 import threading
 from uuid import UUID
 
 from common.logger import get_logger
 from common.models import EnrichmentResult, FileObject, Finding, FindingCategory, FindingOrigin, Transform
+from common.settings import cached_settings
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
 from file_enrichment_modules.module_loader import EnrichmentModule
+from file_enrichment_modules.settings import PiiSettings
 from presidio_analyzer import AnalyzerEngine
 
 logger = get_logger(__name__)
@@ -26,11 +27,12 @@ PII_ENTITY_CONFIG = {
 SUPPORTED_PII_ENTITIES = list(PII_ENTITY_CONFIG.keys())
 
 # Minimum confidence score for PII detection (configurable via ENV variable)
-PII_DETECTION_THRESHOLD = float(os.getenv("PII_DETECTION_THRESHOLD", "0.7"))
+_settings = cached_settings(PiiSettings)
+PII_DETECTION_THRESHOLD = _settings.pii_detection_threshold
 
 # spaCy refuses texts over nlp.max_length (1M characters) and needs about 1 GB per 100k characters for NER, so
 # files are analyzed in chunks of this many characters, overlapping so a value on a boundary is still seen whole
-PII_CHUNK_CHARS = int(os.getenv("PII_CHUNK_CHARS", "100000"))
+PII_CHUNK_CHARS = _settings.pii_chunk_chars
 PII_CHUNK_OVERLAP_CHARS = 1000
 
 
@@ -59,7 +61,7 @@ def iter_chunks(content: str, chunk_chars: int = PII_CHUNK_CHARS, overlap: int =
 
 
 # Enable/disable PII detection (must be explicitly enabled)
-ENABLE_PII_DETECTION = os.getenv("ENABLE_PII_DETECTION", "False").lower() == "true"
+ENABLE_PII_DETECTION = _settings.enable_pii_detection
 
 
 class PIIAnalyzer(EnrichmentModule):

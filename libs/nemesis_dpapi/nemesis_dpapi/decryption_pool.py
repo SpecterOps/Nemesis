@@ -13,11 +13,13 @@ is sent to a small spawn-based process pool instead:
 import asyncio
 import hashlib
 import multiprocessing
-import os
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 
 from common.logger import get_logger
+from common.settings import cached_settings
+
+from nemesis_dpapi.settings import DpapiSettings
 
 from .core import (
     MAX_MASTERKEY_ITERATIONS,
@@ -31,8 +33,9 @@ from .keys import MasterKeyEncryptionKey
 
 logger = get_logger(__name__)
 
-DEFAULT_WORKERS = int(os.environ.get("DPAPI_DECRYPT_WORKERS", "2"))
-DEFAULT_TIMEOUT_SECONDS = float(os.environ.get("DPAPI_DECRYPT_TIMEOUT_SECONDS", "60"))
+_settings = cached_settings(DpapiSettings)
+DEFAULT_WORKERS = _settings.dpapi_decrypt_workers
+DEFAULT_TIMEOUT_SECONDS = _settings.dpapi_decrypt_timeout_seconds
 MAX_FAILED_PAIRS = 100_000
 
 

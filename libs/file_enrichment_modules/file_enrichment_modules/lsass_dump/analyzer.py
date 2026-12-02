@@ -7,12 +7,14 @@ from uuid import UUID
 
 from common.logger import get_logger
 from common.models import EnrichmentResult, FileObject, Finding, FindingCategory, FindingOrigin, Transform
+from common.settings import cached_settings
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
 from file_enrichment_modules.dpapi_masterkey.conflicts import masterkey_conflict_details, masterkey_conflict_finding
 from file_enrichment_modules.isolation import IsolatedCallError, run_isolated
 from file_enrichment_modules.lsass_dump import parsing
 from file_enrichment_modules.module_loader import EnrichmentModule
+from file_enrichment_modules.settings import LsassSettings
 from nemesis_dpapi import DpapiManager, MasterKey, MasterKeyType
 from nemesis_dpapi.core import PlaintextSource
 from nemesis_dpapi.exceptions import WriteOnceViolationError
@@ -25,11 +27,12 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 # Dumps larger than this are not parsed
-LSASS_DUMP_MAX_FILE_SIZE = int(os.getenv("LSASS_DUMP_MAX_FILE_SIZE", str(100 * 1024 * 1024)))
+_settings = cached_settings(LsassSettings)
+LSASS_DUMP_MAX_FILE_SIZE = _settings.lsass_dump_max_file_size
 # pypykatz runs in a child process that is killed after this many seconds (keep below ENRICHMENT_MODULE_TIMEOUT_SECONDS)
-LSASS_PARSE_TIMEOUT_SECONDS = float(os.getenv("LSASS_PARSE_TIMEOUT_SECONDS", "150"))
+LSASS_PARSE_TIMEOUT_SECONDS = _settings.lsass_parse_timeout_seconds
 # Address-space limit of that child process
-LSASS_PARSE_MEMORY_LIMIT_BYTES = int(os.getenv("LSASS_PARSE_MEMORY_LIMIT_BYTES", str(3 * 1024 * 1024 * 1024)))
+LSASS_PARSE_MEMORY_LIMIT_BYTES = _settings.lsass_parse_memory_limit_bytes
 
 
 # Severity of the LSASS finding by what was extracted
