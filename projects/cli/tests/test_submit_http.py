@@ -161,6 +161,12 @@ def test_multipart_carries_file_and_metadata(small_file, no_sleep):
     assert sent["authorization"].startswith("Basic ")
 
 
+def test_upload_without_credentials_sends_no_authorization(small_file, no_sleep):
+    transport = RecordingTransport([200])
+    assert _upload(small_file, transport, auth=None)[0] is True
+    assert transport.requests[0]["authorization"] is None
+
+
 def test_container_uses_containers_endpoint(small_file, no_sleep):
     transport = RecordingTransport([200])
     assert _upload(small_file, transport, container=True)[0] is True

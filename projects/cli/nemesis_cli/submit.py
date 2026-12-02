@@ -845,7 +845,9 @@ def upload_file(
                     "file": (file_path.name, _ChunkedFile(f, chunk_size), "application/octet-stream"),
                     "metadata": (None, metadata_json, "application/json"),
                 }
-                response = client.post(url, files=files, auth=auth)
+                # httpx's post() takes no auth=None; the shared client has no auth of its own, so its default
+                # means no Authorization header, the same as None
+                response = client.post(url, files=files, auth=auth if auth is not None else httpx.USE_CLIENT_DEFAULT)
 
             if _is_retryable_status(response.status_code) and not last_try:
                 delay = _retry_delay(attempt, response)
