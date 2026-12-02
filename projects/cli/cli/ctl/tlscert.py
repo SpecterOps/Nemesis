@@ -49,6 +49,18 @@ def nemesis_url_host(env_file: Path, environ: Mapping[str, str]) -> str:
     return url.split(":", 1)[0]
 
 
+def certificate_config(host: str, san: str) -> str:
+    """The openssl config of the self-signed certificate (the same with OpenSSL and LibreSSL): its subject and
+    extensions. CA:TRUE lets a client trust the certificate itself as its CA (e.g. monitor_folder.sh --ca-file)."""
+    lines = [
+        "[req]", "prompt = no", "distinguished_name = dn",
+        "[dn]", f"O = {SELF_SIGNED_ORG}", f"CN = {host}",
+        "[v3]", "subjectKeyIdentifier = hash", "authorityKeyIdentifier = keyid:always",
+        "basicConstraints = critical, CA:TRUE", f"subjectAltName = {san}",
+    ]  # fmt: skip
+    return "\n".join(lines) + "\n"
+
+
 def ensure_tls_certificate(
     cert_dir: Path,
     env_file: Path,
@@ -70,18 +82,30 @@ def ensure_tls_certificate(
             return
 
     host = nemesis_url_host(env_file, environ)
+    # It goes into the certificate's config: host name / IP characters only
+    if host and not re.fullmatch(r"[A-Za-z0-9.:-]+", host):
+        raise CertError(f"NEMESIS_URL's host {host!r} is not a host name or IP address; can't create a TLS certificate")
     san = "DNS:localhost,IP:127.0.0.1"
     if host and host not in ("localhost", "127.0.0.1"):
         san += f",IP:{host}" if re.fullmatch(r"[0-9.]+", host) or ":" in host else f",DNS:{host}"
     cert_dir.mkdir(parents=True, exist_ok=True)
     new_key, new_crt = key.with_name(key.name + ".new"), crt.with_name(crt.name + ".new")
-    made = _openssl(
-        [
-            "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-sha256",
-            "-days", "365", "-subj", f"/O={SELF_SIGNED_ORG}/CN={host or 'localhost'}",
-            "-addext", f"subjectAltName={san}", "-keyout", str(new_key), "-out", str(new_crt),
-        ]
-    )  # fmt: skip
+    # Works with OpenSSL and LibreSSL (macOS's openssl) alike: the curve comes from a parameter file instead of
+    # -pkeyopt, the subject and extensions from a config file instead of -subj/-addext
+    params, config = cert_dir / ".ecparam.new", cert_dir / ".openssl.cnf.new"
+    config.write_text(certificate_config(host or "localhost", san))
+    try:
+        made = _openssl(["ecparam", "-name", "prime256v1", "-out", str(params)])
+        if made.returncode == 0:
+            made = _openssl(
+                [
+                    "req", "-x509", "-newkey", f"ec:{params}", "-nodes", "-sha256", "-days", "365",
+                    "-config", str(config), "-extensions", "v3", "-keyout", str(new_key), "-out", str(new_crt),
+                ]
+            )  # fmt: skip
+    finally:
+        params.unlink(missing_ok=True)
+        config.unlink(missing_ok=True)
     if made.returncode != 0:
         new_key.unlink(missing_ok=True)
         new_crt.unlink(missing_ok=True)

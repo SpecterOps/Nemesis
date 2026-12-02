@@ -29,6 +29,15 @@ export_tls_certificate_fingerprint() {
   export "NEMESIS_TLS_CERT_SHA256=${fingerprint}"
 }
 
+# The openssl config of the self-signed certificate (the same with OpenSSL and LibreSSL): its subject and extensions.
+# CA:TRUE lets a client trust the certificate itself as its CA (e.g. monitor_folder.sh --ca-file).
+tls_certificate_config() {
+  printf '%s\n' "[req]" "prompt = no" "distinguished_name = dn" \
+    "[dn]" "O = ${SELF_SIGNED_ORG}" "CN = $1" \
+    "[v3]" "subjectKeyIdentifier = hash" "authorityKeyIdentifier = keyid:always" \
+    "basicConstraints = critical, CA:TRUE" "subjectAltName = $2"
+}
+
 # Make sure CERT_DIR holds a usable certificate: create a self-signed one when there is none, renew a self-signed
 # one that expires within 30 days. A certificate you supplied is never replaced, only warned about when it is about
 # to expire.
@@ -48,6 +57,11 @@ ensure_tls_certificate() {
   fi
 
   host="$(nemesis_url_host "$env_file")"
+  # It goes into the certificate's config: host name / IP characters only
+  if [ -n "$host" ] && ! [[ "$host" =~ ^[A-Za-z0-9.:-]+$ ]]; then
+    echo "Error: NEMESIS_URL's host '$host' is not a host name or IP address; can't create a TLS certificate" >&2
+    return 1
+  fi
   san="DNS:localhost,IP:127.0.0.1"
   if [ -n "$host" ] && [ "$host" != localhost ] && [ "$host" != 127.0.0.1 ]; then
     if [[ "$host" =~ ^[0-9.]+$ || "$host" == *:* ]]; then
@@ -57,13 +71,18 @@ ensure_tls_certificate() {
     fi
   fi
   mkdir -p "$cert_dir"
-  if ! openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -sha256 -days 365 \
-    -subj "/O=${SELF_SIGNED_ORG}/CN=${host:-localhost}" -addext "subjectAltName=${san}" \
-    -keyout "$key.new" -out "$crt.new" > /dev/null 2>&1; then
-    rm -f "$key.new" "$crt.new"
+  # Works with OpenSSL and LibreSSL (macOS's openssl) alike: the curve comes from a parameter file instead of
+  # -pkeyopt, the subject and extensions from a config file instead of -subj/-addext
+  tls_certificate_config "${host:-localhost}" "$san" > "$cert_dir/.openssl.cnf.new"
+  if ! openssl ecparam -name prime256v1 -out "$cert_dir/.ecparam.new" > /dev/null 2>&1 \
+    || ! openssl req -x509 -newkey "ec:$cert_dir/.ecparam.new" -nodes -sha256 -days 365 \
+      -config "$cert_dir/.openssl.cnf.new" -extensions v3 \
+      -keyout "$key.new" -out "$crt.new" > /dev/null 2>&1; then
+    rm -f "$key.new" "$crt.new" "$cert_dir/.ecparam.new" "$cert_dir/.openssl.cnf.new"
     echo "Error: could not create a TLS certificate in $cert_dir (is openssl installed?)" >&2
     return 1
   fi
+  rm -f "$cert_dir/.ecparam.new" "$cert_dir/.openssl.cnf.new"
   chmod 600 "$key.new"
   mv -f "$key.new" "$key"
   mv -f "$crt.new" "$crt"

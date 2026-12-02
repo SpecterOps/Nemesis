@@ -117,3 +117,50 @@ def test_ip_hosts_become_ip_names(tmp_path, url, san):
     env.write_text("")
     run(tmp_path / "certs", env, {"NEMESIS_URL": url})
     assert info(tmp_path / "certs").endswith(san) or san in info(tmp_path / "certs")
+
+
+def test_the_certificate_keeps_its_extensions_and_key(tmp_path, env):
+    certs = tmp_path / "certs"
+    run(certs, env)
+    text = openssl("x509", "-in", str(certs / "server.crt"), "-noout", "-text")
+    # CA:TRUE: a client can trust the certificate itself as its CA (monitor_folder.sh --ca-file)
+    assert "X509v3 Basic Constraints: critical" in text and "CA:TRUE" in text
+    assert "X509v3 Subject Key Identifier" in text and "X509v3 Authority Key Identifier" in text
+    assert "ASN1 OID: prime256v1" in text and "id-ecPublicKey" in text
+    # Only the certificate and key are left: no parameter or config file
+    assert sorted(p.name for p in certs.iterdir()) == ["server.crt", "server.key"]
+    # The key matches the certificate
+    pub_cert = openssl("x509", "-in", str(certs / "server.crt"), "-noout", "-pubkey")
+    pub_key = openssl("pkey", "-in", str(certs / "server.key"), "-pubout")
+    assert pub_cert == pub_key
+
+
+def test_only_flags_openssl_and_libressl_share_are_used(tmp_path, env, monkeypatch):
+    """macOS's openssl is LibreSSL: no -addext, -pkeyopt or -subj (the curve and extensions come from files)."""
+    calls: list[list[str]] = []
+    real = tlscert._openssl
+
+    def recording(args):
+        calls.append(list(args))
+        return real(args)
+
+    monkeypatch.setattr(tlscert, "_openssl", recording)
+    run(tmp_path / "certs", env)
+    made = [c for c in calls if c[0] in ("ecparam", "req")]
+    assert [c[0] for c in made] == ["ecparam", "req"]
+    assert not {"-addext", "-pkeyopt", "-subj"} & {arg for c in made for arg in c}
+
+
+def test_the_config_carries_the_subject_and_names():
+    config = tlscert.certificate_config("nemesis.corp.local", "DNS:localhost,IP:127.0.0.1,DNS:nemesis.corp.local")
+    assert "O = Nemesis self-signed\nCN = nemesis.corp.local\n" in config
+    assert config.endswith("subjectAltName = DNS:localhost,IP:127.0.0.1,DNS:nemesis.corp.local\n")
+
+
+@pytest.mark.parametrize("url", ["https://bad$host/", "https://a b/", "https://x%0a.example/"])
+def test_a_host_that_is_not_a_name_is_refused(tmp_path, url):
+    env = tmp_path / ".env"
+    env.write_text(f'NEMESIS_URL="{url}"\n')
+    with pytest.raises(tlscert.CertError, match="not a host name or IP address"):
+        run(tmp_path / "certs", env)
+    assert not (tmp_path / "certs").exists() or not list((tmp_path / "certs").iterdir())
