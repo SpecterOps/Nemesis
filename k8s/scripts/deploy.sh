@@ -94,16 +94,16 @@ ensure_nemesis_login() {
 
     password="$(openssl rand -hex 24)"
     hash="$(printf '%s\n' "$password" | openssl passwd -apr1 -stdin)"
-    LOGIN_SET="credentials.basicAuthUsers=n:${hash}"
+    LOGIN_SET="credentials.basicAuthUsers=nemesis:${hash}"
     if [[ "$DRY_RUN" == "true" ]]; then
-        log "Dry run: a first install generates the Nemesis login (user n) and stores it in the nemesis-login secret"
+        log "Dry run: a first install generates the Nemesis login (user nemesis) and stores it in the nemesis-login secret"
         return 0
     fi
     # The password goes through a file descriptor, not the command line (visible in the process list)
     kubectl create secret generic nemesis-login --namespace "$NAMESPACE" \
-        --from-literal=user=n --from-file=password=<(printf '%s' "$password") \
+        --from-literal=user=nemesis --from-file=password=<(printf '%s' "$password") \
         --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-    log "Generated the Nemesis login - user: n  password: ${password}"
+    log "Generated the Nemesis login - user: nemesis  password: ${password}"
     log "  Read it again with: kubectl get secret nemesis-login -n ${NAMESPACE} -o jsonpath='{.data.password}' | base64 -d"
 }
 

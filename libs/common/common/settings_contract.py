@@ -5,7 +5,8 @@
 checks that:
 - every variable compose or Helm sets is a setting of the service, or in CONTAINER_ONLY (with its reason);
 - compose and Helm set the same settings (except the ones in `one_sided`, with a reason);
-- each setting's default in compose (`${X:-default}` or a literal) and in the rendered chart equals the code's default,
+- each setting's default in compose (`${X:-default}`, a literal, or env.example's value for a required `${X:?}`) and
+  in the rendered chart equals the code's default,
   compared after validation (so "true"/True, "5"/5 and a missing trailing slash agree). Values a deployment chooses
   (Dapr ports, URLs built from credentials, ...) are compared only when they are plain defaults: put the others in
   `per_deployment`;
@@ -98,6 +99,33 @@ def helm_environment(root: Path, container: str) -> dict[str, Any]:
             if c["name"] == container:
                 return {e["name"]: e["value"] if "value" in e else FROM_SECRET for e in c.get("env") or []}
     raise KeyError(f"no container {container!r} in the rendered Helm chart")
+
+
+_REQUIRED_VALUE = re.compile(r"^\$\{(\w+):?\?[^${}]*\}$")  # ${NAME:?message} / ${NAME?message}, the whole value
+
+
+def env_example_values(root: Path) -> dict[str, str]:
+    """env.example's settings (NAME=value, quotes removed): the values compose's required (${NAME:?}) settings get."""
+    values = {}
+    for line in (root / "env.example").read_text().splitlines():
+        if m := re.match(r"^([A-Z0-9_]+)=(.*)$", line):
+            value = m.group(2).strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            values[m.group(1)] = value
+    return values
+
+
+def with_env_example(compose_env: Mapping[str, str], example: Mapping[str, str]) -> dict[str, str]:
+    """COMPOSE_ENV with each required `${NAME:?...}` replaced by env.example's value for NAME (compose has no default
+    for it: env.example's value is the one a deployment starts with)."""
+    resolved = {}
+    for key, raw in compose_env.items():
+        m = _REQUIRED_VALUE.match(raw)
+        value = example.get(m.group(1)) if m else None
+        # A secret's <N_CHAR_RANDOM_STRING> placeholder isn't a default: it's compared like any other secret (not at all)
+        resolved[key] = raw if value is None or "_CHAR_RANDOM_STRING>" in value else value.replace("$", "$$")
+    return resolved
 
 
 def compose_default(raw: str) -> str | None:
@@ -201,6 +229,9 @@ def assert_settings_contract(
             pytest.skip("helm is not installed")
         helm_env = helm_environment(root, helm_container)
     problems = settings_contract_problems(
-        settings_cls, compose_environment(root, compose_service), helm_env, **exemptions
+        settings_cls,
+        with_env_example(compose_environment(root, compose_service), env_example_values(root)),
+        helm_env,
+        **exemptions,
     )
     assert not problems, f"{compose_service}: settings, compose and Helm disagree:\n  " + "\n  ".join(problems)

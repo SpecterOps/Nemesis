@@ -1,5 +1,6 @@
 #!/bin/bash
-# Helpers for generating deployment secrets in .env. Sourced by tools/nemesis-ctl.sh.
+# Helpers for .env: random secrets for its <N_CHAR_RANDOM_STRING> placeholders, the required-settings check and
+# the values compose needs. Sourced by tools/nemesis-ctl.sh.
 # Values are never printed; only the affected line of the env file is touched.
 
 # Print the (unquoted) value of NAME from ENV_FILE, or nothing when unset.
@@ -74,61 +75,99 @@ set_env_file_value() {
   restrict_env_file_permissions "$env_file"
 }
 
-random_secret() {
-  openssl rand -hex 24 2>/dev/null || head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'
+# A value of <N_CHAR_RANDOM_STRING> in .env (env.example's secrets) stands for N random letters and digits.
+RANDOM_PLACEHOLDER_RE='<([0-9]+)_CHAR_RANDOM_STRING>'
+
+# Print N random letters and digits (nothing docker compose, a URL or a shell treats specially).
+random_alnum() {
+  local n=$1 out=""
+  while [ ${#out} -lt "$n" ]; do
+    # head reads a fixed amount, so no stage of the pipe is cut off early (set -o pipefail)
+    out+="$(head -c $((n * 8)) /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9')"
+  done
+  printf '%s' "${out:0:n}"
 }
 
-# Generate a random NAME in ENV_FILE only when it has no value there (or in the environment). A value the
-# operator set is always used as-is; if it is one of the public DEFAULTS, print a warning and keep it.
-# Usage: ensure_random_env_secret ENV_FILE NAME [DEFAULT...]
-ensure_random_env_secret() {
-  local env_file=$1 name=$2 current new default
-  shift 2
+# Replace every <N_CHAR_RANDOM_STRING> in ENV_FILE (outside comments) with N random letters and digits, save the
+# file (mode 0600), and name each setting that got a value. Values are never printed.
+# Usage: fill_random_placeholders ENV_FILE
+fill_random_placeholders() {
+  local env_file=$1 tmp line name n filled=()
   [ -f "$env_file" ] || return 0
-  # docker compose prefers a value exported in the shell over .env
-  current="${!name:-}"
-  [ -n "$current" ] || current="$(env_file_value "$env_file" "$name")"
-  if [ -n "$current" ]; then
-    for default in "$@"; do
-      if [ "$current" = "$default" ]; then
-        echo "Warning: ${name} is set to the public default value; change it to a random value." >&2
-      fi
-    done
-    return 0
-  fi
-  new="$(random_secret)"
-  if [ -z "$new" ]; then
-    echo "Error: could not generate a random ${name}; set one in .env" >&2
+  grep -qE "$RANDOM_PLACEHOLDER_RE" "$env_file" || return 0
+  # The temporary copy holds every secret: mktemp creates it with mode 0600, next to the env file.
+  tmp="$(umask 077 && mktemp "${env_file}.XXXXXX")" || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ ! "$line" =~ ^[[:space:]]*# ]] && [[ "$line" =~ $RANDOM_PLACEHOLDER_RE ]]; then
+      name="${line%%=*}"
+      name="${name#"${name%%[![:space:]]*}"}"
+      while [[ "$line" =~ $RANDOM_PLACEHOLDER_RE ]]; do
+        n="${BASH_REMATCH[1]}"
+        if [ "$n" -lt 8 ] || [ "$n" -gt 256 ]; then
+          echo "Error: ${name}: <${n}_CHAR_RANDOM_STRING> must ask for 8 to 256 characters" >&2
+          rm -f "$tmp"
+          return 1
+        fi
+        line="${line/"${BASH_REMATCH[0]}"/$(random_alnum "$n")}"
+      done
+      filled+=("$name")
+    fi
+    printf '%s\n' "$line"
+  done < "$env_file" > "$tmp"
+  # Rewrite in place (cat > keeps the file's owner)
+  if ! cat "$tmp" > "$env_file"; then
+    rm -f "$tmp"
     return 1
   fi
-  set_env_file_value "$env_file" "$name" "$new"
-  echo "Generated a random ${name} in .env."
+  rm -f "$tmp"
+  restrict_env_file_permissions "$env_file"
+  for name in "${filled[@]}"; do
+    echo "Generated a random ${name} in .env."
+  done
 }
 
-# LiteLLM encrypts provider credentials stored in its database with LITELLM_SALT_KEY, which used to
-# equal the master key (by default the public "sk-admin123"). Changing it would make those credentials unreadable, so an
-# existing deployment (EXISTING_DATA=true) keeps the old salt; a fresh one gets a random salt.
-# Usage: ensure_litellm_salt_key ENV_FILE EXISTING_DATA
-ensure_litellm_salt_key() {
-  local env_file=$1 existing_data=$2 new old_password
-  [ -f "$env_file" ] || return 0
-  [ -n "${LITELLM_SALT_KEY:-}" ] && return 0
-  [ -n "$(env_file_value "$env_file" LITELLM_SALT_KEY)" ] && return 0
-  if [ "$existing_data" = "true" ]; then
-    # The salt used to be "sk-${LITELLM_ADMIN_PASSWORD:-admin123}"
-    old_password="${LITELLM_ADMIN_PASSWORD:-}"
-    [ -n "$old_password" ] || old_password="$(env_file_value "$env_file" LITELLM_ADMIN_PASSWORD)"
-    set_env_file_value "$env_file" LITELLM_SALT_KEY "sk-${old_password:-admin123}"
-    echo "Kept the previous LITELLM_SALT_KEY in .env so existing LiteLLM credentials stay readable."
-    return 0
-  fi
-  new="$(random_secret)"
-  if [ -z "$new" ]; then
-    echo "Error: could not generate a random LITELLM_SALT_KEY; set one in .env" >&2
+# The settings COMPOSE_FILE requires, one per line: "NAME:" for ${NAME:?...} (must not be empty) and "NAME" for
+# ${NAME?...} (must be present, may be empty). Commented-out lines don't count.
+# Usage: required_compose_settings COMPOSE_FILE
+required_compose_settings() {
+  local compose_file=$1
+  [ -f "$compose_file" ] || return 0
+  { grep -vE '^[[:space:]]*#' "$compose_file" || true; } | { grep -oE '\$\{[A-Za-z0-9_]+:?\?' || true; } |
+    sed -E 's/^\$\{([A-Za-z0-9_]+)(:?)\?$/\1\2/' | sort -u
+}
+
+# Settings the start scripts compute (not read from .env), and the ones only they read (the login they hash)
+COMPUTED_SETTINGS=" NEMESIS_LOGIN_HTPASSWD "
+SCRIPT_SETTINGS="NEMESIS_USER: NEMESIS_PASSWORD:"
+
+# Fail, naming each one, when a setting compose (or the login) requires has no value in the environment or
+# ENV_FILE: Nemesis has no hidden defaults, env.example lists every one with its value.
+# Usage: check_required_settings ENV_FILE COMPOSE_FILE
+check_required_settings() {
+  local env_file=$1 compose_file=$2 entry name missing=" " list=""
+  # shellcheck disable=SC2046  # one name per word
+  for entry in $(required_compose_settings "$compose_file") $SCRIPT_SETTINGS; do
+    name="${entry%:}"
+    [[ "$COMPUTED_SETTINGS" == *" $name "* || "$missing" == *" $name "* ]] && continue
+    if [[ "$entry" == *: ]]; then
+      [ -n "${!name:-}" ] && continue
+      [ -f "$env_file" ] && [ -n "$(env_file_value "$env_file" "$name")" ] && continue
+    else
+      [ -n "${!name+x}" ] && continue
+      [ -f "$env_file" ] && grep -qE "^[[:space:]]*${name}=" "$env_file" && continue
+    fi
+    missing+="$name "
+    list+="  ${name}"$'\n'
+  done
+  if [ -n "$list" ]; then
+    printf 'Error: these settings have no default and must be set (env.example explains each one):\n%s' "$list" >&2
     return 1
   fi
-  set_env_file_value "$env_file" LITELLM_SALT_KEY "sk-${new}"
-  echo "Generated a random LITELLM_SALT_KEY in .env."
+}
+
+# The names of the settings COMPOSE_FILE requires (for `stop`/`clean` placeholders), space-separated.
+required_compose_names() {
+  required_compose_settings "$1" | sed 's/:$//' | sort -u | tr '\n' ' '
 }
 
 # Percent-encode a value for the user or password part of a URL (bytes, so UTF-8 works too).
@@ -178,18 +217,17 @@ export_url_encoded_credentials() {
 # Nothing is written to ENV_FILE and nothing is generated there.
 # Usage: export_placeholders_for_compose_down ENV_FILE NAME...
 # Export NEMESIS_LOGIN_HTPASSWD, the Nemesis login for Traefik's basic auth: "<user>:<apr1 hash>" from
-# NEMESIS_USER (default n) and NEMESIS_PASSWORD (shell environment first, then ENV_FILE).
+# NEMESIS_USER and NEMESIS_PASSWORD (shell environment first, then ENV_FILE).
 # apr1 rather than bcrypt: Traefik checks the hash on every request, and bcrypt costs ~50 ms of CPU each.
 # The salt derives from the password, so the value is the same at every start and Traefik isn't recreated.
 export_nemesis_login() {
   local env_file=$1 user password salt hash
   user="${NEMESIS_USER:-}"
   [ -n "$user" ] || user="$(env_file_value "$env_file" NEMESIS_USER)"
-  user="${user:-n}"
   password="${NEMESIS_PASSWORD:-}"
   [ -n "$password" ] || password="$(env_file_value "$env_file" NEMESIS_PASSWORD)"
-  if [ -z "$password" ]; then
-    echo "Error: NEMESIS_PASSWORD is not set; set it in .env" >&2
+  if [ -z "$user" ] || [ -z "$password" ]; then
+    echo "Error: NEMESIS_USER and NEMESIS_PASSWORD must be set" >&2
     return 1
   fi
   if [[ "$user" == *:* ]]; then

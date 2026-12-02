@@ -138,36 +138,11 @@ source "${SCRIPT_DIR}/lib/tls_cert.sh"
 # Egress proxy users, one per client role (infra/egress-proxy/entrypoint.sh)
 EGRESS_PROXY_PASSWORDS=(EGRESS_PROXY_LLM_PASSWORD EGRESS_PROXY_ALERTING_PASSWORD EGRESS_PROXY_TITUS_PASSWORD
   EGRESS_PROXY_JUPYTER_PASSWORD EGRESS_PROXY_SYMBOLS_PASSWORD)
-# Secrets the compose files require (${NAME:?}) that nemesis-ctl generates when unset
-GENERATED_SECRETS=(HASURA_ADMIN_SECRET LITELLM_SALT_KEY LITELLM_ADMIN_PASSWORD POSTGRES_PASSWORD RABBITMQ_PASSWORD
-  S3_SECRET_KEY CHATBOT_DB_PASSWORD DAPR_API_TOKEN EGRESS_PROXY_LLM_PASSWORD EGRESS_PROXY_ALERTING_PASSWORD
-  EGRESS_PROXY_TITUS_PASSWORD EGRESS_PROXY_JUPYTER_PASSWORD EGRESS_PROXY_SYMBOLS_PASSWORD)
 if [ "$ACTION" = "start" ]; then
-  # Generate random values for any that are unset (values already in .env are kept; the values listed after a
-  # name are old public defaults, kept with a warning)
-  ensure_random_env_secret .env HASURA_ADMIN_SECRET pass456
-  ensure_random_env_secret .env POSTGRES_PASSWORD Qwerty12345
-  ensure_random_env_secret .env RABBITMQ_PASSWORD Qwerty12345
-  ensure_random_env_secret .env S3_SECRET_KEY Qwerty12345
-  ensure_random_env_secret .env CHATBOT_DB_PASSWORD chatbot_pass_change_me
-  # Authenticates the apps to their Dapr sidecars (DAPR_API_TOKEN on both)
-  ensure_random_env_secret .env DAPR_API_TOKEN
-  # The egress proxy's users (the clients get them in their HTTPS_PROXY URLs)
-  ensure_random_env_secret .env EGRESS_PROXY_LLM_PASSWORD
-  ensure_random_env_secret .env EGRESS_PROXY_ALERTING_PASSWORD
-  ensure_random_env_secret .env EGRESS_PROXY_TITUS_PASSWORD
-  ensure_random_env_secret .env EGRESS_PROXY_JUPYTER_PASSWORD
-  ensure_random_env_secret .env EGRESS_PROXY_SYMBOLS_PASSWORD
-  # The salt must be settled before the admin password: it falls back to the old default only when
-  # this deployment already has data that may have been encrypted with it.
-  POSTGRES_DATA_EXISTS=false
-  if docker volume inspect nemesis_postgres_data > /dev/null 2>&1; then
-    POSTGRES_DATA_EXISTS=true
-  fi
-  ensure_litellm_salt_key .env "$POSTGRES_DATA_EXISTS"
-  ensure_random_env_secret .env LITELLM_ADMIN_PASSWORD admin123
-  # The Nemesis login (user NEMESIS_USER, default "n"); "n" was the old public default password
-  ensure_random_env_secret .env NEMESIS_PASSWORD n
+  # env.example's secrets are <N_CHAR_RANDOM_STRING> placeholders: replace them with random values, saved in .env
+  fill_random_placeholders .env || exit 1
+  # Every setting compose (or the login) needs must be in .env: there are no hidden defaults
+  check_required_settings .env compose.yaml || exit 1
   warn_if_env_file_shared .env
   export_url_encoded_credentials .env POSTGRES_USER POSTGRES_PASSWORD RABBITMQ_USER RABBITMQ_PASSWORD \
     "${EGRESS_PROXY_PASSWORDS[@]}" || exit 1
@@ -176,11 +151,12 @@ if [ "$ACTION" = "start" ]; then
   ensure_tls_certificate infra/traefik/certs .env || exit 1
   export_tls_certificate_fingerprint infra/traefik/certs
 else
-  # stop/clean never generate or write secrets (a `clean` must not settle a salt for a volume it is
-  # about to delete) and don't need the URL-encoded credentials, which only matter to running services.
-  # `down` still interpolates the compose file, so supply throwaway values for required secrets that
-  # were never generated.
-  export_placeholders_for_compose_down .env "${GENERATED_SECRETS[@]}" NEMESIS_LOGIN_HTPASSWD
+  # stop/clean never generate or write secrets, and don't need the URL-encoded credentials, which only matter
+  # to running services.
+  # `down` still interpolates the compose file, so supply throwaway values for the required settings that
+  # .env doesn't have.
+  # shellcheck disable=SC2046  # one name per word
+  export_placeholders_for_compose_down .env $(required_compose_names compose.yaml)
 fi
 
 # --- Build Command ---

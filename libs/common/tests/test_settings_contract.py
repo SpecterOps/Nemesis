@@ -2,7 +2,14 @@
 
 import pytest
 from common.settings import DaprSettings, LoggingSettings
-from common.settings_contract import FROM_SECRET, compose_default, settings_contract_problems, shared_fields
+from common.settings_contract import (
+    FROM_SECRET,
+    compose_default,
+    env_example_values,
+    settings_contract_problems,
+    shared_fields,
+    with_env_example,
+)
 from pydantic import Field
 
 
@@ -95,3 +102,24 @@ def test_shared_sections_may_be_left_out_but_their_values_are_compared():
 
 def test_compose_alone():
     assert problems(helm=None) == []
+
+
+def test_required_compose_settings_take_env_example_values(tmp_path):
+    (tmp_path / "env.example").write_text(
+        '# a comment\nMAX_PARALLEL="5"\nURL=\'http://x/\'\nSECRET="<32_CHAR_RANDOM_STRING>"\nEMPTY=""\n'
+    )
+    example = env_example_values(tmp_path)
+    assert example == {"MAX_PARALLEL": "5", "URL": "http://x/", "SECRET": "<32_CHAR_RANDOM_STRING>", "EMPTY": ""}
+    compose = {
+        "MAX_PARALLEL_WORKFLOWS": "${MAX_PARALLEL:?MAX_PARALLEL must be set}",
+        "URL": "${URL?must be set}",
+        "PASSWORD": "${SECRET:?must be set}",  # a placeholder is no default
+        "OTHER": "${NOT_IN_EXAMPLE:?must be set}",
+        "LITERAL": "x",
+    }
+    resolved = with_env_example(compose, example)
+    assert resolved == {**compose, "MAX_PARALLEL_WORKFLOWS": "5", "URL": "http://x/"}
+    # and the drift check compares them with the code's defaults
+    assert problems(compose=with_env_example({**GOOD_COMPOSE, "MAX_PARALLEL_WORKFLOWS": "${M:?}"}, {"M": "3"})) == [
+        "MAX_PARALLEL_WORKFLOWS: compose's default '3' differs from the code's 5"
+    ]

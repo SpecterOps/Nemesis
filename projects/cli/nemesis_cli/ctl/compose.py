@@ -29,33 +29,9 @@ EGRESS_PROXY_PASSWORDS = (
     "EGRESS_PROXY_SYMBOLS_PASSWORD",
 )
 
-# Secrets the compose files require (${NAME:?}) that nemesis-ctl generates when unset
-GENERATED_SECRETS = (
-    "HASURA_ADMIN_SECRET",
-    "LITELLM_SALT_KEY",
-    "LITELLM_ADMIN_PASSWORD",
-    "POSTGRES_PASSWORD",
-    "RABBITMQ_PASSWORD",
-    "S3_SECRET_KEY",
-    "CHATBOT_DB_PASSWORD",
-    "DAPR_API_TOKEN",
-    *EGRESS_PROXY_PASSWORDS,
-)
-# Credentials generated at start when unset, with the old public defaults that are kept (with a warning) if set
-CREDENTIAL_SECRETS = (
-    ("POSTGRES_PASSWORD", ("Qwerty12345",)),
-    ("RABBITMQ_PASSWORD", ("Qwerty12345",)),
-    ("S3_SECRET_KEY", ("Qwerty12345",)),
-    ("CHATBOT_DB_PASSWORD", ("chatbot_pass_change_me",)),
-    # Authenticates the apps to their Dapr sidecars (DAPR_API_TOKEN on both)
-    ("DAPR_API_TOKEN", ()),
-    # The egress proxy's users (the clients get them in their HTTPS_PROXY URLs)
-    *((name, ()) for name in EGRESS_PROXY_PASSWORDS),
-)
 # Derived at start from NEMESIS_PASSWORD; also required by compose.yaml
 NEMESIS_LOGIN = "NEMESIS_LOGIN_HTPASSWD"
 URL_CREDENTIALS = ("POSTGRES_USER", "POSTGRES_PASSWORD", "RABBITMQ_USER", "RABBITMQ_PASSWORD", *EGRESS_PROXY_PASSWORDS)
-POSTGRES_VOLUME = "nemesis_postgres_data"
 DEFAULT_WAIT_TIMEOUT = 600  # seconds
 WAIT_POLL_INTERVAL = 2.0
 
@@ -252,13 +228,6 @@ class Controller:
         if (rc := self._run(argv, extra_env)) != 0:
             raise SystemExit(rc)
 
-    def _postgres_data_exists(self) -> bool:
-        try:
-            argv = ["docker", "volume", "inspect", POSTGRES_VOLUME]
-            return self.runner(argv, self.environ, self.project_dir, True) == 0
-        except CtlError:
-            return False
-
     def _require_env_file(self) -> None:
         if not self.env_file.is_file():
             raise CtlError(
@@ -268,21 +237,25 @@ class Controller:
                 "Then, review and customize the variables within it before running this command again."
             )
 
+    @property
+    def compose_file(self) -> Path:
+        return self.project_dir / "compose.yaml"
+
     def prepare_start_secrets(self) -> None:
-        """Generate missing secrets in .env and export the URL-encoded credentials (start only)."""
+        """Replace .env's <N_CHAR_RANDOM_STRING> placeholders with random secrets, check that every required setting
+        is set, and export the values compose needs (start only)."""
         envfile.warn_renamed_names(self.env_file, self.environ)
+        try:
+            if self.dry_run:
+                self.echo("(dry run: secrets in .env are not generated)")
+            else:
+                envfile.fill_random_placeholders(self.env_file)
+            # Every setting compose (or the login) needs must be in .env: there are no hidden defaults
+            envfile.check_required_settings(self.env_file, self.compose_file, self.environ)
+        except envfile.EnvFileError as e:
+            raise CtlError(str(e)) from e
         if self.dry_run:
-            self.echo("(dry run: secrets in .env are not generated)")
             return
-        envfile.ensure_random_env_secret(self.env_file, "HASURA_ADMIN_SECRET", self.environ, ["pass456"])
-        for name, public_defaults in CREDENTIAL_SECRETS:
-            envfile.ensure_random_env_secret(self.env_file, name, self.environ, public_defaults)
-        # The salt must be settled before the admin password: it falls back to the old default only when
-        # this deployment already has data that may have been encrypted with it.
-        envfile.ensure_litellm_salt_key(self.env_file, self._postgres_data_exists(), self.environ)
-        envfile.ensure_random_env_secret(self.env_file, "LITELLM_ADMIN_PASSWORD", self.environ, ["admin123"])
-        # The Nemesis login (user NEMESIS_USER, default "n"); "n" was the old public default password
-        envfile.ensure_random_env_secret(self.env_file, "NEMESIS_PASSWORD", self.environ, ["n"])
         envfile.warn_if_env_file_shared(self.env_file)
         try:
             self.environ.update(envfile.url_encoded_credentials(self.env_file, URL_CREDENTIALS, self.environ))
@@ -298,11 +271,10 @@ class Controller:
         self.environ["NEMESIS_TLS_CERT_SHA256"] = tlscert.certificate_fingerprint(certs)
 
     def prepare_down_secrets(self) -> None:
-        """stop/clean/status never generate or write secrets (a `clean` must not settle a salt for a volume
-        it is about to delete), but compose still interpolates the file, so supply throwaway values."""
-        self.environ.update(
-            envfile.placeholders_for_compose_down(self.env_file, (*GENERATED_SECRETS, NEMESIS_LOGIN), self.environ)
-        )
+        """stop/clean/status never generate or write secrets, but compose still interpolates the file, so supply
+        throwaway values for the required settings that have none."""
+        required = envfile.required_compose_settings(self.compose_file)
+        self.environ.update(envfile.placeholders_for_compose_down(self.env_file, sorted(required), self.environ))
 
     def write_version_info(self) -> None:
         self.echo("Generating version information...")

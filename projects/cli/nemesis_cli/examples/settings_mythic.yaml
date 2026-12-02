@@ -16,7 +16,7 @@ mythic:
 nemesis:
   url: "https://nemesis.local:7443/"
   credential:
-    username: "n"
+    username: "nemesis"
     # NEMESIS_PASSWORD from the Nemesis .env (generated on first start)
     password: "change-me"
   expiration_days: 100 # After how many days will uploaded files be deleted

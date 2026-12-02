@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from nemesis_cli.ctl.compose import GENERATED_SECRETS
+from nemesis_cli.ctl import envfile
 
 REPO = Path(__file__).resolve().parents[3]
 COMPOSE = REPO / "compose.yaml"
@@ -140,28 +140,40 @@ def test_no_public_default_credentials():
             assert default not in text, f"{default} in {path.name}"
 
 
-def test_env_example_leaves_generated_secrets_empty():
-    values = dict(re.findall(r'^([A-Z0-9_]+)="?([^"\n]*)"?$', (REPO / "env.example").read_text(), re.M))
-    for name in ("POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY", "CHATBOT_DB_PASSWORD", "DAPR_API_TOKEN"):
-        assert values.get(name) == "", name
+SECRETS = (
+    "NEMESIS_PASSWORD", "POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY", "CHATBOT_DB_PASSWORD",
+    "DAPR_API_TOKEN", "HASURA_ADMIN_SECRET", "LITELLM_ADMIN_PASSWORD", "LITELLM_SALT_KEY", "JUPYTER_PASSWORD",
+    "EGRESS_PROXY_LLM_PASSWORD", "EGRESS_PROXY_ALERTING_PASSWORD", "EGRESS_PROXY_TITUS_PASSWORD",
+    "EGRESS_PROXY_JUPYTER_PASSWORD", "EGRESS_PROXY_SYMBOLS_PASSWORD",
+)  # fmt: skip
 
 
-def test_every_required_secret_is_generated_or_has_a_value_in_env_example():
-    """compose refuses to start without a ${NAME:?} value: nemesis-ctl must generate each one env.example leaves
-    empty (and stop/clean must supply a placeholder for it)."""
-    code = "\n".join(line for line in COMPOSE.read_text().splitlines() if not line.lstrip().startswith("#"))
-    required = set(re.findall(r"\$\{([A-Z0-9_]+):\?", code))
-    values = dict(re.findall(r'^([A-Z0-9_]+)="?([^"\n]*)"?$', (REPO / "env.example").read_text(), re.M))
-    missing = {n for n in required if not values.get(n)} - set(GENERATED_SECRETS) - {"NEMESIS_LOGIN_HTPASSWD"}
-    assert not missing
+def test_env_example_ships_no_secret_only_placeholders():
+    """Every secret in env.example is a <N_CHAR_RANDOM_STRING> placeholder, so each deployment gets its own."""
+    example = REPO / "env.example"
+    for name in SECRETS:
+        value = envfile.env_file_value(example, name)
+        assert re.fullmatch(r"(sk-)?<(\d+)_CHAR_RANDOM_STRING>", value), (name, value)
+        assert int(re.search(r"\d+", value).group()) >= 32, name
 
 
-def test_bash_and_python_generate_the_same_secrets():
-    text = (REPO / "tools/nemesis-ctl.sh").read_text()
-    bash = re.search(r"GENERATED_SECRETS=\(([^)]*)\)", text).group(1).split()
-    assert set(bash) == set(GENERATED_SECRETS)
-    ensured = set(re.findall(r"ensure_random_env_secret \.env ([A-Z0-9_]+)", text)) | {"LITELLM_SALT_KEY"}
-    assert set(GENERATED_SECRETS) <= ensured
+def test_every_required_setting_has_a_value_in_env_example():
+    """compose refuses to start without a ${NAME:?} value, and the start scripts check them all first: env.example
+    must list each one (only the login hash is computed)."""
+    assert envfile.missing_settings(REPO / "env.example", COMPOSE, {}) == []
+    required = envfile.required_compose_settings(COMPOSE)
+    assert {"LOG_LEVEL", "ENRICHMENT_MAX_PARALLEL_WORKFLOWS", "DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS"} <= set(
+        required
+    )
+    assert required["APPRISE_URLS"] is False  # may be empty
+
+
+def test_bash_and_python_compute_and_read_the_same_settings():
+    text = (REPO / "tools/lib/env_secrets.sh").read_text()
+    computed = re.search(r'^COMPUTED_SETTINGS="([^"]*)"', text, re.M).group(1).split()
+    script = re.search(r'^SCRIPT_SETTINGS="([^"]*)"', text, re.M).group(1).split()
+    assert set(computed) == envfile.COMPUTED_SETTINGS
+    assert {name.rstrip(":"): name.endswith(":") for name in script} == envfile.SCRIPT_SETTINGS
 
 
 def test_chatbot_password_is_set_from_the_environment_not_the_schema():

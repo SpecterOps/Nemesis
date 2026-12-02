@@ -1,4 +1,4 @@
-"""Read .env values and generate deployment secrets in it.
+"""Read .env values, fill its <N_CHAR_RANDOM_STRING> secrets and check that every required setting is set.
 
 A port of tools/lib/env_secrets.sh with the same parsing rules and file edits, so a .env written by one
 tool is read identically by the other. Secret values are never printed.
@@ -8,6 +8,7 @@ import hashlib
 import re
 import secrets
 import stat
+import string
 import sys
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -145,47 +146,92 @@ def set_env_file_value(env_file: Path, name: str, value: str) -> None:
     restrict_env_file_permissions(env_file)
 
 
-def random_secret() -> str:
-    return secrets.token_hex(24)
+# A value of <N_CHAR_RANDOM_STRING> in .env (env.example's secrets) stands for N random letters and digits.
+RANDOM_PLACEHOLDER = re.compile(r"<([0-9]+)_CHAR_RANDOM_STRING>")
+_ALNUM = string.ascii_letters + string.digits
+_REQUIRED = re.compile(r"\$\{([A-Za-z0-9_]+)(:?)\?")
+# Settings the start scripts compute (not read from .env), and the ones only they read (the login they hash)
+COMPUTED_SETTINGS = frozenset({"NEMESIS_LOGIN_HTPASSWD"})
+SCRIPT_SETTINGS = {"NEMESIS_USER": True, "NEMESIS_PASSWORD": True}
 
 
-def ensure_random_env_secret(
-    env_file: Path, name: str, environ: Mapping[str, str], public_defaults: Iterable[str] = ()
-) -> None:
-    """Generate a random NAME in ENV_FILE only when it has no value there (or in the environment).
+def random_alnum(n: int) -> str:
+    """N random letters and digits (nothing docker compose, a URL or a shell treats specially)."""
+    return "".join(secrets.choice(_ALNUM) for _ in range(n))
 
-    A value the operator set is always used as-is; if it is one of the public defaults, warn and keep it.
-    """
+
+def fill_random_placeholders(env_file: Path) -> list[str]:
+    """Replace every <N_CHAR_RANDOM_STRING> in ENV_FILE (outside comments) with N random letters and digits, save the
+    file (mode 0600), and name each setting that got a value (like tools/lib/env_secrets.sh). Values are never
+    printed."""
     if not env_file.is_file():
-        return
-    current = current_value(env_file, name, environ)
-    if current:
-        if current in public_defaults:
-            _warn(f"Warning: {name} is set to the public default value; change it to a random value.")
-        return
-    set_env_file_value(env_file, name, random_secret())
-    print(f"Generated a random {name} in .env.")
+        return []
+    lines = _read_lines(env_file)
+    filled: list[str] = []
+    out: list[str] = []
+    for line in lines:
+        if not line.lstrip(_SPACE).startswith("#") and RANDOM_PLACEHOLDER.search(line):
+            name = line.split("=", 1)[0].lstrip(_SPACE)
+
+            def replace(match: re.Match[str], name: str = name) -> str:
+                n = int(match.group(1))
+                if not 8 <= n <= 256:
+                    raise EnvFileError(f"{name}: <{n}_CHAR_RANDOM_STRING> must ask for 8 to 256 characters")
+                return random_alnum(n)
+
+            line = RANDOM_PLACEHOLDER.sub(replace, line)
+            filled.append(name)
+        out.append(line)
+    if not filled:
+        return []
+    # Rewrite in place (keeps the file's owner and inode)
+    with env_file.open("w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+        f.write("".join(line + "\n" for line in out))
+    restrict_env_file_permissions(env_file)
+    for name in filled:
+        print(f"Generated a random {name} in .env.")
+    return filled
 
 
-def ensure_litellm_salt_key(env_file: Path, existing_data: bool, environ: Mapping[str, str]) -> None:
-    """Settle LITELLM_SALT_KEY, which encrypts provider credentials stored in LiteLLM's database.
+def required_compose_settings(compose_file: Path) -> dict[str, bool]:
+    """The settings COMPOSE_FILE requires: NAME -> True for ${NAME:?...} (must not be empty), False for ${NAME?...}
+    (must be present, may be empty). Commented-out lines don't count."""
+    if not compose_file.is_file():
+        return {}
+    required: dict[str, bool] = {}
+    for line in compose_file.read_text(encoding="utf-8").splitlines():
+        if line.lstrip(_SPACE).startswith("#"):
+            continue
+        for name, colon in _REQUIRED.findall(line):
+            required[name] = required.get(name, False) or bool(colon)
+    return required
 
-    It used to equal the master key (by default the public "sk-admin123"), and changing it would make
-    those credentials unreadable, so an existing deployment keeps the old salt; a fresh one gets a
-    random salt.
-    """
-    if not env_file.is_file():
-        return
-    if current_value(env_file, "LITELLM_SALT_KEY", environ):
-        return
-    if existing_data:
-        # The salt used to be "sk-${LITELLM_ADMIN_PASSWORD:-admin123}"
-        old_password = current_value(env_file, "LITELLM_ADMIN_PASSWORD", environ)
-        set_env_file_value(env_file, "LITELLM_SALT_KEY", f"sk-{old_password or 'admin123'}")
-        print("Kept the previous LITELLM_SALT_KEY in .env so existing LiteLLM credentials stay readable.")
-        return
-    set_env_file_value(env_file, "LITELLM_SALT_KEY", f"sk-{random_secret()}")
-    print("Generated a random LITELLM_SALT_KEY in .env.")
+
+def missing_settings(env_file: Path, compose_file: Path, environ: Mapping[str, str]) -> list[str]:
+    """The settings compose (or the login) requires that have no value in ENVIRON or ENV_FILE, in name order."""
+    lines = _read_lines(env_file) if env_file.is_file() else []
+    required = {**required_compose_settings(compose_file), **SCRIPT_SETTINGS}
+    missing = []
+    for name, non_empty in sorted(required.items()):
+        if name in COMPUTED_SETTINGS:
+            continue
+        if non_empty:
+            if current_value(env_file, name, environ):
+                continue
+        elif name in environ or any(_line_pattern(name).match(line) for line in lines):
+            continue
+        missing.append(name)
+    return missing
+
+
+def check_required_settings(env_file: Path, compose_file: Path, environ: Mapping[str, str]) -> None:
+    """Raise EnvFileError naming each required setting missing from ENVIRON and ENV_FILE: Nemesis has no hidden
+    defaults, env.example lists every one with its value."""
+    if missing := missing_settings(env_file, compose_file, environ):
+        listed = "".join(f"  {name}\n" for name in missing)
+        raise EnvFileError(
+            "these settings have no default and must be set (env.example explains each one):\n" + listed.rstrip("\n")
+        )
 
 
 def url_encode(value: str) -> str:
@@ -261,16 +307,16 @@ def apr1(password: str, salt: str) -> str:
 
 
 def nemesis_login_htpasswd(env_file: Path, environ: Mapping[str, str]) -> str:
-    """NEMESIS_LOGIN_HTPASSWD for Traefik's basic auth: "<user>:<apr1 hash>" from NEMESIS_USER (default n) and
+    """NEMESIS_LOGIN_HTPASSWD for Traefik's basic auth: "<user>:<apr1 hash>" from NEMESIS_USER and
     NEMESIS_PASSWORD (environment first, then .env), like tools/lib/env_secrets.sh.
 
     apr1 rather than bcrypt: Traefik checks the hash on every request, and bcrypt costs ~50 ms of CPU each. The
     salt derives from the password, so the value is the same at every start and Traefik isn't recreated.
     """
-    user = current_value(env_file, "NEMESIS_USER", environ) or "n"
+    user = current_value(env_file, "NEMESIS_USER", environ)
     password = current_value(env_file, "NEMESIS_PASSWORD", environ)
-    if not password:
-        raise EnvFileError("NEMESIS_PASSWORD is not set; set it in .env")
+    if not user or not password:
+        raise EnvFileError("NEMESIS_USER and NEMESIS_PASSWORD must be set")
     if ":" in user:
         raise EnvFileError("NEMESIS_USER can't contain ':'")
     salt = hashlib.sha256(f"nemesis-login:{password}".encode("utf-8", "surrogateescape")).hexdigest()[:8]
@@ -278,7 +324,7 @@ def nemesis_login_htpasswd(env_file: Path, environ: Mapping[str, str]) -> str:
 
 
 def placeholders_for_compose_down(env_file: Path, names: Iterable[str], environ: Mapping[str, str]) -> dict[str, str]:
-    """Throwaway values for required (${NAME:?}) secrets that were never generated.
+    """Throwaway values for the required (${NAME:?}) settings that have no value.
 
     docker compose interpolates the whole file even for `down`/`ps`, and refuses to run when a required
     value is missing, so this lets a deployment that never started (or has no .env) be torn down.

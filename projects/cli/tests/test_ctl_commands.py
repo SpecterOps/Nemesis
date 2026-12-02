@@ -228,6 +228,8 @@ def test_dry_run_runs_nothing_and_writes_nothing(checkout, calls):
 
 
 def test_status_and_logs(checkout, calls):
+    # stop/status/logs supply throwaway values for the settings compose.yaml requires
+    (checkout / "compose.yaml").write_text("x: ${HASURA_ADMIN_SECRET:?must be set}\n")
     assert invoke("status", "prod", "--jupyter", "--project-dir", str(checkout)).exit_code == 0
     assert calls[-1][0] == ["docker", "compose", "--profile", "jupyter", "-f", "compose.yaml", "ps"]
     result = invoke("logs", "-e", "dev", "-f", "-n", "50", "web-api", "--project-dir", str(checkout))

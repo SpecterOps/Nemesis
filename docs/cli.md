@@ -175,8 +175,8 @@ Options:
                          0.0.0.0:7443]
   -r, --recursive        Recursively process subdirectories
   -w, --workers INTEGER  Number of worker threads  [default: 10]
-  -u, --username TEXT    Basic auth username  [default: n]
-  -p, --password TEXT    Basic auth password  [default: n]
+  -u, --username TEXT    Basic auth username  [default: nemesis]
+  -p, --password TEXT    Nemesis login password (NEMESIS_PASSWORD in the Nemesis .env)  [required]
   --project TEXT         Project name for metadata  [default: assess-test]
   --source TEXT          Source name for metadata (e.g., 'host://HOST1')
   --agent-id TEXT        Agent ID for metadata  [default:
@@ -191,8 +191,8 @@ Options:
 | `--host`      | `0.0.0.0:7443`        | Nemesis host and port                                                   |
 | `--recursive` | `false`               | Process subdirectories                                                  |
 | `--workers`   | `10`                  | Number of upload threads                                                |
-| `--username`  | `n`                   | Basic auth username                                                     |
-| `--password`  | `n`                   | Basic auth password                                                     |
+| `--username`  | `nemesis`             | Basic auth username                                                     |
+| `--password`  | `$NEMESIS_PASSWORD`   | Basic auth password                                                     |
 | `--project`   | `assess-test`         | Project name for metadata                                               |
 | `--source`    | `unknown://unknown`   | Source name (e.g., 'host://HOST1' or 'https://domain.com') for metadata; see note below |
 | `--agent-id`  | `submit<user>@<host>` | Agent ID for metadata                                                   |
@@ -286,8 +286,8 @@ uv run python -m nemesis_cli monitor /path/to/directory
 | Option           | Default                | Description                                                             |
 | ---------------- | ---------------------- | ----------------------------------------------------------------------- |
 | `--host`         | `0.0.0.0:7443`         | Nemesis host and port                                                   |
-| `--username`     | `n`                    | Basic auth username                                                     |
-| `--password`     | `n`                    | Basic auth password                                                     |
+| `--username`     | `nemesis`              | Basic auth username                                                     |
+| `--password`     | `$NEMESIS_PASSWORD`    | Basic auth password                                                     |
 | `--project`      | `assess-test`          | Project name for metadata                                               |
 | `--source`       | `unknown://unknown`    | Source name (e.g., 'host://HOST1' or 'https://domain.com') for metadata; see note below |
 | `--agent-id`     | `monitor<user>@<host>` | Agent ID for metadata                                                   |

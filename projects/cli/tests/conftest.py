@@ -9,6 +9,8 @@ def isolated_deployment_state(request, tmp_path, monkeypatch):
     monkeypatch.setenv("NEMESIS_CPUS", "4")
     # submit/monitor require the Nemesis password (no public default any more)
     monkeypatch.setenv("NEMESIS_PASSWORD", "test-password")
+    # ... and the user (no default either: env.example sets it)
+    monkeypatch.setenv("NEMESIS_USER", "nemesis")
     monkeypatch.delenv("NEMESIS_ENRICHMENT_REPLICAS", raising=False)
     if request.module.__name__.rpartition(".")[2].startswith("test_ctl_"):
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))

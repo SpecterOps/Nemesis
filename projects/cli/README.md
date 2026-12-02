@@ -347,7 +347,7 @@ These are development tools, run from this directory rather than installed as co
 
 ## Authentication
 
-All commands support basic authentication with configurable username and password options (default: n/n).
+All commands support basic authentication with configurable username and password options (default user: nemesis).
 
 # Manually running with Python
 1. Navigate to the cli directory. Perform all the following steps from this directory.

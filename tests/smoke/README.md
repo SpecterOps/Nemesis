@@ -43,7 +43,7 @@ PY=libs/file_enrichment_modules/.venv/bin/python
 ### Through Traefik (the normal way)
 
 ```bash
-NEMESIS_SMOKE_URL=https://localhost:7443 NEMESIS_USER=n NEMESIS_PASSWORD='...' \
+NEMESIS_SMOKE_URL=https://localhost:7443 NEMESIS_USER=nemesis NEMESIS_PASSWORD='...' \
 NEMESIS_SMOKE_VERIFY_TLS=0 \
 $PY -m pytest tests/smoke -v
 ```
@@ -76,7 +76,7 @@ $PY -m pytest tests/smoke -v
 | `NEMESIS_SMOKE_URL` | (unset: tests skipped) | Traefik base URL, or the web-api root in direct mode |
 | `NEMESIS_SMOKE_MODE` | `traefik` | `traefik` (API under `/api`, Hasura under `/hasura`) or `direct` |
 | `NEMESIS_SMOKE_HASURA_URL` | derived from the mode | Hasura GraphQL endpoint |
-| `NEMESIS_USER` / `NEMESIS_PASSWORD` | `n` / none | Basic auth for Traefik; omitted when no password is set |
+| `NEMESIS_USER` / `NEMESIS_PASSWORD` | `nemesis` / none | Basic auth for Traefik; omitted when no password is set |
 | `NEMESIS_SMOKE_VERIFY_TLS` | `1` | `0` to skip TLS verification |
 | `NEMESIS_SMOKE_TIMEOUT` | `180` | Seconds to wait for a workflow to finish |
 | `NEMESIS_SMOKE_ASYNC_TIMEOUT` | `120` | Seconds to wait for asynchronous results (extracted files, Titus findings) |

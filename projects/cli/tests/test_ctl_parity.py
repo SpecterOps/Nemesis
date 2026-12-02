@@ -61,15 +61,16 @@ exit "${STUB_EXIT:-0}"
 """
 )
 
-ENV_TEMPLATE = """\
-RABBITMQ_PASSWORD="Qw@rty 123"
-RABBITMQ_USER="nemesis"
-POSTGRES_PASSWORD="pg-pass-1"
-POSTGRES_USER="nemesis"
-HASURA_ADMIN_SECRET=""
-LITELLM_ADMIN_PASSWORD="{litellm_password}"
-LITELLM_SALT_KEY=""
-"""
+
+def env_template(litellm_password: str = "") -> str:
+    """env.example with a few secrets already set (one with characters URLs need encoded); the others keep their
+    <N_CHAR_RANDOM_STRING> placeholders, and so does LITELLM_ADMIN_PASSWORD unless one is given."""
+    text = (REPO / "env.example").read_text()
+    for name, value in (("RABBITMQ_PASSWORD", "Qw@rty 123"), ("POSTGRES_PASSWORD", "pg-pass-1")):
+        text = re.sub(rf"^{name}=.*$", f'{name}="{value}"', text, count=1, flags=re.M)
+    if litellm_password:
+        text = re.sub(r"^LITELLM_ADMIN_PASSWORD=.*$", f'LITELLM_ADMIN_PASSWORD="{litellm_password}"', text, flags=re.M)
+    return text
 
 
 def make_checkout(root: Path, env_content: str | None) -> Path:
@@ -77,6 +78,8 @@ def make_checkout(root: Path, env_content: str | None) -> Path:
     shutil.copy(REPO / "tools" / "nemesis-ctl.sh", root / "tools")
     shutil.copy(REPO / "tools" / "lib" / "env_secrets.sh", root / "tools" / "lib")
     shutil.copy(REPO / "tools" / "lib" / "tls_cert.sh", root / "tools" / "lib")
+    # The start scripts check .env against the settings compose.yaml requires
+    shutil.copy(REPO / "compose.yaml", root)
     gen = root / "tools" / "generate-version.sh"
     gen.write_text('#!/bin/bash\necho "{}" > "$1"\n')
     (root / "compose.base.yaml").write_text("")
@@ -101,7 +104,7 @@ def stub_path(tmp_path):
 
 def mask_secrets(text: str, mask_logins: bool = True) -> str:
     """Random secrets differ between runs (and so does the login hashed from a random password); keep their shape."""
-    text = re.sub(r"[0-9a-f]{48}", "<random48>", text)
+    text = re.sub(r"(?<![A-Za-z0-9])[A-Za-z0-9]{32}(?![A-Za-z0-9])", "<random32>", text)
     # Each checkout gets its own certificate
     text = re.sub(r"(?:[0-9A-F]{2}\\?:){31}[0-9A-F]{2}", "<cert-sha256>", text)
     if not mask_logins:
@@ -166,22 +169,15 @@ def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, mask_log
     ],
     ids=" ".join,
 )
-@pytest.mark.parametrize("volume_exists", [False, True], ids=["fresh", "existing-data"])
-def test_same_docker_calls_and_env(tmp_path, stub_path, args, volume_exists):
-    bash, py = run_both(
-        tmp_path,
-        stub_path,
-        args,
-        env_content=ENV_TEMPLATE.format(litellm_password="oldpw"),
-        extra_env={"STUB_VOLUME_EXISTS": str(volume_exists).lower()},
-    )
+def test_same_docker_calls_and_env(tmp_path, stub_path, args):
+    bash, py = run_both(tmp_path, stub_path, args, env_content=env_template("oldpw"))
     assert bash["rc"] == 0
     assert py == bash
     assert bash["calls"]  # the stub was actually reached
 
 
 def test_same_result_with_phoenix_env(tmp_path, stub_path):
-    env = ENV_TEMPLATE.format(litellm_password="")
+    env = env_template("")
     bash, py = run_both(
         tmp_path, stub_path, ["start", "prod", "--llm"], env_content=env, extra_env={"PHOENIX_ENABLED": "false"}
     )
@@ -191,7 +187,8 @@ def test_same_result_with_phoenix_env(tmp_path, stub_path):
 
 def test_same_login_hash_for_a_set_password(tmp_path, stub_path):
     """With NEMESIS_PASSWORD (and NEMESIS_USER) in .env, both hash the login identically (compared unmasked)."""
-    env = ENV_TEMPLATE.format(litellm_password="x") + 'NEMESIS_USER="alice"\nNEMESIS_PASSWORD="correct horse battery"\n'
+    env = re.sub(r"^NEMESIS_USER=.*$", 'NEMESIS_USER="alice"', env_template("x"), flags=re.M)
+    env = re.sub(r"^NEMESIS_PASSWORD=.*$", 'NEMESIS_PASSWORD="correct horse battery"', env, flags=re.M)
     bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=env, mask_logins=False)
     assert bash["rc"] == 0 and py == bash
     from nemesis_cli.ctl.envfile import nemesis_login_htpasswd
@@ -202,11 +199,11 @@ def test_same_login_hash_for_a_set_password(tmp_path, stub_path):
 
 
 def test_both_generate_the_login_and_supply_a_placeholder_on_stop(tmp_path, stub_path):
-    env = ENV_TEMPLATE.format(litellm_password="x")
+    env = env_template("x")
     bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=env)
     assert py == bash
-    assert 'NEMESIS_PASSWORD="<random48>"' in bash["env"]
-    assert "NEMESIS_LOGIN_HTPASSWD=n:" in bash["calls"]
+    assert 'NEMESIS_PASSWORD="<random32>"' in bash["env"]
+    assert "NEMESIS_LOGIN_HTPASSWD=nemesis:" in bash["calls"]
     bash, py = run_both(tmp_path / "stop", stub_path, ["stop", "prod"], env_content=env)
     assert py == bash
     assert "NEMESIS_LOGIN_HTPASSWD=unused-by-compose-down" in bash["calls"]
@@ -214,7 +211,7 @@ def test_both_generate_the_login_and_supply_a_placeholder_on_stop(tmp_path, stub
 
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl not installed")
 def test_both_create_the_same_certificate(tmp_path, stub_path):
-    env = ENV_TEMPLATE.format(litellm_password="x") + 'NEMESIS_URL="https://nemesis.corp.local:7443/"\n'
+    env = re.sub(r"^NEMESIS_URL=.*$", 'NEMESIS_URL="https://nemesis.corp.local:7443/"', env_template("x"), flags=re.M)
     bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=env)
     assert py == bash and bash["rc"] == 0
     described = []
@@ -236,7 +233,7 @@ def test_both_refuse_invalid_phoenix(tmp_path, stub_path):
         tmp_path,
         stub_path,
         ["start", "prod", "--llm"],
-        env_content=ENV_TEMPLATE.format(litellm_password=""),
+        env_content=env_template(""),
         extra_env={"PHOENIX_ENABLED": "yes"},
     )
     assert bash["rc"] != 0 and py["rc"] != 0
@@ -257,7 +254,7 @@ def test_both_stop_without_env_file(tmp_path, stub_path):
 
 
 def test_both_refuse_dollar_in_credentials(tmp_path, stub_path):
-    env = ENV_TEMPLATE.format(litellm_password="").replace("pg-pass-1", "pg$pass")
+    env = env_template("").replace("pg-pass-1", "pg$pass")
     bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=env)
     assert bash["rc"] != 0 and py["rc"] != 0
     assert bash["calls"] == py["calls"] == ""
@@ -282,32 +279,39 @@ GENERATED_CREDENTIALS = [
 
 
 def test_both_generate_every_credential_for_a_fresh_env_example(tmp_path, stub_path):
-    """A .env copied from env.example has no passwords: both generate the same set, and compose gets them."""
+    """A .env copied from env.example has placeholders for its secrets: both fill the same ones, and compose gets
+    them."""
     env = (REPO / "env.example").read_text()
     bash, py = run_both(tmp_path, stub_path, ["start", "prod", "--llm"], env_content=env)
     assert bash["rc"] == 0 and py == bash
-    for name in GENERATED_CREDENTIALS + ["HASURA_ADMIN_SECRET", "NEMESIS_PASSWORD"]:
-        assert f'{name}="<random48>"' in bash["env"], name
-    assert "Qwerty12345" not in bash["env"] and "chatbot_pass_change_me" not in bash["env"]
+    for name in GENERATED_CREDENTIALS + ["HASURA_ADMIN_SECRET", "NEMESIS_PASSWORD", "JUPYTER_PASSWORD"]:
+        assert f'{name}="<random32>"' in bash["env"], name
+    assert 'LITELLM_SALT_KEY="sk-<random32>"' in bash["env"]
+    assert "RANDOM_STRING" not in re.sub(r"(?m)^#.*$", "", bash["env"])
     # The URL-encoded copies come from the generated values
-    assert "POSTGRES_PASSWORD_URLENC=<random48>" in bash["calls"]
-    assert "RABBITMQ_PASSWORD_URLENC=<random48>" in bash["calls"]
-    assert "EGRESS_PROXY_LLM_PASSWORD_URLENC=<random48>" in bash["calls"]
+    assert "POSTGRES_PASSWORD_URLENC=<random32>" in bash["calls"]
+    assert "RABBITMQ_PASSWORD_URLENC=<random32>" in bash["calls"]
+    assert "EGRESS_PROXY_LLM_PASSWORD_URLENC=<random32>" in bash["calls"]
 
 
-def test_both_keep_a_set_credential_and_warn_on_public_defaults(tmp_path, stub_path):
-    env = (
-        ENV_TEMPLATE.format(litellm_password="x").replace("pg-pass-1", "Qwerty12345")
-        + 'S3_SECRET_KEY="my-s3-key"\nCHATBOT_DB_PASSWORD="chatbot_pass_change_me"\nDAPR_API_TOKEN="my-token"\n'
-    )
+def test_both_keep_a_set_credential(tmp_path, stub_path):
+    env = re.sub(r"^S3_SECRET_KEY=.*$", 'S3_SECRET_KEY="my-s3-key"', env_template("x"), flags=re.M)
     bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=env)
     assert bash["rc"] == 0 and py == bash
-    assert 'POSTGRES_PASSWORD="Qwerty12345"' in bash["env"]
+    assert 'POSTGRES_PASSWORD="pg-pass-1"' in bash["env"]
     assert 'S3_SECRET_KEY="my-s3-key"' in bash["env"]
-    assert 'DAPR_API_TOKEN="my-token"' in bash["env"]
     assert 'RABBITMQ_PASSWORD="Qw@rty 123"' in bash["env"]
     for impl in ("bash", "python"):
         assert (tmp_path / impl / ".env").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("name", ["LOG_LEVEL", "NEMESIS_USER", "APPRISE_URLS", "POSTGRES_HOST"])
+def test_both_refuse_to_start_without_a_required_setting(tmp_path, stub_path, name):
+    """No hidden defaults: a setting env.example lists but .env lacks stops both before any docker call."""
+    env = re.sub(rf"(?m)^{name}=.*\n", "", env_template("x"))
+    bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=env)
+    assert bash["rc"] != 0 and py["rc"] != 0
+    assert bash["calls"] == py["calls"] == ""
 
 
 def test_both_supply_placeholders_for_every_credential_on_stop(tmp_path, stub_path):

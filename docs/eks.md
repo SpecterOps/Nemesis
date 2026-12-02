@@ -144,7 +144,7 @@ You should see your account ID, user ARN, and user ID.
 Access Nemesis at the NLB hostname printed during setup. The setup script generates random credentials and displays them at the end -- save them!
 
 !!! tip
-    Unlike k3d/k3s (which use the default `n`/`n` credentials), the EKS setup script automatically generates a random password with the username `nemesis` to avoid exposing an internet-facing deployment with guessable credentials. The generated htpasswd entry is written to `values-eks.yaml`.
+    Like the k3d/k3s deploy script, the EKS setup script generates a random password for the user `nemesis`, so an internet-facing deployment never has guessable credentials. The generated htpasswd entry is written to `values-eks.yaml`.
 
 Get the NLB hostname at any time:
 

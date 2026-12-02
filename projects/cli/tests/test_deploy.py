@@ -349,7 +349,14 @@ def deployment_controller(target: Path, monkeypatch, cli_version: str = "2.2.3",
         return 1 if quiet else 0
 
     monkeypatch.setattr(compose, "cli_version", lambda: cli_version)
-    env = {"HOME": str(target.parent), "XDG_STATE_HOME": str(target.parent / "state"), **environ}
+    env = {
+        "HOME": str(target.parent),
+        "XDG_STATE_HOME": str(target.parent / "state"),
+        # The login has no default (the test bundle's env.example is a stub)
+        "NEMESIS_USER": "nemesis",
+        "NEMESIS_PASSWORD": "pw",
+        **environ,
+    }
     controller = Controller(target, environ=env, runner=runner, echo=messages.append)
     return controller, recorded, messages
 

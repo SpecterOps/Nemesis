@@ -43,7 +43,7 @@ class SmokeConfig:
         else:
             raise ValueError(f"NEMESIS_SMOKE_MODE must be 'traefik' or 'direct', not {mode!r}")
         password = os.getenv("NEMESIS_PASSWORD")
-        auth = (os.getenv("NEMESIS_USER", "n"), password) if password else None
+        auth = (os.getenv("NEMESIS_USER", "nemesis"), password) if password else None
         verify = os.getenv("NEMESIS_SMOKE_VERIFY_TLS", "1").lower() not in ("0", "false", "no")
         timeout = float(os.getenv("NEMESIS_SMOKE_TIMEOUT", "180"))
         return cls(api_url, hasura_url, auth, verify, timeout)

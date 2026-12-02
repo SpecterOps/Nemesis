@@ -217,7 +217,7 @@ def get_os_user_and_host_string() -> str:
 @click.option(
     "-u",
     "--username",
-    default="n",
+    default="nemesis",
     envvar="NEMESIS_USER",
     show_envvar=True,
     help="Nemesis login username",
@@ -350,7 +350,7 @@ def submit(
 @click.option(
     "-u",
     "--username",
-    default="n",
+    default="nemesis",
     envvar="NEMESIS_USER",
     show_envvar=True,
     help="Nemesis login username",

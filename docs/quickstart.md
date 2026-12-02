@@ -33,9 +33,11 @@ Create a `.env` file using the provided [env.example](https://github.com/Specter
 ```bash
 cp env.example .env
 ```
-Then configure the values in the `.env` file with a text editor.
+Then review the values in the `.env` file with a text editor.
 
-This file contains passwords and configuration that Nemesis uses. There are no default passwords: the passwords and secrets that `env.example` leaves empty (PostgreSQL, RabbitMQ, SeaweedFS, Hasura, the Nemesis login, the Dapr API token, ...) are filled with random values by `./tools/nemesis-ctl.sh` on the first start and saved in `.env`. Read them back from `.env` when you need one (e.g. `RABBITMQ_PASSWORD` for the RabbitMQ UI).
+`.env` holds every setting Nemesis uses, each explained in the file. There are no hidden defaults: every setting that isn't commented out must be set (the start script refuses to start without one, naming it), and its value is the one Nemesis uses. The Nemesis login is the user in `NEMESIS_USER` (`nemesis`) with the password in `NEMESIS_PASSWORD`.
+
+There are no default passwords either: the passwords and secrets in `env.example` (PostgreSQL, RabbitMQ, SeaweedFS, Hasura, the Nemesis login, the Dapr API token, ...) are `<32_CHAR_RANDOM_STRING>` placeholders, which `./tools/nemesis-ctl.sh` replaces with random values on the first start and saves in `.env`. Read them back from `.env` when you need one (e.g. `NEMESIS_PASSWORD` to log in, `RABBITMQ_PASSWORD` for the RabbitMQ UI).
 
 Some Nemesis enrichments allow for (or require) configuration. See the [enrichment configuration](./enrichment_configuration.md) guide for details, for example to enable PII detection (which can be a performance hit).
 

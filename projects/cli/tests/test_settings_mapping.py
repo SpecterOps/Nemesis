@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from nemesis_cli.ctl import envfile
 from nemesis_cli.ctl.settings import ENV_VARS
 
 REPO = Path(__file__).resolve().parents[3]
@@ -92,6 +93,12 @@ def test_service_rows(row):
             compose_default = re.fullmatch(r"\$\{\w+:?-([^}]*)\}", raw)
             if compose_default and default:
                 assert compose_default.group(1) == default, f"{var}: compose's default {compose_default.group(1)}"
+            if re.fullmatch(r"\$\{\w+:?\?[^}]*\}", raw):
+                # Required (no default in compose): env.example must list it, with the documented value
+                example = envfile.env_file_value(REPO / "env.example", dotenv)
+                assert example or not default, f"{dotenv} not in env.example"
+                if default and default != "(required)":
+                    assert example == default, f"{dotenv}: env.example has {example!r}"
         elif default:
             assert raw == default, f"{var}: compose sets {raw}"
     helm_default = _helm_value(helm)

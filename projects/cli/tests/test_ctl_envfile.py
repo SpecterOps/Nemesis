@@ -1,5 +1,6 @@
 """nemesis_cli.ctl.envfile must read and write .env exactly like tools/lib/env_secrets.sh."""
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -107,54 +108,146 @@ def test_url_encoded_credentials_rejects_dollar(tmp_path):
         envfile.url_encoded_credentials(env, ["POSTGRES_PASSWORD", "RABBITMQ_PASSWORD"], {})
 
 
-def test_ensure_random_env_secret_generates_only_when_unset(tmp_path, capsys):
+ENV_WITH_PLACEHOLDERS = """\
+# A comment keeps its <16_CHAR_RANDOM_STRING>
+KEEP="mine"
+SECRET="<32_CHAR_RANDOM_STRING>"
+  INDENTED=<12_CHAR_RANDOM_STRING>
+SALT="sk-<20_CHAR_RANDOM_STRING>"
+TWO="<10_CHAR_RANDOM_STRING>-<10_CHAR_RANDOM_STRING>"
+"""
+
+
+def _check_filled(text: str) -> dict[str, str]:
+    lines = text.splitlines()
+    assert lines[0] == "# A comment keeps its <16_CHAR_RANDOM_STRING>" and lines[1] == 'KEEP="mine"'
+    assert "RANDOM_STRING" not in "\n".join(lines[1:])
+    values = {
+        "SECRET": re.fullmatch(r'SECRET="([A-Za-z0-9]{32})"', lines[2]),
+        "INDENTED": re.fullmatch(r"  INDENTED=([A-Za-z0-9]{12})", lines[3]),
+        "SALT": re.fullmatch(r'SALT="sk-([A-Za-z0-9]{20})"', lines[4]),
+        "TWO": re.fullmatch(r'TWO="([A-Za-z0-9]{10})-([A-Za-z0-9]{10})"', lines[5]),
+    }
+    assert all(values.values()), lines
+    assert values["TWO"].group(1) != values["TWO"].group(2)
+    return {name: m.group(1) for name, m in values.items()}
+
+
+def test_fill_random_placeholders(tmp_path, capsys):
     env = tmp_path / ".env"
-    env.write_text('HASURA_ADMIN_SECRET=""\nKEEP="mine"\n')
-    envfile.ensure_random_env_secret(env, "HASURA_ADMIN_SECRET", {})
-    envfile.ensure_random_env_secret(env, "KEEP", {})
-    value = envfile.env_file_value(env, "HASURA_ADMIN_SECRET")
-    assert len(value) == 48 and int(value, 16) >= 0
-    assert envfile.env_file_value(env, "KEEP") == "mine"
-    assert value not in capsys.readouterr().out  # never printed
+    env.write_text(ENV_WITH_PLACEHOLDERS)
+    env.chmod(0o644)
+    assert envfile.fill_random_placeholders(env) == ["SECRET", "INDENTED", "SALT", "TWO"]
+    values = _check_filled(env.read_text())
+    out = capsys.readouterr().out
+    assert "Generated a random SECRET in .env." in out
+    assert not any(value in out for value in values.values())  # never printed
+    assert env.stat().st_mode & 0o777 == 0o600
+    # Filled once: a second start keeps the values
+    before = env.read_text()
+    assert envfile.fill_random_placeholders(env) == [] and env.read_text() == before
 
 
-def test_ensure_random_env_secret_keeps_and_warns_on_public_default(tmp_path, capsys):
+@pytest.mark.parametrize("n", [4, 300])
+def test_fill_random_placeholders_refuses_odd_lengths(tmp_path, n):
     env = tmp_path / ".env"
-    env.write_text('HASURA_ADMIN_SECRET="pass456"\n')
-    envfile.ensure_random_env_secret(env, "HASURA_ADMIN_SECRET", {}, ["pass456"])
-    assert envfile.env_file_value(env, "HASURA_ADMIN_SECRET") == "pass456"
-    assert "public default" in capsys.readouterr().err
+    env.write_text(f'SECRET="<{n}_CHAR_RANDOM_STRING>"\n')
+    with pytest.raises(envfile.EnvFileError, match="8 to 256"):
+        envfile.fill_random_placeholders(env)
+    assert f"<{n}_CHAR_RANDOM_STRING>" in env.read_text()
 
 
-def test_ensure_random_env_secret_respects_environment_and_missing_file(tmp_path):
+def test_fill_random_placeholders_without_a_file(tmp_path):
+    assert envfile.fill_random_placeholders(tmp_path / "missing") == []
+
+
+@needs_bash
+def test_bash_fills_placeholders_the_same_way(tmp_path):
     env = tmp_path / ".env"
-    envfile.ensure_random_env_secret(env, "X", {})
-    assert not env.exists()
-    env.write_text("")
-    envfile.ensure_random_env_secret(env, "X", {"X": "from-shell"})
-    assert env.read_text() == ""
+    env.write_text(ENV_WITH_PLACEHOLDERS)
+    out = bash('fill_random_placeholders "$1"', str(env))
+    _check_filled(env.read_text())
+    assert out.splitlines() == [f"Generated a random {n} in .env." for n in ("SECRET", "INDENTED", "SALT", "TWO")]
+    assert env.stat().st_mode & 0o777 == 0o600
+
+
+COMPOSE_SAMPLE = """\
+services:
+  app:
+    # - IGNORED=${COMMENTED_OUT:?}
+    environment:
+      - A=${A:?A must be set}
+      - B=${B?may be empty}
+      - C=${C:-default}
+      - URL=postgresql://${USER_URLENC:-${PG_USER:?}}@${HOST:?host}:5432
+      - BOTH=${B:?}
+      - LOGIN=${NEMESIS_LOGIN_HTPASSWD:?}
+      - S3=${S3_KEY?}
+"""
+
+
+def test_required_compose_settings(tmp_path):
+    compose = tmp_path / "compose.yaml"
+    compose.write_text(COMPOSE_SAMPLE)
+    assert envfile.required_compose_settings(compose) == {
+        "A": True, "B": True, "PG_USER": True, "HOST": True, "NEMESIS_LOGIN_HTPASSWD": True, "S3_KEY": False,
+    }  # fmt: skip
+    assert envfile.required_compose_settings(tmp_path / "none.yaml") == {}
+
+
+@needs_bash
+def test_bash_reads_the_same_required_settings(tmp_path):
+    compose = tmp_path / "compose.yaml"
+    compose.write_text(COMPOSE_SAMPLE)
+    lines = bash('required_compose_settings "$1"', str(compose)).split()
+    from_bash = {}
+    for entry in lines:  # "NAME:" must not be empty; "NAME" may be
+        name = entry.rstrip(":")
+        from_bash[name] = from_bash.get(name, False) or entry.endswith(":")
+    assert from_bash == envfile.required_compose_settings(compose)
 
 
 @pytest.mark.parametrize(
-    ("existing_data", "password", "expected"),
-    [(True, "secret", "sk-secret"), (True, "", "sk-admin123"), (False, "secret", None)],
-)
-def test_ensure_litellm_salt_key(tmp_path, existing_data, password, expected):
+    ("content", "environ", "missing"),
+    [
+        ('A="a"\nB="b"\nPG_USER="u"\nHOST="h"\nS3_KEY=""\nNEMESIS_USER="n"\nNEMESIS_PASSWORD="p"\n', {}, []),
+        # Empty where a value is required; S3_KEY may be empty but must be listed
+        ('A=""\nB="b"\nPG_USER="u"\nHOST="h"\nNEMESIS_USER="n"\n', {}, ["A", "NEMESIS_PASSWORD", "S3_KEY"]),
+        # The shell environment counts too (as for compose), even an empty S3_KEY
+        ("", {"A": "a", "B": "b", "PG_USER": "u", "HOST": "h", "S3_KEY": "", "NEMESIS_USER": "n",
+              "NEMESIS_PASSWORD": "p"}, []),
+        ("", {}, ["A", "B", "HOST", "NEMESIS_PASSWORD", "NEMESIS_USER", "PG_USER", "S3_KEY"]),
+    ],
+)  # fmt: skip
+def test_missing_settings(tmp_path, content, environ, missing):
+    compose = tmp_path / "compose.yaml"
+    compose.write_text(COMPOSE_SAMPLE)
     env = tmp_path / ".env"
-    env.write_text(f'LITELLM_ADMIN_PASSWORD="{password}"\nLITELLM_SALT_KEY=""\n')
-    envfile.ensure_litellm_salt_key(env, existing_data, {})
-    salt = envfile.env_file_value(env, "LITELLM_SALT_KEY")
-    if expected:
-        assert salt == expected
+    env.write_text(content)
+    assert envfile.missing_settings(env, compose, environ) == missing
+    if missing:
+        with pytest.raises(envfile.EnvFileError, match="have no default and must be set") as info:
+            envfile.check_required_settings(env, compose, environ)
+        assert info.value.args[0].splitlines()[1:] == [f"  {name}" for name in missing]
     else:
-        assert salt.startswith("sk-") and len(salt) == 51
+        envfile.check_required_settings(env, compose, environ)
+    if shutil.which("bash") and ENV_SECRETS_SH.is_file():
+        # tools/lib/env_secrets.sh reports the same settings
+        result = subprocess.run(
+            ["bash", "-c", f'set -euo pipefail; source "{ENV_SECRETS_SH}"; check_required_settings "$1" "$2"', "bash",
+             str(env), str(compose)],
+            capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", **environ},
+        )  # fmt: skip
+        assert (result.returncode == 0) == (not missing)
+        reported = [line.strip() for line in result.stderr.splitlines()[1:]]
+        assert sorted(reported) == missing
 
 
-def test_ensure_litellm_salt_key_keeps_existing(tmp_path):
-    env = tmp_path / ".env"
-    env.write_text('LITELLM_SALT_KEY="sk-set"\n')
-    envfile.ensure_litellm_salt_key(env, False, {})
-    assert envfile.env_file_value(env, "LITELLM_SALT_KEY") == "sk-set"
+def test_the_repo_env_example_has_every_required_setting():
+    compose, example = REPO / "compose.yaml", REPO / "env.example"
+    if not compose.is_file():
+        pytest.skip("not in a Nemesis checkout")
+    assert envfile.missing_settings(example, compose, {}) == []
 
 
 def test_placeholders_only_for_unset(tmp_path):
@@ -192,9 +285,9 @@ def test_apr1_matches_openssl(password, salt):
     assert envfile.apr1(password, salt) == expected
 
 
-def test_login_defaults_user_and_is_stable(tmp_path):
+def test_login_is_stable(tmp_path):
     env = tmp_path / ".env"
-    env.write_text('NEMESIS_PASSWORD="s3cret"\n')
+    env.write_text('NEMESIS_USER="n"\nNEMESIS_PASSWORD="s3cret"\n')
     login = envfile.nemesis_login_htpasswd(env, {})
     assert login.startswith("n:$apr1$") and login == envfile.nemesis_login_htpasswd(env, {})
     other = envfile.nemesis_login_htpasswd(env, {"NEMESIS_PASSWORD": "different", "NEMESIS_USER": "bob"})
@@ -203,7 +296,11 @@ def test_login_defaults_user_and_is_stable(tmp_path):
 
 @pytest.mark.parametrize(
     ("content", "message"),
-    [("", "NEMESIS_PASSWORD is not set"), ('NEMESIS_USER="a:b"\nNEMESIS_PASSWORD="p"\n', "can't contain")],
+    [
+        ("", "NEMESIS_USER and NEMESIS_PASSWORD must be set"),
+        ('NEMESIS_PASSWORD="p"\n', "NEMESIS_USER and NEMESIS_PASSWORD must be set"),  # no default user
+        ('NEMESIS_USER="a:b"\nNEMESIS_PASSWORD="p"\n', "can't contain"),
+    ],
 )
 def test_login_errors(tmp_path, content, message):
     env = tmp_path / ".env"

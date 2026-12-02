@@ -229,7 +229,7 @@ def test_proxy_variables_only_on_the_proxy_clients():
     for name, role in PROXY_CLIENTS.items():
         env = _env(services[name])
         var = f"EGRESS_PROXY_{role.upper()}_PASSWORD"
-        expected = f"http://{role}:${{{var}_URLENC:-${{{var}:?{var} must be set in .env - tools/nemesis-ctl.sh generates one}}}}@egress-proxy:3128"
+        expected = f"http://{role}:${{{var}_URLENC:-${{{var}:?{var} must be set}}}}@egress-proxy:3128"
         for key in PROXY_VARS:
             assert env[key] == expected, (name, key)
         assert env["NO_PROXY"] == env["no_proxy"], name
@@ -390,7 +390,13 @@ PLACEHOLDERS = {
 
 def _resolved(tmp_path: Path, *args: str) -> dict:
     env_file = tmp_path / "placeholders.env"  # never the checkout's .env
-    env_file.write_text("".join(f"{k}={v}\n" for k, v in PLACEHOLDERS.items()))
+    # env.example's settings (every one compose requires), with these placeholders for its secrets
+    example = [
+        line
+        for line in (REPO / "env.example").read_text().splitlines()
+        if not any(line.startswith(f"{name}=") for name in PLACEHOLDERS)
+    ]
+    env_file.write_text("\n".join(example) + "\n" + "".join(f"{k}={v}\n" for k, v in PLACEHOLDERS.items()))
     proc = subprocess.run(
         [DOCKER, "compose", "--env-file", str(env_file), *args, "config", "--format", "json"],
         cwd=REPO, capture_output=True, text=True, check=False, env={"PATH": "/usr/bin:/bin:/usr/local/bin"},

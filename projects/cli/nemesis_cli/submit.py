@@ -370,7 +370,7 @@ def submit_files(
     recursive: bool = False,
     verbose: bool = False,
     workers: int = 5,
-    username: str = "n",
+    username: str = "nemesis",
     password: str = "n",
     project: str = "assess-test",
     agent_id: str = "submit.sh",
