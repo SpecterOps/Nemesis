@@ -12,8 +12,9 @@ from common.log_safety import mask
 from jinja2 import Environment, FileSystemLoader
 from markdown_it import MarkdownIt
 from markupsafe import Markup
+from web_api.settings import get_settings
 
-DAPR_PORT = os.getenv("DAPR_HTTP_PORT", 3500)
+DAPR_PORT = get_settings().dapr_http_port
 GOTENBERG_URL = f"http://localhost:{DAPR_PORT}/v1.0/invoke/gotenberg/method/forms/chromium/convert/html"
 
 # Initialize Jinja2 environment. Autoescape is mandatory: report fields (source names,

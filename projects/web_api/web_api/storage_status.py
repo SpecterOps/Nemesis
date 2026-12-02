@@ -2,20 +2,20 @@
 
 import asyncio
 import math
-import os
 import re
 import time
 from decimal import Decimal
 
 import httpx
 from common.logger import get_logger
+from common.settings import load_settings
 from prometheus_client.parser import text_string_to_metric_families
 from web_api.models.responses import StorageDiskStatus, StorageStatusResponse
+from web_api.settings import DiskSpaceSettings
 
 logger = get_logger(__name__)
 
 DEFAULT_THRESHOLD_PERCENT = 5.0
-DEFAULT_METRICS_URL = "http://seaweedfs:9324/metrics"
 CACHE_TTL_SECONDS = 30.0
 REQUEST_TIMEOUT_SECONDS = 3.0
 
@@ -26,16 +26,16 @@ _DECIMAL_PERCENT = re.compile(r"^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$")
 
 
 def _configuration() -> tuple[bool, float, str]:
-    enabled_value = os.getenv("DISK_SPACE_ALERTS_ENABLED") or "true"
+    settings = load_settings(DiskSpaceSettings)  # read per call; an invalid value disables the alerts
+    enabled_value = settings.disk_space_alerts_enabled
     enabled_value = enabled_value.lower()
     enabled_values = {"true": True, "1": True, "yes": True, "false": False, "0": False, "no": False}
     enabled = enabled_values.get(enabled_value)
     if enabled is not True:
-        url = os.getenv("SEAWEEDFS_METRICS_URL") or DEFAULT_METRICS_URL
-        return False, DEFAULT_THRESHOLD_PERCENT, url
+        return False, DEFAULT_THRESHOLD_PERCENT, settings.seaweedfs_metrics_url
 
-    raw_threshold = os.getenv("DISK_SPACE_ALERT_THRESHOLD_PERCENT") or "5"
-    url = os.getenv("SEAWEEDFS_METRICS_URL") or DEFAULT_METRICS_URL
+    raw_threshold = settings.disk_space_alert_threshold_percent
+    url = settings.seaweedfs_metrics_url
     try:
         if not _DECIMAL_PERCENT.fullmatch(raw_threshold):
             raise ValueError

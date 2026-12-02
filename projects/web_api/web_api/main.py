@@ -20,6 +20,7 @@ import psycopg
 from common.dapr_auth import dapr_api_headers
 from common.data_issues import DataIssueKind, log_data_issue, log_rejected_validation
 from common.db import get_postgres_connection_str
+from common.env_hints import warn_unknown_env
 from common.helpers import as_uuid, binary_format, get_drive_from_path
 from common.log_safety import mask
 from common.logger import get_logger
@@ -52,6 +53,7 @@ from common.queues import (
     WORKFLOW_MONITOR_COMPLETED_TOPIC,
     WORKFLOW_MONITOR_PUBSUB,
 )
+from common.settings import load_settings
 from common.storage import StorageS3
 from common.tracing import setup_tracing
 from dapr.aio.clients import DaprClient
@@ -92,6 +94,7 @@ from web_api.models.responses import (
 )
 from web_api.pdf_generator import generate_source_report_pdf
 from web_api.queue_monitor import WorkflowQueueMonitor
+from web_api.settings import Settings, UploadSettings, get_settings
 from web_api.storage_status import get_storage_status
 from web_api.workflow_stats import get_workflow_metrics
 
@@ -99,13 +102,15 @@ logger = get_logger(__name__)
 
 # TODO: is this needed really?
 VERSION = "0.1.0"
-MOUNTED_CONTAINER_PATH = "/mounted-containers"
-DAPR_PORT = os.getenv("DAPR_HTTP_PORT", 3500)
+MOUNTED_CONTAINER_PATH = get_settings().mounted_container_path
+DAPR_PORT = get_settings().dapr_http_port
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Manage application lifespan events"""
+    # Variables that look meant for this service but aren't read as written (typos, wrong case or underscores)
+    warn_unknown_env(Settings, logger)
     lock_file = None
     monitor_started = False
 
@@ -194,7 +199,7 @@ async def timeout_middleware(request: Request, call_next):
 
 storage = StorageS3()
 DOWNLOAD_SIZE_LIMIT_MB = 500
-default_expiration_days = int(os.getenv("DEFAULT_EXPIRATION_DAYS", 100))
+default_expiration_days = get_settings().default_expiration_days
 
 # Initialize container processor
 container_processor = LargeContainerProcessor()
@@ -632,7 +637,7 @@ async def submit_container(
         container_id = uuid.uuid4()
 
         # Save uploaded file to temporary location
-        temp_dir = os.getenv("TEMP_CONTAINER_PATH", "/tmp/containers")
+        temp_dir = load_settings(UploadSettings).temp_container_path
         os.makedirs(temp_dir, exist_ok=True)
 
         # Never use the client-supplied filename in the temp path; the original name travels in the
