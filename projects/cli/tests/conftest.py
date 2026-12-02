@@ -14,7 +14,7 @@ def isolated_deployment_state(request, tmp_path, monkeypatch):
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
         # No system-wide nemesis.toml, and no settings from the developer's environment
         monkeypatch.setenv("XDG_CONFIG_DIRS", str(tmp_path / "xdg-system"))
-        from cli.ctl.settings import ENV_VARS
+        from nemesis_cli.ctl.settings import ENV_VARS
 
         for name in ENV_VARS:
             if name != "NEMESIS_ENRICHMENT_REPLICAS":

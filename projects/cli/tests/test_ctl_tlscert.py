@@ -10,11 +10,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from cli.ctl import tlscert
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from nemesis_cli.ctl import tlscert
 
 
 def cert_of(directory: Path) -> x509.Certificate:

@@ -1,11 +1,11 @@
-"""cli.ctl.envfile must read and write .env exactly like tools/lib/env_secrets.sh."""
+"""nemesis_cli.ctl.envfile must read and write .env exactly like tools/lib/env_secrets.sh."""
 
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
-from cli.ctl import envfile
+from nemesis_cli.ctl import envfile
 
 REPO = Path(__file__).resolve().parents[3]
 ENV_SECRETS_SH = REPO / "tools" / "lib" / "env_secrets.sh"

@@ -3,11 +3,11 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from cli.config import Config
-from cli.stage1_connector.stage1_connector import run_outflank_connector
-from common.models2.api import ErrorResponse, HealthResponse
+from nemesis_cli.config import Config
+from nemesis_cli.shared.api import ErrorResponse, HealthResponse
+from nemesis_cli.stage1_connector.stage1_connector import run_outflank_connector
 
-MODULE = "cli.stage1_connector.stage1_connector"
+MODULE = "nemesis_cli.stage1_connector.stage1_connector"
 
 
 @pytest.fixture
@@ -79,15 +79,15 @@ async def test_no_servers_skips_preflight(config):
 
 @pytest.mark.parametrize("connector", ["connect-mythic", "connect-outflank"])
 def test_failed_preflight_exits_nonzero(connector, tmp_path):
-    from cli.main import cli
     from click.testing import CliRunner
+    from nemesis_cli.main import cli
 
     config_path = tmp_path / "connector.yaml"
     config_path.write_text("{}")
     with (
-        patch("cli.main.load_config", return_value=MagicMock()),
-        patch("cli.main.start", side_effect=RuntimeError("Nemesis preflight check failed")),
-        patch("cli.main.run_outflank_connector", side_effect=RuntimeError("Nemesis preflight check failed")),
+        patch("nemesis_cli.main.load_config", return_value=MagicMock()),
+        patch("nemesis_cli.main.start", side_effect=RuntimeError("Nemesis preflight check failed")),
+        patch("nemesis_cli.main.run_outflank_connector", side_effect=RuntimeError("Nemesis preflight check failed")),
     ):
         result = CliRunner().invoke(cli, [connector, "--config", str(config_path)])
     assert result.exit_code == 1

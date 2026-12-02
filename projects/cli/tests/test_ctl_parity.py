@@ -1,4 +1,4 @@
-"""`cli start/stop/clean` and tools/nemesis-ctl.sh must make the same docker calls and leave the same .env.
+"""`nemesis start/stop/clean` and tools/nemesis-ctl.sh must make the same docker calls and leave the same .env.
 
 Both run against a scratch copy of the repo's tools/ with a stub `docker` on PATH that records each call
 and the environment variables compose would interpolate.
@@ -12,8 +12,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from cli.main import cli
 from click.testing import CliRunner
+from nemesis_cli.main import cli
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -194,7 +194,7 @@ def test_same_login_hash_for_a_set_password(tmp_path, stub_path):
     env = ENV_TEMPLATE.format(litellm_password="x") + 'NEMESIS_USER="alice"\nNEMESIS_PASSWORD="correct horse battery"\n'
     bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=env, mask_logins=False)
     assert bash["rc"] == 0 and py == bash
-    from cli.ctl.envfile import nemesis_login_htpasswd
+    from nemesis_cli.ctl.envfile import nemesis_login_htpasswd
 
     expected = nemesis_login_htpasswd(tmp_path / "python" / ".env", {})
     assert expected.startswith("alice:$apr1$")

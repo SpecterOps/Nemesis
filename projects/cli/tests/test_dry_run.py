@@ -6,33 +6,33 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from cli.cobaltstrike_connector.cobaltstrike_connector import run_cobaltstrike_connector
-from cli.cobaltstrike_connector.download_processor import (
+from nemesis_cli.cobaltstrike_connector.cobaltstrike_connector import run_cobaltstrike_connector
+from nemesis_cli.cobaltstrike_connector.download_processor import (
     CobaltStrikeDownloadProcessor,
 )
-from cli.cobaltstrike_connector.download_processor import (
+from nemesis_cli.cobaltstrike_connector.download_processor import (
     DownloadedFileInfo as CobaltDownloadedFileInfo,
 )
-from cli.config import Config
-from cli.mythic_connector.config import (
+from nemesis_cli.config import Config
+from nemesis_cli.mythic_connector.config import (
     DatabaseConfig,
     MythicConfig,
     NetworkingConfig,
     Settings,
     UsernamePasswordCredential,
 )
-from cli.mythic_connector.config import (
+from nemesis_cli.mythic_connector.config import (
     NemesisConfig as MythicNemesisConfig,
 )
-from cli.mythic_connector.sync import SyncService
-from cli.nemesis_client import PreviewNemesisClient
-from cli.stage1_connector.download_processor import (
+from nemesis_cli.mythic_connector.sync import SyncService
+from nemesis_cli.nemesis_client import PreviewNemesisClient
+from nemesis_cli.stage1_connector.download_processor import (
     DownloadedFileInfo as OutflankDownloadedFileInfo,
 )
-from cli.stage1_connector.download_processor import (
+from nemesis_cli.stage1_connector.download_processor import (
     OutflankDownloadProcessor,
 )
-from cli.stage1_connector.stage1_connector import run_outflank_connector
+from nemesis_cli.stage1_connector.stage1_connector import run_outflank_connector
 
 
 def connector_config(cache_path):
@@ -56,8 +56,11 @@ def connector_config(cache_path):
 @pytest.mark.parametrize(
     "runner,monitor_path",
     [
-        (run_outflank_connector, "cli.stage1_connector.stage1_connector.setup_outflank_monitor"),
-        (run_cobaltstrike_connector, "cli.cobaltstrike_connector.cobaltstrike_connector.setup_cobaltstrike_monitor"),
+        (run_outflank_connector, "nemesis_cli.stage1_connector.stage1_connector.setup_outflank_monitor"),
+        (
+            run_cobaltstrike_connector,
+            "nemesis_cli.cobaltstrike_connector.cobaltstrike_connector.setup_cobaltstrike_monitor",
+        ),
     ],
 )
 async def test_connector_dry_run_uses_preview_and_temporary_cache(tmp_path, runner, monitor_path):
@@ -71,10 +74,11 @@ async def test_connector_dry_run_uses_preview_and_temporary_cache(tmp_path, runn
     with (
         patch(monitor_path, side_effect=monitor),
         patch(
-            "cli.stage1_connector.stage1_connector.check_nemesis_availability", new_callable=AsyncMock
+            "nemesis_cli.stage1_connector.stage1_connector.check_nemesis_availability", new_callable=AsyncMock
         ) as outflank_preflight,
         patch(
-            "cli.cobaltstrike_connector.cobaltstrike_connector.check_nemesis_availability", new_callable=AsyncMock
+            "nemesis_cli.cobaltstrike_connector.cobaltstrike_connector.check_nemesis_availability",
+            new_callable=AsyncMock,
         ) as cobalt_preflight,
     ):
         await runner(config, MagicMock(), dry_run=True)

@@ -1,10 +1,10 @@
-"""Warnings for environment variables meant for Nemesis that aren't read as written (cli/env_hints.py)."""
+"""Warnings for environment variables meant for Nemesis that aren't read as written (nemesis_cli/env_hints.py)."""
 
 import pytest
-from cli.config import Config
-from cli.env_hints import canonical, env_hints, known_names, model_env_names
-from cli.main import cli
 from click.testing import CliRunner
+from nemesis_cli.config import Config
+from nemesis_cli.env_hints import canonical, env_hints, known_names, model_env_names
+from nemesis_cli.main import cli
 
 
 @pytest.fixture(scope="module")
@@ -67,7 +67,7 @@ def test_no_hint(known, name):
 
 
 def test_the_registry_covers_every_settings_variable(known):
-    from cli.ctl.settings import ENV_VARS
+    from nemesis_cli.ctl.settings import ENV_VARS
 
     assert set(ENV_VARS) <= known
     assert {"NEMESIS_MYTHIC__SYNC__PENDING_GIVE_UP_DAYS", "NEMESIS_COBALTSTRIKE__CONN_TIMEOUT_SEC"} <= known

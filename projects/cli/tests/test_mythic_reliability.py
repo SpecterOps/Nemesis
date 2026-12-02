@@ -11,13 +11,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from cli.mythic_connector import config as mythic_config
-from cli.mythic_connector import handlers, sync, tls
-from cli.mythic_connector.db import Database
-from cli.mythic_connector.handlers import FileHandler, FileUnavailableError
-from cli.nemesis_client import PreviewUploadResult
 from gql.transport.exceptions import TransportClosed, TransportQueryError, TransportServerError
 from mythic import mythic_classes, mythic_utilities
+from nemesis_cli.mythic_connector import config as mythic_config
+from nemesis_cli.mythic_connector import handlers, sync, tls
+from nemesis_cli.mythic_connector.db import Database
+from nemesis_cli.mythic_connector.handlers import FileHandler, FileUnavailableError
+from nemesis_cli.nemesis_client import PreviewUploadResult
 from websockets.datastructures import Headers
 from websockets.exceptions import InvalidHandshake, InvalidMessage, InvalidStatusCode
 

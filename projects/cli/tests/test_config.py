@@ -1,11 +1,11 @@
-"""Tests for cli.config module - StrictHttpUrl, credential models, and config validation."""
+"""Tests for nemesis_cli.config module - StrictHttpUrl, credential models, and config validation."""
 
 import tempfile
 from pathlib import Path
 
 import pytest
 import yaml
-from cli.config import (
+from nemesis_cli.config import (
     CobaltStrikeConfig,
     Config,
     MythicConfig,
@@ -309,7 +309,7 @@ class TestLoadConfig:
 # --- Settings file integration tests ---
 # Validate that the example settings YAML files parse correctly through the Config model.
 
-SETTINGS_DIR = Path(__file__).resolve().parent.parent
+SETTINGS_DIR = Path(__file__).resolve().parent.parent / "nemesis_cli" / "examples"
 
 
 class TestSettingsCobaltstrike:

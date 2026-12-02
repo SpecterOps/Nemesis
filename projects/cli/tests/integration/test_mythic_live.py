@@ -17,10 +17,12 @@ from unittest.mock import AsyncMock
 import aiohttp
 import pytest
 import yaml
-from cli.config import NemesisConfig as HttpNemesisConfig
-from cli.config import PasswordCredential
-from cli.mythic_connector import handlers
-from cli.mythic_connector.config import (
+from gql.transport.exceptions import TransportQueryError
+from mythic import mythic
+from nemesis_cli.config import NemesisConfig as HttpNemesisConfig
+from nemesis_cli.config import PasswordCredential
+from nemesis_cli.mythic_connector import handlers
+from nemesis_cli.mythic_connector.config import (
     DatabaseConfig,
     MythicConfig,
     NemesisConfig,
@@ -29,13 +31,11 @@ from cli.mythic_connector.config import (
     TokenCredential,
     UsernamePasswordCredential,
 )
-from cli.mythic_connector.db import Database
-from cli.mythic_connector.handlers import FileHandler, FileUnavailableError
-from cli.mythic_connector.sync import SyncService
-from cli.nemesis_client import NemesisClient as HttpNemesisClient
-from cli.nemesis_client import PreviewNemesisClient
-from gql.transport.exceptions import TransportQueryError
-from mythic import mythic
+from nemesis_cli.mythic_connector.db import Database
+from nemesis_cli.mythic_connector.handlers import FileHandler, FileUnavailableError
+from nemesis_cli.mythic_connector.sync import SyncService
+from nemesis_cli.nemesis_client import NemesisClient as HttpNemesisClient
+from nemesis_cli.nemesis_client import PreviewNemesisClient
 from tests.integration.nemesis_surrogate import NemesisSurrogate
 
 WORKDIR = os.environ.get("NEMESIS_REAL_MYTHIC_DIR")
@@ -328,7 +328,7 @@ async def test_real_cli_dry_run_downloads_without_nemesis(cfg, files, tmp_path):
     child_env = {key: value for key, value in os.environ.items() if not key.startswith("NEMESIS_MYTHIC__")}
     with output.open("w") as stream:
         process = subprocess.Popen(
-            [sys.executable, "-m", "cli", "connect-mythic", "--config", str(settings), "--dry-run"],
+            [sys.executable, "-m", "nemesis_cli", "connect-mythic", "--config", str(settings), "--dry-run"],
             stdout=stream,
             stderr=subprocess.STDOUT,
             env=child_env,

@@ -2,8 +2,8 @@ from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
-from cli import c2_metadata
-from cli.c2_metadata import as_utc, collection_times, join_remote_path
+from nemesis_cli import c2_metadata
+from nemesis_cli.c2_metadata import as_utc, collection_times, join_remote_path
 
 
 def test_as_utc_naive_is_utc():

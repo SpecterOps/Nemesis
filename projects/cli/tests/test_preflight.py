@@ -3,9 +3,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from cli.nemesis_client import NemesisClient, PreviewNemesisClient
-from cli.preflight import check_nemesis_availability
-from common.models2.api import ErrorResponse, HealthResponse
+from nemesis_cli.nemesis_client import NemesisClient, PreviewNemesisClient
+from nemesis_cli.preflight import check_nemesis_availability
+from nemesis_cli.shared.api import ErrorResponse, HealthResponse
 
 LOGGER = logging.getLogger(__name__)
 

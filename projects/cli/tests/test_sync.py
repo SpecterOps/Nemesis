@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
-from cli.config import default_state_dir
-from cli.mythic_connector.config import (
+from nemesis_cli.config import default_state_dir
+from nemesis_cli.mythic_connector.config import (
     DatabaseConfig,
     MythicConfig,
     NemesisConfig,
@@ -19,9 +19,9 @@ from cli.mythic_connector.config import (
     UsernamePasswordCredential,
     get_settings,
 )
-from cli.mythic_connector.sync import SyncService
-from cli.nemesis_client import PreviewNemesisClient
-from common.models2.api import ErrorResponse, HealthResponse
+from nemesis_cli.mythic_connector.sync import SyncService
+from nemesis_cli.nemesis_client import PreviewNemesisClient
+from nemesis_cli.shared.api import ErrorResponse, HealthResponse
 from pydantic import ValidationError
 
 
@@ -85,8 +85,8 @@ class TestSyncServiceInitializeHandlers:
         with pytest.raises(RuntimeError, match="Database not initialized"):
             svc.initialize_handlers()
 
-    @patch("cli.mythic_connector.sync.FileHandler")
-    @patch("cli.mythic_connector.sync.NemesisClient")
+    @patch("nemesis_cli.mythic_connector.sync.FileHandler")
+    @patch("nemesis_cli.mythic_connector.sync.NemesisClient")
     def test_success_when_both_initialized(self, mock_nemesis_cls, mock_file_handler_cls):
         """initialize_handlers should succeed when both mythic and db are set."""
         cfg = _make_settings()
@@ -125,8 +125,8 @@ class TestSyncServiceInitializeMythic:
         )
         session_ctor = MagicMock(return_value=session_cm)
         with (
-            patch("cli.mythic_connector.sync.aiohttp.ClientSession", session_ctor),
-            patch("cli.mythic_connector.sync.mythic", mythic_api),
+            patch("nemesis_cli.mythic_connector.sync.aiohttp.ClientSession", session_ctor),
+            patch("nemesis_cli.mythic_connector.sync.mythic", mythic_api),
         ):
             result = await svc.initialize_mythic()
         return svc, client, session_ctor, session, mythic_api, result
@@ -216,8 +216,8 @@ class TestSyncServiceInitializeMythic:
         mythic_api.login = AsyncMock(return_value=MagicMock())
         mythic_api.execute_custom_query = AsyncMock(return_value=probe)
         with (
-            patch("cli.mythic_connector.sync.aiohttp.ClientSession", return_value=session_cm),
-            patch("cli.mythic_connector.sync.mythic", mythic_api),
+            patch("nemesis_cli.mythic_connector.sync.aiohttp.ClientSession", return_value=session_cm),
+            patch("nemesis_cli.mythic_connector.sync.mythic", mythic_api),
             pytest.raises(ValueError),
         ):
             await svc.initialize_mythic()
@@ -230,7 +230,7 @@ class TestSyncServiceInitializeMythic:
         cfg = _make_settings(mythic_url=url)
         svc = SyncService(cfg)
 
-        with patch("cli.mythic_connector.sync.aiohttp.ClientSession") as session_ctor:
+        with patch("nemesis_cli.mythic_connector.sync.aiohttp.ClientSession") as session_ctor:
             with pytest.raises(ValueError):
                 await svc.initialize_mythic()
         session_ctor.assert_not_called()
@@ -249,8 +249,8 @@ class TestSyncServiceInitializeMythic:
         mythic_api = MagicMock()
         mythic_api.login = AsyncMock()
         with (
-            patch("cli.mythic_connector.sync.aiohttp.ClientSession", return_value=session_cm),
-            patch("cli.mythic_connector.sync.mythic", mythic_api),
+            patch("nemesis_cli.mythic_connector.sync.aiohttp.ClientSession", return_value=session_cm),
+            patch("nemesis_cli.mythic_connector.sync.mythic", mythic_api),
             pytest.raises(ValueError, match="authorization rejected"),
         ):
             await svc.initialize_mythic()
@@ -270,8 +270,8 @@ class TestSyncServiceInitializeMythic:
         mythic_api = MagicMock()
         mythic_api.login = AsyncMock()
         with (
-            patch("cli.mythic_connector.sync.aiohttp.ClientSession", return_value=session_cm),
-            patch("cli.mythic_connector.sync.mythic", mythic_api),
+            patch("nemesis_cli.mythic_connector.sync.aiohttp.ClientSession", return_value=session_cm),
+            patch("nemesis_cli.mythic_connector.sync.mythic", mythic_api),
             pytest.raises(aiohttp.ClientResponseError),
         ):
             await svc.initialize_mythic()
@@ -401,7 +401,7 @@ class TestSyncServiceRun:
         svc.initialize_db = AsyncMock(side_effect=lambda: setattr(svc, "db", state_db) or True)
         svc.initialize_mythic = AsyncMock(side_effect=asyncio.TimeoutError)
         times = iter([0.0, 61.0, 62.0, 63.0])
-        monkeypatch.setattr("cli.mythic_connector.sync.time", SimpleNamespace(monotonic=lambda: next(times)))
+        monkeypatch.setattr("nemesis_cli.mythic_connector.sync.time", SimpleNamespace(monotonic=lambda: next(times)))
         delays = []
 
         async def stop_after_second_delay(delay):
@@ -409,7 +409,7 @@ class TestSyncServiceRun:
             if len(delays) == 2:
                 raise asyncio.CancelledError
 
-        monkeypatch.setattr("cli.mythic_connector.sync.asyncio.sleep", stop_after_second_delay)
+        monkeypatch.setattr("nemesis_cli.mythic_connector.sync.asyncio.sleep", stop_after_second_delay)
         with pytest.raises(asyncio.CancelledError):
             await svc._run_with_nemesis()
 
@@ -423,7 +423,7 @@ class TestSyncServiceInitializeDb:
         cfg = _make_settings()
         svc = SyncService(cfg)
 
-        with patch("cli.mythic_connector.sync.Database") as mock_db_cls:
+        with patch("nemesis_cli.mythic_connector.sync.Database") as mock_db_cls:
             mock_db_cls.return_value = MagicMock()
             result = await svc.initialize_db()
             assert result is True
@@ -432,7 +432,7 @@ class TestSyncServiceInitializeDb:
 
 # --- Settings file integration tests ---
 
-SETTINGS_DIR = Path(__file__).resolve().parent.parent
+SETTINGS_DIR = Path(__file__).resolve().parent.parent / "nemesis_cli" / "examples"
 
 
 class TestSettingsMythic:
@@ -561,7 +561,7 @@ async def test_reconnect_loop_rejects_missing_client_before_initializing_databas
 async def test_dry_run_skips_preflight():
     svc = SyncService(_make_settings())
     svc._run_with_nemesis = AsyncMock()
-    with patch("cli.mythic_connector.sync.check_nemesis_availability", new_callable=AsyncMock) as preflight:
+    with patch("nemesis_cli.mythic_connector.sync.check_nemesis_availability", new_callable=AsyncMock) as preflight:
         await svc.run(dry_run=True)
     preflight.assert_not_awaited()
     svc._run_with_nemesis.assert_awaited_once()

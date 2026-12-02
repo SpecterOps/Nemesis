@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import aiohttp
 import pytest
-from cli.c2_download_state import (
+from nemesis_cli.c2_download_state import (
     RETRY_DELAYS_SEC,
     FileTooLargeError,
     PermanentDownloadError,
@@ -22,18 +22,18 @@ from cli.c2_download_state import (
     retry_delay,
     stream_response_to_file,
 )
-from cli.c2_metadata import join_remote_path
-from cli.cobaltstrike_connector.cache import ImplantCache as BeaconCache
-from cli.cobaltstrike_connector.cobaltstrike_client import CobaltStrikeClient
-from cli.cobaltstrike_connector.cobaltstrike_client import Download as CSDownload
-from cli.cobaltstrike_connector.download_monitor import CobaltStrikeDownloadMonitor
-from cli.cobaltstrike_connector.download_processor import CobaltStrikeDownloadProcessor
-from cli.stage1_connector.cache import ImplantCache
-from cli.stage1_connector.download_monitor import OutflankDownloadMonitor
-from cli.stage1_connector.download_processor import OutflankDownloadProcessor
-from cli.stage1_connector.outflankc2_client import Download as OutflankDownload
-from cli.stage1_connector.outflankc2_client import OutflankC2Client
-from common.models2.api import ErrorResponse, FileWithMetadataResponse
+from nemesis_cli.c2_metadata import join_remote_path
+from nemesis_cli.cobaltstrike_connector.cache import ImplantCache as BeaconCache
+from nemesis_cli.cobaltstrike_connector.cobaltstrike_client import CobaltStrikeClient
+from nemesis_cli.cobaltstrike_connector.cobaltstrike_client import Download as CSDownload
+from nemesis_cli.cobaltstrike_connector.download_monitor import CobaltStrikeDownloadMonitor
+from nemesis_cli.cobaltstrike_connector.download_processor import CobaltStrikeDownloadProcessor
+from nemesis_cli.shared.api import ErrorResponse, FileWithMetadataResponse
+from nemesis_cli.stage1_connector.cache import ImplantCache
+from nemesis_cli.stage1_connector.download_monitor import OutflankDownloadMonitor
+from nemesis_cli.stage1_connector.download_processor import OutflankDownloadProcessor
+from nemesis_cli.stage1_connector.outflankc2_client import Download as OutflankDownload
+from nemesis_cli.stage1_connector.outflankc2_client import OutflankC2Client
 
 COLLECTED = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 

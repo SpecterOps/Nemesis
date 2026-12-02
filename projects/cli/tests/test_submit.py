@@ -1,4 +1,4 @@
-"""Tests for cli.submit module - UploadTracker, filters, metadata, file streaming."""
+"""Tests for nemesis_cli.submit module - UploadTracker, filters, metadata, file streaming."""
 
 import json
 import tempfile
@@ -7,7 +7,7 @@ from queue import Queue
 
 import httpx
 import pytest
-from cli.submit import (
+from nemesis_cli.submit import (
     DEFAULT_CONNECT_TIMEOUT,
     DEFAULT_READ_TIMEOUT,
     UploadTracker,

@@ -1,15 +1,15 @@
 """Layered settings for start/stop/clean: flags > environment > --config > project > user > system > defaults,
-merged key by key, with the layer that supplied each value (cli/ctl/settings.py, cli/settings_base.py, cli/xdg.py)."""
+merged key by key, with the layer that supplied each value (nemesis_cli/ctl/settings.py, nemesis_cli/settings_base.py, nemesis_cli/xdg.py)."""
 
 import re
 from pathlib import Path
 
 import pytest
-from cli import xdg
-from cli.ctl.config import ConfigError
-from cli.ctl.settings import ENV_VARS, environment_layers, load_effective_config
-from cli.main import cli
 from click.testing import CliRunner
+from nemesis_cli import xdg
+from nemesis_cli.ctl.config import ConfigError
+from nemesis_cli.ctl.settings import ENV_VARS, environment_layers, load_effective_config
+from nemesis_cli.main import cli
 
 
 @pytest.fixture
@@ -242,7 +242,7 @@ def test_config_show_names_each_source(checkout, tmp_path):
 
 @pytest.fixture
 def recorded(monkeypatch):
-    from cli.ctl.compose import Controller
+    from nemesis_cli.ctl.compose import Controller
 
     calls: list[list[str]] = []
 

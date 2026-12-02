@@ -6,10 +6,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from cli.mythic_connector import handlers
-from cli.mythic_connector.db import Database
-from cli.mythic_connector.handlers import FileHandler, FileTooLargeError
-from cli.nemesis_client import PreviewUploadResult
+from nemesis_cli.mythic_connector import handlers
+from nemesis_cli.mythic_connector.db import Database
+from nemesis_cli.mythic_connector.handlers import FileHandler, FileTooLargeError
+from nemesis_cli.nemesis_client import PreviewUploadResult
 
 MAX_SIZE = 10
 

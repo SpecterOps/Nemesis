@@ -2,7 +2,7 @@
   "pythonVersion": "3.13",
   "pythonPlatform": "Linux",
   "typeCheckingMode": "basic",
-  "include": ["cli"],
+  "include": ["nemesis_cli"],
   "venvPath": ".",
   "venv": ".venv",
   "reportMissingTypeStubs": false

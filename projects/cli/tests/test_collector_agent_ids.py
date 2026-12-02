@@ -11,19 +11,19 @@ from uuid import uuid4
 
 import pytest
 import yaml
-from cli.cobaltstrike_connector import cobaltstrike_connector as cs
-from cli.collector_state import collector_state_path
-from cli.config import CobaltStrikeConfig, MythicConfig, OutflankConfig, load_config
-from cli.kvstore import KVStore
-from cli.mythic_connector.config import MythicConfig as RuntimeMythicConfig
-from cli.mythic_connector.config import UsernamePasswordCredential, get_settings
-from cli.mythic_connector.handlers import FileHandler
-from cli.mythic_connector.sync import SyncService
-from cli.stage1_connector import stage1_connector as stage1
-from common.models2.api import FileWithMetadataResponse
+from nemesis_cli.cobaltstrike_connector import cobaltstrike_connector as cs
+from nemesis_cli.collector_state import collector_state_path
+from nemesis_cli.config import CobaltStrikeConfig, MythicConfig, OutflankConfig, load_config
+from nemesis_cli.kvstore import KVStore
+from nemesis_cli.mythic_connector.config import MythicConfig as RuntimeMythicConfig
+from nemesis_cli.mythic_connector.config import UsernamePasswordCredential, get_settings
+from nemesis_cli.mythic_connector.handlers import FileHandler
+from nemesis_cli.mythic_connector.sync import SyncService
+from nemesis_cli.shared.api import FileWithMetadataResponse
+from nemesis_cli.stage1_connector import stage1_connector as stage1
 from pydantic import ValidationError
 
-SETTINGS_DIR = Path(__file__).resolve().parent.parent
+SETTINGS_DIR = Path(__file__).resolve().parent.parent / "nemesis_cli" / "examples"
 
 
 @pytest.mark.parametrize("model", [CobaltStrikeConfig, OutflankConfig, MythicConfig])

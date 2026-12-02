@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from cli.ctl.settings import ENV_VARS
+from nemesis_cli.ctl.settings import ENV_VARS
 
 REPO = Path(__file__).resolve().parents[3]
 DOC = REPO / "docs/configuration.md"

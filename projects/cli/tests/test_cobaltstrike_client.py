@@ -1,11 +1,11 @@
-"""Tests for cli.cobaltstrike_connector.cobaltstrike_client module."""
+"""Tests for nemesis_cli.cobaltstrike_connector.cobaltstrike_client module."""
 
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import pytest
-from cli.cobaltstrike_connector.cobaltstrike_client import (
+from nemesis_cli.cobaltstrike_connector.cobaltstrike_client import (
     Beacon,
     CobaltStrikeClient,
     Download,

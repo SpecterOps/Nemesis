@@ -5,9 +5,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from cli.mythic_connector import handlers
-from cli.mythic_connector.db import Database, DatabaseError
-from cli.mythic_connector.handlers import FileHandler
+from nemesis_cli.mythic_connector import handlers
+from nemesis_cli.mythic_connector.db import Database, DatabaseError
+from nemesis_cli.mythic_connector.handlers import FileHandler
 
 
 def make_handler(db: Database, *, url: str = "http://mythic", operation_id: str = "operation-1") -> FileHandler:

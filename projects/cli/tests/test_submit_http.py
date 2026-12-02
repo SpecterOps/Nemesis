@@ -1,4 +1,4 @@
-"""cli.submit HTTP behavior: streamed uploads, retries with backoff, and timeouts (no network; httpx transports)."""
+"""nemesis_cli.submit HTTP behavior: streamed uploads, retries with backoff, and timeouts (no network; httpx transports)."""
 
 import os
 import threading
@@ -8,8 +8,8 @@ from unittest.mock import patch
 
 import httpx
 import pytest
-from cli import submit
-from cli.submit import create_http_client, upload_file, validate_auth
+from nemesis_cli import submit
+from nemesis_cli.submit import create_http_client, upload_file, validate_auth
 
 HOST = "nemesis:7443"
 

@@ -14,6 +14,19 @@ This CLI tool serves as the primary interface for uploading files to Nemesis, mo
 - **Stress testing**: Load testing capabilities for the Nemesis API
 - **Module testing**: Execute file enrichment modules standalone for development
 
+## Installing
+
+The CLI is a self-contained Python package (`specterops-nemesis`, Python 3.13+) with no native build steps. It
+installs a single `nemesis` command:
+
+```bash
+pipx install "git+https://github.com/SpecterOps/Nemesis#subdirectory=projects/cli"   # or: uv tool install ...
+pip install ./projects/cli                                                         # from a checkout
+```
+
+`nemesis start|stop|clean` still need a Nemesis checkout: run them inside one, or pass `--project-dir`
+(or set `$NEMESIS_PROJECT_DIR`). The connectors and `submit`/`monitor` work anywhere.
+
 ## Commands
 
 ### submit
@@ -134,7 +147,7 @@ The connectors read their YAML file (`-c`) the same way: `NEMESIS_MYTHIC__`, `NE
 `--ignore-cert-errors` overrides both. Connector state defaults to `$XDG_STATE_HOME/nemesis/connectors`
 (`~/.local/state/...`).
 
-[Settings in Three Places](../../docs/configuration.md) maps each `nemesis.toml` key and service setting to its
+[Settings in Three Places](https://specterops.github.io/Nemesis/configuration/) maps each `nemesis.toml` key and service setting to its
 environment variable, `.env` name and Helm value.
 
 ### Connector startup checks
@@ -167,9 +180,21 @@ path, project, source, byte count, and SHA-256. They skip Nemesis health checks
 and uploads. Dry runs use a temporary cache that is removed on exit.
 
 ```bash
-uv run python -m cli connect-mythic --config settings_mythic.yaml --dry-run
-uv run python -m cli connect-outflank --config settings_outflank.yaml --dry-run
-uv run python -m cli connect-cobaltstrike --config settings_cobaltstrike.yaml --dry-run
+uv run nemesis connect-mythic --config settings_mythic.yaml --dry-run
+uv run nemesis connect-outflank --config settings_outflank.yaml --dry-run
+uv run nemesis connect-cobaltstrike --config settings_cobaltstrike.yaml --dry-run
+```
+
+### Connector config files
+
+Without `--config`, a connector uses the first `settings_<connector>.yaml` it finds in the current directory,
+`$XDG_CONFIG_HOME/nemesis` (`~/.config/nemesis`), then `$XDG_CONFIG_DIRS/nemesis` (`/etc/xdg/nemesis`), the same
+places as `nemesis.toml`. If none exists it exits with the paths it searched. `--showconfig` prints the commented
+example that ships with the CLI (kept in `nemesis_cli/examples/`), so a config can be started with:
+
+```bash
+mkdir -p ~/.config/nemesis
+nemesis connect-mythic --showconfig > ~/.config/nemesis/settings_mythic.yaml
 ```
 
 The Mythic connector stores its discovery cursor and pending file UUIDs in
@@ -188,16 +213,16 @@ duplicate; delivery is at least once while the remote outcome is uncertain.
 Synchronize data between Mythic C2 framework and Nemesis.
 
 **Configuration:**
-- Uses `settings_mythic.yaml` configuration file
-- `--showconfig`: Display example configuration
+- Reads `settings_mythic.yaml` (see [Connector config files](#connector-config-files)) or `--config`
+- `--showconfig`: Print the example configuration
 - `--dry-run`: Download files and log upload previews without contacting Nemesis
 
 ### connect-outflank
 Ingest data from Outflank Stage1 C2 into Nemesis.
 
 **Configuration:**
-- Uses `settings_outflank.yaml` configuration file
-- `--showconfig`: Display example configuration
+- Reads `settings_outflank.yaml` (see [Connector config files](#connector-config-files)) or `--config`
+- `--showconfig`: Print the example configuration
 - `--dry-run`: Download files and log upload previews without contacting Nemesis
 
 ### connect-cobaltstrike
@@ -207,8 +232,8 @@ A Cobalt Strike startup or monitor failure exits with status 1 and cancels any
 other running monitors.
 
 **Configuration:**
-- Uses `settings_cobaltstrike.yaml` configuration file
-- `--showconfig`: Display example configuration
+- Reads `settings_cobaltstrike.yaml` (see [Connector config files](#connector-config-files)) or `--config`
+- `--showconfig`: Print the example configuration
 - `--dry-run`: Download files and log upload previews without contacting Nemesis
 
 ### Collector IDs and processing state
@@ -282,8 +307,11 @@ Linux and macOS are supported; CI runs the tests on both (`.github/workflows/cli
 
 ## Additional Tools
 
-- **stress_test**: Load testing tool for API performance evaluation
+These are development tools, run from this directory rather than installed as commands:
+
+- **stress_test**: Load testing tool for API performance evaluation (`uv run python -m nemesis_cli.stress_test`)
 - **module_runner**: Standalone execution of file enrichment modules for development and testing
+  (`uv run python -m nemesis_cli.module_runner`)
 
 ## Authentication
 
@@ -298,7 +326,7 @@ cd Nemesis/projects/cli
 2. Install dependencies and run it:
 ```bash
 uv sync
-uv run python -m cli
+uv run python -m nemesis_cli
 ```
 
 # Manually Building and Using with Docker

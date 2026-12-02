@@ -1,7 +1,7 @@
 """Hints for environment variables that look meant for Nemesis but aren't read as written: a name that differs from a
 known one only by case or underscores (a single "_" where "__" is needed), a near-miss typo, or an old name.
 
-Shared by the CLI (projects/cli/cli/env_hints.py, which adds its own registry and connector prefixes) and the
+Shared by the CLI (projects/cli/nemesis_cli/env_hints.py, which adds its own registry and connector prefixes) and the
 services, which call warn_unknown_env(Settings) once at startup. Nothing here changes what is read.
 """
 

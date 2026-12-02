@@ -9,11 +9,12 @@ from urllib.parse import urlparse
 import pytest
 import pytest_asyncio
 import yaml
-from cli.config import NemesisConfig as HttpNemesisConfig
-from cli.config import PasswordCredential
-from cli.kvstore import KVStore
-from cli.mythic_connector import handlers
-from cli.mythic_connector.config import (
+from mythic import mythic
+from nemesis_cli.config import NemesisConfig as HttpNemesisConfig
+from nemesis_cli.config import PasswordCredential
+from nemesis_cli.kvstore import KVStore
+from nemesis_cli.mythic_connector import handlers
+from nemesis_cli.mythic_connector.config import (
     DatabaseConfig,
     MythicConfig,
     NetworkingConfig,
@@ -21,14 +22,13 @@ from cli.mythic_connector.config import (
     TokenCredential,
     UsernamePasswordCredential,
 )
-from cli.mythic_connector.config import (
+from nemesis_cli.mythic_connector.config import (
     NemesisConfig as ConnectorNemesisConfig,
 )
-from cli.mythic_connector.db import Database
-from cli.mythic_connector.handlers import FileHandler
-from cli.mythic_connector.sync import SyncService
-from cli.nemesis_client import NemesisClient
-from mythic import mythic
+from nemesis_cli.mythic_connector.db import Database
+from nemesis_cli.mythic_connector.handlers import FileHandler
+from nemesis_cli.mythic_connector.sync import SyncService
+from nemesis_cli.nemesis_client import NemesisClient
 from tests.integration.mythic_surrogate import MythicSurrogate
 from tests.integration.nemesis_surrogate import NemesisSurrogate
 
@@ -384,7 +384,7 @@ async def test_real_cli_dry_run_downloads_without_touching_configured_database(s
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
-        "cli",
+        "nemesis_cli",
         "connect-mythic",
         "--config",
         str(config_path),
@@ -427,7 +427,7 @@ async def test_real_cli_dry_run_downloads_without_touching_configured_database(s
 async def test_service_recovers_from_ws_drop_and_mythic_server_restart(servers, tmp_path, monkeypatch):
     mythic_server, nemesis_server = servers
     cfg = config(mythic_server, nemesis_server, str(tmp_path / "supervisor-state"))
-    import cli.mythic_connector.sync as sync_module
+    import nemesis_cli.mythic_connector.sync as sync_module
 
     monkeypatch.setattr(sync_module, "RECONNECT_DELAYS_SEC", (0.05, 0.05, 0.05))
     service = SyncService(cfg)

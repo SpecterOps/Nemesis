@@ -3,11 +3,11 @@
 import json
 
 import pytest
-from cli.ctl import health
-from cli.ctl.compose import Controller, CtlError, Deployment
-from cli.ctl.config import ConfigError, load_config
-from cli.main import cli
 from click.testing import CliRunner
+from nemesis_cli.ctl import health
+from nemesis_cli.ctl.compose import Controller, CtlError, Deployment
+from nemesis_cli.ctl.config import ConfigError, load_config
+from nemesis_cli.main import cli
 
 
 def ps(*containers: tuple[str, str, str, int]) -> str:

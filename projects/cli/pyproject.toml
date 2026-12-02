@@ -1,10 +1,24 @@
 [project]
-name = "cli"
-version = "0.1.0"
-description = "Nemesis CLI"
-authors = [{name = "SpecterOps"}]
+name = "specterops-nemesis"
+# From the repo's release tags (v2.2.2 -> 2.2.2; later commits -> 2.2.3.devN+g<sha>); see [tool.hatch.version]
+dynamic = ["version"]
+description = "Command-line client for Nemesis: submit files, watch folders, sync C2 downloads, and run deployments"
 readme = "README.md"
-requires-python = ">=3.13,<3.14"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+authors = [{ name = "SpecterOps" }]
+maintainers = [{ name = "SpecterOps" }]
+requires-python = ">=3.13"
+keywords = ["nemesis", "offensive-security", "red-team", "file-analysis", "mythic", "cobalt-strike", "outflank"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+]
 
 dependencies = [
     "aiohttp>=3.13.3,<4.0.0",
@@ -17,7 +31,6 @@ dependencies = [
     "pydantic>=2.10.5,<3.0.0",
     "pydantic-settings>=2.7.1,<3.0.0",
     "pyyaml>=6.0.2,<7.0.0",
-    "common",
     "httpx>=0.28.1,<0.29.0",
     "watchdog>=6.0.0,<7.0.0",
     "cryptography>=50.0.2,<51",
@@ -32,21 +45,34 @@ dev = [
 ]
 
 [project.scripts]
-nemesis = "cli.main:main"
-submit = "cli.main:submit"
-module_runner = "cli.module_runner:main"
-stress_test = "cli.stress_test:main"
+nemesis = "nemesis_cli.main:main"
+
+[project.urls]
+Homepage = "https://github.com/SpecterOps/Nemesis"
+Documentation = "https://specterops.github.io/Nemesis/cli/"
+Source = "https://github.com/SpecterOps/Nemesis/tree/main/projects/cli"
+Issues = "https://github.com/SpecterOps/Nemesis/issues"
+Changelog = "https://github.com/SpecterOps/Nemesis/blob/main/CHANGELOG.md"
 
 [build-system]
-requires = ["hatchling"]
+# hatchling 1.27 for PEP 639 license metadata (license = SPDX expression, license-files)
+requires = ["hatchling>=1.27", "hatch-vcs>=0.4"]
 build-backend = "hatchling.build"
 
+[tool.hatch.version]
+source = "vcs"
+# The git repo is two levels up. Without git metadata (e.g. a Docker build, where .dockerignore drops .git), the
+# version falls back to 0.0.0 rather than failing the build.
+raw-options = { search_parent_directories = true, fallback_version = "0.0.0" }
+
 [tool.hatch.build.targets.wheel]
-packages = ["cli"]
+packages = ["nemesis_cli"]
+
+[tool.hatch.build.targets.sdist]
+# Only what builds the package. The Docker/compose files and tests need the rest of the Nemesis checkout.
+only-include = ["nemesis_cli", "README.md", "LICENSE", "pyproject.toml"]
 
 [tool.uv]
 # gql 3.5.x caps graphql-core <3.2.7; 3.2.12 fixes GHSA-r77w-qph3-7vf8 / GHSA-vj8h-fx38-h3vc
 override-dependencies = ["graphql-core>=3.2.12,<3.3"]
 
-[tool.uv.sources]
-common = { path = "../../libs/common", editable = true }

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from cli.ctl.compose import GENERATED_SECRETS
+from nemesis_cli.ctl.compose import GENERATED_SECRETS
 
 REPO = Path(__file__).resolve().parents[3]
 COMPOSE = REPO / "compose.yaml"

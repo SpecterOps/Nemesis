@@ -5,10 +5,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from cli import file_details
-from cli.file_details import local_file_details
-from cli.submit import create_metadata
-from common.models2.api import FileMetadata
+from nemesis_cli import file_details
+from nemesis_cli.file_details import local_file_details
+from nemesis_cli.shared.api import FileMetadata
+from nemesis_cli.submit import create_metadata
 
 
 def fake_stat(**overrides):

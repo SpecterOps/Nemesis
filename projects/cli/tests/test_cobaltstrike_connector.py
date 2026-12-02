@@ -4,14 +4,14 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from cli.cobaltstrike_connector.cobaltstrike_connector import (
+from nemesis_cli.cobaltstrike_connector.cobaltstrike_connector import (
     run_cobaltstrike_connector,
     setup_cobaltstrike_monitor,
 )
-from cli.config import Config
-from common.models2.api import ErrorResponse, HealthResponse
+from nemesis_cli.config import Config
+from nemesis_cli.shared.api import ErrorResponse, HealthResponse
 
-MODULE = "cli.cobaltstrike_connector.cobaltstrike_connector"
+MODULE = "nemesis_cli.cobaltstrike_connector.cobaltstrike_connector"
 
 
 @pytest.fixture
@@ -128,15 +128,17 @@ async def test_no_servers_skips_preflight(config):
 
 
 def test_cli_failure_exits_nonzero(tmp_path):
-    from cli.main import cli
     from click.testing import CliRunner
+    from nemesis_cli.main import cli
 
     config_path = tmp_path / "connector.yaml"
     config_path.write_text("{}")
     with (
-        patch("cli.main.load_config", return_value=MagicMock()),
-        patch("cli.main.setup_logging") as logging,
-        patch("cli.main.run_cobaltstrike_connector", side_effect=RuntimeError("Nemesis preflight check failed")),
+        patch("nemesis_cli.main.load_config", return_value=MagicMock()),
+        patch("nemesis_cli.main.setup_logging") as logging,
+        patch(
+            "nemesis_cli.main.run_cobaltstrike_connector", side_effect=RuntimeError("Nemesis preflight check failed")
+        ),
     ):
         result = CliRunner().invoke(cli, ["connect-cobaltstrike", "--config", str(config_path)])
     assert result.exit_code == 1

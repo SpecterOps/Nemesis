@@ -7,17 +7,17 @@ from unittest.mock import MagicMock, patch
 
 import certifi
 import pytest
-from cli import tls_trust
-from cli.cobaltstrike_connector.cobaltstrike_client import CobaltStrikeClient
-from cli.config import CobaltStrikeConfig, NemesisConfig, OutflankConfig
-from cli.main import cli
-from cli.monitor import NewFileHandler, monitor_main
-from cli.mythic_connector import config as mythic_config
-from cli.mythic_connector.sync import SyncService
-from cli.nemesis_client import NemesisClient
-from cli.stage1_connector.outflankc2_client import OutflankC2Client
-from cli.submit import submit_files
 from click.testing import CliRunner
+from nemesis_cli import tls_trust
+from nemesis_cli.cobaltstrike_connector.cobaltstrike_client import CobaltStrikeClient
+from nemesis_cli.config import CobaltStrikeConfig, NemesisConfig, OutflankConfig
+from nemesis_cli.main import cli
+from nemesis_cli.monitor import NewFileHandler, monitor_main
+from nemesis_cli.mythic_connector import config as mythic_config
+from nemesis_cli.mythic_connector.sync import SyncService
+from nemesis_cli.nemesis_client import NemesisClient
+from nemesis_cli.stage1_connector.outflankc2_client import OutflankC2Client
+from nemesis_cli.submit import submit_files
 from pydantic import ValidationError
 
 CREDENTIAL = {"username": "u", "password": "p"}
@@ -111,9 +111,9 @@ class TestSubmit:
         target = tmp_path / "file.txt"
         target.write_text("data")
         with (
-            patch("cli.submit.validate_auth", return_value=True),
-            patch("cli.submit.create_http_client") as mock_client,
-            patch("cli.submit.upload_file", return_value=(True, None, 4)),
+            patch("nemesis_cli.submit.validate_auth", return_value=True),
+            patch("nemesis_cli.submit.create_http_client") as mock_client,
+            patch("nemesis_cli.submit.upload_file", return_value=(True, None, 4)),
         ):
             assert submit_files([target], ca_file=str(ca_file)) is True
         assert recorded_cafiles == [str(ca_file)]
@@ -123,33 +123,33 @@ class TestSubmit:
         target = tmp_path / "file.txt"
         target.write_text("data")
         with (
-            patch("cli.submit.validate_auth", return_value=False),
-            patch("cli.submit.create_http_client") as mock_client,
-            patch("cli.submit.logger") as mock_logger,
+            patch("nemesis_cli.submit.validate_auth", return_value=False),
+            patch("nemesis_cli.submit.create_http_client") as mock_client,
+            patch("nemesis_cli.submit.logger") as mock_logger,
         ):
             assert submit_files([target], verify_ssl=False, ca_file=str(ca_file)) is False
         assert mock_client.call_args.kwargs["verify"] is False
         assert any("Ignoring the CA file" in c.args[0] for c in mock_logger.warning.call_args_list)
 
-    @patch("cli.main.submit_main")
+    @patch("nemesis_cli.main.submit_main")
     def test_cli_option(self, mock_submit_main, tmp_path, ca_file):
         result = CliRunner().invoke(cli, ["submit", str(tmp_path), "--ca-file", str(ca_file)])
         assert result.exit_code == 0, result.output
         assert mock_submit_main.call_args.kwargs["ca_file"] == str(ca_file.resolve())
 
-    @patch("cli.main.submit_main")
+    @patch("nemesis_cli.main.submit_main")
     def test_cli_envvar(self, mock_submit_main, tmp_path, ca_file):
         result = CliRunner().invoke(cli, ["submit", str(tmp_path)], env={tls_trust.CA_FILE_ENVVAR: str(ca_file)})
         assert result.exit_code == 0, result.output
         assert mock_submit_main.call_args.kwargs["ca_file"] == str(ca_file.resolve())
 
-    @patch("cli.main.submit_main")
+    @patch("nemesis_cli.main.submit_main")
     def test_cli_default_is_system_store(self, mock_submit_main, tmp_path):
         result = CliRunner().invoke(cli, ["submit", str(tmp_path)])
         assert result.exit_code == 0, result.output
         assert mock_submit_main.call_args.kwargs["ca_file"] is None
 
-    @patch("cli.main.submit_main")
+    @patch("nemesis_cli.main.submit_main")
     def test_cli_rejects_missing_file(self, mock_submit_main, tmp_path):
         result = CliRunner().invoke(cli, ["submit", str(tmp_path), "--ca-file", str(tmp_path / "missing.pem")])
         assert result.exit_code != 0
@@ -161,21 +161,21 @@ class TestSubmit:
 
 
 class TestMonitor:
-    @patch("cli.main.monitor_main")
+    @patch("nemesis_cli.main.monitor_main")
     def test_cli_option(self, mock_monitor_main, tmp_path, ca_file):
         result = CliRunner().invoke(cli, ["monitor", str(tmp_path), "--ca-file", str(ca_file)])
         assert result.exit_code == 0, result.output
         assert mock_monitor_main.call_args.kwargs["ca_file"] == str(ca_file.resolve())
 
-    @patch("cli.monitor.submit_files")
+    @patch("nemesis_cli.monitor.submit_files")
     def test_handler_passes_ca_file(self, mock_submit, ca_file):
         handler = NewFileHandler("h:1", "u", "p", "proj", "agent", MagicMock(), ca_file=str(ca_file))
         handler.submit_path(Path("/tmp/new.txt"))
         assert mock_submit.call_args.kwargs["ca_file"] == str(ca_file)
 
-    @patch("cli.monitor.Observer")
-    @patch("cli.monitor.time.sleep", side_effect=KeyboardInterrupt)
-    @patch("cli.monitor.submit_files", return_value=True)
+    @patch("nemesis_cli.monitor.Observer")
+    @patch("nemesis_cli.monitor.time.sleep", side_effect=KeyboardInterrupt)
+    @patch("nemesis_cli.monitor.submit_files", return_value=True)
     def test_monitor_main_passes_ca_file(self, mock_submit, _sleep, mock_observer, tmp_path, ca_file):
         monitor_main(str(tmp_path), False, "h:1", "u", "p", "proj", "agent", False, 1, False, ca_file=str(ca_file))
         assert mock_submit.call_args.kwargs["ca_file"] == str(ca_file)
@@ -211,7 +211,7 @@ class TestNemesisClient:
     @pytest.mark.asyncio
     async def test_uses_config_ca_file(self, ca_file, recorded_cafiles):
         cfg = NemesisConfig(url="https://n:7443", credential=CREDENTIAL, ca_file=str(ca_file))
-        with patch("cli.nemesis_client.httpx.AsyncClient") as mock_client:
+        with patch("nemesis_cli.nemesis_client.httpx.AsyncClient") as mock_client:
             mock_client.return_value.aclose = MagicMock()
             client = NemesisClient(cfg)
             await client.__aenter__()
@@ -223,7 +223,7 @@ class TestNemesisClient:
     async def test_explicit_ca_file_and_disabled_verification(self, ca_file):
         cfg = NemesisConfig(url="https://n:7443", credential=CREDENTIAL)
         assert NemesisClient(cfg, ca_file=str(ca_file)).ca_file == str(ca_file)
-        with patch("cli.nemesis_client.httpx.AsyncClient") as mock_client:
+        with patch("nemesis_cli.nemesis_client.httpx.AsyncClient") as mock_client:
             await NemesisClient(cfg, verify_ssl=False, ca_file=str(ca_file)).__aenter__()
         assert mock_client.call_args.kwargs["verify"] is False
 

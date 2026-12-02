@@ -4,7 +4,7 @@ import sys
 import textwrap
 
 import pytest
-from cli.kvstore import KVStore, StoreLockedError, _prefix_upper_bound
+from nemesis_cli.kvstore import KVStore, StoreLockedError, _prefix_upper_bound
 
 
 @pytest.fixture
@@ -86,7 +86,7 @@ def test_second_process_cannot_open_a_store_in_use(tmp_path):
         db.put("key", "value")
         script = textwrap.dedent(
             f"""
-            from cli.kvstore import KVStore, StoreLockedError
+            from nemesis_cli.kvstore import KVStore, StoreLockedError
             try:
                 KVStore({str(path)!r})
             except StoreLockedError:

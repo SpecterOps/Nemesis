@@ -3,8 +3,8 @@
 from pathlib import Path
 
 import pytest
-from cli.main import cli
 from click.testing import CliRunner
+from nemesis_cli.main import cli
 
 
 @pytest.mark.parametrize("command", ["connect-outflank", "connect-cobaltstrike"])

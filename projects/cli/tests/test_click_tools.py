@@ -2,8 +2,8 @@
 
 import json
 
-from cli import module_runner, stress_test
 from click.testing import CliRunner
+from nemesis_cli import module_runner, stress_test
 
 
 def test_module_runner_runs_the_analyzer(tmp_path, monkeypatch):

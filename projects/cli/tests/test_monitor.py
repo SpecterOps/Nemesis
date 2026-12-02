@@ -8,8 +8,8 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from cli import monitor
-from cli.monitor import FileStabilityTracker, NewFileHandler
+from nemesis_cli import monitor
+from nemesis_cli.monitor import FileStabilityTracker, NewFileHandler
 from watchdog.events import (
     DirCreatedEvent,
     FileClosedEvent,

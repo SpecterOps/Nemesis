@@ -1,6 +1,6 @@
 #!/bin/bash
 # TLS certificate for Traefik (infra/traefik/certs/server.crt + server.key). Sourced by tools/nemesis-ctl.sh after
-# lib/env_secrets.sh; the CLI port is projects/cli/cli/ctl/tlscert.py and must behave the same.
+# lib/env_secrets.sh; the CLI port is projects/cli/nemesis_cli/ctl/tlscert.py and must behave the same.
 
 # Marks certificates this script made, so it renews only its own (a user's certificate only gets a warning)
 SELF_SIGNED_ORG="Nemesis self-signed"

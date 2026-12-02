@@ -35,7 +35,7 @@ To use the Nemesis CLI locally or for development, install at least Python 3.12.
 ```bash
 cd Nemesis/projects/cli
 uv sync
-uv run python -m cli <command>
+uv run python -m nemesis_cli <command>
 ```
 
 ## Timestamps
@@ -86,7 +86,7 @@ turned off (`--ignore-cert-errors` or `validate_https_certs: false`), the CA fil
 | `connect-mythic` | `nemesis.ca_file` in the config | `networking.ca_file` in the config |
 
 ```bash
-uv run python -m cli submit /path/to/file --ca-file infra/traefik/certs/server.crt
+uv run python -m nemesis_cli submit /path/to/file --ca-file infra/traefik/certs/server.crt
 
 # Docker helpers mount the file into the container for you
 NEMESIS_CA_FILE=infra/traefik/certs/server.crt ./tools/submit.sh /path/to/file
@@ -145,7 +145,7 @@ The `./tools/submit.sh` script wraps the docker syntax automatically.
 ```bash
 # Submit a single file w/ local env
 cd Nemesis/projects/cli
-uv run python -m cli submit /data/file
+uv run python -m nemesis_cli submit /data/file
 ```
 
 ### Options Reference
@@ -153,7 +153,7 @@ uv run python -m cli submit /data/file
 **See all ./tools/submit.sh options:**
 ```bash
 % ./tools/submit.sh --help
-Usage: python -m cli submit [OPTIONS] PATHS...
+Usage: python -m nemesis_cli submit [OPTIONS] PATHS...
 
   Submit files to Nemesis for processing
 
@@ -266,7 +266,7 @@ docker run \
 # Monitor a directory w/ local env
 cd Nemesis/projects/cli
 uv sync
-uv run python -m cli monitor /path/to/directory
+uv run python -m nemesis_cli monitor /path/to/directory
 ```
 
 ### Options Reference
@@ -294,7 +294,9 @@ The `./tools/mythic_connect.sh` script wraps the docker syntax automatically.
 
 ### Configuration
 
-Create a configuration file (e.g., `settings_mythic.yaml`):
+Create a configuration file (e.g., `settings_mythic.yaml`; `nemesis connect-mythic --showconfig` prints a commented
+example). Without `--config`, the connector looks for `settings_mythic.yaml` in the current directory, then
+`~/.config/nemesis/` and `/etc/xdg/nemesis/`:
 
 ```yaml
 mythic:
@@ -392,7 +394,8 @@ Ingest data from Cobalt Strike into Nemesis.
 
 ### Configuration
 
-Create a configuration file (e.g., `settings_cobaltstrike.yaml`):
+Create a configuration file (e.g., `settings_cobaltstrike.yaml`; `--showconfig` prints an example, and without
+`--config` the same places as for Mythic are searched):
 
 ```yaml
 cache_db_path: "~/.local/state/nemesis/connectors"
@@ -448,7 +451,8 @@ Ingest data from Outflank Stage1 C2 into Nemesis.
 
 ### Configuration
 
-Create a configuration file (e.g., `settings_outflank.yaml`):
+Create a configuration file (e.g., `settings_outflank.yaml`; `--showconfig` prints an example, and without
+`--config` the same places as for Mythic are searched):
 
 ```yaml
 cache_db_path: "~/.local/state/nemesis/connectors"

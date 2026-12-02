@@ -4,12 +4,12 @@ import re
 from pathlib import Path
 
 import pytest
-from cli.ctl import compose
-from cli.ctl.compose import Controller, Deployment, compose_command
-from cli.ctl.config import MICROSOFT_SYMBOL_SHARDS, ConfigError, egress_environment, load_config
-from cli.ctl.settings import load_effective_config
-from cli.main import cli
 from click.testing import CliRunner
+from nemesis_cli.ctl import compose
+from nemesis_cli.ctl.compose import Controller, Deployment, compose_command
+from nemesis_cli.ctl.config import MICROSOFT_SYMBOL_SHARDS, ConfigError, egress_environment, load_config
+from nemesis_cli.ctl.settings import load_effective_config
+from nemesis_cli.main import cli
 
 
 @pytest.fixture

@@ -1,5 +1,5 @@
 """Connector settings: flags > NEMESIS_<CONNECTOR>__* environment variables > the YAML file > defaults
-(cli/config.py for Outflank and Cobalt Strike, cli/mythic_connector/config.py for Mythic)."""
+(nemesis_cli/config.py for Outflank and Cobalt Strike, nemesis_cli/mythic_connector/config.py for Mythic)."""
 
 import json
 import os
@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 import yaml
-from cli.config import env_prefix, load_config
-from cli.main import apply_ignore_cert_errors
-from cli.mythic_connector import config as mythic_config
+from nemesis_cli.config import env_prefix, load_config
+from nemesis_cli.main import apply_ignore_cert_errors
+from nemesis_cli.mythic_connector import config as mythic_config
 from pydantic import ValidationError
 
-SETTINGS_DIR = Path(__file__).resolve().parent.parent
+SETTINGS_DIR = Path(__file__).resolve().parent.parent / "nemesis_cli" / "examples"
 
 
 @pytest.fixture(autouse=True)

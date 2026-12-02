@@ -18,8 +18,8 @@ from pathlib import Path
 
 import pytest
 import yaml
-from cli.ctl import sizing
-from cli.ctl.config import MICROSOFT_SYMBOL_SHARDS
+from nemesis_cli.ctl import sizing
+from nemesis_cli.ctl.config import MICROSOFT_SYMBOL_SHARDS
 
 REPO = Path(__file__).resolve().parents[3]
 COMPOSE = REPO / "compose.yaml"
