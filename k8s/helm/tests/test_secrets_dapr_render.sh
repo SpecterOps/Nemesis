@@ -140,6 +140,7 @@ ALLOWED = {
     "agents": PG | S3 | {"HASURA_ADMIN_SECRET", "LITELLM_ADMIN_KEY"},
     "titus-scanner": set(),
     "dotnet-service": set(),
+    "decompiler-service": PG | S3,
     "gotenberg": set(),
 }
 for name, objs in (("full", full), ("minimal", docs("minimal.yaml"))):

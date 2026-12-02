@@ -195,7 +195,7 @@ def restrict_egress(objs):
 
 DNS_POLICIES = {"allow-nemesis-dns", "restrict-dns-egress"}
 egress = restrict_egress(objs)
-parsers = {"file-enrichment", "document-conversion", "titus-scanner", "dotnet-service", "gotenberg"}
+parsers = {"file-enrichment", "document-conversion", "titus-scanner", "dotnet-service", "decompiler-service", "gotenberg"}
 # Pods that used to reach the internet directly: now only through the egress proxy
 proxied = {"alerting", "jupyter", "litellm", "phoenix", "agents"}
 check(f"egress is restricted for every parser pod, every former internet client and the proxy (got {sorted(egress)})",

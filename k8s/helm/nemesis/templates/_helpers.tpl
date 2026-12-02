@@ -356,6 +356,7 @@ Every Dapr app except gotenberg, which renders attacker-influenced HTML and must
 - {{ .Values.documentConversion.dapr.appId }}
 - {{ .Values.titusScanner.dapr.appId }}
 - {{ .Values.dotnetService.dapr.appId }}
+- {{ .Values.decompilerService.dapr.appId }}
 - {{ .Values.alerting.dapr.appId }}
 - {{ .Values.housekeeping.dapr.appId }}
 - {{ .Values.llm.agents.dapr.appId }}
