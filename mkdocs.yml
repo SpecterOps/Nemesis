@@ -17,6 +17,7 @@ nav:
   - Usage:
     - usage_guide.md
     - enrichment_configuration.md
+    - Settings in Three Places: configuration.md
     - alerting.md
     - cli.md
     - agents.md

@@ -148,6 +148,11 @@ Both require Docker to build images.
 ./k8s/scripts/build-and-load-k3s.sh web-api frontend
 ```
 
+## Settings
+
+The chart's values (`helm/nemesis/values.yaml`) are separate from the `nemesis` CLI's `nemesis.toml` and Docker
+Compose's `.env`. [Settings in Three Places](../docs/configuration.md) shows where each setting lives in all three.
+
 ## Deploy Script Usage
 
 ```bash

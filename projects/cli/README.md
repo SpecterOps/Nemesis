@@ -134,6 +134,9 @@ The connectors read their YAML file (`-c`) the same way: `NEMESIS_MYTHIC__`, `NE
 `--ignore-cert-errors` overrides both. Connector state defaults to `$XDG_STATE_HOME/nemesis/connectors`
 (`~/.local/state/...`).
 
+[Settings in Three Places](../../docs/configuration.md) maps each `nemesis.toml` key and service setting to its
+environment variable, `.env` name and Helm value.
+
 ### Connector startup checks
 
 Normal C2 connector runs (Mythic, Outflank, and Cobalt Strike) check Nemesis at
