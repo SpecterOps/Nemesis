@@ -5,6 +5,11 @@
 # Exit on any error, and on unset variables.
 set -euo pipefail
 
+# Deprecated: the nemesis CLI (projects/cli, `nemesis start|stop|clean`) takes the same arguments and will replace
+# this script. On stderr, so it never mixes with output a caller parses.
+echo "DEPRECATED: tools/nemesis-ctl.sh will be replaced by the nemesis CLI in a future release." \
+  "It takes the same arguments: (cd projects/cli && uv run nemesis ${*:-start prod})" >&2
+
 # --- Functions ---
 usage() {
   cat << EOF

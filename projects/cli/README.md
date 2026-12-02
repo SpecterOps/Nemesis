@@ -35,7 +35,8 @@ Monitor a directory for new files and automatically submit them to Nemesis.
 ### start / stop / clean (deploying Nemesis)
 Python versions of `tools/nemesis-ctl.sh` that take the same arguments, run the same `docker compose`
 commands, and generate missing secrets in `.env` the same way, so either tool can manage a deployment.
-The bash script still works and is unchanged. One addition is CLI-only: in prod, `start` runs extra
+The bash script still works but is deprecated (it prints a warning) and will be replaced by this CLI in a future
+release. One addition is CLI-only: in prod, `start` runs extra
 file-enrichment replicas on machines with enough CPUs (see below); with one replica the commands are identical.
 
 ```bash
