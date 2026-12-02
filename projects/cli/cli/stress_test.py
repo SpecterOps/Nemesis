@@ -1,4 +1,3 @@
-import argparse
 import asyncio
 import json
 import logging
@@ -8,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import aiohttp
+import click
 
 
 @dataclass
@@ -99,22 +99,12 @@ class APIStressTest:
                 self.logger.error(f"Error {i + 1}: {result.error}")
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Stress test the file upload API")
-    parser.add_argument("file_path", help="Path to the file to upload")
-    parser.add_argument("num_submissions", type=int, help="Number of times to submit the file")
-    parser.add_argument(
-        "--base-url", default="https://localhost", help="Base URL for the API (default: https://localhost)"
-    )
-
-    args = parser.parse_args()
-
-    # Validate file exists
-    if not Path(args.file_path).exists():
-        print(f"Error: File {args.file_path} does not exist")
-        return
-
-    stress_test = APIStressTest(args.file_path, args.num_submissions, args.base_url)
+@click.command(help="Stress test the file upload API: submit FILE_PATH NUM_SUBMISSIONS times.")
+@click.argument("file_path", type=click.Path(exists=True, dir_okay=False))
+@click.argument("num_submissions", type=click.IntRange(min=1))
+@click.option("--base-url", default="https://localhost", show_default=True, help="Base URL of the API.")
+def main(file_path: str, num_submissions: int, base_url: str) -> None:
+    stress_test = APIStressTest(file_path, num_submissions, base_url)
 
     # Run the stress test
     asyncio.run(stress_test.run_stress_test())

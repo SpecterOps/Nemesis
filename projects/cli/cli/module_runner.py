@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-import argparse
 import json
 import logging
 import subprocess
 import sys
 from pathlib import Path
+
+import click
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
@@ -56,41 +57,32 @@ def run_analyzer(module_path: Path, target_file: Path, use_uv: bool = True):
         return None
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Run enrichment module analyzer on a file")
-    parser.add_argument(
-        "module_path", type=str, help="Path to the module directory (e.g., ./enrichment_modules/dotnet_analyzer)"
-    )
-    parser.add_argument("target_file", type=str, help="Path to the file to analyze")
-    parser.add_argument("--skip-deps", action="store_true", help="Skip uv dependency installation")
-    parser.add_argument("--no-uv", action="store_true", help="Run without uv (directly with Python)")
-    args = parser.parse_args()
+@click.command()
+@click.argument(
+    "module_path",
+    type=click.Path(exists=True, file_okay=False, resolve_path=True, path_type=Path),
+)
+@click.argument("target_file", type=click.Path(exists=True, dir_okay=False, resolve_path=True, path_type=Path))
+@click.option("--skip-deps", is_flag=True, help="Skip uv dependency installation.")
+@click.option("--no-uv", is_flag=True, help="Run without uv (directly with Python).")
+def main(module_path: Path, target_file: Path, skip_deps: bool, no_uv: bool) -> None:
+    """Run an enrichment module's analyzer on TARGET_FILE and print its result as JSON.
 
-    # Convert paths to Path objects and verify they exist
-    module_path = Path(args.module_path).resolve()
-    target_file = Path(args.target_file).resolve()
-
-    if not module_path.exists() or not module_path.is_dir():
-        logger.error(f"Module path does not exist or is not a directory: {module_path}")
-        sys.exit(1)
-
-    if not target_file.exists() or not target_file.is_file():
-        logger.error(f"Target file does not exist or is not a file: {target_file}")
-        sys.exit(1)
-
+    MODULE_PATH is the module directory, e.g. ./enrichment_modules/dotnet_analyzer.
+    """
     analyzer_path = module_path / "analyzer.py"
     if not analyzer_path.exists():
         logger.error(f"analyzer.py not found in module directory: {analyzer_path}")
         sys.exit(1)
 
     # Handle uv installation if needed
-    if not args.no_uv and not args.skip_deps:
+    if not no_uv and not skip_deps:
         if not install_uv_dependencies(module_path):
             logger.error("Failed to install dependencies")
             sys.exit(1)
 
     # Run the analyzer
-    result = run_analyzer(module_path, target_file, use_uv=not args.no_uv)
+    result = run_analyzer(module_path, target_file, use_uv=not no_uv)
     if result:
         print(json.dumps(result, indent=2))
     else:
