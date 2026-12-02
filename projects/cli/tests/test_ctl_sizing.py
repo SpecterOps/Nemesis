@@ -22,9 +22,43 @@ def test_auto_replicas(cpus, replicas):
 
 
 def test_detect_cpus_prefers_the_override(monkeypatch):
+    monkeypatch.setattr(sizing, "docker_cpus", lambda: None)
     monkeypatch.setattr(sizing.os, "process_cpu_count", lambda: 32)
     assert sizing.detect_cpus({"NEMESIS_CPUS": "6"}) == 6
     assert sizing.detect_cpus({}) == 32
+
+
+def test_detect_cpus_uses_dockers_count_before_the_hosts(monkeypatch):
+    """On macOS containers run in Docker Desktop's VM, which usually has fewer CPUs than the Mac."""
+    monkeypatch.setattr(sizing, "docker_cpus", lambda: 8)
+    monkeypatch.setattr(sizing.os, "process_cpu_count", lambda: 12)
+    assert sizing.detect_cpus({}) == 8
+    assert sizing.detect_cpus({"NEMESIS_CPUS": "2"}) == 2  # the override still wins
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        (subprocess.CompletedProcess([], 0, "8\n", ""), 8),
+        (subprocess.CompletedProcess([], 1, "", "Cannot connect to the Docker daemon"), None),
+        (subprocess.CompletedProcess([], 0, "", ""), None),
+        (subprocess.CompletedProcess([], 0, "0\n", ""), None),
+        (FileNotFoundError("docker"), None),
+        (subprocess.TimeoutExpired(["docker"], 10), None),
+    ],
+)
+def test_docker_cpus(monkeypatch, result, expected):
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    monkeypatch.setattr(sizing.subprocess, "run", fake_run)
+    assert sizing.docker_cpus() == expected
+    assert calls == [["docker", "info", "--format", "{{.NCPU}}"]]
 
 
 @pytest.mark.parametrize("value", ["0", "-2", "eight", "1.5"])

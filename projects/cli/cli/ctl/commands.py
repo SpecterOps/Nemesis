@@ -68,13 +68,18 @@ def _location_options(f: Callable) -> Callable:
     return f
 
 
-def _deploy_options(f: Callable) -> Callable:
-    """ENVIRONMENT argument, profile switches, --dry-run, and the location options."""
-    f = click.option("--dry-run", is_flag=True, help="Print the docker commands without running them.")(f)
+def _profile_options(f: Callable) -> Callable:
     for profile in reversed(PROFILES):
         f = click.option(
             f"--{profile}/--no-{profile}", default=None, help=f"Enable or disable {_PROFILE_HELP[profile]}."
         )(f)
+    return f
+
+
+def _deploy_options(f: Callable) -> Callable:
+    """ENVIRONMENT argument, profile switches, --dry-run, and the location options."""
+    f = click.option("--dry-run", is_flag=True, help="Print the docker commands without running them.")(f)
+    f = _profile_options(f)
     f = _location_options(f)
     f = click.argument("environment", type=click.Choice(ENVIRONMENTS), required=False)(f)
     return f
@@ -289,9 +294,12 @@ def config_group():
 
 @config_group.command("show")
 @click.argument("environment", type=click.Choice(ENVIRONMENTS), required=False)
+@_profile_options
 @_location_options
 @_start_options
-def config_show(environment, config_path, project_dir, build, wait, wait_timeout, enrichment_replicas):
+def config_show(
+    environment, monitoring, jupyter, llm, config_path, project_dir, build, wait, wait_timeout, enrichment_replicas
+):
     """Show the settings `start` would use with these flags, and where each one came from (a flag, an environment
     variable, a file, or the default)."""
     try:
@@ -302,6 +310,15 @@ def config_show(environment, config_path, project_dir, build, wait, wait_timeout
         )
     except ConfigError as e:
         raise click.ClickException(str(e)) from e
+    profiles = list(cfg.profiles)
+    for name, enabled in {"monitoring": monitoring, "jupyter": jupyter, "llm": llm}.items():
+        if enabled is True and name not in profiles:
+            profiles.append(name)
+        elif enabled is False and name in profiles:
+            profiles.remove(name)
+    if profiles != cfg.profiles:
+        cfg.profiles = profiles
+        cfg.sources["profiles"] = FLAG
 
     def line(name: str, value: object, key: str | None = None, width: int = 15) -> None:
         source = cfg.source_of(key) if key else None

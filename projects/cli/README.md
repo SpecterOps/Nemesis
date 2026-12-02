@@ -78,12 +78,11 @@ compose override under `~/.local/state/nemesis/deployments/` that `stop`, `clean
 Starting with fewer replicas removes the extra ones. Dev always runs one instance. Stop a deployment with replicas
 using `nemesis stop`: `tools/nemesis-ctl.sh stop` doesn't know about them.
 
-Defaults for the environment, profiles and `--build` can be kept in a `nemesis.toml`, so `stop` and
-`clean` always match what `start` used. `nemesis.toml.example` at the repo root shows every setting; copy it to
-`nemesis.toml` (git-ignored), or let `uv run nemesis config init` write the same file there (`--user` writes
-`~/.config/nemesis/nemesis.toml` instead). The first file found is used:
-`--config`/`$NEMESIS_CONFIG`, then `<repo>/nemesis.toml`, then the user file. Flags override the file,
-and `--no-<profile>` turns off a profile the file enables.
+Defaults for the environment, profiles and `--build` can be kept in a `nemesis.toml`, so `stop` and `clean` always
+match what `start` used. `nemesis.toml.example` at the repo root shows every setting; copy it to `nemesis.toml`
+(git-ignored), or let `uv run nemesis config init` write the same file there (`--user` writes
+`~/.config/nemesis/nemesis.toml` instead). See [Configuration](#configuration) for how files, environment variables and
+flags combine; `--no-<profile>` turns off a profile a file or variable enables.
 
 ```toml
 [deploy]
@@ -92,11 +91,45 @@ profiles = ["monitoring", "llm"]
 build = false
 wait = true               # start: wait until services are healthy
 # wait_timeout = 600       # seconds
-# phoenix_enabled = true   # $PHOENIX_ENABLED overrides this
-# enrichment_replicas = "auto"   # prod: or a count; $NEMESIS_ENRICHMENT_REPLICAS overrides this
+# phoenix_enabled = true
+# enrichment_replicas = "auto"   # prod: or a count
 ```
 
-`uv run nemesis config show` prints the settings in effect and which file they came from.
+`uv run nemesis config show` (with the same arguments as `start`) prints each setting and where it came from.
+
+### Configuration
+
+Every CLI setting follows one precedence, highest first ([Twelve-Factor](https://12factor.net/config) style, with
+[XDG](https://specifications.freedesktop.org/basedir-spec/latest/) paths on both Linux and macOS):
+
+1. command-line flags
+2. environment variables
+3. config files, merged key by key (a key a higher file doesn't set keeps the lower file's value)
+4. built-in defaults
+
+For `start`/`stop`/`clean`/`status`/`logs`, the `nemesis.toml` files are, highest first: `--config` / `$NEMESIS_CONFIG`,
+`<checkout>/nemesis.toml`, `$XDG_CONFIG_HOME/nemesis/nemesis.toml` (default `~/.config/...`), then
+`$XDG_CONFIG_DIRS/nemesis/nemesis.toml` (default `/etc/xdg/...`). Their environment variables:
+
+| Setting | Variable |
+|---|---|
+| `deploy.environment` | `NEMESIS_ENVIRONMENT` |
+| `deploy.profiles` | `NEMESIS_PROFILES` (comma-separated) |
+| `deploy.build`, `deploy.wait` | `NEMESIS_BUILD`, `NEMESIS_WAIT` (`true`/`false`) |
+| `deploy.wait_timeout` | `NEMESIS_WAIT_TIMEOUT` |
+| `deploy.enrichment_replicas` | `NEMESIS_ENRICHMENT_REPLICAS` |
+| `deploy.phoenix_enabled` | `PHOENIX_ENABLED` |
+| `egress.<role>`, `egress.ports` | `EGRESS_PROXY_<ROLE>_ALLOW`, `EGRESS_PROXY_ALLOWED_PORTS` (comma-separated) |
+| `symbols.stores` | `SYMBOL_STORES` (JSON) |
+
+`NEMESIS_CONFIG` and `NEMESIS_PROJECT_DIR` pick the file and the checkout. An empty variable counts as unset, except
+an `EGRESS_PROXY_*_ALLOW` one, which allows nothing. A bad value fails with the file or variable named.
+
+The connectors read their YAML file (`-c`) the same way: `NEMESIS_MYTHIC__`, `NEMESIS_OUTFLANK__` or
+`NEMESIS_COBALTSTRIKE__` followed by the setting's keys joined by `__` overrides it (e.g.
+`NEMESIS_MYTHIC__DB__PATH=/state`, `NEMESIS_OUTFLANK__NEMESIS__EXPIRATION_DAYS=30`; lists and tables as JSON), and
+`--ignore-cert-errors` overrides both. Connector state defaults to `$XDG_STATE_HOME/nemesis/connectors`
+(`~/.local/state/...`).
 
 ### Connector startup checks
 
@@ -233,6 +266,16 @@ The folder monitor uploads a file once its size and modification time have not c
 two seconds (or, on Linux, as soon as the writer closes it). Every file is uploaded regardless of
 its name, including temporary, partial, lock and macOS metadata files; a file renamed into place is
 uploaded under its new name. This works the same on Linux and macOS.
+
+## Platforms
+
+Linux and macOS are supported; CI runs the tests on both (`.github/workflows/cli-tests.yml`).
+- Config and state live in the XDG directories on both (`~/.config/nemesis`, `~/.local/state/nemesis`; not
+  `~/Library`), honoring `XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS` and `XDG_STATE_HOME`.
+- The CLI needs no OpenSSL or GNU tools: its TLS certificate is made with the `cryptography` library.
+- On macOS, `start` sizes file-enrichment replicas to Docker Desktop's VM (`docker info`), not the Mac's CPUs.
+- The dev compose files use host networking, which on macOS needs a recent Docker Desktop with host networking
+  enabled; prod doesn't depend on it.
 
 ## Additional Tools
 

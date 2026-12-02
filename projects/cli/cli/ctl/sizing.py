@@ -1,4 +1,4 @@
-"""File-enrichment replicas sized to the host's CPUs (prod only).
+"""File-enrichment replicas sized to the CPUs Docker has (prod only).
 
 One file-enrichment process tops out at about one core: its workflows run on a single asyncio event loop. Extra
 replicas, each a file-enrichment container with its own Dapr sidecar under the same app ID, share the work. Measured
@@ -13,8 +13,11 @@ stop/clean/status/logs include the replicas the last start created.
 import hashlib
 import json
 import os
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
+
+from cli import xdg
 
 REPLICAS_ENVVAR = "NEMESIS_ENRICHMENT_REPLICAS"
 CPUS_ENVVAR = "NEMESIS_CPUS"
@@ -31,8 +34,22 @@ class SizingError(ValueError):
     """An invalid replica count or CPU override."""
 
 
+def docker_cpus(timeout: float = 10) -> int | None:
+    """The CPUs Docker gives containers (`docker info`): the host's on Linux, Docker Desktop's VM on macOS, which
+    usually has fewer than the Mac. None when Docker can't be asked."""
+    try:
+        out = subprocess.run(
+            ["docker", "info", "--format", "{{.NCPU}}"], capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    value = out.stdout.strip()
+    return int(value) if out.returncode == 0 and value.isdecimal() and int(value) > 0 else None
+
+
 def detect_cpus(environ: Mapping[str, str]) -> int:
-    """CPUs available to Nemesis: $NEMESIS_CPUS, else the CPUs this process may run on."""
+    """CPUs available to Nemesis: $NEMESIS_CPUS, else the CPUs Docker gives containers, else the CPUs this process
+    may run on."""
     if value := environ.get(CPUS_ENVVAR, "").strip():
         try:
             cpus = int(value)
@@ -41,7 +58,7 @@ def detect_cpus(environ: Mapping[str, str]) -> int:
         if cpus < 1:
             raise SizingError(f"{CPUS_ENVVAR} must be a positive whole number, got '{value}'.")
         return cpus
-    return os.process_cpu_count() or os.cpu_count() or 1
+    return docker_cpus() or os.process_cpu_count() or os.cpu_count() or 1
 
 
 def auto_replicas(cpus: int) -> int:
@@ -66,9 +83,8 @@ def parse_replicas(value: object) -> int | None:
 
 def override_path(project_dir: Path, environ: Mapping[str, str]) -> Path:
     """Per-checkout location: $XDG_STATE_HOME/nemesis/deployments/<checkout hash>/compose.replicas.yaml."""
-    base = environ.get("XDG_STATE_HOME") or str(Path(environ.get("HOME") or Path.home()) / ".local" / "state")
     key = hashlib.sha256(str(project_dir.resolve()).encode()).hexdigest()[:12]
-    return Path(base) / "nemesis" / "deployments" / key / OVERRIDE_NAME
+    return xdg.state_home(environ) / "nemesis" / "deployments" / key / OVERRIDE_NAME
 
 
 def replica_services(replicas: int) -> list[str]:

@@ -290,3 +290,10 @@ def test_a_flag_beats_the_environment_for_start(checkout, recorded):
 def test_a_bad_variable_stops_the_command(checkout):
     result = invoke("start", "prod", "--project-dir", str(checkout), env={"NEMESIS_BUILD": "maybe"})
     assert result.exit_code == 1 and "$NEMESIS_BUILD must be true or false" in result.output
+
+
+def test_config_show_applies_profile_switches(checkout):
+    toml(checkout / "nemesis.toml", deploy(environment="prod") + 'profiles = ["monitoring"]\n')
+    result = invoke("config", "show", "--llm", "--no-monitoring", "--project-dir", str(checkout))
+    assert result.exit_code == 0, result.output
+    assert "profiles        = llm  (from: flag)" in result.output
