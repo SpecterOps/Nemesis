@@ -1,13 +1,13 @@
 """Main controller for document_conversion service."""
 
 import asyncio
-import os
 from contextlib import AsyncExitStack, asynccontextmanager
 
 import asyncpg
 import document_conversion.global_vars as global_vars
 import jpype
 from common.db import get_postgres_connection_str, skip_session_reset
+from common.env_hints import warn_unknown_env
 from common.logger import WORKFLOW_CLIENT_LOG_LEVEL, get_logger
 from common.queues import DOCUMENT_CONVERSION_INPUT_TOPIC, DOCUMENT_CONVERSION_PUBSUB
 from common.tracing import setup_tracing
@@ -17,6 +17,7 @@ from dapr.ext.fastapi import DaprApp
 from dapr.ext.workflow import DaprWorkflowClient
 from dapr.ext.workflow.aio import DaprWorkflowClient as AsyncDaprWorkflowClient
 from dapr.ext.workflow.logger.options import LoggerOptions
+from document_conversion.settings import Settings, get_settings
 from fastapi import FastAPI
 
 from .activities.extract_text import init_tika
@@ -27,7 +28,7 @@ from .workflow_manager import max_parallel_workflows, max_workflow_execution_tim
 logger = get_logger(__name__)
 
 # Configuration
-dapr_port = os.getenv("DAPR_HTTP_PORT", 3500)
+dapr_port = get_settings().dapr_http_port
 
 logger.info(f"max_parallel_workflows: {max_parallel_workflows}")
 logger.info(f"max_workflow_execution_time: {max_workflow_execution_time}")
@@ -35,8 +36,8 @@ logger.info(f"max_workflow_execution_time: {max_workflow_execution_time}")
 postgres_connection_string = get_postgres_connection_str()
 
 # Workflow purge interval in seconds
-workflow_purge_interval = int(os.getenv("WORKFLOW_PURGE_INTERVAL_SECONDS", "30"))
-workflow_purge_grace_seconds = int(os.getenv("WORKFLOW_PURGE_GRACE_SECONDS", "60"))
+workflow_purge_interval = get_settings().workflow_purge_interval_seconds
+workflow_purge_grace_seconds = get_settings().workflow_purge_grace_seconds
 
 
 async def cancel_task(task: asyncio.Task | None, task_name: str) -> None:
@@ -59,6 +60,8 @@ async def cancel_task(task: asyncio.Task | None, task_name: str) -> None:
 async def lifespan(app: FastAPI):
     """Lifespan manager for FastAPI - handles startup and shutdown events."""
     logger.info("Initializing application")
+    # Variables that look meant for this service but aren't read as written (typos, wrong case or underscores)
+    warn_unknown_env(Settings, logger)
 
     # Set the FastAPI event loop for async workflow activities
     loop = asyncio.get_running_loop()
