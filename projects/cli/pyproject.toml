@@ -70,7 +70,11 @@ packages = ["nemesis_cli"]
 
 [tool.hatch.build.targets.sdist]
 # Only what builds the package. The Docker/compose files and tests need the rest of the Nemesis checkout.
-only-include = ["nemesis_cli", "README.md", "LICENSE", "pyproject.toml"]
+# hatch_build.py adds the deployment bundle (nemesis_cli/deploy/) from the checkout.
+only-include = ["nemesis_cli", "hatch_build.py", "README.md", "LICENSE", "pyproject.toml"]
+
+# The deployment bundle for `nemesis init` (hatch_build.py, nemesis_cli/ctl/bundle.py)
+[tool.hatch.build.hooks.custom]
 
 [tool.uv]
 # gql 3.5.x caps graphql-core <3.2.7; 3.2.12 fixes GHSA-r77w-qph3-7vf8 / GHSA-vj8h-fx38-h3vc

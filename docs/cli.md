@@ -29,8 +29,20 @@ The helper scripts `./tools/submit.sh`, `./tools/monitor_folder.sh`, and `./tool
 
 If you want to manually build the docker images, see [the Nemesis CLI project's README](https://github.com/SpecterOps/Nemesis/blob/main/projects/cli/README.md).
 
+### pip / pipx
+
+The CLI is also a Python package (`specterops-nemesis`, Python 3.13+) that installs a `nemesis` command:
+
+```bash
+pipx install "git+https://github.com/SpecterOps/Nemesis#subdirectory=projects/cli"   # or: uv tool install ...
+```
+
+Installed this way it can also deploy Nemesis without a checkout of the repo: `nemesis init` writes the compose file
+and its configuration to `~/.local/share/nemesis`, and `nemesis start prod` then runs the images released with that CLI
+version. See [the CLI README](https://github.com/SpecterOps/Nemesis/blob/main/projects/cli/README.md#deploying-without-a-checkout).
+
 ### Local Method (Development)
-To use the Nemesis CLI locally or for development, install at least Python 3.12.8 and [install uv](https://docs.astral.sh/uv/getting-started/installation/). Then, run the following:
+To use the Nemesis CLI locally or for development, install at least Python 3.13 and [install uv](https://docs.astral.sh/uv/getting-started/installation/). Then, run the following:
 
 ```bash
 cd Nemesis/projects/cli

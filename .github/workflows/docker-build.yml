@@ -8,8 +8,9 @@ on:
       - 'libs/**'
       - 'projects/**'
 
-    # # To run when release tags are created:
-    # tags: [ "v*.*.*" ]
+    # Release tags: images tagged with the release (e.g. v2.2.3), which a deployment made by `nemesis init` pins to
+    # (paths are not checked for tag pushes)
+    tags: [ "v*.*.*" ]
   workflow_dispatch: # For manual triggering
 
 env:

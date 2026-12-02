@@ -21,6 +21,7 @@ from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 from nemesis_cli import xdg
+from nemesis_cli.ctl import deploy
 from nemesis_cli.ctl.sizing import SizingError, parse_replicas
 
 ENVIRONMENTS = ("dev", "prod")
@@ -313,20 +314,32 @@ def egress_environment(cfg: EgressValues, environ: Mapping[str, str]) -> dict[st
     return {name: value for name, value in env.items() if name not in environ}
 
 
+def is_project_dir(path: Path) -> bool:
+    """A Nemesis checkout, or a deployment directory made by `nemesis init`."""
+    return (path / PROJECT_MARKER).is_file() or deploy.is_deployment_dir(path)
+
+
 def _find_upwards(start: Path) -> Path | None:
     for directory in (start, *start.parents):
-        if (directory / PROJECT_MARKER).is_file():
+        if is_project_dir(directory):
             return directory
     return None
 
 
-def is_project_dir(path: Path) -> bool:
-    return (path / PROJECT_MARKER).is_file()
+def _installed_from_checkout() -> Path | None:
+    """The checkout this package runs from (an editable or source install), if any."""
+    return _find_upwards(Path(__file__).resolve().parent)
 
 
-def resolve_project_dir(explicit: Path | None, configured: Path | None, cwd: Path | None = None) -> Path:
-    """Locate the Nemesis checkout: --project-dir/$NEMESIS_PROJECT_DIR, then a config file's deploy.project_dir,
-    then the current directory or a parent, then the checkout this package was installed from."""
+def resolve_project_dir(
+    explicit: Path | None,
+    configured: Path | None,
+    cwd: Path | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> Path:
+    """Locate the Nemesis checkout or deployment: --project-dir/$NEMESIS_PROJECT_DIR, then a config file's
+    deploy.project_dir, then the current directory or a parent, then the checkout this package was installed from,
+    then the deployment `nemesis init` makes by default ($XDG_DATA_HOME/nemesis)."""
     candidates: list[tuple[str, Path | None]] = [
         ("--project-dir", explicit),
         ("deploy.project_dir", configured),
@@ -336,13 +349,19 @@ def resolve_project_dir(explicit: Path | None, configured: Path | None, cwd: Pat
             continue
         path = path.expanduser().resolve()
         if not is_project_dir(path):
-            raise ConfigError(f"{label} {path} is not a Nemesis checkout (no {PROJECT_MARKER})")
+            raise ConfigError(
+                f"{label} {path} is not a Nemesis checkout (no {PROJECT_MARKER}) or deployment "
+                f"(no {deploy.MARKER_NAME}); `nemesis init --project-dir {path}` creates a deployment there"
+            )
         return path
-    found = _find_upwards((cwd or Path.cwd()).resolve()) or _find_upwards(Path(__file__).resolve().parent)
+    found = _find_upwards((cwd or Path.cwd()).resolve()) or _installed_from_checkout()
     if found is None:
+        default = deploy.default_deployment_dir(environ)
+        if deploy.is_deployment_dir(default):
+            return default
         raise ConfigError(
-            "Could not find the Nemesis checkout. Run from inside it, or pass --project-dir "
-            f"(or set ${PROJECT_DIR_ENVVAR})."
+            "Could not find a Nemesis checkout or deployment. Run from inside a checkout, pass --project-dir "
+            f"(or set ${PROJECT_DIR_ENVVAR}), or create a deployment with `nemesis init` (prod, prebuilt images)."
         )
     return found
 

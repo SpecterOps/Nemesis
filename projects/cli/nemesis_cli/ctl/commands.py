@@ -26,8 +26,17 @@ from nemesis_cli.ctl.config import (
     egress_environment,
     user_config_path,
 )
+from nemesis_cli.ctl.deploy import (
+    IMAGE_TAG_ENVVAR,
+    DeployError,
+    default_deployment_dir,
+    image_tag,
+    init_deployment,
+    load_bundle,
+)
 from nemesis_cli.ctl.settings import FLAG, DeploySettings, load_effective_config
 from nemesis_cli.ctl.sizing import AUTO, REPLICAS_ENVVAR, SizingError, parse_replicas
+from nemesis_cli.version import cli_version
 
 _PROFILE_HELP = {
     "monitoring": "the monitoring profile (Grafana, Prometheus)",
@@ -55,7 +64,8 @@ def _location_options(f: Callable) -> Callable:
         type=click.Path(file_okay=False, path_type=Path),
         envvar=PROJECT_DIR_ENVVAR,
         show_envvar=True,
-        help="Nemesis checkout to manage (default: the current directory or a parent).",
+        help="Nemesis checkout or `nemesis init` deployment to manage (default: the current directory or a parent, "
+        "else the default deployment).",
     )(f)
     f = click.option(
         "--config",
@@ -372,4 +382,46 @@ def config_init(user_level, force, project_dir):
     click.echo(f"Wrote {target}")
 
 
-DEPLOY_COMMANDS: list[click.Command] = [start, stop, clean, status, logs, config_group]
+@click.command("init")
+@click.option(
+    "--project-dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    envvar=PROJECT_DIR_ENVVAR,
+    show_envvar=True,
+    help="Directory for the deployment (default: $XDG_DATA_HOME/nemesis, i.e. ~/.local/share/nemesis).",
+)
+@click.option("--upgrade", is_flag=True, help="Update an existing deployment's files to this CLI's version.")
+def init(project_dir, upgrade):
+    """Set up a deployment directory, so start/stop/clean/status/logs work without a Nemesis checkout.
+
+    It holds compose.yaml, env.example and the config files the services mount, from this CLI's release; .env and
+    the TLS certificate are created there too. Such a deployment runs prod from the prebuilt images, pinned to the
+    same release; dev and --build need a checkout. (`nemesis config init` is different: it writes a nemesis.toml.)
+    """
+    target = (project_dir or default_deployment_dir()).expanduser().resolve()
+    version = cli_version()
+    try:
+        result = init_deployment(target, load_bundle(), version, upgrade=upgrade)
+    except DeployError as e:
+        raise click.ClickException(str(e)) from e
+    click.echo(f"{'Updated' if upgrade else 'Created'} the Nemesis {version} deployment in {target}")
+    click.echo(
+        f"  {len(result.written)} files written" + (f", {len(result.removed)} removed" if result.removed else "")
+    )
+    for backup in result.backups:
+        click.echo(f"  Kept your changed copy as {target / backup}")
+    tag = image_tag(version)
+    click.echo(
+        f"  Images: ghcr.io/specterops/nemesis/*:{tag}"
+        if tag
+        else f"  Images: :latest (development build; set {IMAGE_TAG_ENVVAR} in .env to pin them)"
+    )
+    if result.env_created:
+        click.echo(f"\nReview {target / '.env'} (copied from env.example), then start Nemesis:")
+    else:
+        click.echo("\nStart Nemesis with:")
+    location = "" if project_dir is None else f" --project-dir {target}"
+    click.echo(f"  nemesis start prod{location}")
+
+
+DEPLOY_COMMANDS: list[click.Command] = [init, start, stop, clean, status, logs, config_group]

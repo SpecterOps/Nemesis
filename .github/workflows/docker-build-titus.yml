@@ -4,6 +4,9 @@ on:
   workflow_dispatch: # For manual triggering
   push:
     branches: [ "main" ]
+    # Release tags: an image tagged with the release (e.g. v2.2.3), which a deployment made by `nemesis init` pins to
+    # (paths are not checked for tag pushes)
+    tags: [ "v*.*.*" ]
     # Trigger on changes to titus-scanner files
     paths:
       - 'projects/titus_scanner/**'
@@ -64,6 +67,7 @@ jobs:
             type=sha,format=short,suffix=-${{ matrix.arch }}
             type=ref,event=branch,suffix=-${{ matrix.arch }}
             type=ref,event=pr,suffix=-${{ matrix.arch }}
+            type=ref,event=tag,suffix=-${{ matrix.arch }}
             type=raw,value=latest-${{ matrix.arch }},enable={{is_default_branch}}
             type=raw,value=cache-${{ matrix.arch }}
 
@@ -122,6 +126,7 @@ jobs:
             type=sha,format=short
             type=ref,event=branch
             type=ref,event=pr
+            type=ref,event=tag
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Create and push multi-arch manifest

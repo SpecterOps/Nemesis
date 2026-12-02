@@ -14,8 +14,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from nemesis_cli.ctl import envfile, health, sizing, tlscert
+from nemesis_cli.ctl import deploy, envfile, health, sizing, tlscert
 from nemesis_cli.ctl.config import PROFILES
+from nemesis_cli.version import cli_version
 
 ACTIONS = ("start", "stop", "clean")
 
@@ -80,6 +81,9 @@ class Deployment:
     remove_orphans: bool = False
     # EGRESS_PROXY_* settings from nemesis.toml's [egress] (see config.egress_environment)
     egress_env: dict[str, str] = field(default_factory=dict)
+    # Tag of the ghcr.io/specterops/nemesis images (compose.yaml's ${NEMESIS_IMAGE_TAG:-latest}); set for a
+    # deployment made by `nemesis init`, to the release its files came from
+    image_tag: str | None = None
 
     @property
     def builds(self) -> bool:
@@ -124,6 +128,8 @@ def resolve_phoenix_enabled(environ: Mapping[str, str], configured: bool | None)
 def compose_base_args(d: Deployment, *, for_build: bool) -> tuple[dict[str, str], list[str]]:
     """Environment overrides and the `docker compose ...` prefix (profiles and files) for a deployment."""
     env: dict[str, str] = dict(d.egress_env)
+    if d.image_tag is not None:
+        env[deploy.IMAGE_TAG_ENVVAR] = d.image_tag
     argv = ["docker", "compose"]
     # Same order as the bash script
     if "monitoring" in d.profiles:
@@ -168,7 +174,7 @@ def format_command(env: Mapping[str, str], argv: Sequence[str]) -> str:
 
 
 class Controller:
-    """Runs one nemesis-ctl action against a checkout."""
+    """Runs one nemesis-ctl action against a checkout, or a deployment directory made by `nemesis init`."""
 
     def __init__(
         self,
@@ -191,8 +197,48 @@ class Controller:
         self.capturer = capturer
         self.clock = clock
         self.sleep = sleep
+        # A deployment made by `nemesis init`: prod from prebuilt images only (there is no source to build)
+        self.from_bundle = deploy.is_deployment_dir(project_dir) and not deploy.is_checkout(project_dir)
 
     # --- helpers ---
+
+    def for_deployment_dir(self, d: Deployment, *, starting: bool = False) -> Deployment:
+        """In a deployment made by `nemesis init`: refuse dev and --build, and pin the images to the release the
+        deployment's files came from, unless NEMESIS_IMAGE_TAG is already set (environment or .env)."""
+        if not self.from_bundle:
+            return d
+        if d.environment != "prod":
+            raise CtlError(
+                f"{self.project_dir} is a deployment made by `nemesis init`, which runs prod from prebuilt images. "
+                "The dev environment builds from source; run it from a Nemesis checkout."
+            )
+        if d.build:
+            raise CtlError(
+                "--build builds the images from source and needs a Nemesis checkout; a deployment made by "
+                "`nemesis init` runs the prebuilt images."
+            )
+        try:
+            files_version = deploy.read_marker(self.project_dir).get("version", "")
+        except deploy.DeployError as e:
+            raise CtlError(str(e)) from e
+        if starting and files_version != (running := cli_version()):
+            self.echo(
+                f"Warning: this deployment's files are from version {files_version or 'unknown'} but this CLI is "
+                f"{running}; run `nemesis init --upgrade` to update them."
+            )
+        if envfile.current_value(self.env_file, deploy.IMAGE_TAG_ENVVAR, self.environ):
+            return d  # pinned by the operator
+        tag = deploy.image_tag(files_version)
+        if tag is None:
+            if starting:
+                self.echo(
+                    f"Images: :latest (the deployment's files are from a development build, {files_version}, "
+                    f"which has no images of its own; set {deploy.IMAGE_TAG_ENVVAR} in .env to pin them)"
+                )
+            return d
+        if starting:
+            self.echo(f"Images: :{tag}")
+        return replace(d, image_tag=tag)
 
     def _run(self, argv: Sequence[str], extra_env: Mapping[str, str] | None = None, *, show: bool = True) -> int:
         extra_env = dict(extra_env or {})
@@ -313,11 +359,13 @@ class Controller:
     # --- actions ---
 
     def start(self, d: Deployment) -> None:
+        d = self.for_deployment_dir(d, starting=True)
         self._require_env_file()
         self.prepare_start_secrets()
         self.echo(f"--- Preparing to Start Services for '{d.environment}' environment ---")
         d = self.size_enrichment(d)
-        self.write_version_info()
+        if not self.from_bundle:  # the prebuilt images carry their own version information
+            self.write_version_info()
         if d.builds:
             # Base images must be built for both dev and prod before starting
             self.echo("Ensuring base images are built...")
@@ -333,6 +381,7 @@ class Controller:
             self._done("\nServices are up and running.")
 
     def stop(self, d: Deployment) -> None:
+        d = self.for_deployment_dir(d)
         self.prepare_down_secrets()
         self.echo(f"--- Preparing to Stop Services for '{d.environment}' environment ---")
         d = self.with_existing_replicas(d)
@@ -341,6 +390,7 @@ class Controller:
         self._done("\nServices and containers have been stopped and removed.")
 
     def clean(self, d: Deployment) -> None:
+        d = self.for_deployment_dir(d)
         self.prepare_down_secrets()
         self.echo(f"--- Preparing to Clean Services and Volumes for '{d.environment}' environment ---")
         d = self.with_existing_replicas(d)
@@ -404,6 +454,7 @@ class Controller:
 
     def compose(self, d: Deployment, args: Sequence[str]) -> int:
         """Run any other compose subcommand (ps, logs, ...) with the deployment's profiles and files."""
+        d = self.for_deployment_dir(d)
         self.prepare_down_secrets()
         env, argv = compose_base_args(self.with_existing_replicas(d), for_build=False)
         return self._run([*argv, *args], env)

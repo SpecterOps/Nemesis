@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
-from nemesis_cli.main import DISTRIBUTION_NAME, cli
+from nemesis_cli.main import cli
+from nemesis_cli.version import DISTRIBUTION_NAME
 
 CLI_DIR = Path(__file__).resolve().parent.parent
 PYPROJECT = tomllib.loads((CLI_DIR / "pyproject.toml").read_text())

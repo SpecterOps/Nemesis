@@ -24,8 +24,16 @@ pipx install "git+https://github.com/SpecterOps/Nemesis#subdirectory=projects/cl
 pip install ./projects/cli                                                         # from a checkout
 ```
 
-`nemesis start|stop|clean` still need a Nemesis checkout: run them inside one, or pass `--project-dir`
-(or set `$NEMESIS_PROJECT_DIR`). The connectors and `submit`/`monitor` work anywhere.
+The connectors and `submit`/`monitor` work anywhere. `nemesis start|stop|clean` work in a Nemesis checkout or, for
+prod from the prebuilt images, in a deployment made by `nemesis init` (no checkout needed):
+
+```bash
+nemesis init                # writes compose.yaml, env.example -> .env and the mounted config to ~/.local/share/nemesis
+nemesis start prod          # from any directory; pulls the images released with this CLI version
+nemesis init --upgrade      # after upgrading the CLI: replaces the files, keeps .env and the TLS certificate
+```
+
+See [Deploying without a checkout](#deploying-without-a-checkout).
 
 ## Commands
 
@@ -71,7 +79,31 @@ init container that exited 0. It exits non-zero as soon as a service exits with 
 `--wait-timeout` seconds (default 600). This is not `docker compose up --wait`, which fails on the
 one-shot `scheduler-init` and `seaweedfs-init` containers even when they succeed.
 
-The checkout is found from the current directory (or a parent), `--project-dir`, or `$NEMESIS_PROJECT_DIR`.
+The checkout or deployment is `--project-dir` (or `$NEMESIS_PROJECT_DIR`), else the first found of: the current
+directory or a parent, the checkout the CLI is installed from (an editable install), and the default deployment
+(`$XDG_DATA_HOME/nemesis`, i.e. `~/.local/share/nemesis`) once `nemesis init` has created it.
+
+#### Deploying without a checkout
+The wheel carries everything a prod deployment reads from the repo: `compose.yaml`, `env.example`, and each file
+`compose.yaml` bind-mounts (Dapr components, Traefik and Postgres config, entrypoint scripts). Only files git tracks
+are bundled, never a generated `.env` or TLS key. `nemesis init` writes them to a deployment directory:
+
+```bash
+nemesis init                                   # ~/.local/share/nemesis (mode 0700); .env from env.example (0600)
+nemesis init --project-dir /opt/nemesis        # or anywhere else (also $NEMESIS_PROJECT_DIR)
+nemesis start prod --monitoring --llm          # the secrets and TLS certificate are generated on first start
+```
+
+In a deployment:
+- Only `prod` from prebuilt images works; `dev` and `--build` need a checkout.
+- The images are pinned to the release that wrote the files (`ghcr.io/specterops/nemesis/*:v2.2.3` after
+  `nemesis init` from CLI 2.2.3), so they always match them. A development build of the CLI uses `:latest`. Setting `NEMESIS_IMAGE_TAG` in `.env` or the
+  environment overrides both.
+- `start` warns when the files are from a different version than the CLI. `nemesis init --upgrade` then rewrites
+  them: `.env`, the TLS certificate and other files of your own are kept, and a bundled file you edited is saved as
+  `<name>.local` before it is replaced. There is no data migration between versions; see the release notes.
+
+The CLI's Docker image is built without the repo, so it has no bundle and its `nemesis init` explains that.
 
 #### File-enrichment replicas (prod)
 One file-enrichment process uses at most about one core, so on larger machines `start prod` runs several

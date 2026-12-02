@@ -156,7 +156,7 @@ def load_effective_config(
 
     # The checkout: --project-dir, then the highest file layer that names one, then the working directory
     configured = next((c.project_dir for c in [explicit, *reversed(lower)] if c and c.project_dir), None)
-    project = resolve_project_dir(project_dir, configured, cwd)
+    project = resolve_project_dir(project_dir, configured, cwd, environ)
     project_path = project / PROJECT_CONFIG_NAME
     files = list(lower)
     if project_path.is_file() and (config_path is None or project_path.resolve() != config_path.resolve()):

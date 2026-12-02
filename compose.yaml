@@ -52,7 +52,7 @@ services:
   ########################################
 
   web-api:
-    image: ghcr.io/specterops/nemesis/web-api:latest
+    image: ghcr.io/specterops/nemesis/web-api:${NEMESIS_IMAGE_TAG:-latest}
     networks: [internal]
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8000/healthz"]
@@ -142,7 +142,7 @@ services:
 
   titus-scanner:
     logging: *logging-config
-    image: ghcr.io/specterops/nemesis/titus-scanner:latest
+    image: ghcr.io/specterops/nemesis/titus-scanner:${NEMESIS_IMAGE_TAG:-latest}
     networks: [internal]
     depends_on:
       seaweedfs: { condition: service_healthy }
@@ -232,7 +232,7 @@ services:
 
   dotnet-service:
     logging: *logging-config
-    image: ghcr.io/specterops/nemesis/dotnet-service:latest
+    image: ghcr.io/specterops/nemesis/dotnet-service:${NEMESIS_IMAGE_TAG:-latest}
     networks: [internal]
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
@@ -311,7 +311,7 @@ services:
   # projects/decompiler_service/README.md
   decompiler-service:
     logging: *logging-config
-    image: ghcr.io/specterops/nemesis/decompiler-service:latest
+    image: ghcr.io/specterops/nemesis/decompiler-service:${NEMESIS_IMAGE_TAG:-latest}
     networks: [internal]
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8000/healthz"]
@@ -403,7 +403,7 @@ services:
     network_mode: "service:decompiler-service"
 
   file-enrichment: &file-enrichment-template
-    image: ghcr.io/specterops/nemesis/file-enrichment:latest
+    image: ghcr.io/specterops/nemesis/file-enrichment:${NEMESIS_IMAGE_TAG:-latest}
     networks: [internal]
     healthcheck: &file-enrichment-healthcheck
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8001/healthz"]
@@ -549,7 +549,7 @@ services:
 
   frontend:
     logging: *logging-config
-    image: ghcr.io/specterops/nemesis/frontend:latest
+    image: ghcr.io/specterops/nemesis/frontend:${NEMESIS_IMAGE_TAG:-latest}
     networks: [internal]
     depends_on: [postgres, hasura]
     healthcheck:
@@ -561,7 +561,7 @@ services:
   jupyter:
     logging: *logging-config
     profiles: ["jupyter"]
-    image: ghcr.io/specterops/nemesis/jupyter:latest
+    image: ghcr.io/specterops/nemesis/jupyter:${NEMESIS_IMAGE_TAG:-latest}
     networks: [internal]
     depends_on: [postgres, hasura, egress-proxy]
     environment:
@@ -586,7 +586,7 @@ services:
       retries: 3
 
   alerting:
-    image: ghcr.io/specterops/nemesis/alerting:latest
+    image: ghcr.io/specterops/nemesis/alerting:${NEMESIS_IMAGE_TAG:-latest}
     networks: [internal]
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
@@ -668,7 +668,7 @@ services:
     network_mode: "service:alerting"
 
   housekeeping:
-    image: ghcr.io/specterops/nemesis/housekeeping:latest
+    image: ghcr.io/specterops/nemesis/housekeeping:${NEMESIS_IMAGE_TAG:-latest}
     networks: [internal]
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
@@ -745,7 +745,7 @@ services:
     network_mode: "service:housekeeping"
 
   document-conversion:
-    image: ghcr.io/specterops/nemesis/document-conversion:latest
+    image: ghcr.io/specterops/nemesis/document-conversion:${NEMESIS_IMAGE_TAG:-latest}
     networks: [internal]
     volumes:
       - ./infra/tika/tika-config${TIKA_USE_OCR:+-tesseract}.json:/tika-config.json:ro
@@ -1433,7 +1433,7 @@ services:
 
   agents:
     profiles: ["llm"]
-    image: ghcr.io/specterops/nemesis/agents:latest
+    image: ghcr.io/specterops/nemesis/agents:${NEMESIS_IMAGE_TAG:-latest}
     networks: [internal]
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)

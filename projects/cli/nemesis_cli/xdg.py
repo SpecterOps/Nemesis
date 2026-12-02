@@ -35,3 +35,9 @@ def state_home(environ: Mapping[str, str] | None = None) -> Path:
     """$XDG_STATE_HOME, default ~/.local/state."""
     env = _env(environ)
     return _absolute(env.get("XDG_STATE_HOME")) or _home(env) / ".local" / "state"
+
+
+def data_home(environ: Mapping[str, str] | None = None) -> Path:
+    """$XDG_DATA_HOME, default ~/.local/share."""
+    env = _env(environ)
+    return _absolute(env.get("XDG_DATA_HOME")) or _home(env) / ".local" / "share"

@@ -20,9 +20,7 @@ from nemesis_cli.mythic_connector.mythic_connector import start
 from nemesis_cli.stage1_connector.stage1_connector import run_outflank_connector
 from nemesis_cli.submit import submit_main
 from nemesis_cli.tls_trust import CA_FILE_ENVVAR
-
-# The name this package is published under (pyproject.toml [project] name); --version reads its metadata
-DISTRIBUTION_NAME = "specterops-nemesis"
+from nemesis_cli.version import DISTRIBUTION_NAME
 
 IGNORE_CERT_ERRORS_ENVVAR = "NEMESIS_IGNORE_CERT_ERRORS"
 
