@@ -357,8 +357,19 @@ def test_symbol_stores_become_symbol_stores_and_the_default_allowlist(tmp_path):
     cfg = load_config(write_toml(tmp_path / "n.toml", SYMBOLS))
     env = egress_environment(cfg, {})
     assert [s["name"] for s in json.loads(env["SYMBOL_STORES"])] == ["Microsoft", "Corp", "Off"]
-    # Only the enabled stores' hosts
-    assert env["EGRESS_PROXY_SYMBOLS_ALLOW"] == "msdl.microsoft.com,symbols.corp.example"
+    # Only the enabled stores' hosts, and the Azure blob hosts Microsoft's redirects downloads to
+    assert env["EGRESS_PROXY_SYMBOLS_ALLOW"] == "*.blob.core.windows.net,msdl.microsoft.com,symbols.corp.example"
+
+
+def test_microsofts_redirect_hosts_only_with_microsofts_store_enabled(tmp_path):
+    corp_only = SYMBOLS.replace("enabled = true, priority = 10", "enabled = false, priority = 10")
+    env = egress_environment(load_config(write_toml(tmp_path / "n.toml", corp_only)), {})
+    assert env["EGRESS_PROXY_SYMBOLS_ALLOW"] == "symbols.corp.example"
+
+
+def test_no_stores_means_none_and_nothing_allowed(tmp_path):
+    env = egress_environment(load_config(write_toml(tmp_path / "n.toml", "[symbols]\nstores = []\n")), {})
+    assert (env["SYMBOL_STORES"], env["EGRESS_PROXY_SYMBOLS_ALLOW"]) == ("[]", "")
 
 
 def test_an_explicit_symbols_allowlist_wins(tmp_path):
@@ -372,6 +383,7 @@ def test_an_explicit_symbols_allowlist_wins(tmp_path):
 
 
 def test_no_symbols_table_changes_nothing(tmp_path):
+    # Compose's defaults apply: Microsoft's store (seeded by the service) and its hosts
     env = egress_environment(load_config(write_toml(tmp_path / "n.toml", "")), {})
     assert "SYMBOL_STORES" not in env and "EGRESS_PROXY_SYMBOLS_ALLOW" not in env
 

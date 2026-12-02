@@ -31,7 +31,7 @@ Five services may use the proxy. Each one logs in as its own role:
 | `alerting` | alerting (Apprise notifications) | nothing |
 | `titus` | Titus secret validation (only with `ENABLE_VALIDATION=true`) | nothing |
 | `jupyter` | Jupyter (`pip`) | `pypi.org`, `files.pythonhosted.org` |
-| `symbols` | decompiler-service (PDBs from symbol stores) | nothing (with `nemesis start`: the enabled `[symbols]` stores' hosts) |
+| `symbols` | decompiler-service (PDBs from symbol stores) | `msdl.microsoft.com`, `*.blob.core.windows.net` (Microsoft's public store, enabled by default, and where it redirects downloads; with `nemesis start` and `[symbols]` stores: their hosts) |
 
 The proxy always refuses:
 
@@ -50,7 +50,7 @@ Nothing reaches a new destination until its host is on the right list. When you:
 | Add or change an `APPRISE_URLS` entry | `EGRESS_PROXY_ALERTING_ALLOW` / `egressProxy.allow.alerting` | `hooks.slack.com` |
 | Turn on Titus secret validation (`ENABLE_VALIDATION=true`) | `EGRESS_PROXY_TITUS_ALLOW` / `egressProxy.allow.titus` | `api.github.com,slack.com` |
 | Install Jupyter packages from somewhere other than PyPI | `EGRESS_PROXY_JUPYTER_ALLOW` / `egressProxy.allow.jupyter` | `github.com,codeload.github.com` |
-| Enable or add a symbol store (Settings page, `SYMBOL_STORES` or `[symbols]`) | `EGRESS_PROXY_SYMBOLS_ALLOW` / `egressProxy.allow.symbols` | `msdl.microsoft.com` plus the hosts it redirects downloads to |
+| Enable or add a symbol store (Settings page, `SYMBOL_STORES` or `[symbols]`) | `EGRESS_PROXY_SYMBOLS_ALLOW` / `egressProxy.allow.symbols` | `symbols.corp.example` plus any host it redirects downloads to |
 | Use a destination port other than 443 or 80 | `EGRESS_PROXY_ALLOWED_PORTS` / `egressProxy.allowedPorts` | `443,8443` |
 
 Then restart Nemesis (`tools/nemesis-ctl.sh start ...` or `helm upgrade`) so the proxy picks up the new list. To find

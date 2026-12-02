@@ -626,7 +626,7 @@ decompilerService:
     maxFunctionSeconds: "60"
     # JSON list of symbol stores to add at startup, e.g.
     # '[{"name": "Microsoft", "url": "https://msdl.microsoft.com/download/symbols", "enabled": true, "priority": 10}]'
-    # (also allow their hosts in egressProxy.allow.symbols)
+    # (also allow their hosts in egressProxy.allow.symbols). Empty: Microsoft's public store, enabled; "[]": none
     symbolStores: ""
     symbolMaxPdbMb: "1024"
     # PDBs from symbol stores are cached on the pod (emptyDir), never stored in Nemesis
@@ -732,8 +732,9 @@ egressProxy:
     # pip in Jupyter
     jupyter: "pypi.org,files.pythonhosted.org"
     # Symbol stores the decompiler service queries for PDBs (decompilerService.env.symbolStores and the Settings
-    # page): their hosts and the hosts they redirect downloads to
-    symbols: ""
+    # page): their hosts and the hosts they redirect downloads to. Default: Microsoft's public store (seeded and
+    # enabled by default) and the Azure blob hosts it redirects downloads to
+    symbols: "msdl.microsoft.com,*.blob.core.windows.net"
   # Never reached by the proxy's NetworkPolicy (the proxy refuses these resolved addresses itself as well)
   blockedCidrs:
     - 0.0.0.0/8

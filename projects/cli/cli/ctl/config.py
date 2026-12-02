@@ -226,20 +226,29 @@ def _load_symbols(symbols: object, cfg: DeployConfig, path: Path) -> None:
     cfg.symbol_stores = stores
 
 
+# Where well-known stores redirect their downloads (msdl.microsoft.com: Azure blob shards whose names vary)
+SYMBOL_STORE_REDIRECT_HOSTS = {"msdl.microsoft.com": ("*.blob.core.windows.net",)}
+
+
 def symbol_store_hosts(cfg: DeployConfig) -> list[str]:
-    """The hosts of the enabled [symbols] stores: the default symbols egress allowlist."""
+    """The hosts of the enabled [symbols] stores, and those they redirect downloads to: the default symbols egress
+    allowlist."""
     hosts = {
-        urlsplit(str(store["url"])).hostname or "" for store in cfg.symbol_stores or [] if store.get("enabled", False)
+        (urlsplit(str(store["url"])).hostname or "").lower()
+        for store in cfg.symbol_stores or []
+        if store.get("enabled", False)
     }
-    return sorted(h.lower() for h in hosts if h)
+    hosts |= {redirect for host in hosts for redirect in SYMBOL_STORE_REDIRECT_HOSTS.get(host, ())}
+    return sorted(h for h in hosts if h)
 
 
 def egress_environment(cfg: DeployConfig, environ: dict[str, str] | os._Environ) -> dict[str, str]:
     """EGRESS_PROXY_* values for Compose from [egress], and SYMBOL_STORES from [symbols]. A variable already set in
     the environment wins (as with PHOENIX_ENABLED); either one wins over .env, which Compose reads last.
 
-    Without an [egress] symbols list, the enabled [symbols] stores' hosts become the symbols role's allowlist (a store
-    that redirects downloads elsewhere also needs those hosts in [egress] symbols)."""
+    Without an [egress] symbols list, the enabled [symbols] stores' hosts (and, for Microsoft's, the hosts it redirects
+    downloads to) become the symbols role's allowlist; another store that redirects downloads elsewhere also needs
+    those hosts in [egress] symbols."""
     env = {f"EGRESS_PROXY_{role.upper()}_ALLOW": ",".join(hosts) for role, hosts in cfg.egress_allow.items()}
     if cfg.symbol_stores is not None:
         env["SYMBOL_STORES"] = json.dumps(cfg.symbol_stores)
@@ -341,12 +350,13 @@ wait = false
 # alerting = ["hooks.slack.com", "*.webhook.office.com"] # Apprise notification services
 # jupyter = ["pypi.org", "files.pythonhosted.org"]
 # titus = ["api.github.com"]                             # secret validation (only with ENABLE_VALIDATION)
-# symbols = ["msdl.microsoft.com"]                       # symbol stores (default: the enabled [symbols] stores' hosts)
+# symbols = ["msdl.microsoft.com", "*.blob.core.windows.net"]  # symbol stores (default: Microsoft's, or the enabled [symbols] stores' hosts)
 # ports = [443, 80]                                      # destination ports for every role
 
 # Symbol stores (SYMSRV-layout HTTP(S) servers) the decompiler service queries for PDBs, added at startup when no store
 # of that name exists yet (later edits are made on the Settings page). Querying a store tells it the PDB name and
-# GUID of the binary being decompiled, so stores are disabled unless enabled here or in Settings.
+# GUID of the binary being decompiled, so a store listed here is disabled unless enabled. Without stores (here or in
+# $SYMBOL_STORES), Microsoft's public store is added, enabled; `stores = []` adds none.
 # $SYMBOL_STORES (a JSON list) in the environment overrides this.
 [symbols]
 # stores = [

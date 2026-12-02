@@ -1242,7 +1242,8 @@ services:
       # pip in Jupyter; set it empty to allow nothing
       EGRESS_PROXY_JUPYTER_ALLOW: ${EGRESS_PROXY_JUPYTER_ALLOW-pypi.org,files.pythonhosted.org}
       # Symbol stores the decompiler service queries for PDBs (their hosts, plus the hosts they redirect downloads to)
-      EGRESS_PROXY_SYMBOLS_ALLOW: ${EGRESS_PROXY_SYMBOLS_ALLOW:-}
+      # Microsoft's public symbol store (seeded and enabled by default) and the Azure blob hosts it redirects downloads to
+      EGRESS_PROXY_SYMBOLS_ALLOW: ${EGRESS_PROXY_SYMBOLS_ALLOW-msdl.microsoft.com,*.blob.core.windows.net}
       EGRESS_PROXY_ALLOWED_PORTS: ${EGRESS_PROXY_ALLOWED_PORTS:-443,80}
     healthcheck:
       test: ["CMD", "vey-proxy-ctl", "-C", "/run/vey-proxy", "-G", "egress", "-p", "1", "version"]

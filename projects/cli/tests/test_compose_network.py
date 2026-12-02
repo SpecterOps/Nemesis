@@ -328,6 +328,10 @@ def test_egress_proxy_is_hardened():
     assert env["EGRESS_PROXY_LLM_ALLOW"] == "${EGRESS_PROXY_LLM_ALLOW:-}"
     assert env["EGRESS_PROXY_ALERTING_ALLOW"] == "${EGRESS_PROXY_ALERTING_ALLOW:-}"
     assert env["EGRESS_PROXY_JUPYTER_ALLOW"] == "${EGRESS_PROXY_JUPYTER_ALLOW-pypi.org,files.pythonhosted.org}"
+    # Microsoft's public symbol store (enabled by default) and the Azure blob hosts it redirects downloads to
+    assert (
+        env["EGRESS_PROXY_SYMBOLS_ALLOW"] == "${EGRESS_PROXY_SYMBOLS_ALLOW-msdl.microsoft.com,*.blob.core.windows.net}"
+    )
     assert env["ENABLE_VALIDATION"] == "${ENABLE_VALIDATION:-false}"
     for role in ("LLM", "ALERTING", "TITUS", "JUPYTER"):
         assert env[f"EGRESS_PROXY_{role}_PASSWORD"].startswith(f"${{EGRESS_PROXY_{role}_PASSWORD:?"), role

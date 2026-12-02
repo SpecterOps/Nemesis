@@ -101,7 +101,7 @@ render() {
     "alerting:EGRESS_PROXY_ALERTING_PASSWORD:EGRESS_PROXY_ALERTING_ALLOW:" \
     "titus:EGRESS_PROXY_TITUS_PASSWORD:EGRESS_PROXY_TITUS_ALLOW:" \
     "jupyter:EGRESS_PROXY_JUPYTER_PASSWORD:EGRESS_PROXY_JUPYTER_ALLOW:pypi.org,files.pythonhosted.org" \
-    "symbols:EGRESS_PROXY_SYMBOLS_PASSWORD:EGRESS_PROXY_SYMBOLS_ALLOW:"; do
+    "symbols:EGRESS_PROXY_SYMBOLS_PASSWORD:EGRESS_PROXY_SYMBOLS_ALLOW:msdl.microsoft.com,*.blob.core.windows.net"; do
     IFS=: read -r role pw_var allow_var default_allow <<< "$spec"
     password="${!pw_var:-}"
     if [ -z "$password" ]; then
