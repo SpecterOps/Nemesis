@@ -2,11 +2,13 @@ package s3client
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -74,5 +76,62 @@ func TestDownload_SmallObjectIsDownloaded(t *testing.T) {
 	defer os.Remove(path)
 	if st, _ := os.Stat(path); size != 100 || st.Size() != 100 {
 		t.Errorf("size = %d, file = %v", size, st)
+	}
+}
+
+func TestNew_RejectsEndpointsWithoutAScheme(t *testing.T) {
+	for _, endpoint := range []string{"seaweedfs:8333", "ftp://host", "https://host/bucket", ""} {
+		if _, err := New(Options{Endpoint: endpoint, Bucket: "files"}); err == nil {
+			t.Errorf("New(%q) succeeded, want an error", endpoint)
+		}
+	}
+	if _, err := New(Options{Endpoint: "https://s3.us-east-1.amazonaws.com", Bucket: "files", Region: "us-east-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(Options{Endpoint: "http://s3.example", Bucket: "files", ProxyURL: "socks5://p:1"}); err == nil {
+		t.Fatal("a non-http proxy URL was accepted")
+	}
+}
+
+// The storage proxy gets every request (absolute-form for http://), with the proxy credentials.
+func TestDownload_GoesThroughTheProxy(t *testing.T) {
+	var sawHost, sawAuth string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawHost, sawAuth = r.URL.Host, r.Header.Get("Proxy-Authorization")
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(proxy.Close)
+	proxyURL := strings.Replace(proxy.URL, "http://", "http://storage:secret@", 1)
+	c, err := New(Options{Endpoint: "http://minio.corp.example:9000", AccessKey: "a", SecretKey: "b", Bucket: "files",
+		Region: "us-east-1", ProxyURL: proxyURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Download(context.Background(), "gone", 1<<20); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound from the proxy's answer", err)
+	}
+	if sawHost != "minio.corp.example:9000" {
+		t.Fatalf("proxy saw host %q", sawHost)
+	}
+	if sawAuth != "Basic "+base64.StdEncoding.EncodeToString([]byte("storage:secret")) {
+		t.Fatalf("proxy saw Proxy-Authorization %q", sawAuth)
+	}
+}
+
+// The validation proxy in the environment (HTTP_PROXY) is never used for storage.
+func TestDownload_IgnoresTheEnvironmentProxy(t *testing.T) {
+	envProxyUsed := false
+	envProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		envProxyUsed = true
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(envProxy.Close)
+	t.Setenv("HTTP_PROXY", envProxy.URL)
+	t.Setenv("http_proxy", envProxy.URL)
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+	_, _, err := fakeS3(t, http.StatusNotFound, 0).Download(context.Background(), "gone", 1<<20)
+	if !errors.Is(err, ErrNotFound) || envProxyUsed {
+		t.Fatalf("err = %v, env proxy used = %v", err, envProxyUsed)
 	}
 }

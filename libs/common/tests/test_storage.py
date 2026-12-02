@@ -126,3 +126,26 @@ async def test_download_async_propagates_errors(download_storage):
 async def test_download_bytes_async_returns_bytes(storage, monkeypatch):
     monkeypatch.setattr(storage, "download_bytes", lambda file_uuid, offset=0, length=0: b"abc"[offset:])
     assert await storage.download_bytes_async(A, offset=1) == b"bc"
+
+
+def test_download_stream_yields_chunks_and_frees_the_connection_when_stopped_early(storage):
+    """A large file is streamed in chunks (never read whole), and a consumer that stops early (a client that
+    disconnects) still frees the pooled connection."""
+    response = MagicMock()
+    response.read.side_effect = [b"a" * 4, b"b" * 4, b"c" * 4, b""]
+    storage.minio_client.get_object.return_value = response
+    stream = storage.download_stream(A, chunk_size=4)
+    assert next(stream) == b"aaaa"
+    stream.close()  # the consumer stops
+    response.read.assert_called_once_with(4)
+    response.close.assert_called_once()
+    response.release_conn.assert_called_once()
+
+
+def test_download_bytes_reads_a_range_and_frees_the_connection(storage):
+    response = MagicMock()
+    response.read.return_value = b"head"
+    storage.minio_client.get_object.return_value = response
+    assert storage.download_bytes(A, length=4) == b"head"
+    storage.minio_client.get_object.assert_called_once_with("files", str(A), 0, 4)
+    response.release_conn.assert_called_once()

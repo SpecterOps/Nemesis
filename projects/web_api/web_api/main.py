@@ -53,7 +53,7 @@ from common.queues import (
     WORKFLOW_MONITOR_COMPLETED_TOPIC,
     WORKFLOW_MONITOR_PUBSUB,
 )
-from common.settings import load_settings
+from common.settings import StorageSettings, load_settings
 from common.storage import StorageS3
 from common.tracing import setup_tracing
 from dapr.aio.clients import DaprClient
@@ -111,6 +111,8 @@ async def lifespan(app: FastAPI):
     """Manage application lifespan events"""
     # Variables that look meant for this service but aren't read as written (typos, wrong case or underscores)
     warn_unknown_env(Settings, logger)
+    # In the background (never delays startup); the reference keeps the task alive
+    app.state.storage_check = asyncio.create_task(report_storage_at_startup())
     lock_file = None
     monitor_started = False
 
@@ -1549,6 +1551,27 @@ def _check_database() -> None:
 def _check_storage() -> None:
     if not storage.minio_client.bucket_exists(storage.bucket_name):
         raise RuntimeError(f"Bucket '{storage.bucket_name}' does not exist")
+
+
+async def report_storage_at_startup() -> bool:
+    """With an external store (STORAGE_BACKEND=s3), check once at startup that its bucket is reachable and log one
+    clear error naming the settings if it isn't (the bundled SeaweedFS creates its bucket itself)."""
+    settings = load_settings(StorageSettings)
+    if settings.storage_backend != "s3":
+        return True
+    try:
+        await asyncio.wait_for(asyncio.to_thread(_check_storage), timeout=30)
+    except Exception as e:
+        logger.error(
+            "The external object store isn't usable: check S3_ENDPOINT, S3_BUCKET (it must already exist), S3_REGION, "
+            "S3_ACCESS_KEY/S3_SECRET_KEY and EGRESS_PROXY_STORAGE_ALLOW",
+            endpoint=settings.s3_endpoint,
+            bucket=settings.s3_bucket,
+            error=str(e) or type(e).__name__,
+        )
+        return False
+    logger.info("External object store reachable", endpoint=settings.s3_endpoint, bucket=settings.s3_bucket)
+    return True
 
 
 async def _run_health_check(name: str, check) -> str:

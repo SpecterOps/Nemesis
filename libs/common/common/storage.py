@@ -1,16 +1,19 @@
 import asyncio
+import os
 import tempfile
 import uuid
 from datetime import datetime
 from io import BytesIO
+from urllib.parse import unquote, urlsplit
 from uuid import UUID
 
+import certifi
 from common.settings import StorageSettings, load_settings
 from dapr.clients import DaprClient
 from fastapi import UploadFile
 from minio import Minio
 from minio.error import S3Error
-from urllib3 import PoolManager, Retry
+from urllib3 import PoolManager, ProxyManager, Retry, Timeout, make_headers
 
 from .helpers import require_uuid
 from .logger import get_logger
@@ -27,13 +30,33 @@ def _key(object_id: UUID) -> str:
     return str(require_uuid(object_id))
 
 
+def s3_http_client(settings: StorageSettings) -> PoolManager:
+    """The HTTP client for the S3 client: TLS verified (SSL_CERT_FILE or certifi's CAs, like minio's own client), and
+    through S3_PROXY_URL when set (an external store, reached through the egress proxy's storage listener: plain
+    requests for http://, a CONNECT tunnel for https://). The process-wide HTTPS_PROXY is never used for storage."""
+    options = {
+        "timeout": Timeout(connect=30, read=300),
+        "maxsize": 30,
+        "retries": Retry(total=3, backoff_factor=0.2),
+        "cert_reqs": "CERT_REQUIRED",
+        "ca_certs": os.environ.get("SSL_CERT_FILE") or certifi.where(),
+    }
+    if not settings.s3_proxy_url:
+        return PoolManager(**options)
+    proxy = urlsplit(settings.s3_proxy_url)
+    headers = None
+    if proxy.username is not None:
+        headers = make_headers(proxy_basic_auth=f"{unquote(proxy.username)}:{unquote(proxy.password or '')}")
+    return ProxyManager(f"http://{proxy.hostname}:{proxy.port or 80}", proxy_headers=headers, **options)
+
+
 class StorageS3:
     def __init__(
         self,
-        bucket_name: str = "files",
+        bucket_name: str | None = None,
         data_download_dir: str = "/tmp/",
     ) -> None:
-        endpoint = load_settings(StorageSettings).s3_endpoint
+        settings = load_settings(StorageSettings)
 
         with DaprClient() as client:
             secret = client.get_secret(store_name="nemesis-secret-store", key="S3_ACCESS_KEY")
@@ -43,18 +66,16 @@ class StorageS3:
             secret_key = secret.secret["S3_SECRET_KEY"]
 
         self.minio_client = Minio(
-            endpoint,
+            settings.s3_host,
             access_key=access_key,
             secret_key=secret_key,
-            secure=False,
-            http_client=PoolManager(
-                maxsize=30,
-                retries=Retry(total=3, backoff_factor=0.2),
-            ),
+            secure=settings.s3_secure,
+            region=settings.s3_region,
+            http_client=s3_http_client(settings),
         )
         self.data_download_dir = data_download_dir
         # the bucket name must be lowercase
-        self.bucket_name = bucket_name.lower()
+        self.bucket_name = (bucket_name or settings.s3_bucket).lower()
 
     def download(self, file_uuid: UUID, delete: bool = True) -> tempfile._TemporaryFileWrapper:
         try:
@@ -91,6 +112,8 @@ class StorageS3:
         return await asyncio.to_thread(self.download_bytes, file_uuid, offset, length)
 
     def download_bytes(self, file_uuid: UUID, offset: int = 0, length: int = 0) -> bytes:
+        """The object's bytes (from OFFSET, LENGTH of them; 0 means to the end) in memory: pass a LENGTH unless the
+        object is known to be small. Use download() (a temporary file) or download_stream() for whole files."""
         try:
             logger.debug("Starting file download from storage", file_uuid=file_uuid)
 
@@ -98,8 +121,11 @@ class StorageS3:
                 # Get the data directly as bytes using get_object instead of fget_object
                 response = self.minio_client.get_object(self.bucket_name, _key(file_uuid), offset, length)
                 # Read all bytes from the response
-                file_data = response.read()
-                response.close()
+                try:
+                    file_data = response.read()
+                finally:
+                    response.close()
+                    response.release_conn()
 
                 logger.debug("Successfully downloaded file", file_uuid=file_uuid)
                 return file_data
@@ -130,17 +156,15 @@ class StorageS3:
             logger.debug("Starting file streaming from storage", file_uuid=file_uuid)
 
             try:
-                # Get the data stream from MinIO
+                # Stream the object in chunks: never held in memory, whatever its size
                 response = self.minio_client.get_object(self.bucket_name, _key(file_uuid))
-
-                # Stream the data in chunks
-                while True:
-                    chunk = response.read(chunk_size)
-                    if not chunk:
-                        break
-                    yield chunk
-
-                response.close()
+                try:
+                    while chunk := response.read(chunk_size):
+                        yield chunk
+                finally:
+                    # Also when the consumer stops early (a client that disconnects): free the pooled connection
+                    response.close()
+                    response.release_conn()
                 logger.debug("Successfully streamed file", file_uuid=file_uuid)
 
             except BaseException:

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -22,10 +23,17 @@ var (
 
 // Options holds configuration for connecting to S3-compatible storage.
 type Options struct {
+	// Endpoint is a URL: http:// or https://, a host and an optional port (no path)
 	Endpoint  string
 	AccessKey string
 	SecretKey string
 	Bucket    string
+	// Region is the signing region (AWS: the bucket's region); empty lets the client ask the store
+	Region string
+	// ProxyURL (http://user:password@host:port) reaches an external store through the egress proxy's storage
+	// listener; empty connects directly. The process-wide HTTP(S)_PROXY (the Titus validation proxy) is never
+	// used for storage.
+	ProxyURL string
 }
 
 // Client wraps an S3-compatible client with the configured bucket name.
@@ -34,30 +42,39 @@ type Client struct {
 	bucket string
 }
 
-// New creates a new S3 client wrapper. The endpoint may include an http(s) scheme;
-// if so, the scheme is parsed to determine whether to use SSL.
-func New(opts Options) (*Client, error) {
-	endpoint := opts.Endpoint
-	useSSL := false
+// parseEndpoint splits an S3 endpoint URL into the host[:port] the client takes and whether it uses TLS.
+func parseEndpoint(endpoint string) (host string, secure bool, err error) {
+	u, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || (u.Path != "" && u.Path != "/") {
+		return "", false, fmt.Errorf("S3_ENDPOINT %q must be an http:// or https:// URL with a host and optional port", endpoint)
+	}
+	return u.Host, u.Scheme == "https", nil
+}
 
-	// Parse the endpoint to extract host and determine SSL
-	if strings.HasPrefix(endpoint, "https://") {
-		useSSL = true
-		endpoint = strings.TrimPrefix(endpoint, "https://")
-	} else if strings.HasPrefix(endpoint, "http://") {
-		useSSL = false
-		endpoint = strings.TrimPrefix(endpoint, "http://")
-	} else {
-		// Try to parse as a URL in case it has a scheme
-		if u, err := url.Parse(endpoint); err == nil && u.Host != "" {
-			endpoint = u.Host
-			useSSL = u.Scheme == "https"
+// New creates a new S3 client wrapper.
+func New(opts Options) (*Client, error) {
+	endpoint, useSSL, err := parseEndpoint(opts.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	transport, err := minio.DefaultTransport(useSSL)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create S3 transport: %w", err)
+	}
+	transport.Proxy = nil // never the environment's proxy
+	if opts.ProxyURL != "" {
+		proxy, err := url.Parse(opts.ProxyURL)
+		if err != nil || proxy.Scheme != "http" || proxy.Host == "" {
+			return nil, errors.New("S3_PROXY_URL must be empty or an http:// proxy URL")
 		}
+		transport.Proxy = http.ProxyURL(proxy)
 	}
 
 	client, err := minio.New(endpoint, &minio.Options{
-		Creds:  credentials.NewStaticV4(opts.AccessKey, opts.SecretKey, ""),
-		Secure: useSSL,
+		Creds:     credentials.NewStaticV4(opts.AccessKey, opts.SecretKey, ""),
+		Secure:    useSSL,
+		Region:    opts.Region,
+		Transport: transport,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create S3 client: %w", err)

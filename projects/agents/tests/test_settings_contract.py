@@ -24,5 +24,6 @@ def test_settings_match_compose_and_helm():
             "LITELLM_API_URL": "the litellm service, the same in compose and Helm",
             "DAPR_STATE_STORE": "the Dapr component's name",
             "MCP_STARTUP_TIMEOUT": "tuning knob: set through a compose override",
+            "AGENT_MAX_TEXT_BYTES": "tuning knob: set through a compose override",
         },
     )

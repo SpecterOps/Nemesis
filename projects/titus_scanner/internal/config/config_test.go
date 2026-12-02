@@ -299,3 +299,18 @@ func TestLoadReadsValidationProxy(t *testing.T) {
 		t.Errorf("got %q, %q", cfg.ValidationProxyURL, cfg.ValidationNoProxy)
 	}
 }
+
+func TestLoad_StorageRegionAndProxy(t *testing.T) {
+	t.Setenv("S3_REGION", "")
+	t.Setenv("S3_PROXY_URL", "")
+	cfg := Load()
+	if cfg.S3Region != "us-east-1" || cfg.S3ProxyURL != "" {
+		t.Fatalf("defaults: region %q proxy %q", cfg.S3Region, cfg.S3ProxyURL)
+	}
+	t.Setenv("S3_REGION", "eu-west-1")
+	t.Setenv("S3_PROXY_URL", "http://storage:pw@egress-proxy:3129")
+	cfg = Load()
+	if cfg.S3Region != "eu-west-1" || cfg.S3ProxyURL != "http://storage:pw@egress-proxy:3129" {
+		t.Fatalf("from the environment: region %q proxy %q", cfg.S3Region, cfg.S3ProxyURL)
+	}
+}

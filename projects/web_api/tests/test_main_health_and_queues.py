@@ -114,3 +114,40 @@ class TestQueueMonitorSecretCache:
     def test_queue_route_returns_500_when_secret_unavailable(self, client, dapr):
         dapr.get_secret.side_effect = RuntimeError("secret store down")
         assert client.get("/queues").status_code == 500
+
+
+class TestExternalStoreStartupCheck:
+    """With STORAGE_BACKEND=s3, startup checks the bucket once and names the settings when it's unusable."""
+
+    def test_skipped_for_the_bundled_seaweedfs(self, monkeypatch):
+        monkeypatch.delenv("STORAGE_BACKEND", raising=False)
+        check = MagicMock()
+        monkeypatch.setattr(main, "_check_storage", check)
+        assert asyncio.run(main.report_storage_at_startup()) is True
+        check.assert_not_called()
+
+    def test_reachable_store(self, monkeypatch):
+        monkeypatch.setenv("STORAGE_BACKEND", "s3")
+        monkeypatch.setenv("S3_ENDPOINT", "https://s3.us-east-1.amazonaws.com")
+        monkeypatch.setattr(main, "_check_storage", lambda: None)
+        assert asyncio.run(main.report_storage_at_startup()) is True
+
+    def test_missing_bucket_is_logged_with_the_settings(self, monkeypatch):
+        monkeypatch.setenv("STORAGE_BACKEND", "s3")
+        monkeypatch.setenv("S3_ENDPOINT", "http://10.0.0.5:9000")
+        monkeypatch.setenv("S3_BUCKET", "nemesis")
+
+        def missing():
+            raise RuntimeError("Bucket 'nemesis' does not exist")
+
+        logged = []
+        monkeypatch.setattr(main, "_check_storage", missing)
+        monkeypatch.setattr(main.logger, "error", lambda message, **kw: logged.append((message, kw)))
+        assert asyncio.run(main.report_storage_at_startup()) is False
+        ((message, fields),) = logged
+        assert "S3_BUCKET (it must already exist)" in message
+        assert fields == {
+            "endpoint": "http://10.0.0.5:9000",
+            "bucket": "nemesis",
+            "error": "Bucket 'nemesis' does not exist",
+        }

@@ -10,13 +10,21 @@ from agents.logger import set_agent_metadata
 from agents.model_manager import ModelManager
 from agents.prompt_manager import PromptManager
 from agents.schemas import TranslationResponse
+from agents.settings import TaskSettings
 from common.db import get_postgres_connection_str
 from common.helpers import as_uuid, jsonb_dumps
+from common.settings import load_settings
 from common.state_helpers import get_file_enriched
 from common.storage import StorageS3
 from dapr.ext.workflow.workflow_activity_context import WorkflowActivityContext
 from pydantic_ai import Agent
 from pydantic_ai.settings import ModelSettings
+
+
+def _max_text_bytes() -> int:
+    """AGENT_MAX_TEXT_BYTES: a large file is read only up to this many bytes (a ranged read)."""
+    return load_settings(TaskSettings).agent_max_text_bytes
+
 
 logger = structlog.get_logger(__name__)
 
@@ -43,7 +51,7 @@ class TextTranslator(BaseAgent):
 
             if file_enriched.is_plaintext:
                 try:
-                    file_bytes = self.storage.download_bytes(object_id)
+                    file_bytes = self.storage.download_bytes(object_id, length=_max_text_bytes())
                     return file_bytes.decode("utf-8", errors="replace")
                 except Exception as e:
                     logger.warning(f"Failed to decode plaintext file content: {e}")
@@ -64,7 +72,7 @@ class TextTranslator(BaseAgent):
                     transform_object_id = result[0] if result else None
             if transform_object_id:
                 try:
-                    transform_bytes = self.storage.download_bytes(transform_object_id)
+                    transform_bytes = self.storage.download_bytes(transform_object_id, length=_max_text_bytes())
                     return transform_bytes.decode("utf-8", errors="replace")
                 except Exception as e:
                     logger.error(f"Failed to get extracted text transform content: {e}")

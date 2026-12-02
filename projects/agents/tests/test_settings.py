@@ -68,3 +68,23 @@ def test_startup_hints(caplog):
     with caplog.at_level(logging.WARNING):
         messages = warn_unknown_env(Settings, logger, environ)
     assert messages == ["MCP_MAX_RESULT is not read: did you mean MCP_MAX_RESULTS?"]
+
+
+def test_agents_read_at_most_agent_max_text_bytes(monkeypatch):
+    """A large text file is read with a ranged request, never whole."""
+    from unittest.mock import MagicMock
+
+    from agents.tasks import summarizer
+
+    monkeypatch.setenv("AGENT_MAX_TEXT_BYTES", "1234")
+    assert load_settings(TaskSettings).agent_max_text_bytes == 1234
+    task = summarizer.TextSummarizer.__new__(summarizer.TextSummarizer)
+    task.storage = MagicMock()
+    task.storage.download_bytes.return_value = b"text"
+    monkeypatch.setattr(summarizer, "get_file_enriched", lambda _id: MagicMock(is_plaintext=True))
+    object_id = __import__("uuid").uuid4()
+    assert task._get_text_content(object_id) == "text"
+    task.storage.download_bytes.assert_called_once_with(object_id, length=1234)
+    monkeypatch.setenv("AGENT_MAX_TEXT_BYTES", "0")
+    with pytest.raises(SettingsError, match="AGENT_MAX_TEXT_BYTES="):
+        load_settings(TaskSettings)

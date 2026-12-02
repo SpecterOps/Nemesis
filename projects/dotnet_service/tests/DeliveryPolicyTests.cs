@@ -99,7 +99,7 @@ namespace ILSpyDecompilerService.Tests
                     ctx.Response.Close();
                 }
             });
-            return $"127.0.0.1:{port}";
+            return $"http://127.0.0.1:{port}";
         }
 
         public DecompilerControllerTests() : this(404) { }
@@ -133,7 +133,7 @@ namespace ILSpyDecompilerService.Tests
         [InlineData("")]
         public async Task MissingObjectIdIsDropped(string objectId)
         {
-            var result = await Controller("127.0.0.1:1").ProcessDecompilationRequest(new InputMessage { ObjectId = objectId });
+            var result = await Controller("http://127.0.0.1:1").ProcessDecompilationRequest(new InputMessage { ObjectId = objectId });
             AssertDropped(result);
         }
 
@@ -163,7 +163,7 @@ namespace ILSpyDecompilerService.Tests
             public FailingS3()
             {
                 _tcp.Start();
-                Endpoint = $"127.0.0.1:{((IPEndPoint)_tcp.LocalEndpoint).Port}";
+                Endpoint = $"http://127.0.0.1:{((IPEndPoint)_tcp.LocalEndpoint).Port}";
                 _ = Task.Run(async () =>
                 {
                     while (!_cts.IsCancellationRequested)

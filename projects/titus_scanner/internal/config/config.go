@@ -30,14 +30,17 @@ type Config struct {
 	// Egress proxy for secret validation (http://user:password@host:port) and the hosts it must not be used for
 	ValidationProxyURL string
 	ValidationNoProxy  string
-	DisabledRules         []string
-	CustomRulesDir        string
+	DisabledRules      []string
+	CustomRulesDir     string
 
 	// S3-compatible storage configuration
 	S3Endpoint  string
 	S3Bucket    string
 	S3AccessKey string
 	S3SecretKey string
+	S3Region    string
+	// Set by the start scripts for an external store (the egress proxy's storage listener); empty for SeaweedFS
+	S3ProxyURL string
 
 	// Bulk subscribe configuration
 	BulkMaxMessages        int
@@ -57,33 +60,35 @@ type Config struct {
 // where values are not set.
 func Load() *Config {
 	return &Config{
-		PubsubName:         getEnv("PUBSUB_NAME", "titus"),
-		InputTopic:         getEnv("INPUT_TOPIC", "titus_input"),
-		OutputTopic:        getEnv("OUTPUT_TOPIC", "titus_output"),
-		MaxConcurrentFiles:    getEnvInt("MAX_CONCURRENT_FILES", 2),
-		MaxFileSizeMB:         getEnvInt("MAX_FILE_SIZE_MB", 200),
-		MaxMatchesPerFile:     getEnvInt("MAX_MATCHES_PER_FILE", 500),
-		ExtractArchives:       getEnvBool("EXTRACT_ARCHIVES", false),
-		ExtractMaxTotalSizeMB: getEnvInt("EXTRACT_MAX_TOTAL_SIZE_MB", 1000),
-		ExtractMaxFileSizeMB:  getEnvInt("EXTRACT_MAX_FILE_SIZE_MB", 10),
-		ExtractMaxDepth:       getEnvInt("EXTRACT_MAX_DEPTH", 5),
-		SnippetLength:      getEnvInt("SNIPPET_LENGTH", 512),
-		EnableValidation:   getEnvBool("ENABLE_VALIDATION", false),
-		ValidationWorkers:  getEnvInt("VALIDATION_WORKERS", 4),
-		ValidationProxyURL: getEnv("VALIDATION_PROXY_URL", ""),
-		ValidationNoProxy:  getEnv("VALIDATION_NO_PROXY", ""),
-		DisabledRules:      getEnvStringSlice("DISABLED_RULES"),
-		CustomRulesDir:        getEnv("CUSTOM_RULES_DIR", "/opt/titus"),
+		PubsubName:             getEnv("PUBSUB_NAME", "titus"),
+		InputTopic:             getEnv("INPUT_TOPIC", "titus_input"),
+		OutputTopic:            getEnv("OUTPUT_TOPIC", "titus_output"),
+		MaxConcurrentFiles:     getEnvInt("MAX_CONCURRENT_FILES", 2),
+		MaxFileSizeMB:          getEnvInt("MAX_FILE_SIZE_MB", 200),
+		MaxMatchesPerFile:      getEnvInt("MAX_MATCHES_PER_FILE", 500),
+		ExtractArchives:        getEnvBool("EXTRACT_ARCHIVES", false),
+		ExtractMaxTotalSizeMB:  getEnvInt("EXTRACT_MAX_TOTAL_SIZE_MB", 1000),
+		ExtractMaxFileSizeMB:   getEnvInt("EXTRACT_MAX_FILE_SIZE_MB", 10),
+		ExtractMaxDepth:        getEnvInt("EXTRACT_MAX_DEPTH", 5),
+		SnippetLength:          getEnvInt("SNIPPET_LENGTH", 512),
+		EnableValidation:       getEnvBool("ENABLE_VALIDATION", false),
+		ValidationWorkers:      getEnvInt("VALIDATION_WORKERS", 4),
+		ValidationProxyURL:     getEnv("VALIDATION_PROXY_URL", ""),
+		ValidationNoProxy:      getEnv("VALIDATION_NO_PROXY", ""),
+		DisabledRules:          getEnvStringSlice("DISABLED_RULES"),
+		CustomRulesDir:         getEnv("CUSTOM_RULES_DIR", "/opt/titus"),
 		BulkMaxMessages:        max(1, getEnvInt("BULK_MAX_MESSAGES", 10)),
 		BulkMaxAwaitDurationMs: max(1, getEnvInt("BULK_MAX_AWAIT_DURATION_MS", 1000)),
-		S3Endpoint:      getEnv("S3_ENDPOINT", "http://seaweedfs:8333"),
-		S3Bucket:        getEnv("S3_BUCKET", "files"),
-		S3AccessKey:     getEnv("S3_ACCESS_KEY", ""),
-		S3SecretKey:     getEnv("S3_SECRET_KEY", ""),
-		AppPort:            getEnv("APP_PORT", "8080"),
-		LogLevel:           getEnv("LOG_LEVEL", "info"),
-		DaprHTTPPort:       getEnv("DAPR_HTTP_PORT", "3500"),
-		DaprAPIToken:       getEnv("DAPR_API_TOKEN", ""),
+		S3Endpoint:             getEnv("S3_ENDPOINT", "http://seaweedfs:8333"),
+		S3Bucket:               getEnv("S3_BUCKET", "files"),
+		S3AccessKey:            getEnv("S3_ACCESS_KEY", ""),
+		S3SecretKey:            getEnv("S3_SECRET_KEY", ""),
+		S3Region:               getEnv("S3_REGION", "us-east-1"),
+		S3ProxyURL:             getEnv("S3_PROXY_URL", ""),
+		AppPort:                getEnv("APP_PORT", "8080"),
+		LogLevel:               getEnv("LOG_LEVEL", "info"),
+		DaprHTTPPort:           getEnv("DAPR_HTTP_PORT", "3500"),
+		DaprAPIToken:           getEnv("DAPR_API_TOKEN", ""),
 	}
 }
 
