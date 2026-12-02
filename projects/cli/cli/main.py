@@ -1,11 +1,13 @@
 # main.py
 import asyncio
+import os
 import sys
 
 import click
 from cli.cobaltstrike_connector.cobaltstrike_connector import run_cobaltstrike_connector
 from cli.config import Config, default_state_dir, load_config
 from cli.ctl import DEPLOY_COMMANDS
+from cli.env_hints import env_hints, known_names
 from cli.log import setup_logging
 from cli.monitor import monitor_main
 from cli.mythic_connector.mythic_connector import start
@@ -116,10 +118,25 @@ def connector_options(tool_name: str):
     return decorator
 
 
+def _option_envvars(command: click.Command) -> set[str]:
+    """The environment variables the commands' options read (Click's envvar=)."""
+    names: set[str] = set()
+    for param in command.params:
+        envvar = getattr(param, "envvar", None)
+        names |= {envvar} if isinstance(envvar, str) else set(envvar or ())
+    for sub in getattr(command, "commands", {}).values():
+        names |= _option_envvars(sub)
+    return names
+
+
 @click.group(context_settings={"max_content_width": 120})
-def cli():
+@click.pass_context
+def cli(ctx: click.Context):
     """Nemesis CLI - Interact with the Nemesis platform"""
-    pass
+    # Variables that look meant for Nemesis but aren't read as written (old, misspelled, wrong underscores)
+    known = known_names(_option_envvars(ctx.find_root().command))
+    for message in env_hints(os.environ, known):
+        click.echo(f"Warning: {message}", err=True)
 
 
 @cli.command(cls=ConnectorCommand, state_tool="outflank")

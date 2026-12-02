@@ -123,7 +123,10 @@ For `start`/`stop`/`clean`/`status`/`logs`, the `nemesis.toml` files are, highes
 | `symbols.stores` | `SYMBOL_STORES` (JSON) |
 
 `NEMESIS_CONFIG` and `NEMESIS_PROJECT_DIR` pick the file and the checkout. An empty variable counts as unset, except
-an `EGRESS_PROXY_*_ALLOW` one, which allows nothing. A bad value fails with the file or variable named.
+an `EGRESS_PROXY_*_ALLOW` one, which allows nothing. A bad value fails with the file or variable named. A variable that
+looks meant for Nemesis but isn't read as written gets a warning before the command runs: an old name
+(`MYTHIC_SYNC_*`), a single underscore where nested keys need `__`, the wrong case, or a near-miss typo, each with the
+name to use instead.
 
 The connectors read their YAML file (`-c`) the same way: `NEMESIS_MYTHIC__`, `NEMESIS_OUTFLANK__` or
 `NEMESIS_COBALTSTRIKE__` followed by the setting's keys joined by `__` overrides it (e.g.
