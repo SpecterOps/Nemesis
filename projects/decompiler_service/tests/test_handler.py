@@ -66,3 +66,18 @@ async def test_transient_failure_raises(wired):
     with pytest.raises(ConnectionError):
         await main.decompile_request_handler(event({"object_id": OID, "decompiler": "kuna"}))
     dapr.publish_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_decompilers_list_their_options(monkeypatch):
+    from decompiler_service.backends import Registry
+    from decompiler_service.backends.kuna import KunaBackend
+
+    monkeypatch.setattr(main, "registry", Registry([KunaBackend("/nonexistent/kuna")]))
+    (kuna,) = (await main.list_decompilers())["decompilers"]
+    assert (kuna["name"], kuna["available"], kuna["version"]) == ("kuna", False, None)
+    assert kuna["formats"] == ["elf", "macho", "pe"]
+    mode, language = kuna["options"]
+    assert (mode["name"], mode["label"], mode["default"]) == ("mode", "Effort", "auto")
+    assert [c["value"] for c in language["choices"]] == ["auto", "c", "rust"]
+    assert all(set(c) == {"value", "label", "description"} for c in mode["choices"])

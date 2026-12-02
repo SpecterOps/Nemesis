@@ -20,12 +20,27 @@ Explorer. Its metadata carries the run's status, the decompiler, its duration an
 
 A failed run's `decompilation` transform is the run log instead, with `status: failed` and `error`.
 
+## Options
+
+**Decompile** opens a dialog: the decompiler, its options, and (PE) **Resolve symbols**. Each backend declares its
+options (`DecompilerOption`: a name, a label and fixed choices with a default); `GET /decompilers` lists them and
+`POST /decompile {..., "options": {"mode": "fast"}}` sets them (left-out ones take their default; an unknown option or
+value is a 400). A run records the options it used in its transform's metadata.
+
+kuna's options:
+
+| Option | Choices | |
+|---|---|---|
+| `mode` (Effort) | `auto`, `fast`, `reliable`, `aggressive` | kuna's `--mode`; `auto` picks by file size |
+| `language` (Show code as) | `auto`, `c`, `rust` | `rust` adds `<name>.rs` next to the C: a project export is C-only, so it is a second pass (`kuna decompile-all --json --language rust`), roughly doubling the run. `auto` follows kuna: Rust for a binary it detects as Rust (a quick probe), else C |
+
 ## While it runs
 
 `POST /decompile` adds the run's placeholder: a `decompilation` transform with `status: queued` and no file (object ID
 `decompilation_placeholder_id(file, backend)`). The service marks it `running` when it takes the request up and
 refreshes it every 3 seconds with `progress` (`phase`: `symbols`, `decompiling`, `finalizing`, plus
-`functions_done`/`functions_total`/`functions_failed` from kuna's `--progress` file). The run's result replaces it.
+`functions_done`/`functions_total`/`functions_failed` from kuna's `--progress` file; `rendering` for the Rust pass).
+The run's result replaces it.
 The file's page shows "Queued", "Decompiling 1,240 / 3,100 functions (40%)" and so on, for everyone viewing the file.
 
 One run per file and backend at a time: another request gets 409 until the placeholder is gone or stale (queued for
@@ -49,10 +64,10 @@ PDBs are evicted first, except one a run may still be reading. A redeploy (new v
 ## Adding a decompiler
 
 1. Implement `DecompilerBackend` (`decompiler_service/backends/__init__.py`) in a new module under `backends/`:
-   `name`, `display_name`, `formats`, `available()`, `version()` and
-   `decompile(binary, pdb, out_dir, limits, on_progress)`, which writes `.c`/`.h`/`.asm` files into `out_dir`, reports
-   how far it is through `on_progress` when it can (optional), and raises `DecompileError` (with the tool's log) on
-   failure.
+   `name`, `display_name`, `formats`, `options` (what the dialog offers; may be empty), `available()`, `version()` and
+   `decompile(binary, pdb, out_dir, limits, options, on_progress)`, which writes the code (`.c` or another language),
+   `.h` and `.asm` files into `out_dir`, gets every option's value (validated, defaults filled in), reports how far it is
+   through `on_progress` when it can (optional), and raises `DecompileError` (with the tool's log) on failure.
 2. Register it in `_backend_types()`.
 3. Install the tool in the image, or mount it (licensed tools such as IDA or Binary Ninja), and set the path
    variable the backend reads.

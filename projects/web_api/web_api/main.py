@@ -31,6 +31,7 @@ from common.models import (
     DecompileRequest,
     DecompilerTransform,
     decompilation_placeholder,
+    resolve_decompiler_options,
 )
 from common.models import File as FileModel
 from common.models2.api import (
@@ -1029,7 +1030,8 @@ async def list_decompilers() -> DecompilersResponse:
     description="Start decompiling a PE, ELF or Mach-O file. With resolve_symbols (the default), the PDB of a PE is "
     "fetched from the enabled symbol stores first. The run shows as the file's `decompilation` transform with status "
     "queued, then running (with progress), and its output replaces it as the file's transforms. 409 while a run with "
-    "the same decompiler is queued or running for the file.",
+    "the same decompiler is queued or running for the file. `options` are the decompiler's settings (GET /decompilers "
+    "lists them); left out ones take their default, and an unknown option or value is a 400.",
 )
 async def start_decompilation(request: DecompileRequest = Body(...)) -> DecompileResponse:
     def magic_type() -> tuple[str | None] | None:
@@ -1052,6 +1054,12 @@ async def start_decompilation(request: DecompileRequest = Body(...)) -> Decompil
         raise HTTPException(status_code=503, detail=f"Decompiler '{request.decompiler}' is not installed")
     if fmt not in info.formats:
         raise HTTPException(status_code=400, detail=f"{info.display_name} does not decompile {fmt} files")
+    try:
+        # Every option of the decompiler, defaults filled in: the run (and its placeholder) records what it used
+        options = resolve_decompiler_options(info.options, request.options)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Invalid {info.display_name} options: {e}") from e
+    request = request.model_copy(update={"options": options})
 
     placeholder = decompilation_placeholder(request, datetime.now(UTC))
     if not await asyncio.to_thread(_add_decompilation_placeholder, placeholder, request):
@@ -1076,12 +1084,14 @@ async def start_decompilation(request: DecompileRequest = Body(...)) -> Decompil
         object_id=request.object_id,
         decompiler=request.decompiler,
         resolve_symbols=request.resolve_symbols,
+        options=request.options,
     )
     return DecompileResponse(
         status="started",
         object_id=request.object_id,
         decompiler=request.decompiler,
         resolve_symbols=request.resolve_symbols,
+        options=request.options,
     )
 
 

@@ -558,12 +558,57 @@ class SymbolStore(NemesisModel):
         return v.strip().rstrip("/")
 
 
+DECOMPILER_OPTION_NAME_PATTERN = r"^[a-z][a-z0-9_]{0,31}$"
+DECOMPILER_OPTION_VALUE_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,31}$"
+DecompilerOptionName = Annotated[str, Field(pattern=DECOMPILER_OPTION_NAME_PATTERN)]
+DecompilerOptionValue = Annotated[str, Field(pattern=DECOMPILER_OPTION_VALUE_PATTERN)]
+
+
+class DecompilerOptionChoice(NemesisModel):
+    value: DecompilerOptionValue
+    label: str
+    description: str | None = None
+
+
+class DecompilerOption(NemesisModel):
+    """One setting a decompiler offers in the Decompile dialog: a choice among fixed values."""
+
+    name: DecompilerOptionName
+    label: str
+    description: str | None = None
+    choices: Annotated[list[DecompilerOptionChoice], Field(min_length=1)]
+    default: DecompilerOptionValue
+
+    @model_validator(mode="after")
+    def _default_is_a_choice(self) -> "DecompilerOption":
+        if self.default not in {c.value for c in self.choices}:
+            raise ValueError(f"default {self.default!r} is not one of the choices of {self.name}")
+        return self
+
+
+def resolve_decompiler_options(offered: list[DecompilerOption], requested: dict[str, str]) -> dict[str, str]:
+    """Every offered option's value: the requested one, else its default. Raises ValueError for an option the decompiler
+    doesn't offer or a value that isn't one of its choices."""
+    by_name = {option.name: option for option in offered}
+    if unknown := sorted(set(requested) - set(by_name)):
+        raise ValueError(f"unknown option(s): {', '.join(unknown)}")
+    resolved = {}
+    for option in offered:
+        value = requested.get(option.name, option.default)
+        if value not in {c.value for c in option.choices}:
+            raise ValueError(f"{option.name} must be one of {', '.join(c.value for c in option.choices)}")
+        resolved[option.name] = value
+    return resolved
+
+
 class DecompileRequest(NemesisModel):
     """web_api -> decompiler_service (decompiler/decompile_request)."""
 
     object_id: UUID
     decompiler: Annotated[str, Field(pattern=DECOMPILER_NAME_PATTERN)]
     resolve_symbols: bool = True
+    # The decompiler's options (GET /decompilers lists them); left out ones take their default
+    options: Annotated[dict[DecompilerOptionName, DecompilerOptionValue], Field(max_length=16)] = {}
 
 
 class DecompilerSymbols(NemesisModel):
@@ -588,7 +633,8 @@ DECOMPILATION_RUNNING_STALE_SECONDS = 120
 _DECOMPILATION_PLACEHOLDER_NAMESPACE = UUID("6d0f3c0e-6f1b-4c55-9a39-0d4c3d1f5e21")
 
 DecompilationStatus = Literal["queued", "running", "completed", "failed"]
-DecompilationPhase = Literal["symbols", "decompiling", "finalizing"]
+# rendering: a second pass writing the code in another language (kuna: Rust)
+DecompilationPhase = Literal["symbols", "decompiling", "rendering", "finalizing"]
 
 
 def decompilation_placeholder_id(object_id: UUID, decompiler: str) -> UUID:
@@ -614,6 +660,8 @@ class DecompilationMetadata(NemesisModel):
     display_title: str
     offer_as_download: bool = False
     symbols: DecompilerSymbols | None = None
+    # The decompiler options the run used (defaults filled in)
+    options: dict[DecompilerOptionName, DecompilerOptionValue] | None = None
     duration_s: float | None = None
     error: str | None = None
     # In progress only: when it was requested, when the service last reported on it, and how far it is
@@ -633,6 +681,7 @@ def decompilation_placeholder(request: "DecompileRequest", requested_at: datetim
             file_name="",
             display_title=f"Decompilation ({request.decompiler})",
             symbols=DecompilerSymbols(requested=request.resolve_symbols),
+            options=request.options or None,
             requested_at=requested_at,
             updated_at=requested_at,
         ),

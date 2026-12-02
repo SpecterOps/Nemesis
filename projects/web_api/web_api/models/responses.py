@@ -1,6 +1,7 @@
 from typing import Literal
 from uuid import UUID
 
+from common.models import DecompilerOption
 from common.models2.api import UTCDatetime
 from pydantic import BaseModel, Field
 
@@ -33,6 +34,8 @@ class DecompilerInfo(BaseModel):
     formats: list[Literal["pe", "elf", "macho"]]
     available: bool
     version: str | None = None
+    # The settings the Decompile dialog offers (POST /decompile `options`)
+    options: list[DecompilerOption] = []
 
 
 class DecompilersResponse(BaseModel):
@@ -44,6 +47,7 @@ class DecompileResponse(BaseModel):
     object_id: UUID
     decompiler: str
     resolve_symbols: bool
+    options: dict[str, str] = {}  # every option of the decompiler, defaults filled in
 
 
 class BulkEnrichmentResponse(BaseModel):

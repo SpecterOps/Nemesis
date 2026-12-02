@@ -8,7 +8,6 @@ file's transforms.
 import asyncio
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import asdict
 from typing import Any
 
 from common.dapr_auth import dapr_stream_interceptors
@@ -65,7 +64,7 @@ async def lifespan(app: FastAPI):
             ),
         )
         for info in registry.describe():
-            logger.info("Decompiler backend", **asdict(info))
+            logger.info("Decompiler backend", **info.as_json())
         yield
         state.clear()
 
@@ -107,7 +106,7 @@ dapr_app.subscribe(pubsub=DECOMPILER_PUBSUB, topic=DECOMPILE_REQUEST_TOPIC)(deco
 @app.get("/decompilers")
 async def list_decompilers() -> dict[str, list[dict[str, Any]]]:
     """The configured decompilers and whether each is installed."""
-    return {"decompilers": [asdict(info) for info in registry.describe()]}
+    return {"decompilers": [info.as_json() for info in registry.describe()]}
 
 
 @app.api_route("/healthz", methods=["GET", "HEAD"])

@@ -13,6 +13,8 @@ export const QUEUED_STALE_MS = 6 * 3600 * 1000;
 export const RUNNING_STALE_MS = 120 * 1000;
 
 export const PREFERRED_DECOMPILER_KEY = 'nemesis.decompiler';
+// The options last used with a decompiler: `${DECOMPILER_OPTIONS_KEY}.<name>` holds {option: value}
+export const DECOMPILER_OPTIONS_KEY = 'nemesis.decompiler.options';
 
 // Same rules as common.helpers.binary_format (libmagic's description of the file)
 export function binaryFormat(magicType) {
@@ -60,6 +62,7 @@ export function runStatus(transforms, decompiler, now = Date.now()) {
     return {
       state: meta.status,
       progress: meta.status === 'running' ? meta.progress || null : null,
+      options: meta.options || null,
       requestedAt: meta.requested_at || null,
       transformId: active.transform_object_id,
     };
@@ -72,6 +75,7 @@ export function runStatus(transforms, decompiler, now = Date.now()) {
     state: meta.status === 'failed' ? 'failed' : 'completed',
     error: meta.error || null,
     symbols: meta.symbols || null,
+    options: meta.options || null,
     transformId: run.transform_object_id,
     stale,
   };
@@ -96,6 +100,13 @@ export function describeProgress(status) {
   const progress = status.progress || {};
   if (progress.phase === 'symbols') return 'Resolving symbols';
   if (progress.phase === 'finalizing') return 'Saving the output';
+  if (progress.phase === 'rendering') {
+    // The second pass writing the code in another language (kuna: Rust)
+    const as = status.options?.language === 'rust' ? 'Writing Rust' : 'Writing code';
+    const { functions_done: rDone, functions_total: rTotal } = progress;
+    if (!Number.isInteger(rDone) || !Number.isInteger(rTotal) || rTotal <= 0) return as;
+    return `${as} ${rDone.toLocaleString()} / ${rTotal.toLocaleString()} functions (${Math.min(100, Math.floor((rDone / rTotal) * 100))}%)`;
+  }
   const { functions_done: done, functions_total: total, functions_failed: failed } = progress;
   if (!Number.isInteger(done) || !Number.isInteger(total) || total <= 0) return 'Decompiling';
   const percent = Math.min(100, Math.floor((done / total) * 100));
@@ -134,4 +145,31 @@ export function usableDecompilers(decompilers, format) {
 export function initialDecompiler(usable, remembered) {
   const available = usable.filter((d) => d.available);
   return (available.find((d) => d.name === remembered) || available[0] || null)?.name || null;
+}
+
+/**
+ * The value of each of a decompiler's options to preselect: the remembered one when still offered, else the default.
+ * @param {{name?: string, options?: Array<{name: string, default: string, choices: Array<{value: string}>}>} | null | undefined} decompiler
+ * @param {Record<string, string> | null | undefined} remembered
+ * @returns {Record<string, string>}
+ */
+export function initialOptions(decompiler, remembered) {
+  /** @type {Record<string, string>} */
+  const values = {};
+  for (const option of decompiler?.options || []) {
+    const wanted = remembered?.[option.name];
+    values[option.name] = option.choices.some((c) => c.value === wanted) ? wanted : option.default;
+  }
+  return values;
+}
+
+// The options a run used, in words: "Effort: Fast, Show code as: Rust" (labels from the decompiler's list)
+export function describeOptions(options, decompiler) {
+  if (!options) return null;
+  const parts = Object.entries(options).map(([name, value]) => {
+    const option = (decompiler?.options || []).find((o) => o.name === name);
+    const choice = option?.choices.find((c) => c.value === value);
+    return `${option?.label || name}: ${choice?.label || value}`;
+  });
+  return parts.length ? parts.join(', ') : null;
 }

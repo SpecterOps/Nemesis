@@ -22,6 +22,7 @@ from common.models import (
 from decompiler_service import runner as runner_mod
 from decompiler_service import symbols
 from decompiler_service.backends import DecompileError, DecompileOutput, Limits, OutputFile, Registry
+from decompiler_service.backends.kuna import LANGUAGE_OPTION, MODE_OPTION
 from decompiler_service.pdb_cache import PdbCache
 from pydantic import TypeAdapter
 
@@ -71,10 +72,13 @@ class FakeBackend:
     name = "kuna"
     display_name = "kuna"
     formats = frozenset({"pe", "elf", "macho"})
+    options = (MODE_OPTION, LANGUAGE_OPTION)
 
-    def __init__(self, fail=False):
+    def __init__(self, fail=False, options_used=None):
         self.fail = fail
+        self.options_used = options_used
         self.calls: list[tuple[Path, Path | None]] = []
+        self.options_seen: list[dict] = []
 
     def available(self):
         return True
@@ -82,8 +86,9 @@ class FakeBackend:
     def version(self):
         return "kuna 0.1.0"
 
-    async def decompile(self, binary, pdb, out_dir, limits, on_progress=None):
+    async def decompile(self, binary, pdb, out_dir, limits, options, on_progress=None):
         self.calls.append((binary, pdb))
+        self.options_seen.append(dict(options))
         if on_progress is not None:
             on_progress(DecompilationProgress(phase="decompiling", functions_done=3, functions_total=10))
             await asyncio.sleep(0)  # let the heartbeat write it (a phase change is written at once)
@@ -96,7 +101,7 @@ class FakeBackend:
         files = [OutputFile(k, out_dir / n) for k, n in [
             ("source", f"{binary.name}.c"), ("header", f"{binary.name}.h"), ("asm", f"{binary.name}.asm"), ("readme", "README.md"),
         ]]  # fmt: skip
-        return DecompileOutput(files=files, log="ok")
+        return DecompileOutput(files=files, log="ok", options_used=self.options_used)
 
 
 def make(pool=None, backend=None, cache=None):
@@ -343,3 +348,37 @@ async def test_a_failed_run_submits_no_file(store):
     run, _, _ = make(backend=FakeBackend(fail=True))
     result = await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
     assert result.status == "failed" and result.derived_files == []
+
+
+@pytest.mark.asyncio
+async def test_options_take_their_defaults_and_are_recorded(store):
+    run, _, backend = make(FakePool(magic="ELF 64-bit LSB executable, x86-64"))
+    result = await run.run(DecompileRequest(object_id=OID, decompiler="kuna", options={"mode": "fast"}))
+    assert backend.options_seen == [{"mode": "fast", "language": "auto"}]
+    assert result.transforms[0].metadata.options == {"mode": "fast", "language": "auto"}
+
+
+@pytest.mark.asyncio
+async def test_the_options_as_they_took_effect_are_recorded(store):
+    backend = FakeBackend(options_used={"mode": "auto", "language": "c"})  # auto resolved to C
+    run, _, _ = make(FakePool(magic="ELF 64-bit LSB executable, x86-64"), backend=backend)
+    result = await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
+    assert result.transforms[0].metadata.options == {"mode": "auto", "language": "c"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("options", "error"),
+    [({"effort": "high"}, "unknown option(s): effort"), ({"language": "go"}, "language must be one of auto, c, rust")],
+)
+async def test_invalid_options_are_a_failed_run(store, options, error):
+    run, _, backend = make(FakePool(magic="ELF 64-bit LSB executable, x86-64"))
+    result = await run.run(DecompileRequest(object_id=OID, decompiler="kuna", options=options))
+    assert result.status == "failed" and error in result.error and backend.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_run_records_its_options(store):
+    run, _, _ = make(backend=FakeBackend(fail=True))
+    result = await run.run(DecompileRequest(object_id=OID, decompiler="kuna", options={"language": "rust"}))
+    assert result.transforms[0].metadata.options == {"mode": "auto", "language": "rust"}

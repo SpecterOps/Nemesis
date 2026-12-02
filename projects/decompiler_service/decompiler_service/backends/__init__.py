@@ -11,12 +11,12 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 from common.logger import get_logger
-from common.models import DecompilationProgress
+from common.models import DecompilationProgress, DecompilerOption
 
 logger = get_logger(__name__)
 
 BinaryFormat = Literal["pe", "elf", "macho"]
-OutputKind = Literal["source", "header", "asm", "readme"]
+OutputKind = Literal["source", "header", "asm", "readme"]  # "source" is any language's code (.c, .rs)
 # Called with how far a run is, whenever the backend learns more (it must not block: it only records the value)
 ProgressCallback = Callable[[DecompilationProgress], None]
 
@@ -41,6 +41,8 @@ class OutputFile:
 class DecompileOutput:
     files: list[OutputFile]
     log: str = ""
+    # The options as they took effect, when the backend resolves one ("auto" output language -> "c" or "rust")
+    options_used: dict[str, str] | None = None
 
 
 class DecompileError(Exception):
@@ -58,12 +60,27 @@ class BackendInfo:
     formats: tuple[BinaryFormat, ...]
     available: bool
     version: str | None = field(default=None)
+    # The settings the Decompile dialog offers for this decompiler
+    options: tuple[DecompilerOption, ...] = ()
+
+    def as_json(self) -> dict:
+        """GET /decompilers' entry (web_api's DecompilerInfo)."""
+        return {
+            "name": self.name,
+            "display_name": self.display_name,
+            "formats": list(self.formats),
+            "available": self.available,
+            "version": self.version,
+            "options": [option.model_dump(mode="json") for option in self.options],
+        }
 
 
 class DecompilerBackend(Protocol):
     name: str
     display_name: str
     formats: frozenset[BinaryFormat]
+    # Offered in the Decompile dialog; decompile() gets every one of them (defaults filled in)
+    options: tuple[DecompilerOption, ...]
 
     def available(self) -> bool:
         """Whether the decompiler is installed and runnable."""
@@ -77,9 +94,11 @@ class DecompilerBackend(Protocol):
         pdb: Path | None,
         out_dir: Path,
         limits: Limits,
+        options: Mapping[str, str],
         on_progress: ProgressCallback | None = None,
     ) -> DecompileOutput:
-        """Decompile `binary` into `out_dir`, applying `pdb` when given; raise DecompileError on failure.
+        """Decompile `binary` into `out_dir`, applying `pdb` when given and the user's `options` (validated against
+        `self.options`, defaults filled in); raise DecompileError on failure.
 
         A backend that can tell how far it is reports it through `on_progress` (optional: the run shows as running
         without counts otherwise).
@@ -125,6 +144,7 @@ class Registry:
                 formats=tuple(sorted(b.formats)),
                 available=b.available(),
                 version=b.version() if b.available() else None,
+                options=b.options,
             )
             for b in self._backends.values()
         ]

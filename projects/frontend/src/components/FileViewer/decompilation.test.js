@@ -4,9 +4,11 @@ import {
   QUEUED_STALE_MS,
   RUNNING_STALE_MS,
   binaryFormat,
+  describeOptions,
   describeProgress,
   describeSymbols,
   initialDecompiler,
+  initialOptions,
   isPending,
   isStale,
   progressFraction,
@@ -164,4 +166,51 @@ test('initialDecompiler preselects the remembered one only when it is available'
   assert.equal(initialDecompiler(usable, 'ida'), 'kuna');
   assert.equal(initialDecompiler(usable, null), 'kuna');
   assert.equal(initialDecompiler([], 'kuna'), null);
+});
+
+const kuna = {
+  name: 'kuna',
+  options: [
+    { name: 'mode', label: 'Effort', default: 'auto', choices: [
+      { value: 'auto', label: 'Auto' }, { value: 'fast', label: 'Fast' }, { value: 'aggressive', label: 'Aggressive' }] },
+    { name: 'language', label: 'Show code as', default: 'auto', choices: [
+      { value: 'auto', label: 'Auto' }, { value: 'c', label: 'C' }, { value: 'rust', label: 'Rust' }] },
+  ],
+};
+
+test('initialOptions preselects remembered choices that are still offered, else the defaults', () => {
+  assert.deepEqual(initialOptions(kuna, null), { mode: 'auto', language: 'auto' });
+  assert.deepEqual(initialOptions(kuna, { mode: 'fast', language: 'rust' }), { mode: 'fast', language: 'rust' });
+  // A choice no longer offered, and an option the decompiler dropped
+  assert.deepEqual(initialOptions(kuna, { mode: 'turbo', gone: 'x' }), { mode: 'auto', language: 'auto' });
+  assert.deepEqual(initialOptions({ name: 'ida' }, { mode: 'fast' }), {});
+  assert.deepEqual(initialOptions(null, null), {});
+});
+
+test('describeOptions names options and choices by their labels', () => {
+  assert.equal(describeOptions({ mode: 'fast', language: 'rust' }, kuna), 'Effort: Fast, Show code as: Rust');
+  assert.equal(describeOptions({ mode: 'fast', extra: 'x' }, kuna), 'Effort: Fast, extra: x'); // unknown: raw
+  assert.equal(describeOptions({ mode: 'fast' }, null), 'mode: fast');
+  assert.equal(describeOptions(null, kuna), null);
+  assert.equal(describeOptions({}, kuna), null);
+});
+
+test('runStatus carries the options of the run shown', () => {
+  const done = runStatus([run('a', 'kuna', { options: { mode: 'fast', language: 'c' } })], 'kuna', NOW);
+  assert.deepEqual(done.options, { mode: 'fast', language: 'c' });
+  const active = runStatus([running('kuna', { phase: 'decompiling' }, { options: { language: 'rust' } })], 'kuna', NOW);
+  assert.deepEqual(active.options, { language: 'rust' });
+  assert.equal(runStatus([run('a', 'kuna')], 'kuna', NOW).options, null);
+});
+
+test('the Rust pass shows as writing Rust', () => {
+  const rust = (progress) => ({ state: 'running', progress, options: { language: 'rust' } });
+  assert.equal(describeProgress(rust({ phase: 'rendering' })), 'Writing Rust');
+  assert.equal(
+    describeProgress(rust({ phase: 'rendering', functions_done: 150, functions_total: 300 })),
+    'Writing Rust 150 / 300 functions (50%)',
+  );
+  // auto that kuna resolved to Rust
+  assert.equal(describeProgress({ state: 'running', progress: { phase: 'rendering' }, options: { language: 'auto' } }), 'Writing code');
+  assert.equal(progressFraction(rust({ phase: 'rendering', functions_done: 150, functions_total: 300 })), 0.5);
 });

@@ -1,6 +1,7 @@
 """Models for decompilation requests/results and symbol stores."""
 
 import json
+import re
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -176,3 +177,69 @@ def test_symbols_report_a_cached_pdb():
     assert DecompilerSymbols(requested=True).model_dump() == {
         "requested": True, "store": None, "cached": False, "pdb_name": None, "guid": None, "age": None,
     }  # fmt: skip
+
+
+class TestDecompilerOptions:
+    @staticmethod
+    def offered():
+        from common.models import DecompilerOption
+
+        return [
+            DecompilerOption.model_validate(
+                {"name": "mode", "label": "Effort", "default": "auto", "choices": [{"value": "auto", "label": "Auto"}, {"value": "fast", "label": "Fast"}]}
+            ),
+            DecompilerOption.model_validate(
+                {"name": "language", "label": "Show code as", "default": "c", "choices": [{"value": "c", "label": "C"}, {"value": "rust", "label": "Rust"}]}
+            ),
+        ]  # fmt: skip
+
+    def test_defaults_fill_what_was_not_requested(self):
+        from common.models import resolve_decompiler_options
+
+        assert resolve_decompiler_options(self.offered(), {}) == {"mode": "auto", "language": "c"}
+        assert resolve_decompiler_options(self.offered(), {"language": "rust"}) == {"mode": "auto", "language": "rust"}
+        assert resolve_decompiler_options([], {}) == {}
+
+    @pytest.mark.parametrize(
+        ("requested", "error"),
+        [({"effort": "x"}, "unknown option(s): effort"), ({"mode": "slow"}, "mode must be one of auto, fast")],
+    )
+    def test_unknown_options_and_values_are_rejected(self, requested, error):
+        from common.models import resolve_decompiler_options
+
+        with pytest.raises(ValueError, match=re.escape(error)):
+            resolve_decompiler_options(self.offered(), requested)
+
+    def test_an_option_default_must_be_one_of_its_choices(self):
+        from common.models import DecompilerOption
+
+        with pytest.raises(ValidationError, match="not one of the choices"):
+            DecompilerOption.model_validate(
+                {"name": "mode", "label": "E", "default": "x", "choices": [{"value": "a", "label": "A"}]}
+            )
+        with pytest.raises(ValidationError):
+            DecompilerOption.model_validate({"name": "mode", "label": "E", "default": "a", "choices": []})
+
+    @pytest.mark.parametrize(
+        "options",
+        [{"Mode": "fast"}, {"mode": "Fast"}, {"mode": "../x"}, {"mode": ""}, {f"o{i}": "a" for i in range(17)}],
+    )
+    def test_request_options_are_names_and_plain_values(self, options):
+        with pytest.raises(ValidationError):
+            DecompileRequest(object_id=UUID(OID), decompiler="kuna", options=options)
+
+    def test_request_options_default_to_none(self):
+        request = DecompileRequest(object_id=UUID(OID), decompiler="kuna", options={"mode": "fast", "language": "rust"})
+        assert request.options == {"mode": "fast", "language": "rust"}
+        assert DecompileRequest(object_id=UUID(OID), decompiler="kuna").options == {}
+
+    def test_the_placeholder_records_the_requested_options(self):
+        request = DecompileRequest(object_id=UUID(OID), decompiler="kuna", options={"mode": "fast"})
+        metadata = decompilation_placeholder(request, datetime(2026, 12, 1, tzinfo=UTC)).metadata
+        assert metadata.options == {"mode": "fast"}
+        assert (
+            decompilation_placeholder(
+                DecompileRequest(object_id=UUID(OID), decompiler="kuna"), datetime(2026, 12, 1, tzinfo=UTC)
+            ).metadata.options
+            is None
+        )

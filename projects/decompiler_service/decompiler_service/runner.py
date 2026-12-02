@@ -36,6 +36,7 @@ from common.models import (
     DecompilerSymbols,
     DecompilerTransform,
     DerivedFile,
+    resolve_decompiler_options,
 )
 from pydantic import ValidationError
 
@@ -118,6 +119,11 @@ class Runner:
                     request, file_name, f"{name} does not decompile this file type ({info['magic_type']})", "", workdir
                 )
 
+            try:
+                options = resolve_decompiler_options(list(backend.options), request.options)
+            except ValueError as e:
+                return await self._failed(request, file_name, f"invalid {name} options: {e}", "", workdir)
+
             first_phase = "symbols" if fmt == "pe" and request.resolve_symbols else "decompiling"
             async with Heartbeat(self.pool, request, DecompilationProgress(phase=first_phase)) as heartbeat:
                 binary = workdir / file_name
@@ -130,11 +136,11 @@ class Runner:
                 out_dir.mkdir()
                 try:
                     output = await backend.decompile(
-                        binary, pdb_path, out_dir, self.config.limits, on_progress=heartbeat.update
+                        binary, pdb_path, out_dir, self.config.limits, options, on_progress=heartbeat.update
                     )
                 except DecompileError as e:
                     logger.warning("Decompilation failed", decompiler=name, object_id=request.object_id, error=str(e))
-                    return await self._failed(request, file_name, str(e), e.log, workdir, symbols_info)
+                    return await self._failed(request, file_name, str(e), e.log, workdir, symbols_info, options)
                 heartbeat.update(DecompilationProgress(phase="finalizing"))
                 archive = await asyncio.to_thread(
                     self._upload_archive,
@@ -143,6 +149,7 @@ class Runner:
                     out_dir,
                     file_name,
                     symbols_info,
+                    output.options_used or options,
                     time.monotonic() - started,
                 )
             return DecompilerEnrichmentResult(
@@ -194,6 +201,7 @@ class Runner:
         out_dir: Path,
         file_name: str,
         symbols_info: DecompilerSymbols | None,
+        options: dict[str, str],
         duration: float,
     ) -> DecompilerTransform:
         """The decompiled project as one zip (`<name>.<backend>/` with the .c/.h/.asm and README.md)."""
@@ -211,6 +219,7 @@ class Runner:
                 display_title=f"Decompilation ({backend.display_name})",
                 offer_as_download=True,
                 symbols=symbols_info,
+                options=options or None,
                 duration_s=round(duration, 2),
             ),
         )
@@ -223,6 +232,7 @@ class Runner:
         log: str,
         workdir: Path,
         symbols_info: DecompilerSymbols | None = None,
+        options: dict[str, str] | None = None,
     ) -> DecompilerEnrichmentResult:
         """A failed run: one `decompilation` transform with the run log."""
         log_path = workdir / f"{file_name}.{request.decompiler}.log"
@@ -239,6 +249,7 @@ class Runner:
                     display_title=f"Decompilation failed ({request.decompiler})",
                     offer_as_download=True,
                     symbols=symbols_info,
+                    options=options or None,
                     error=error[:2000],
                 ),
             )
