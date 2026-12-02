@@ -176,8 +176,13 @@ async def _download(
         return FetchResult(e.status, str(e))
     except httpx.ProxyError as e:
         dest.unlink(missing_ok=True)
-        # The egress proxy refuses CONNECT to hosts not on the symbols role's allowlist (403)
-        return FetchResult("blocked", f"{_blocked_message(url)} ({e})")
+        # The egress proxy refuses CONNECT to hosts not on the symbols role's allowlist (403). Name the host it refused:
+        # after a redirect (msdl.microsoft.com sends downloads to a CDN) that is not the store's own host.
+        try:
+            refused = str(e.request.url)
+        except RuntimeError:  # no request attached
+            refused = url
+        return FetchResult("blocked", f"{_blocked_message(refused)} ({e})")
     except httpx.HTTPError as e:
         dest.unlink(missing_ok=True)
         return FetchResult("error", f"{type(e).__name__}: {e}"[:500])

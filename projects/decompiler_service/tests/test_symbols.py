@@ -239,3 +239,25 @@ async def test_invalid_rows_are_skipped(tmp_path):
     seen: list = []
     await symbols.resolve(pool, CV, tmp_path, client_for({}, seen))
     assert all("good.example" in url for url, _ in seen)
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_redirect_names_the_host_the_proxy_refused(tmp_path):
+    """msdl.microsoft.com redirects downloads to a CDN: allowing the store's host alone isn't enough."""
+    pool = FakePool([row("Microsoft", "https://msdl.example")])
+    pdb_url = symbols.symbol_urls("https://msdl.example", CV)[0]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == pdb_url:
+            return httpx.Response(302, headers={"location": "https://cdn.blob.example/pdb/abc"})
+        if request.url.host == "cdn.blob.example":
+            raise httpx.ProxyError("403 Forbidden", request=request)
+        return httpx.Response(404)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True)
+    result = await symbols.resolve(pool, CV, tmp_path, client)
+    assert isinstance(result, symbols.Unresolved)
+    (name, status, error) = pool.statuses[0]
+    assert (name, status) == ("Microsoft", "blocked")
+    assert "add cdn.blob.example to EGRESS_PROXY_SYMBOLS_ALLOW" in error
+    assert result.tried == [("Microsoft", "blocked", error)]
