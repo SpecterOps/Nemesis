@@ -47,7 +47,9 @@ async def env(monkeypatch):
 
 
 def result(module: str, *transform_ids: uuid.UUID) -> EnrichmentResult:
-    transforms = [Transform(type="displayable_parsed", object_id=t, metadata={"file_name": "x.md"}) for t in transform_ids]
+    transforms = [
+        Transform(type="displayable_parsed", object_id=t, metadata={"file_name": "x.md"}) for t in transform_ids
+    ]
     return EnrichmentResult(module_name=module, results={"ok": True}, transforms=transforms)
 
 

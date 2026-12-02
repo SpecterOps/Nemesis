@@ -1,5 +1,3 @@
-import os
-
 import asyncpg
 import dapr.ext.workflow as wf
 from common.logger import WORKFLOW_CLIENT_LOG_LEVEL
@@ -8,6 +6,7 @@ from common.workflows.tracking_service import WorkflowTrackingService
 from dapr.aio.clients import DaprClient
 from dapr.ext.workflow.aio import DaprWorkflowClient as AsyncDaprWorkflowClient
 from dapr.ext.workflow.logger.options import LoggerOptions
+from file_enrichment.settings import get_settings
 from file_enrichment_modules.module_loader import EnrichmentModule
 from file_linking import FileLinkingEngine
 
@@ -35,11 +34,11 @@ def get_dapr_client() -> DaprClient:
 storage = StorageS3()
 global_module_map: dict[str, EnrichmentModule] = {}  # Enrichment modules loaded at initialization
 
-_dapr_port = os.getenv("DAPR_HTTP_PORT", 3500)
+_settings = get_settings()
+_dapr_port = _settings.dapr_http_port
 gotenberg_url = f"http://localhost:{_dapr_port}/v1.0/invoke/gotenberg/method/forms/libreoffice/convert"
 
-nemesis_url = os.getenv("NEMESIS_URL", "http://localhost/")
-nemesis_url = f"{nemesis_url}/" if not nemesis_url.endswith("/") else nemesis_url
+nemesis_url = _settings.nemesis_url  # ends with "/"
 
 asyncpg_pool: asyncpg.Pool | None = None  # Connection pool for database operations
 
@@ -52,4 +51,4 @@ module_runner: ModuleRunner | None = None  # Runs enrichment module calls off th
 workflow_manager: WorkflowManager | None = None
 tracking_service: WorkflowTrackingService | None = None  # Workflow tracking service for monitoring workflow state
 
-max_workflow_execution_time = int(os.getenv("MAX_WORKFLOW_EXECUTION_TIME", 300))
+max_workflow_execution_time = _settings.max_workflow_execution_time

@@ -26,7 +26,6 @@ import concurrent.futures
 import contextvars
 import functools
 import inspect
-import os
 import threading
 import time
 from typing import TYPE_CHECKING, Any
@@ -34,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 import asyncpg
 from common.db import skip_session_reset
 from common.logger import get_logger
+from file_enrichment.settings import get_settings
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -41,29 +41,17 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
-def _env_number(name: str, default: float, *, cast: type = int) -> Any:
-    value = os.getenv(name, "").strip()
-    if not value:
-        return default
-    try:
-        parsed = cast(value)
-    except ValueError as e:
-        raise ValueError(f"{name} must be a positive number, got {value!r}") from e
-    if parsed <= 0:
-        raise ValueError(f"{name} must be a positive number, got {value!r}")
-    return parsed
-
-
 # Per-call limits. The workflow is terminated after MAX_WORKFLOW_EXECUTION_TIME (300 s by default), so a single
 # module must give up well before that for the rest of the workflow to finish.
-PROCESS_TIMEOUT_SECONDS: float = _env_number("ENRICHMENT_MODULE_TIMEOUT_SECONDS", 180, cast=float)
-SHOULD_PROCESS_TIMEOUT_SECONDS: float = _env_number("ENRICHMENT_MODULE_SHOULD_PROCESS_TIMEOUT_SECONDS", 30, cast=float)
+_settings = get_settings()
+PROCESS_TIMEOUT_SECONDS: float = _settings.enrichment_module_timeout_seconds
+SHOULD_PROCESS_TIMEOUT_SECONDS: float = _settings.enrichment_module_should_process_timeout_seconds
 # Module calls that run at the same time (one worker thread and event loop each)
-WORKERS: int = _env_number("ENRICHMENT_MODULE_WORKERS", 8)
+WORKERS: int = _settings.enrichment_module_workers
 # Timed-out calls whose thread is still running. At this many, module calls fail and /healthz reports unhealthy.
-MAX_STUCK_WORKERS: int = _env_number("ENRICHMENT_MODULE_MAX_STUCK_WORKERS", 16)
+MAX_STUCK_WORKERS: int = _settings.enrichment_module_max_stuck_workers
 # Connections in each worker loop's database pool
-WORKER_DB_POOL_MAX_SIZE: int = _env_number("ENRICHMENT_MODULE_DB_POOL_MAX_SIZE", 3)
+WORKER_DB_POOL_MAX_SIZE: int = _settings.enrichment_module_db_pool_max_size
 
 
 class ModuleTimeoutError(TimeoutError):

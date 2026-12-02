@@ -13,7 +13,6 @@ DROP with a log, so they don't loop forever.
 
 import asyncio
 import math
-import os
 from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
@@ -25,6 +24,7 @@ from common.logger import get_logger
 from common.models import CloudEvent, File
 from common.tracing import get_tracer, set_object_id_attribute
 from fastapi import Body
+from file_enrichment.settings import get_settings
 from opentelemetry import trace
 from opentelemetry.instrumentation.utils import suppress_instrumentation
 from opentelemetry.trace import Span
@@ -34,12 +34,12 @@ logger = get_logger(__name__)
 
 
 # Configuration
-NUM_WORKERS = int(os.getenv("MAX_PARALLEL_WORKFLOWS", 5))
-SLOT_WAIT_SECONDS = float(os.getenv("WORKFLOW_SLOT_WAIT_SECONDS", 600))
+NUM_WORKERS = get_settings().max_parallel_workflows
+SLOT_WAIT_SECONDS = get_settings().workflow_slot_wait_seconds
 COMPLETION_RETRY_SECONDS = 2.0  # wait between attempts when the completion wait itself fails
 # Pause before answering RETRY for an error: the files component requeues at once, so without it a failure that
 # persists (database or Dapr down) would redeliver the same message in a tight loop
-ERROR_RETRY_DELAY_SECONDS = float(os.getenv("PUBSUB_ERROR_RETRY_DELAY_SECONDS", 5))
+ERROR_RETRY_DELAY_SECONDS = get_settings().pubsub_error_retry_delay_seconds
 
 # Dapr pub/sub responses
 SUCCESS = {"status": "SUCCESS"}
