@@ -1,26 +1,25 @@
 #!/usr/bin/env python3
 
 import asyncio
-import os
 
 import aiohttp
 import structlog
+from agents.settings import LlmSettings
 from common.log_safety import mask
+from common.settings import cached_settings
 from dapr.clients import DaprClient
 
 # Set up logging
 logger = structlog.get_logger(module=__name__)
 
 # Configuration
-LLM_EMAIL = os.getenv("LLM_EMAIL", f"bedrock-chat-service@{os.getenv('EMAIL_DOMAIN', 'local')}")
-if not os.getenv("LLM_EMAIL"):
-    LLM_EMAIL = "nemesis@local"
-
-MAX_BUDGET = float(os.getenv("MAX_BUDGET", "100.0"))
-BUDGET_DURATION = os.getenv("BUDGET_DURATION", "30d")
-LITELLM_API_URL = os.getenv("LITELLM_API_URL", "http://litellm:4000")
-LITELLM_ADMIN_KEY = os.getenv("LITELLM_ADMIN_KEY")
-DAPR_STATE_STORE = os.getenv("DAPR_STATE_STORE", "statestore")
+_settings = cached_settings(LlmSettings)
+LLM_EMAIL = _settings.llm_email
+MAX_BUDGET = _settings.max_budget
+BUDGET_DURATION = _settings.budget_duration
+LITELLM_API_URL = _settings.litellm_api_url
+LITELLM_ADMIN_KEY = _settings.litellm_admin_key
+DAPR_STATE_STORE = _settings.dapr_state_store
 MAX_RETRIES = 2
 RETRY_DELAY = 5
 
