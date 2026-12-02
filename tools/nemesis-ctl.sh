@@ -6,16 +6,22 @@
 set -euo pipefail
 
 # Deprecated: the nemesis CLI (projects/cli, `nemesis start|stop|clean`) takes the same arguments and will replace
-# this script. On stderr, so it never mixes with output a caller parses.
-cat >&2 << EOF
+# this script. Shown first and again when the script exits (however it exits), on stderr so it never mixes with
+# output a caller parses.
+DEPRECATED_ARGS="${*:-start prod}"
+deprecation_banner() {
+  cat >&2 << EOF
 ##############################################################################################################
 #
 #  DEPRECATED: tools/nemesis-ctl.sh will be replaced by the nemesis CLI in a future release.
-#  It takes the same arguments: (cd projects/cli && uv run nemesis ${*:-start prod})
+#  It takes the same arguments: (cd projects/cli && uv run nemesis ${DEPRECATED_ARGS})
 #
 ##############################################################################################################
-
 EOF
+}
+deprecation_banner
+echo >&2
+trap 'echo >&2; deprecation_banner' EXIT
 
 # --- Functions ---
 usage() {
