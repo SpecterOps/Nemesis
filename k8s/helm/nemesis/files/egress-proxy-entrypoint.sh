@@ -20,6 +20,12 @@
 #   ENABLE_VALIDATION              the titus user exists only when this is true (Titus secret validation; true/1/yes,
 #                                  as the scanner reads it)
 #   EGRESS_PROXY_PORT              listening port (default 3128)
+#   EGRESS_PROXY_STORAGE_PASSWORD  the storage role (an external S3 store, STORAGE_BACKEND=s3): it has its own listener,
+#   EGRESS_PROXY_STORAGE_ALLOW       EGRESS_PROXY_STORAGE_PORT (default 3129), which may reach private (LAN) addresses
+#   EGRESS_PROXY_STORAGE_PORTS       for an on-premises store, but only the exact host names or IPv4 addresses in
+#                                    EGRESS_PROXY_STORAGE_ALLOW (no wildcards), on EGRESS_PROXY_STORAGE_PORTS (default
+#                                    443); never loopback, link-local (cloud metadata) or multicast. No storage user
+#                                    without both a password and an allowlist.
 #   EGRESS_PROXY_CONF_DIR          where the rendered config is written (default /run/vey-proxy/conf, a tmpfs)
 #   EGRESS_PROXY_RENDER_ONLY       "true": print the rendered config (password hashes included) and exit
 set -euo pipefail
@@ -28,6 +34,8 @@ shopt -s inherit_errexit
 CONF_DIR="${EGRESS_PROXY_CONF_DIR:-/run/vey-proxy/conf}"
 PORT="${EGRESS_PROXY_PORT:-3128}"
 PORTS="${EGRESS_PROXY_ALLOWED_PORTS:-443,80}"
+STORAGE_PORT="${EGRESS_PROXY_STORAGE_PORT:-3129}"
+STORAGE_PORTS="${EGRESS_PROXY_STORAGE_PORTS:-443}"
 
 die() {
   echo "egress-proxy: $*" >&2
@@ -48,23 +56,49 @@ BLOCKED_NETWORKS=(
   ff00::/8
 )
 
+# Never reached by the storage role either (its listener may reach private LAN addresses, for an on-premises store)
+STORAGE_BLOCKED_NETWORKS=(
+  0.0.0.0/8 127.0.0.0/8 169.254.0.0/16 192.0.0.0/24 192.0.2.0/24 192.88.99.0/24 198.18.0.0/15 198.51.100.0/24
+  203.0.113.0/24 224.0.0.0/4 240.0.0.0/4
+  ::/128 ::1/128 ::ffff:0:0/96 64:ff9b::/96 64:ff9b:1::/48 100::/64 2001:db8::/32 2002::/16 fe80::/10 ff00::/8
+)
+IPV4_RE='^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$'
+
+# The ports in a comma/space-separated list (from the variable named NAME) as a YAML list
 ports_yaml() {
-  local port ports=() out=""
-  IFS=$', \t\n' read -r -a ports <<< "$PORTS" || true
+  local list=$1 name=$2 port ports=() out=""
+  IFS=$', \t\n' read -r -a ports <<< "$list" || true
   for port in "${ports[@]}"; do
-    [[ "$port" =~ ^[0-9]{1,5}$ ]] && ((port >= 1 && port <= 65535)) || die "invalid port in EGRESS_PROXY_ALLOWED_PORTS: $port"
+    [[ "$port" =~ ^[0-9]{1,5}$ ]] && ((port >= 1 && port <= 65535)) || die "invalid port in ${name}: $port"
     out+="${out:+, }${port}"
   done
-  [ -n "$out" ] || die "EGRESS_PROXY_ALLOWED_PORTS is empty"
+  [ -n "$out" ] || die "${name} is empty"
   printf '[%s]' "$out"
 }
 
-# Print a static_users entry for one role
+# Print a static_users entry for one role. PORTS_LIST: its destination ports (from the variable PORTS_NAME). With
+# STRICT=true (the storage role, whose listener may reach private addresses) only exact host names and IPv4
+# addresses are accepted: no "*", "*.domain" or regex.
 user_yaml() {
-  local role=$1 password=$2 allow=$3 entry entries=() exact=() suffix=() regex=() any=false hash salt
+  local role=$1 password=$2 allow=$3 ports_list=$4 ports_name=$5 strict=${6:-false}
+  local entry entries=() exact=() suffix=() regex=() subnet=() any=false hash salt
   # Split on commas and whitespace (read, not word splitting: "*" must not glob)
   IFS=$', \t\n' read -r -a entries <<< "$allow" || true
   for entry in "${entries[@]}"; do
+    if [ "$strict" = true ]; then
+      if [[ "$entry" =~ $IPV4_RE ]]; then
+        local octet
+        for octet in "${BASH_REMATCH[@]:1}"; do
+          ((10#$octet <= 255)) || die "invalid IPv4 address '${entry}' for the ${role} role"
+        done
+        subnet+=("${entry}/32")
+        continue
+      fi
+      [[ "$entry" =~ $HOST_RE && "$entry" != *"*"* ]] \
+        || die "invalid destination '${entry}' for the ${role} role (exact host names or IPv4 addresses only)"
+      exact+=("${entry,,}")
+      continue
+    fi
     if [[ "$entry" == "~"* ]]; then
       [[ "$entry" =~ $REGEX_RE ]] || die "invalid destination '${entry}' for the ${role} role (a regex is ~^...\$)"
       regex+=("${entry#\~}")
@@ -78,6 +112,9 @@ user_yaml() {
       *) exact+=("$entry") ;;
     esac
   done
+  # Outside the heredoc below, so a bad port list stops the proxy (a failure inside a heredoc goes unnoticed)
+  local ports
+  ports="$(ports_yaml "$ports_list" "$ports_name")"
   salt="$(openssl rand -hex 8)"
   hash="$(printf '%s\n' "$password" | openssl passwd -6 -salt "$salt" -stdin)"
   [[ "$hash" == '$6$'* ]] || die "could not hash the ${role} password"
@@ -85,7 +122,7 @@ user_yaml() {
       - name: ${role}
         token: '${hash}'
         proxy_request_filter: [HttpForward, HttpsForward, HttpConnect]
-        dst_port_filter: $(ports_yaml)
+        dst_port_filter: ${ports}
 EOF
   if [ "$any" = true ]; then
     return 0
@@ -100,6 +137,11 @@ EOF
   echo "            default: forbid"
   if [ ${#suffix[@]} -gt 0 ]; then
     echo "            permit: [$(IFS=,; echo "${suffix[*]}" | sed 's/,/, /g')]"
+  fi
+  if [ ${#subnet[@]} -gt 0 ]; then
+    echo "          subnet_match:"
+    echo "            default: forbid"
+    echo "            permit: [$(IFS=,; echo "${subnet[*]}" | sed 's/,/, /g')]"
   fi
   if [ ${#regex[@]} -gt 0 ]; then
     echo "          regex_match:"
@@ -129,12 +171,45 @@ render() {
       continue
     fi
     allow="${!allow_var-$default_allow}"
-    users+="$(user_yaml "$role" "$password" "$allow")"$'\n'
+    users+="$(user_yaml "$role" "$password" "$allow" "$PORTS" EGRESS_PROXY_ALLOWED_PORTS)"$'\n'
     echo "egress-proxy: role ${role} may reach: ${allow:-(nothing)}" >&2
   done
   [ -n "$users" ] || users=$'      []\n'
 
-  local blocked="" net
+  # The storage role: its own user group, listener and escaper (see the header)
+  local storage_users="" storage_blocked="" storage_group="" storage_server="" storage_escaper="" net
+  if [ -n "${EGRESS_PROXY_STORAGE_PASSWORD:-}" ] && [ -n "${EGRESS_PROXY_STORAGE_ALLOW:-}" ]; then
+    [ "$STORAGE_PORT" != "$PORT" ] || die "EGRESS_PROXY_STORAGE_PORT must differ from EGRESS_PROXY_PORT"
+    storage_users="$(user_yaml storage "$EGRESS_PROXY_STORAGE_PASSWORD" "$EGRESS_PROXY_STORAGE_ALLOW" \
+      "$STORAGE_PORTS" EGRESS_PROXY_STORAGE_PORTS true)"$'\n'
+    echo "egress-proxy: role storage may reach (on port ${STORAGE_PORT}): ${EGRESS_PROXY_STORAGE_ALLOW}" >&2
+    for net in "${STORAGE_BLOCKED_NETWORKS[@]}"; do
+      storage_blocked+="          - ${net}"$'\n'
+    done
+    storage_group="  - name: storage
+    static_users:
+${storage_users}"
+    storage_server="  - name: storage
+    type: http_proxy
+    escaper: storage_direct
+    user_group: storage
+    listen: \"0.0.0.0:${STORAGE_PORT}\"
+"
+    storage_escaper="  - name: storage_direct
+    type: direct_fixed
+    resolver: default
+    no_ipv6: true
+    resolve_strategy: IPv4Only
+    # Private (LAN) addresses are allowed for this role only: an on-premises store
+    egress_network_filter:
+      default: permit
+      forbid:
+${storage_blocked}"
+  else
+    echo "egress-proxy: no EGRESS_PROXY_STORAGE_PASSWORD/ALLOW; the storage role has no user (bundled storage)" >&2
+  fi
+
+  local blocked=""
   for net in "${BLOCKED_NETWORKS[@]}"; do
     blocked+="          - ${net}"$'\n'
   done
@@ -153,14 +228,14 @@ log:
 user_group:
   - name: roles
     static_users:
-${users}
+${users}${storage_group}
 server:
   - name: http
     type: http_proxy
     escaper: direct
     user_group: roles
     listen: "0.0.0.0:${PORT}"
-
+${storage_server}
 resolver:
   - name: default
     type: c-ares
@@ -175,7 +250,7 @@ escaper:
     egress_network_filter:
       default: permit
       forbid:
-${blocked}
+${blocked}${storage_escaper}
 EOF
 }
 
