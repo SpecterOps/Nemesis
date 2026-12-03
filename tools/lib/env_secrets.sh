@@ -216,6 +216,62 @@ export_url_encoded_credentials() {
 # environment or ENV_FILE, so a deployment that never started (or has no .env) can still be torn down.
 # Nothing is written to ENV_FILE and nothing is generated there.
 # Usage: export_placeholders_for_compose_down ENV_FILE NAME...
+# The object store (STORAGE_BACKEND), like nemesis_cli/ctl/envfile.py storage_environment. Sets STORAGE_SEAWEEDFS
+# (true: run the bundled SeaweedFS, its compose profile) and exports what compose needs:
+# - the bundled SeaweedFS: no proxy, and no storage user on the egress proxy;
+# - an external store: S3_PROXY_URL (the egress proxy's storage listener, as the storage user), and the storage
+#   role's allowlist and ports from S3_ENDPOINT's host and port unless EGRESS_PROXY_STORAGE_ALLOW / _PORTS are set.
+# Usage: export_storage_environment ENV_FILE
+STORAGE_PROXY_PORT=3129
+export_storage_environment() {
+  local env_file=$1 backend endpoint scheme host port password
+  backend="${STORAGE_BACKEND:-}"
+  [ -n "$backend" ] || backend="$(env_file_value "$env_file" STORAGE_BACKEND)"
+  endpoint="${S3_ENDPOINT:-}"
+  [ -n "$endpoint" ] || endpoint="$(env_file_value "$env_file" S3_ENDPOINT)"
+  endpoint="${endpoint#"${endpoint%%[![:space:]]*}"}"
+  endpoint="${endpoint%"${endpoint##*[![:space:]]}"}"
+  if [ "$backend" != seaweedfs ] && [ "$backend" != s3 ]; then
+    echo "Error: STORAGE_BACKEND must be 'seaweedfs' (bundled) or 's3' (an external store), got '${backend}'" >&2
+    return 1
+  fi
+  if [[ ! "$endpoint" =~ ^(https?)://([A-Za-z0-9._-]+)(:([0-9]{1,5}))?/?$ ]] \
+    || { [ -n "${BASH_REMATCH[4]}" ] && { ((10#${BASH_REMATCH[4]} < 1)) || ((10#${BASH_REMATCH[4]} > 65535)); }; }; then
+    echo "Error: S3_ENDPOINT must be an http:// or https:// URL with a host and optional port, got '${endpoint}'" >&2
+    return 1
+  fi
+  scheme="${BASH_REMATCH[1]}"
+  host="$(printf '%s' "${BASH_REMATCH[2]}" | tr '[:upper:]' '[:lower:]')"
+  port="${BASH_REMATCH[4]}"
+  if [ "$backend" = seaweedfs ]; then
+    if [ "$host" != seaweedfs ]; then
+      echo "Error: STORAGE_BACKEND=seaweedfs is the bundled store: S3_ENDPOINT must be http://seaweedfs:8333 (set STORAGE_BACKEND=s3 for an external store)" >&2
+      return 1
+    fi
+    STORAGE_SEAWEEDFS=true
+    export S3_PROXY_URL="" EGRESS_PROXY_STORAGE_ALLOW=""
+    return 0
+  fi
+  if [ "$host" = seaweedfs ]; then
+    echo "Error: STORAGE_BACKEND=s3 is an external store: set S3_ENDPOINT to its URL" >&2
+    return 1
+  fi
+  STORAGE_SEAWEEDFS=false
+  password="${EGRESS_PROXY_STORAGE_PASSWORD:-}"
+  [ -n "$password" ] || password="$(env_file_value "$env_file" EGRESS_PROXY_STORAGE_PASSWORD)"
+  export S3_PROXY_URL="http://storage:$(url_encode "$password")@egress-proxy:${STORAGE_PROXY_PORT}"
+  if [ -z "${EGRESS_PROXY_STORAGE_ALLOW:-}" ] && [ -z "$(env_file_value "$env_file" EGRESS_PROXY_STORAGE_ALLOW)" ]; then
+    export EGRESS_PROXY_STORAGE_ALLOW="$host"
+  fi
+  if [ -z "${EGRESS_PROXY_STORAGE_PORTS:-}" ] && [ -z "$(env_file_value "$env_file" EGRESS_PROXY_STORAGE_PORTS)" ]; then
+    if [ -z "$port" ]; then
+      port=443
+      [ "$scheme" = https ] || port=80
+    fi
+    export EGRESS_PROXY_STORAGE_PORTS="$port"
+  fi
+}
+
 # Export NEMESIS_LOGIN_HTPASSWD, the Nemesis login for Traefik's basic auth: "<user>:<apr1 hash>" from
 # NEMESIS_USER and NEMESIS_PASSWORD (shell environment first, then ENV_FILE).
 # apr1 rather than bcrypt: Traefik checks the hash on every request, and bcrypt costs ~50 ms of CPU each.

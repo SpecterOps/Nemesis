@@ -43,6 +43,8 @@ wait = false
 # titus = ["api.github.com"]                             # secret validation (only with ENABLE_VALIDATION)
 # symbols = ['symbols.corp.example', '~^sym[0-9]+\.corp\.example$']  # symbol stores ('~^regex$': host names it matches;
 #                                                     # default: Microsoft's store and shards, or the enabled [symbols] stores' hosts)
+# storage = ["minio.corp.example"]                      # an external object store ([storage] below); exact host
+#                                                     # names or IPv4 addresses only (default: S3_ENDPOINT's host)
 # ports = [443, 80]                                      # destination ports for every role
 
 # Symbol stores (SYMSRV-layout HTTP(S) servers) the decompiler service queries for PDBs, added at startup when no store
@@ -55,3 +57,13 @@ wait = false
 #   { name = "Microsoft", url = "https://msdl.microsoft.com/download/symbols", enabled = true, priority = 10 },
 #   { name = "Corp", url = "https://symbols.corp.example/symbols", enabled = true, priority = 1, auth_type = "bearer", secret = "..." },
 # ]
+
+# The object store for uploaded files: the bundled SeaweedFS (the default), or any external S3-compatible store (AWS S3,
+# MinIO, Ceph, R2, ...) reached through the egress proxy's storage listener. The store's keys stay in .env
+# (S3_ACCESS_KEY, S3_SECRET_KEY), and an external bucket must already exist. A key left out keeps its .env value;
+# $STORAGE_BACKEND, $S3_ENDPOINT, $S3_REGION and $S3_BUCKET in the environment override this.
+[storage]
+# backend = "s3"                                         # "seaweedfs" (bundled) or "s3" (external)
+# endpoint = "https://s3.us-east-1.amazonaws.com"        # http:// or https://, a host and an optional port
+# region = "us-east-1"                                   # the signing region (AWS: the bucket's region)
+# bucket = "nemesis-files"

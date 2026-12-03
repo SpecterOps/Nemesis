@@ -27,6 +27,7 @@ EGRESS_PROXY_PASSWORDS = (
     "EGRESS_PROXY_TITUS_PASSWORD",
     "EGRESS_PROXY_JUPYTER_PASSWORD",
     "EGRESS_PROXY_SYMBOLS_PASSWORD",
+    "EGRESS_PROXY_STORAGE_PASSWORD",
 )
 
 # Derived at start from NEMESIS_PASSWORD; also required by compose.yaml
@@ -57,6 +58,9 @@ class Deployment:
     remove_orphans: bool = False
     # EGRESS_PROXY_* settings from nemesis.toml's [egress] (see config.egress_environment)
     egress_env: dict[str, str] = field(default_factory=dict)
+    # The bundled SeaweedFS (its compose profile): start runs it only for STORAGE_BACKEND=seaweedfs; stop, clean and
+    # the other commands always include it, so its containers and volume go whichever backend was used
+    seaweedfs: bool = True
     # Tag of the ghcr.io/specterops/nemesis images (compose.yaml's ${NEMESIS_IMAGE_TAG:-latest}); set for a
     # deployment made by `nemesis init`, to the release its files came from
     image_tag: str | None = None
@@ -116,6 +120,8 @@ def compose_base_args(d: Deployment, *, for_build: bool) -> tuple[dict[str, str]
     if "llm" in d.profiles:
         argv += ["--profile", "llm"]
         env["PHOENIX_ENABLED"] = "true" if d.phoenix_enabled else "false"
+    if d.seaweedfs:
+        argv += ["--profile", "seaweedfs"]
     if d.environment == "prod":
         argv += ["-f", "compose.yaml"]
         # The production build file is only needed for a build+start
@@ -241,6 +247,15 @@ class Controller:
     def compose_file(self) -> Path:
         return self.project_dir / "compose.yaml"
 
+    def prepare_storage(self, d: Deployment) -> Deployment:
+        """The object store: compose's storage settings, and whether the bundled SeaweedFS runs (start only)."""
+        try:
+            backend, env = envfile.storage_environment(self.env_file, self.environ)
+        except envfile.EnvFileError as e:
+            raise CtlError(str(e)) from e
+        self.environ.update(env)
+        return replace(d, seaweedfs=backend == "seaweedfs")
+
     def prepare_start_secrets(self) -> None:
         """Replace .env's <N_CHAR_RANDOM_STRING> placeholders with random secrets, check that every required setting
         is set, and export the values compose needs (start only)."""
@@ -333,7 +348,11 @@ class Controller:
     def start(self, d: Deployment) -> None:
         d = self.for_deployment_dir(d, starting=True)
         self._require_env_file()
+        # nemesis.toml's values count like the environment's (the environment wins: egress_environment leaves out
+        # what it sets)
+        self.environ.update(d.egress_env)
         self.prepare_start_secrets()
+        d = self.prepare_storage(d)
         self.echo(f"--- Preparing to Start Services for '{d.environment}' environment ---")
         d = self.size_enrichment(d)
         if not self.from_bundle:  # the prebuilt images carry their own version information

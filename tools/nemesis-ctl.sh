@@ -137,12 +137,17 @@ source "${SCRIPT_DIR}/lib/env_secrets.sh"
 source "${SCRIPT_DIR}/lib/tls_cert.sh"
 # Egress proxy users, one per client role (infra/egress-proxy/entrypoint.sh)
 EGRESS_PROXY_PASSWORDS=(EGRESS_PROXY_LLM_PASSWORD EGRESS_PROXY_ALERTING_PASSWORD EGRESS_PROXY_TITUS_PASSWORD
-  EGRESS_PROXY_JUPYTER_PASSWORD EGRESS_PROXY_SYMBOLS_PASSWORD)
+  EGRESS_PROXY_JUPYTER_PASSWORD EGRESS_PROXY_SYMBOLS_PASSWORD EGRESS_PROXY_STORAGE_PASSWORD)
+# The bundled SeaweedFS's compose profile: start runs it only for STORAGE_BACKEND=seaweedfs (export_storage_environment);
+# stop and clean always include it, so its containers and volume go whichever backend was used
+STORAGE_SEAWEEDFS=true
 if [ "$ACTION" = "start" ]; then
   # env.example's secrets are <N_CHAR_RANDOM_STRING> placeholders: replace them with random values, saved in .env
   fill_random_placeholders .env || exit 1
   # Every setting compose (or the login) needs must be in .env: there are no hidden defaults
   check_required_settings .env compose.yaml || exit 1
+  # The object store: the bundled SeaweedFS, or an external store through the egress proxy's storage listener
+  export_storage_environment .env || exit 1
   warn_if_env_file_shared .env
   export_url_encoded_credentials .env POSTGRES_USER POSTGRES_PASSWORD RABBITMQ_USER RABBITMQ_PASSWORD \
     "${EGRESS_PROXY_PASSWORDS[@]}" || exit 1
@@ -180,6 +185,10 @@ if [ "$LLM" = "true" ]; then
     exit 1
   fi
   ENV_VARS+=("PHOENIX_ENABLED=${PHOENIX_ENABLED:-true}")
+fi
+
+if [ "$STORAGE_SEAWEEDFS" = "true" ]; then
+  DOCKER_CMD+=("--profile" "seaweedfs")
 fi
 
 # 2. Handle Environment-specific files

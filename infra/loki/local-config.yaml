@@ -19,7 +19,7 @@ schema_config:
   configs:
     - from: 2020-10-24
       store: tsdb
-      object_store: s3
+      object_store: filesystem
       schema: v13
       index:
         prefix: index_
@@ -30,14 +30,9 @@ storage_config:
     active_index_directory: /loki/index
     cache_location: /loki/cache
     cache_ttl: 24h
-  aws:
-    endpoint: http://seaweedfs:8333
-    region: us-east-1
-    bucketnames: loki-data
-    access_key_id: ${S3_ACCESS_KEY}
-    secret_access_key: ${S3_SECRET_KEY}
-    s3forcepathstyle: true
-    insecure: true
+  # Chunks on the loki_data volume (common.storage.filesystem), whichever object store Nemesis uses for files
+  filesystem:
+    directory: /loki/chunks
 
 limits_config:
   retention_period: 168h
@@ -67,7 +62,7 @@ compactor:
   compaction_interval: 10m
   retention_enabled: true
   retention_delete_delay: 2h
-  delete_request_store: s3
+  delete_request_store: filesystem
 
 analytics:
   reporting_enabled: false

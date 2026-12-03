@@ -239,6 +239,47 @@ def url_encode(value: str) -> str:
     return quote(value, safe="", encoding="utf-8", errors="surrogateescape")
 
 
+# The object store (STORAGE_BACKEND). An external store is reached through the egress proxy's storage listener.
+STORAGE_PROXY_PORT = 3129
+_ENDPOINT_RE = re.compile(r"(https?)://([A-Za-z0-9._-]+)(:([0-9]{1,5}))?/?")
+
+
+def storage_environment(env_file: Path, environ: Mapping[str, str]) -> tuple[str, dict[str, str]]:
+    """The object store's backend ("seaweedfs" or "s3"), and what compose needs for it (like
+    tools/lib/env_secrets.sh export_storage_environment):
+    - the bundled SeaweedFS: no proxy, and no storage user on the egress proxy;
+    - an external store: S3_PROXY_URL (the proxy's storage listener, as the storage user), and the storage role's
+      allowlist and ports from S3_ENDPOINT's host and port unless EGRESS_PROXY_STORAGE_ALLOW / _PORTS are set.
+    """
+    backend = current_value(env_file, "STORAGE_BACKEND", environ)
+    endpoint = current_value(env_file, "S3_ENDPOINT", environ).strip()
+    if backend not in ("seaweedfs", "s3"):
+        raise EnvFileError(
+            f"STORAGE_BACKEND must be 'seaweedfs' (bundled) or 's3' (an external store), got '{backend}'"
+        )
+    if not (m := _ENDPOINT_RE.fullmatch(endpoint)) or not 1 <= int(m.group(4) or 1) <= 65535:
+        raise EnvFileError(
+            f"S3_ENDPOINT must be an http:// or https:// URL with a host and optional port, got '{endpoint}'"
+        )
+    scheme, host, port = m.group(1), m.group(2).lower(), m.group(4)
+    if backend == "seaweedfs":
+        if host != "seaweedfs":
+            raise EnvFileError(
+                "STORAGE_BACKEND=seaweedfs is the bundled store: S3_ENDPOINT must be http://seaweedfs:8333 "
+                "(set STORAGE_BACKEND=s3 for an external store)"
+            )
+        return backend, {"S3_PROXY_URL": "", "EGRESS_PROXY_STORAGE_ALLOW": ""}
+    if host == "seaweedfs":
+        raise EnvFileError("STORAGE_BACKEND=s3 is an external store: set S3_ENDPOINT to its URL")
+    password = current_value(env_file, "EGRESS_PROXY_STORAGE_PASSWORD", environ)
+    env = {"S3_PROXY_URL": f"http://storage:{url_encode(password)}@egress-proxy:{STORAGE_PROXY_PORT}"}
+    if not current_value(env_file, "EGRESS_PROXY_STORAGE_ALLOW", environ):
+        env["EGRESS_PROXY_STORAGE_ALLOW"] = host
+    if not current_value(env_file, "EGRESS_PROXY_STORAGE_PORTS", environ):
+        env["EGRESS_PROXY_STORAGE_PORTS"] = port or ("443" if scheme == "https" else "80")
+    return backend, env
+
+
 def url_encoded_credentials(env_file: Path, names: Iterable[str], environ: Mapping[str, str]) -> dict[str, str]:
     """NAME_URLENC variables for compose.yaml's connection URLs (postgresql://user:pass@host, amqp://...).
 

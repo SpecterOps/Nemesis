@@ -132,6 +132,8 @@ def test_waits_until_ready_and_reports_progress_once_per_change(tmp_path):
         "compose",
         "--profile",
         "llm",
+        "--profile",
+        "seaweedfs",
         "-f",
         "compose.yaml",
         "ps",
@@ -179,7 +181,9 @@ def test_ignores_containers_outside_the_deployment(tmp_path):
     messages: list[str] = []
     controller(tmp_path, fake, messages).wait_until_ready(Deployment("prod", wait=True, wait_timeout=60))
     assert messages[-1] == "1/1 ready"
-    assert fake.config_calls == [["docker", "compose", "-f", "compose.yaml", "config", "--services"]]
+    assert fake.config_calls == [
+        ["docker", "compose", "--profile", "seaweedfs", "-f", "compose.yaml", "config", "--services"]
+    ]
 
 
 def test_config_failure_is_an_error(tmp_path):

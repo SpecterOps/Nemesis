@@ -134,7 +134,19 @@ def test_override_is_valid_compose(tmp_path):
     override.parent.mkdir()
     override.write_text(sizing.render_override(tmp_path, 3, build=True))
     proc = subprocess.run(
-        ["docker", "compose", "-f", "compose.yaml", "-f", str(override), "config", "--format", "json"],
+        [
+            "docker",
+            "compose",
+            "--profile",
+            "seaweedfs",
+            "-f",
+            "compose.yaml",
+            "-f",
+            str(override),
+            "config",
+            "--format",
+            "json",
+        ],
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -215,7 +227,18 @@ def test_start_sizes_replicas_to_the_cpus(checkout, calls, monkeypatch):
     assert result.exit_code == 0, result.output
     assert "File enrichment: 3 replicas, each with its own Dapr sidecar (sized for 8 CPUs)" in result.output
     path = override_for(checkout)
-    assert calls[-1] == ["docker", "compose", "-f", "compose.yaml", "-f", str(path), "up", "-d"]
+    assert calls[-1] == [
+        "docker",
+        "compose",
+        "--profile",
+        "seaweedfs",
+        "-f",
+        "compose.yaml",
+        "-f",
+        str(path),
+        "up",
+        "-d",
+    ]
     text = path.read_text()
     assert "file-enrichment-3-dapr:" in text and "file-enrichment-4" not in text
     assert "image:" not in text  # published images
@@ -232,7 +255,7 @@ def test_one_replica_changes_nothing(checkout, calls):
     result = invoke(checkout, "start", "prod")  # 4 CPUs (conftest)
     assert result.exit_code == 0, result.output
     assert "File enrichment: 1 replica (sized for 4 CPUs)" in result.output
-    assert calls[-1] == ["docker", "compose", "-f", "compose.yaml", "up", "-d"]
+    assert calls[-1] == ["docker", "compose", "--profile", "seaweedfs", "-f", "compose.yaml", "up", "-d"]
     assert not override_for(checkout).exists()
 
 
@@ -240,11 +263,33 @@ def test_fewer_replicas_removes_the_extra_ones(checkout, calls):
     assert invoke(checkout, "start", "prod", "--enrichment-replicas", "3").exit_code == 0
     assert invoke(checkout, "start", "prod", "--enrichment-replicas", "2").exit_code == 0
     path = override_for(checkout)
-    assert calls[-1] == ["docker", "compose", "-f", "compose.yaml", "-f", str(path), "up", "-d", "--remove-orphans"]
+    assert calls[-1] == [
+        "docker",
+        "compose",
+        "--profile",
+        "seaweedfs",
+        "-f",
+        "compose.yaml",
+        "-f",
+        str(path),
+        "up",
+        "-d",
+        "--remove-orphans",
+    ]
     assert "file-enrichment-3" not in path.read_text()
 
     assert invoke(checkout, "start", "prod", "--enrichment-replicas", "1").exit_code == 0
-    assert calls[-1] == ["docker", "compose", "-f", "compose.yaml", "up", "-d", "--remove-orphans"]
+    assert calls[-1] == [
+        "docker",
+        "compose",
+        "--profile",
+        "seaweedfs",
+        "-f",
+        "compose.yaml",
+        "up",
+        "-d",
+        "--remove-orphans",
+    ]
     assert not path.exists()
 
 
@@ -279,7 +324,15 @@ def test_invalid_cpu_override_fails_start(checkout, calls, monkeypatch):
 def test_dev_runs_one_instance(checkout, calls, monkeypatch):
     monkeypatch.setenv("NEMESIS_CPUS", "16")
     assert invoke(checkout, "start", "dev").exit_code == 0
-    assert calls[-1] == ["docker", "compose", "up", "--build", "-d"]  # still loads compose.override.yaml
+    assert calls[-1] == [
+        "docker",
+        "compose",
+        "--profile",
+        "seaweedfs",
+        "up",
+        "--build",
+        "-d",
+    ]  # still loads compose.override.yaml
     assert not override_for(checkout).exists()
     result = invoke(checkout, "start", "dev", "--enrichment-replicas", "2")
     assert result.exit_code == 1
@@ -301,7 +354,7 @@ def test_stop_and_clean_include_the_replicas_then_forget_them(checkout, calls, a
     assert invoke(checkout, "start", "prod", "--enrichment-replicas", "2").exit_code == 0
     path = override_for(checkout)
     assert invoke(checkout, action, "prod").exit_code == 0
-    assert calls[-1][:6] == ["docker", "compose", "-f", "compose.yaml", "-f", str(path)]
+    assert calls[-1][:8] == ["docker", "compose", "--profile", "seaweedfs", "-f", "compose.yaml", "-f", str(path)]
     assert not path.exists()
 
 
@@ -316,11 +369,22 @@ def test_status_and_logs_include_the_replicas(checkout, calls):
     assert invoke(checkout, "start", "prod", "--enrichment-replicas", "2").exit_code == 0
     path = str(override_for(checkout))
     invoke(checkout, "status", "prod")
-    assert calls[-1] == ["docker", "compose", "-f", "compose.yaml", "-f", path, "ps"]
+    assert calls[-1] == ["docker", "compose", "--profile", "seaweedfs", "-f", "compose.yaml", "-f", path, "ps"]
     CliRunner().invoke(cli, ["logs", "-e", "prod", "file-enrichment-2", "--project-dir", str(checkout)])
-    assert calls[-1] == ["docker", "compose", "-f", "compose.yaml", "-f", path, "logs", "file-enrichment-2"]
+    assert calls[-1] == [
+        "docker",
+        "compose",
+        "--profile",
+        "seaweedfs",
+        "-f",
+        "compose.yaml",
+        "-f",
+        path,
+        "logs",
+        "file-enrichment-2",
+    ]
     invoke(checkout, "status", "dev")
-    assert calls[-1] == ["docker", "compose", "ps"]
+    assert calls[-1] == ["docker", "compose", "--profile", "seaweedfs", "ps"]
 
 
 def test_config_key(tmp_path, checkout):

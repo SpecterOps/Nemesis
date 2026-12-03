@@ -21,3 +21,6 @@ def isolated_deployment_state(request, tmp_path, monkeypatch):
         for name in ENV_VARS:
             if name != "NEMESIS_ENRICHMENT_REPLICAS":
                 monkeypatch.delenv(name, raising=False)
+        # The bundled object store (env.example's default), for the test checkouts' minimal .env files
+        monkeypatch.setenv("STORAGE_BACKEND", "seaweedfs")
+        monkeypatch.setenv("S3_ENDPOINT", "http://seaweedfs:8333")

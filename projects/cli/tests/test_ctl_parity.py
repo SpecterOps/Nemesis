@@ -45,6 +45,9 @@ RECORDED_VARS = [
     "EGRESS_PROXY_JUPYTER_PASSWORD",
     "EGRESS_PROXY_LLM_PASSWORD_URLENC",
     "EGRESS_PROXY_JUPYTER_PASSWORD_URLENC",
+    "S3_PROXY_URL",
+    "EGRESS_PROXY_STORAGE_ALLOW",
+    "EGRESS_PROXY_STORAGE_PORTS",
 ]
 
 STUB_DOCKER = (
@@ -323,3 +326,36 @@ def test_both_supply_placeholders_for_every_credential_on_stop(tmp_path, stub_pa
     assert py == bash
     # A value in .env is left to compose (nothing exported for it)
     assert "DAPR_API_TOKEN=\\<unset\\>" in bash["calls"]
+
+
+def external_store(endpoint: str) -> str:
+    env = re.sub(r"^STORAGE_BACKEND=.*$", 'STORAGE_BACKEND="s3"', env_template("x"), flags=re.M)
+    return re.sub(r"^S3_ENDPOINT=.*$", f'S3_ENDPOINT="{endpoint}"', env, flags=re.M)
+
+
+def test_both_run_the_bundled_store_by_default(tmp_path, stub_path):
+    bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=env_template("x"))
+    assert bash["rc"] == 0 and py == bash
+    assert "--profile seaweedfs" in bash["calls"]
+    assert "S3_PROXY_URL=''" in bash["calls"] and "EGRESS_PROXY_STORAGE_ALLOW=''" in bash["calls"]
+
+
+def test_both_reach_an_external_store_through_the_proxy(tmp_path, stub_path):
+    bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=external_store("http://10.0.0.5:9000"))
+    assert bash["rc"] == 0 and py == bash
+    assert "--profile seaweedfs" not in bash["calls"]
+    assert "S3_PROXY_URL=http://storage:<random32>@egress-proxy:3129" in bash["calls"]
+    assert "EGRESS_PROXY_STORAGE_ALLOW=10.0.0.5" in bash["calls"]
+    assert "EGRESS_PROXY_STORAGE_PORTS=9000" in bash["calls"]
+    # stop and clean always take the bundled store's containers down
+    bash, py = run_both(
+        tmp_path / "stop", stub_path, ["stop", "prod"], env_content=external_store("http://10.0.0.5:9000")
+    )
+    assert bash["rc"] == 0 and py == bash and "--profile seaweedfs" in bash["calls"]
+
+
+@pytest.mark.parametrize("endpoint", ["http://seaweedfs:8333", "s3.amazonaws.com"])
+def test_both_refuse_a_misconfigured_external_store(tmp_path, stub_path, endpoint):
+    bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=external_store(endpoint))
+    assert bash["rc"] != 0 and py["rc"] != 0
+    assert bash["calls"] == py["calls"] == ""

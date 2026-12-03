@@ -322,3 +322,115 @@ def test_renamed_names_warn_from_env_file_or_environment(tmp_path, capsys):
     assert envfile.renamed_names_in_use(tmp_path / "missing", {"DOCUMENTCONVERSION_WORKERS": "3"}) == [
         ("DOCUMENTCONVERSION_WORKERS", "DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS")
     ]
+
+
+# --- the object store (STORAGE_BACKEND) ---
+
+BUNDLED = 'STORAGE_BACKEND="seaweedfs"\nS3_ENDPOINT="http://seaweedfs:8333"\nEGRESS_PROXY_STORAGE_PASSWORD="p@ss"\n'
+
+
+def _external(endpoint: str, extra: str = "") -> str:
+    return f'STORAGE_BACKEND="s3"\nS3_ENDPOINT="{endpoint}"\nEGRESS_PROXY_STORAGE_PASSWORD="p@ss"\n{extra}'
+
+
+@pytest.mark.parametrize(
+    ("content", "environ", "backend", "env"),
+    [
+        (BUNDLED, {}, "seaweedfs", {"S3_PROXY_URL": "", "EGRESS_PROXY_STORAGE_ALLOW": ""}),
+        (
+            _external("https://s3.us-east-1.amazonaws.com"),
+            {},
+            "s3",
+            {
+                "S3_PROXY_URL": "http://storage:p%40ss@egress-proxy:3129",
+                "EGRESS_PROXY_STORAGE_ALLOW": "s3.us-east-1.amazonaws.com",
+                "EGRESS_PROXY_STORAGE_PORTS": "443",
+            },
+        ),
+        (
+            _external("http://10.0.0.5:9000/"),
+            {},
+            "s3",
+            {
+                "S3_PROXY_URL": "http://storage:p%40ss@egress-proxy:3129",
+                "EGRESS_PROXY_STORAGE_ALLOW": "10.0.0.5",
+                "EGRESS_PROXY_STORAGE_PORTS": "9000",
+            },
+        ),
+        (_external("http://MinIO.Corp:80"), {}, "s3",
+         {"S3_PROXY_URL": "http://storage:p%40ss@egress-proxy:3129", "EGRESS_PROXY_STORAGE_ALLOW": "minio.corp",
+          "EGRESS_PROXY_STORAGE_PORTS": "80"}),
+        # An allowlist or ports set in .env or the environment win
+        (
+            _external("http://10.0.0.5:9000", 'EGRESS_PROXY_STORAGE_ALLOW="10.0.0.5,10.0.0.6"\n'),
+            {"EGRESS_PROXY_STORAGE_PORTS": "9000,9001"},
+            "s3",
+            {"S3_PROXY_URL": "http://storage:p%40ss@egress-proxy:3129"},
+        ),
+        # The environment (or nemesis.toml's [storage]) wins over .env
+        (BUNDLED, {"STORAGE_BACKEND": "s3", "S3_ENDPOINT": "https://r2.example"}, "s3",
+         {"S3_PROXY_URL": "http://storage:p%40ss@egress-proxy:3129", "EGRESS_PROXY_STORAGE_ALLOW": "r2.example",
+          "EGRESS_PROXY_STORAGE_PORTS": "443"}),
+    ],
+)  # fmt: skip
+def test_storage_environment(tmp_path, content, environ, backend, env):
+    env_file = tmp_path / ".env"
+    env_file.write_text(content)
+    assert envfile.storage_environment(env_file, environ) == (backend, env)
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (BUNDLED.replace('seaweedfs"\nS3', 'minio"\nS3'), "STORAGE_BACKEND must be 'seaweedfs' (bundled) or 's3'"),
+        ('S3_ENDPOINT="http://seaweedfs:8333"\n', "STORAGE_BACKEND must be"),
+        (BUNDLED.replace("http://seaweedfs:8333", "seaweedfs:8333"), "S3_ENDPOINT must be an http:// or https:// URL"),
+        (BUNDLED.replace("http://seaweedfs:8333", "https://host/bucket"), "S3_ENDPOINT must be an http:// or https://"),
+        (BUNDLED.replace("http://seaweedfs:8333", "http://host:70000"), "S3_ENDPOINT must be an http:// or https://"),
+        (BUNDLED.replace("http://seaweedfs:8333", "http://10.0.0.5:9000"), "STORAGE_BACKEND=seaweedfs is the bundled"),
+        (_external("http://seaweedfs:8333"), "STORAGE_BACKEND=s3 is an external store"),
+    ],
+)
+def test_storage_environment_errors(tmp_path, content, message):
+    env_file = tmp_path / ".env"
+    env_file.write_text(content)
+    with pytest.raises(envfile.EnvFileError, match=re.escape(message)):
+        envfile.storage_environment(env_file, {})
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "content",
+    [
+        BUNDLED,
+        _external("https://s3.us-east-1.amazonaws.com"),
+        _external("http://10.0.0.5:9000/", 'EGRESS_PROXY_STORAGE_PORTS="9000,9001"\n'),
+        _external("http://seaweedfs:8333"),
+        BUNDLED.replace("http://seaweedfs:8333", "http://host:0"),
+    ],
+)
+def test_bash_prepares_storage_the_same_way(tmp_path, content):
+    env_file = tmp_path / ".env"
+    env_file.write_text(content)
+    script = (
+        'export_storage_environment "$1" && printf "%s|%s|%s|%s|%s" "$STORAGE_SEAWEEDFS" "${S3_PROXY_URL-unset}" '
+        '"${EGRESS_PROXY_STORAGE_ALLOW-unset}" "${EGRESS_PROXY_STORAGE_PORTS-unset}" ok'
+    )
+    result = subprocess.run(
+        ["bash", "-c", f'set -euo pipefail; source "{ENV_SECRETS_SH}"; {script}', "bash", str(env_file)],
+        capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"},
+    )  # fmt: skip
+    try:
+        backend, env = envfile.storage_environment(env_file, {})
+    except envfile.EnvFileError as e:
+        assert result.returncode != 0 and str(e) in result.stderr
+        return
+    assert result.returncode == 0, result.stderr
+    expected = [
+        "true" if backend == "seaweedfs" else "false",
+        env.get("S3_PROXY_URL", "unset"),
+        env.get("EGRESS_PROXY_STORAGE_ALLOW", "unset"),
+        env.get("EGRESS_PROXY_STORAGE_PORTS", "unset"),
+        "ok",
+    ]
+    assert result.stdout.split("|") == expected

@@ -20,7 +20,9 @@ from pathlib import Path
 from typing import Any, Literal
 
 from nemesis_cli.ctl.config import (
+    EGRESS_ROLES,
     PROJECT_CONFIG_NAME,
+    STORAGE_VARIABLES,
     ConfigError,
     DeployConfig,
     load_config,
@@ -44,12 +46,10 @@ ENV_VARS: dict[str, tuple[str, str, str]] = {
     "NEMESIS_WAIT_TIMEOUT": ("deploy", "wait_timeout", _INT),
     REPLICAS_ENVVAR: ("deploy", "enrichment_replicas", _TEXT),
     "PHOENIX_ENABLED": ("deploy", "phoenix_enabled", _BOOL),
-    **{
-        f"EGRESS_PROXY_{role.upper()}_ALLOW": ("egress", role, _LIST)
-        for role in ("llm", "alerting", "titus", "jupyter", "symbols")
-    },
+    **{f"EGRESS_PROXY_{role.upper()}_ALLOW": ("egress", role, _LIST) for role in EGRESS_ROLES},
     "EGRESS_PROXY_ALLOWED_PORTS": ("egress", "ports", _LIST),
     "SYMBOL_STORES": ("symbols", "stores", _JSON),
+    **{name: ("storage", key, _TEXT) for key, name in STORAGE_VARIABLES.items()},
 }
 # Empty means "nothing allowed" for an allowlist (as Compose and the egress proxy read it); for the others it means
 # unset, like an empty variable in .env
@@ -71,6 +71,7 @@ class DeploySettings(LayeredSettings):
     egress_allow: dict[str, list[str]] = Field(default_factory=dict)
     egress_ports: list[int] | None = None
     symbol_stores: list[dict[str, Any]] | None = None
+    storage: dict[str, str] = Field(default_factory=dict)
 
     _sources: dict[str, str] = PrivateAttr(default_factory=dict)
     _files: list[Path] = PrivateAttr(default_factory=list)

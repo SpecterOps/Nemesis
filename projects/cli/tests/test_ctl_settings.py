@@ -297,3 +297,62 @@ def test_config_show_applies_profile_switches(checkout):
     result = invoke("config", "show", "--llm", "--no-monitoring", "--project-dir", str(checkout))
     assert result.exit_code == 0, result.output
     assert "profiles        = llm  (from: flag)" in result.output
+
+
+# --- [storage] and the storage egress role ---
+
+
+def test_storage_table_and_its_environment_variables(tmp_path, monkeypatch):
+    from nemesis_cli.ctl.config import egress_environment, load_config
+
+    for name in ("STORAGE_BACKEND", "S3_ENDPOINT"):
+        monkeypatch.delenv(name, raising=False)
+    path = tmp_path / "nemesis.toml"
+    path.write_text(
+        '[storage]\nbackend = "s3"\nendpoint = "https://s3.eu-west-1.amazonaws.com"\nregion = "eu-west-1"\n'
+        'bucket = "nemesis-files"\n[egress]\nstorage = ["s3.eu-west-1.amazonaws.com"]\n'
+    )
+    cfg = load_config(path)
+    env = egress_environment(cfg, {})
+    assert {k: env[k] for k in ("STORAGE_BACKEND", "S3_ENDPOINT", "S3_REGION", "S3_BUCKET")} == {
+        "STORAGE_BACKEND": "s3",
+        "S3_ENDPOINT": "https://s3.eu-west-1.amazonaws.com",
+        "S3_REGION": "eu-west-1",
+        "S3_BUCKET": "nemesis-files",
+    }
+    assert env["EGRESS_PROXY_STORAGE_ALLOW"] == "s3.eu-west-1.amazonaws.com"
+    # The environment wins
+    assert "STORAGE_BACKEND" not in egress_environment(cfg, {"STORAGE_BACKEND": "seaweedfs"})
+
+
+@pytest.mark.parametrize(
+    ("toml", "message"),
+    [
+        ('[storage]\nbackend = "minio"\n', "storage.backend must be one of seaweedfs, s3"),
+        ('[storage]\nendpoint = "s3.amazonaws.com"\n', "storage.endpoint must be an http:// or https:// URL"),
+        ('[storage]\nendpoint = "https://h:99999"\n', "storage.endpoint must be bad port"),
+        ('[storage]\nbucket = ""\n', "storage.bucket must be a non-empty string"),
+        ('[storage]\nkey = "x"\n', "unknown key(s) in [storage]: key"),
+        ('[egress]\nstorage = ["*.amazonaws.com"]\n', "egress.storage: invalid destination '*.amazonaws.com' (exact"),
+        ('[egress]\nstorage = ["*"]\n', "egress.storage: invalid destination '*'"),
+        ('[egress]\nstorage = ["10.0.0.300"]\n', "egress.storage: invalid destination '10.0.0.300' (not an IPv4"),
+    ],
+)
+def test_bad_storage_settings(tmp_path, toml, message):
+    from nemesis_cli.ctl.config import ConfigError, load_config
+
+    path = tmp_path / "nemesis.toml"
+    path.write_text(toml)
+    with pytest.raises(ConfigError) as info:
+        load_config(path)
+    assert message in str(info.value)
+
+
+def test_storage_from_the_environment_is_validated(monkeypatch):
+    from nemesis_cli.ctl.config import ConfigError
+    from nemesis_cli.ctl.settings import environment_layers
+
+    with pytest.raises(ConfigError, match=r"\$STORAGE_BACKEND: storage.backend must be one of"):
+        environment_layers({"STORAGE_BACKEND": "minio"})
+    ((label, values),) = environment_layers({"S3_REGION": "eu-west-1"})
+    assert (label, values) == ("$S3_REGION", {"storage": {"region": "eu-west-1"}})

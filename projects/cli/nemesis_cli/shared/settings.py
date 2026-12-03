@@ -16,7 +16,8 @@ as unset. Variables a container gets but no service reads itself are in CONTAINE
 
 import logging
 from functools import cache
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -129,7 +130,52 @@ class DbPoolSettings(ServiceSettings):
 
 
 class StorageSettings(ServiceSettings):
-    s3_endpoint: str = "seaweedfs:8333"
+    """The object store: the bundled SeaweedFS, or any external S3-compatible store (AWS S3, MinIO, Ceph, ...), which the
+    services reach through the egress proxy's storage listener (S3_PROXY_URL, set by the start scripts)."""
+
+    storage_backend: Literal["seaweedfs", "s3"] = "seaweedfs"
+    s3_endpoint: str = "http://seaweedfs:8333"  # a URL: http:// or https:// (verified), host and optional port
+    s3_region: str = "us-east-1"  # the signing region (AWS: the bucket's region)
+    s3_bucket: str = "files"
+    s3_proxy_url: str = ""  # http://user:password@host:port, or empty for a direct connection
+
+    @field_validator("s3_endpoint")
+    @classmethod
+    def _endpoint(cls, value: str) -> str:
+        url = urlsplit(value.strip())
+        if url.scheme not in ("http", "https") or not url.hostname or url.path not in ("", "/") or url.query:
+            raise ValueError(
+                "must be an http:// or https:// URL with a host and optional port, e.g. https://s3.amazonaws.com"
+            )
+        url.port  # noqa: B018 (raises ValueError for a bad port)
+        return f"{url.scheme}://{url.netloc}"
+
+    @field_validator("s3_proxy_url")
+    @classmethod
+    def _proxy(cls, value: str) -> str:
+        value = value.strip()
+        if value:
+            url = urlsplit(value)
+            if url.scheme != "http" or not url.hostname:
+                raise ValueError("must be empty or an http:// proxy URL")
+            url.port  # noqa: B018
+        return value
+
+    @field_validator("s3_region", "s3_bucket")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be empty")
+        return value.strip()
+
+    @property
+    def s3_host(self) -> str:
+        """host[:port], as minio's client takes it."""
+        return urlsplit(self.s3_endpoint).netloc
+
+    @property
+    def s3_secure(self) -> bool:
+        return urlsplit(self.s3_endpoint).scheme == "https"
 
 
 class ExtractionSettings(ServiceSettings):
@@ -177,7 +223,6 @@ CONTAINER_ONLY: dict[str, str] = {
             "POSTGRES_PARAMETERS",
             "S3_ACCESS_KEY",
             "S3_SECRET_KEY",
-            "S3_BUCKET",
             "RABBITMQ_USER",
             "RABBITMQ_PASSWORD",
             "RABBITMQ_CONNECTION_STRING",

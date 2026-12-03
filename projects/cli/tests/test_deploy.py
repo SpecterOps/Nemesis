@@ -34,7 +34,7 @@ def make_bundle(contents: dict[str, bytes], dirs: tuple[str, ...] = (), modes: d
 
 BASE = {
     "compose.yaml": b"name: nemesis\n",
-    "env.example": b"NEMESIS_URL=https://localhost:7443/\n",
+    "env.example": b"NEMESIS_URL=https://localhost:7443/\nSTORAGE_BACKEND=seaweedfs\nS3_ENDPOINT=http://seaweedfs:8333\n",
     "infra/a.yaml": b"a: 1\n",
     "infra/entrypoint.sh": b"#!/bin/sh\n",
 }
@@ -355,6 +355,8 @@ def deployment_controller(target: Path, monkeypatch, cli_version: str = "2.2.3",
         # The login has no default (the test bundle's env.example is a stub)
         "NEMESIS_USER": "nemesis",
         "NEMESIS_PASSWORD": "pw",
+        "STORAGE_BACKEND": "seaweedfs",
+        "S3_ENDPOINT": "http://seaweedfs:8333",
         **environ,
     }
     controller = Controller(target, environ=env, runner=runner, echo=messages.append)
@@ -377,7 +379,7 @@ def test_start_in_a_deployment_pins_images_and_skips_checkout_steps(release_depl
     assert controller.from_bundle
     controller.start(Deployment("prod", enrichment_replicas=1))
     (argv, env), *_ = compose_calls(recorded)
-    assert argv == ["docker", "compose", "-f", "compose.yaml", "up", "-d"]
+    assert argv == ["docker", "compose", "--profile", "seaweedfs", "-f", "compose.yaml", "up", "-d"]
     assert env["NEMESIS_IMAGE_TAG"] == "v2.2.3"
     assert not any("generate-version.sh" in argv[0] for argv, _ in recorded)
     assert "Images: :v2.2.3" in messages

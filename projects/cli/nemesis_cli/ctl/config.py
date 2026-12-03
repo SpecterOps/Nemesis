@@ -47,13 +47,49 @@ _DEPLOY_KEYS = {
 
 # [egress]: destinations each egress-proxy role may reach (infra/egress-proxy/entrypoint.sh), passed to Compose as
 # EGRESS_PROXY_<ROLE>_ALLOW / EGRESS_PROXY_ALLOWED_PORTS
-EGRESS_ROLES = ("llm", "alerting", "titus", "jupyter", "symbols")
+EGRESS_ROLES = ("llm", "alerting", "titus", "jupyter", "symbols", "storage")
 _EGRESS_KEYS = {*EGRESS_ROLES, "ports"}
 # The entrypoint's HOST_RE: a host name, "*.domain" (the domain and its subdomains) or "*" (every public destination)
 _LABEL = r"[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?"
 EGRESS_HOST_RE = re.compile(rf"^(\*|(\*\.)?{_LABEL}(\.{_LABEL})*)$")
 # The entrypoint's REGEX_RE: "~^regex$", an anchored regex over host names (no quote, comma or space)
 EGRESS_REGEX_RE = re.compile(r"^~\^[\]A-Za-z0-9_.\\()|?*+{}\[-]+\$$")
+
+
+# The storage role (an external object store) has its own listener that may reach private addresses: exact host
+# names and IPv4 addresses only
+_IPV4_RE = re.compile(r"^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$")
+
+
+def storage_entry_error(entry: str) -> str | None:
+    """Why `entry` can't be a storage destination, or None."""
+    if m := _IPV4_RE.match(entry):
+        return None if all(int(octet) <= 255 for octet in m.groups()) else "not an IPv4 address"
+    if "*" in entry or entry.startswith("~") or not EGRESS_HOST_RE.match(entry):
+        return "exact host names or IPv4 addresses only"
+    return None
+
+
+# [storage]: the object store (passed to Compose as STORAGE_BACKEND, S3_ENDPOINT, S3_REGION and S3_BUCKET)
+STORAGE_BACKENDS = ("seaweedfs", "s3")
+STORAGE_VARIABLES = {
+    "backend": "STORAGE_BACKEND",
+    "endpoint": "S3_ENDPOINT",
+    "region": "S3_REGION",
+    "bucket": "S3_BUCKET",
+}
+
+
+def storage_endpoint_error(endpoint: str) -> str | None:
+    """Why `endpoint` can't be an S3 endpoint URL, or None (as the services check S3_ENDPOINT)."""
+    url = urlsplit(endpoint.strip())
+    try:
+        url.port  # noqa: B018 (a bad port raises)
+    except ValueError:
+        return "bad port"
+    if url.scheme not in ("http", "https") or not url.hostname or url.path not in ("", "/") or url.query:
+        return "an http:// or https:// URL with a host and optional port"
+    return None
 
 
 def egress_entry_error(entry: str) -> str | None:
@@ -91,6 +127,8 @@ class DeployConfig:
     egress_ports: list[int] | None = None
     # [symbols] stores: symbol stores the decompiler service adds at startup (SYMBOL_STORES); None: not set
     symbol_stores: list[dict[str, object]] | None = None
+    # [storage]: backend, endpoint, region, bucket (only the keys set)
+    storage: dict[str, str] = field(default_factory=dict)
     source: Path | None = None  # file this was loaded from
     keys: set[str] = field(default_factory=set)
 
@@ -128,7 +166,7 @@ def load_config(path: Path) -> DeployConfig:
 
 
 def validate_tables(data: dict, path: Path | str, base_dir: Path) -> DeployConfig:
-    """Validate nemesis.toml tables ([deploy], [egress], [symbols]) from a file or an environment variable; `path`
+    """Validate nemesis.toml tables ([deploy], [egress], [symbols], [storage]) from a file or an environment variable; `path`
     names the layer in error messages, `base_dir` is what a relative project_dir is relative to."""
     deploy = data.get("deploy", {})
     if not isinstance(deploy, dict):
@@ -176,6 +214,9 @@ def validate_tables(data: dict, path: Path | str, base_dir: Path) -> DeployConfi
         cfg.project_dir = (base_dir / Path(deploy["project_dir"]).expanduser()).resolve()
     _load_egress(data.get("egress", {}), cfg, path)
     _load_symbols(data.get("symbols", {}), cfg, path)
+    _load_storage(data.get("storage", {}), cfg, path)
+    if cfg.storage:
+        cfg.keys.add("storage")
     if cfg.egress_allow:
         cfg.keys.add("egress_allow")
     if cfg.egress_ports is not None:
@@ -200,6 +241,8 @@ def _load_egress(egress: object, cfg: DeployConfig, path: Path | str) -> None:
         if not isinstance(hosts, list) or not all(isinstance(h, str) for h in hosts):
             raise ConfigError(f"{path}: egress.{role} must be a list of host names, got {hosts!r}")
         for host in hosts:
+            if role == "storage" and (error := storage_entry_error(host)):
+                raise ConfigError(f"{path}: egress.storage: invalid destination {host!r} ({error})")
             if error := egress_entry_error(host):
                 raise ConfigError(f"{path}: egress.{role}: invalid destination {host!r} ({error})")
         cfg.egress_allow[role] = [h if h.startswith("~") else h.lower() for h in hosts]
@@ -271,6 +314,22 @@ def _load_symbols(symbols: object, cfg: DeployConfig, path: Path | str) -> None:
 
 # Where well-known stores redirect their downloads (msdl.microsoft.com: the Azure blob shards that exist,
 # vsblobprodscussu1shard1-24 and vsblobprodscussu5shard1-90; the entrypoint's default symbols allowlist)
+def _load_storage(storage: object, cfg: DeployConfig, path: Path | str) -> None:
+    """The [storage] table: the object store (validated as the start scripts and services check it)."""
+    if not isinstance(storage, dict):
+        raise ConfigError(f"{path}: [storage] must be a table")
+    if unknown := sorted(set(storage) - set(STORAGE_VARIABLES)):
+        raise ConfigError(f"{path}: unknown key(s) in [storage]: {', '.join(unknown)} ({', '.join(STORAGE_VARIABLES)})")
+    for key, value in storage.items():
+        if not isinstance(value, str) or not value.strip():
+            raise ConfigError(f"{path}: storage.{key} must be a non-empty string, got {value!r}")
+    if "backend" in storage and storage["backend"] not in STORAGE_BACKENDS:
+        raise ConfigError(f"{path}: storage.backend must be one of {', '.join(STORAGE_BACKENDS)}")
+    if "endpoint" in storage and (error := storage_endpoint_error(storage["endpoint"])):
+        raise ConfigError(f"{path}: storage.endpoint must be {error}, got {storage['endpoint']!r}")
+    cfg.storage = {key: value.strip() for key, value in storage.items()}
+
+
 MICROSOFT_SYMBOL_SHARDS = (
     r"~^vsblobprodscussu(1shard([1-9]|1[0-9]|2[0-4])|5shard([1-9]|[1-8][0-9]|90))\.blob\.core\.windows\.net$"
 )
@@ -283,6 +342,7 @@ class EgressValues(Protocol):
     egress_allow: dict[str, list[str]]
     egress_ports: list[int] | None
     symbol_stores: list[dict[str, Any]] | None
+    storage: dict[str, str]
 
 
 def symbol_store_hosts(cfg: EgressValues) -> list[str]:
@@ -298,7 +358,8 @@ def symbol_store_hosts(cfg: EgressValues) -> list[str]:
 
 
 def egress_environment(cfg: EgressValues, environ: Mapping[str, str]) -> dict[str, str]:
-    """EGRESS_PROXY_* values for Compose from [egress], and SYMBOL_STORES from [symbols]. A variable already set in
+    """EGRESS_PROXY_* values for Compose from [egress], SYMBOL_STORES from [symbols], and the object store's settings
+    (STORAGE_BACKEND, S3_*) from [storage]. A variable already set in
     the environment wins (as with PHOENIX_ENABLED); either one wins over .env, which Compose reads last.
 
     Without an [egress] symbols list, the enabled [symbols] stores' hosts (and, for Microsoft's, the hosts it redirects
@@ -311,6 +372,7 @@ def egress_environment(cfg: EgressValues, environ: Mapping[str, str]) -> dict[st
             env["EGRESS_PROXY_SYMBOLS_ALLOW"] = ",".join(symbol_store_hosts(cfg))
     if cfg.egress_ports is not None:
         env["EGRESS_PROXY_ALLOWED_PORTS"] = ",".join(str(p) for p in cfg.egress_ports)
+    env |= {STORAGE_VARIABLES[key]: value for key, value in cfg.storage.items()}
     return {name: value for name, value in env.items() if name not in environ}
 
 
@@ -413,6 +475,8 @@ wait = false
 # titus = ["api.github.com"]                             # secret validation (only with ENABLE_VALIDATION)
 # symbols = ['symbols.corp.example', '~^sym[0-9]+\\.corp\\.example$']  # symbol stores ('~^regex$': host names it matches;
 #                                                     # default: Microsoft's store and shards, or the enabled [symbols] stores' hosts)
+# storage = ["minio.corp.example"]                      # an external object store ([storage] below); exact host
+#                                                     # names or IPv4 addresses only (default: S3_ENDPOINT's host)
 # ports = [443, 80]                                      # destination ports for every role
 
 # Symbol stores (SYMSRV-layout HTTP(S) servers) the decompiler service queries for PDBs, added at startup when no store
@@ -425,4 +489,14 @@ wait = false
 #   { name = "Microsoft", url = "https://msdl.microsoft.com/download/symbols", enabled = true, priority = 10 },
 #   { name = "Corp", url = "https://symbols.corp.example/symbols", enabled = true, priority = 1, auth_type = "bearer", secret = "..." },
 # ]
+
+# The object store for uploaded files: the bundled SeaweedFS (the default), or any external S3-compatible store (AWS S3,
+# MinIO, Ceph, R2, ...) reached through the egress proxy's storage listener. The store's keys stay in .env
+# (S3_ACCESS_KEY, S3_SECRET_KEY), and an external bucket must already exist. A key left out keeps its .env value;
+# $STORAGE_BACKEND, $S3_ENDPOINT, $S3_REGION and $S3_BUCKET in the environment override this.
+[storage]
+# backend = "s3"                                         # "seaweedfs" (bundled) or "s3" (external)
+# endpoint = "https://s3.us-east-1.amazonaws.com"        # http:// or https://, a host and an optional port
+# region = "us-east-1"                                   # the signing region (AWS: the bucket's region)
+# bucket = "nemesis-files"
 """

@@ -388,7 +388,11 @@ PLACEHOLDERS = {
 }
 
 
-def _resolved(tmp_path: Path, *args: str) -> dict:
+def _resolved(tmp_path: Path, *args: str, seaweedfs: bool = True) -> dict:
+    """compose's resolved configuration (as the start scripts run it: with the bundled SeaweedFS's profile for
+    STORAGE_BACKEND=seaweedfs, the env.example default)."""
+    if seaweedfs:
+        args = (*args, "--profile", "seaweedfs")
     env_file = tmp_path / "placeholders.env"  # never the checkout's .env
     # env.example's settings (every one compose requires), with these placeholders for its secrets
     example = [
@@ -531,3 +535,41 @@ def test_the_default_symbols_allowlist_is_the_same_everywhere():
 )
 def test_microsofts_shard_pattern_allows_only_the_shards_that_exist(host, allowed):
     assert bool(re.match(MICROSOFT_SYMBOL_SHARDS[1:], host)) is allowed
+
+
+S3_CLIENTS = {
+    "web-api", "file-enrichment", "document-conversion", "housekeeping", "decompiler-service", "agents",
+    "titus-scanner", "dotnet-service",
+}  # fmt: skip
+
+
+def test_every_s3_client_gets_the_storage_settings():
+    services = _services()
+    for name in S3_CLIENTS:
+        env = _env(services[name])
+        for var in ("STORAGE_BACKEND", "S3_ENDPOINT", "S3_REGION", "S3_BUCKET"):
+            assert env[var] == f"${{{var}:?{var} must be set}}", (name, var)
+        assert env["S3_PROXY_URL"] == "${S3_PROXY_URL:-}", name
+    # Nothing else talks to the store (Loki keeps its logs on its own volume)
+    others = {n for n, svc in services.items() if "S3_ENDPOINT" in _env(svc)} - S3_CLIENTS
+    assert others == set()
+    assert "S3_ACCESS_KEY" not in _env(services["loki"]) and "depends_on" not in services["loki"]
+
+
+def test_the_bundled_store_is_behind_its_profile():
+    services = _services()
+    assert services["seaweedfs"]["profiles"] == ["seaweedfs"]
+    assert services["seaweedfs-init"]["profiles"] == ["seaweedfs"]
+    for name, svc in services.items():
+        dependency = (svc.get("depends_on") or {}).get("seaweedfs") if isinstance(svc.get("depends_on"), dict) else None
+        if dependency and name != "seaweedfs-init":
+            assert dependency.get("required") is False, name
+
+
+@pytest.mark.skipif(DOCKER is None, reason="docker unavailable")
+def test_an_external_store_runs_no_seaweedfs(tmp_path):
+    """STORAGE_BACKEND=s3: the start scripts leave the seaweedfs profile off; compose still resolves (the
+    dependencies on seaweedfs are optional)."""
+    services = _resolved(tmp_path, "-f", "compose.yaml", "--profile", "llm", seaweedfs=False)["services"]
+    assert "seaweedfs" not in services and "seaweedfs-init" not in services
+    assert S3_CLIENTS <= set(services)

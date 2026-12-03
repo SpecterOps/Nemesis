@@ -93,7 +93,10 @@ def test_invalid_config_is_rejected(tmp_path, body, message):
         load_config(write_toml(tmp_path / "n.toml", body))
 
 
-def test_project_config_layers_over_user_config(checkout, tmp_path):
+def test_project_config_layers_over_user_config(checkout, tmp_path, monkeypatch):
+    # Only the files' settings (not conftest's storage variables)
+    for name in ("STORAGE_BACKEND", "S3_ENDPOINT"):
+        monkeypatch.delenv(name)
     user = write_toml(tmp_path / "xdg" / "nemesis" / "nemesis.toml", '[deploy]\nenvironment = "dev"\nbuild = true\n')
     cfg, project = load_effective_config(None, None, cwd=checkout)
     assert cfg.environment == "dev" and project == checkout
@@ -131,16 +134,16 @@ def test_bad_project_dir_is_rejected(tmp_path, checkout):
 @pytest.mark.parametrize(
     ("action", "deployment", "expected_env", "expected_argv"),
     [
-        ("start", Deployment("prod"), {}, ["-f", "compose.yaml", "up", "-d"]),
-        ("start", Deployment("prod", build=True), {}, ["-f", "compose.yaml", "-f", "compose.prod.build.yaml", "up", "--build", "-d"]),
-        ("start", Deployment("dev"), {}, ["up", "--build", "-d"]),
+        ("start", Deployment("prod"), {}, ["--profile", "seaweedfs", "-f", "compose.yaml", "up", "-d"]),
+        ("start", Deployment("prod", build=True), {}, ["--profile", "seaweedfs", "-f", "compose.yaml", "-f", "compose.prod.build.yaml", "up", "--build", "-d"]),
+        ("start", Deployment("dev"), {}, ["--profile", "seaweedfs", "up", "--build", "-d"]),
         (
             "stop",
             Deployment("prod", frozenset({"llm", "monitoring"}), phoenix_enabled=False),
             {"NEMESIS_MONITORING": "enabled", "PHOENIX_ENABLED": "false"},
-            ["--profile", "monitoring", "--profile", "llm", "-f", "compose.yaml", "down"],
+            ["--profile", "monitoring", "--profile", "llm", "--profile", "seaweedfs", "-f", "compose.yaml", "down"],
         ),
-        ("clean", Deployment("dev", frozenset({"jupyter"})), {}, ["--profile", "jupyter", "down", "--volumes"]),
+        ("clean", Deployment("dev", frozenset({"jupyter"})), {}, ["--profile", "jupyter", "--profile", "seaweedfs", "down", "--volumes"]),
     ],
 )  # fmt: skip
 def test_compose_command(action, deployment, expected_env, expected_argv):
@@ -166,7 +169,19 @@ def test_stop_uses_config_profiles_and_flags_override(checkout, calls, monkeypat
     result = invoke("stop", "--no-jupyter", "--llm")
     assert result.exit_code == 0, result.output
     argv, env = calls[-1]
-    assert argv == ["docker", "compose", "--profile", "monitoring", "--profile", "llm", "-f", "compose.yaml", "down"]
+    assert argv == [
+        "docker",
+        "compose",
+        "--profile",
+        "monitoring",
+        "--profile",
+        "llm",
+        "--profile",
+        "seaweedfs",
+        "-f",
+        "compose.yaml",
+        "down",
+    ]
     assert env["NEMESIS_MONITORING"] == "enabled"
 
 
@@ -174,7 +189,7 @@ def test_cli_environment_overrides_config(checkout, calls):
     write_toml(checkout / "nemesis.toml", '[deploy]\nenvironment = "prod"\n')
     result = invoke("clean", "dev", "--project-dir", str(checkout))
     assert result.exit_code == 0, result.output
-    assert calls[-1][0] == ["docker", "compose", "down", "--volumes"]
+    assert calls[-1][0] == ["docker", "compose", "--profile", "seaweedfs", "down", "--volumes"]
 
 
 def test_missing_environment_is_a_usage_error(checkout, calls):
@@ -223,7 +238,10 @@ def test_dry_run_runs_nothing_and_writes_nothing(checkout, calls):
     assert result.exit_code == 0, result.output
     assert calls == []
     assert (checkout / ".env").read_text() == 'HASURA_ADMIN_SECRET=""\n'
-    assert "NEMESIS_MONITORING=enabled docker compose --profile monitoring up --build -d" in result.output
+    assert (
+        "NEMESIS_MONITORING=enabled docker compose --profile monitoring --profile seaweedfs up --build -d"
+        in result.output
+    )
     assert "nothing was run" in result.output
 
 
@@ -231,10 +249,20 @@ def test_status_and_logs(checkout, calls):
     # stop/status/logs supply throwaway values for the settings compose.yaml requires
     (checkout / "compose.yaml").write_text("x: ${HASURA_ADMIN_SECRET:?must be set}\n")
     assert invoke("status", "prod", "--jupyter", "--project-dir", str(checkout)).exit_code == 0
-    assert calls[-1][0] == ["docker", "compose", "--profile", "jupyter", "-f", "compose.yaml", "ps"]
+    assert calls[-1][0] == [
+        "docker",
+        "compose",
+        "--profile",
+        "jupyter",
+        "--profile",
+        "seaweedfs",
+        "-f",
+        "compose.yaml",
+        "ps",
+    ]
     result = invoke("logs", "-e", "dev", "-f", "-n", "50", "web-api", "--project-dir", str(checkout))
     assert result.exit_code == 0, result.output
-    assert calls[-1][0] == ["docker", "compose", "logs", "-f", "--tail", "50", "web-api"]
+    assert calls[-1][0] == ["docker", "compose", "--profile", "seaweedfs", "logs", "-f", "--tail", "50", "web-api"]
     assert calls[-1][1]["HASURA_ADMIN_SECRET"] == "unused-by-compose-down"
 
 

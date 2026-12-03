@@ -22,6 +22,7 @@ from nemesis_cli.ctl.config import (
     PROFILES,
     PROJECT_CONFIG_NAME,
     PROJECT_DIR_ENVVAR,
+    STORAGE_VARIABLES,
     ConfigError,
     egress_environment,
     user_config_path,
@@ -359,6 +360,11 @@ def config_show(
         for store in cfg.symbol_stores:
             state = "enabled" if store.get("enabled", False) else "disabled"
             line("symbols.stores", f"{store['name']}: {store['url']} ({state})", "symbol_stores")
+    for key, name in STORAGE_VARIABLES.items():
+        if key in cfg.storage:
+            line(f"storage.{key}", cfg.storage[key], f"storage.{key}")
+        else:
+            line(f"storage.{key}", f"(not set: .env {name})")
 
 
 @config_group.command("init")
