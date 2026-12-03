@@ -16,8 +16,8 @@ import struct
 from uuid import UUID, uuid4
 
 import pytest
-from Cryptodome.Cipher import AES, DES3, PKCS1_v1_5
-from Cryptodome.PublicKey import RSA
+from Crypto.Cipher import AES, DES3, PKCS1_v1_5
+from Crypto.PublicKey import RSA
 from impacket.dpapi import PRIVATE_KEY_BLOB, PVK_FILE_HDR, privatekeyblob_to_pkcs1
 from nemesis_dpapi import DomainBackupKey, DpapiManager, MasterKey, MasterKeyType
 from nemesis_dpapi.core import (

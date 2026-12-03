@@ -43,7 +43,6 @@ dependencies = [
     "aiowinreg>=0.0.13",
     "cryptography>=50.0.2",
     "pycryptodome>=3.23.0",
-    "pycryptodomex>=3.24.2",
     "pyyaml>=6.0.3",
 ]
 

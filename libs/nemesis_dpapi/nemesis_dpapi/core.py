@@ -12,8 +12,8 @@ from typing import TYPE_CHECKING, Self
 from uuid import UUID
 
 from common.settings import cached_settings
-from Cryptodome.Cipher import AES, DES3, PKCS1_v1_5
-from Cryptodome.Hash import SHA1, SHA512
+from Crypto.Cipher import AES, DES3, PKCS1_v1_5
+from Crypto.Hash import SHA1, SHA512
 from dpapick3 import blob as dpapick3_blob
 from impacket.dpapi import (
     DPAPI_BLOB,

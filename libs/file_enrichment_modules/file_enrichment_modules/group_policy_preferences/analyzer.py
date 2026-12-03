@@ -10,8 +10,8 @@ from common.logger import get_logger
 from common.models import EnrichmentResult, FileObject, Finding, FindingCategory, FindingOrigin, Transform
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
-from Cryptodome.Cipher import AES
-from Cryptodome.Util.Padding import unpad
+from Crypto.Cipher import AES
+from Crypto.Util.Padding import unpad
 from file_enrichment_modules.module_loader import EnrichmentModule
 
 logger = get_logger(__name__)

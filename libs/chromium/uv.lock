@@ -835,7 +835,6 @@ dependencies = [
     { name = "impacket" },
     { name = "pyasn1" },
     { name = "pycryptodome" },
-    { name = "pycryptodomex" },
     { name = "pydantic" },
     { name = "pytest" },
 ]
@@ -850,7 +849,6 @@ requires-dist = [
     { name = "impacket", specifier = ">=0.13.0,<0.14.0" },
     { name = "pyasn1", specifier = ">=0.6.3" },
     { name = "pycryptodome", specifier = ">=3.23.0,<4.0.0" },
-    { name = "pycryptodomex", specifier = ">=3.23.0" },
     { name = "pydantic", specifier = ">=2.0.0,<3.0.0" },
     { name = "pytest", specifier = ">=9.0.3" },
 ]

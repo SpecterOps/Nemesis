@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 
 from aiowinreg.hive import AIOWinRegHive
 from common.logger import get_logger
-from Cryptodome.Cipher import AES, ARC4
+from Crypto.Cipher import AES, ARC4
 from pypykatz.registry.offline_parser import OffineRegistry as OfflineRegistry
 from pypykatz.registry.sam.structures import DOMAIN_ACCOUNT_F, SAM_KEY_DATA, SAM_KEY_DATA_AES, USER_ACCOUNT_V
 from regipy.registry import RegistryHive

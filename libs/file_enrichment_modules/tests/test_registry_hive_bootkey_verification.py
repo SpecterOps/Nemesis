@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from Cryptodome.Cipher import AES
+from Crypto.Cipher import AES
 from file_enrichment_modules.registry_hive import parsing
 from file_enrichment_modules.registry_hive.analyzer import RegistryHiveAnalyzer
 from pypykatz.registry.offline_parser import OffineRegistry

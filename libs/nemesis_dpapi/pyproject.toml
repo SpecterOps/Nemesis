@@ -16,7 +16,6 @@ dependencies = [
     "common",
     "pyasn1>=0.6.3",
     "pytest>=9.0.3",
-    "pycryptodomex>=3.23.0",
 ]
 
 [dependency-groups]

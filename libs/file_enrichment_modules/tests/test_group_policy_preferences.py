@@ -3,8 +3,8 @@
 import base64
 
 import pytest
-from Cryptodome.Cipher import AES
-from Cryptodome.Util.Padding import pad
+from Crypto.Cipher import AES
+from Crypto.Util.Padding import pad
 from file_enrichment_modules.group_policy_preferences.analyzer import GroupPolicyPreferencesParser
 
 from tests.harness import FileEnrichedFactory, ModuleTestHarness
