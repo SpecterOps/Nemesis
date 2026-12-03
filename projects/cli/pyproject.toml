@@ -34,6 +34,7 @@ dependencies = [
     "httpx>=0.28.1,<0.29.0",
     "watchdog>=6.0.0,<7.0.0",
     "cryptography>=50.0.2,<51",
+    "pydantic-core>=2.41.5",
 ]
 
 [dependency-groups]
@@ -89,6 +90,11 @@ possibly-missing-import = "error"
 division-by-zero = "error"
 disjoint-cast = "error"
 blanket-ignore-comment = "error"
+# Imports must come from a declared dependency, not another package's (needs uv >= 0.12.3)
+missing-direct-dependency = "error"
+
+[tool.ty.project-manager]
+project = "uv"
 
 [tool.ty.environment]
 python-version = "3.13"

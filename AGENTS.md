@@ -75,7 +75,7 @@ cd projects/web_api && uv run ruff check . --fix
 
 ### Type Checking (ty)
 
-Each project configures [ty](https://github.com/astral-sh/ty) under `[tool.ty]` in its `pyproject.toml`. Suppress false positives with `# ty: ignore[rule-name]`.
+Each project configures [ty](https://github.com/astral-sh/ty) under `[tool.ty]` in its `pyproject.toml`. Suppress false positives with `# ty: ignore[rule-name]`. ty's `missing-direct-dependency` rule needs uv 0.12.3 or newer (`uv self update`): import only packages your project declares as dependencies.
 ```bash
 # Type check one project
 cd projects/web_api && uv run ty check

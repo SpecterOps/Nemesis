@@ -250,6 +250,7 @@ dependencies = [
     { name = "impacket" },
     { name = "nemesis-dpapi" },
     { name = "pyasn1" },
+    { name = "pycryptodome" },
     { name = "pytest" },
     { name = "structlog" },
 ]
@@ -271,6 +272,7 @@ requires-dist = [
     { name = "impacket", specifier = ">=0.13.0,<0.14.0" },
     { name = "nemesis-dpapi", editable = "../nemesis_dpapi" },
     { name = "pyasn1", specifier = ">=0.6.3" },
+    { name = "pycryptodome", specifier = ">=3.23.0" },
     { name = "pytest", specifier = ">=9.0.3" },
     { name = "structlog", specifier = ">=20.0.0,<30.0.0" },
 ]
@@ -323,8 +325,10 @@ source = { editable = "../common" }
 dependencies = [
     { name = "async-lru" },
     { name = "asyncpg" },
+    { name = "certifi" },
     { name = "dapr", extra = ["grpc"] },
     { name = "fastapi" },
+    { name = "grpcio" },
     { name = "minio" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-exporter-otlp-proto-grpc" },
@@ -337,20 +341,25 @@ dependencies = [
     { name = "opentelemetry-instrumentation-psycopg" },
     { name = "opentelemetry-instrumentation-urllib3" },
     { name = "opentelemetry-sdk" },
+    { name = "opentelemetry-semantic-conventions" },
     { name = "prometheus-client" },
     { name = "psycopg", extra = ["pool"] },
     { name = "pydantic" },
+    { name = "pydantic-core" },
     { name = "pydantic-settings" },
     { name = "pytest" },
     { name = "structlog" },
+    { name = "urllib3" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "async-lru", specifier = ">=2.0.5,<3.0.0" },
     { name = "asyncpg", specifier = ">=0.30.0,<0.31.0" },
+    { name = "certifi", specifier = ">=2026.10.23" },
     { name = "dapr", extras = ["grpc", "workflow"], specifier = "==1.19.0" },
     { name = "fastapi", specifier = ">=0.136.1,<0.137.0" },
+    { name = "grpcio", specifier = ">=1.85.3" },
     { name = "minio", specifier = ">=7.2.14,<8.0.0" },
     { name = "opentelemetry-api", specifier = ">=1.45.2,<2.0.0" },
     { name = "opentelemetry-exporter-otlp-proto-grpc", specifier = ">=1.45.2,<2.0.0" },
@@ -363,12 +372,15 @@ requires-dist = [
     { name = "opentelemetry-instrumentation-psycopg", specifier = ">=0.66b2" },
     { name = "opentelemetry-instrumentation-urllib3", specifier = ">=0.66b2" },
     { name = "opentelemetry-sdk", specifier = ">=1.45.2,<2.0.0" },
+    { name = "opentelemetry-semantic-conventions", specifier = ">=0.66b2" },
     { name = "prometheus-client", specifier = ">=0.22.0,<1.0.0" },
     { name = "psycopg", extras = ["pool"], specifier = ">=3.2.9,<4.0.0" },
     { name = "pydantic", specifier = ">=2.10.5,<3.0.0" },
+    { name = "pydantic-core", specifier = ">=2.41.5" },
     { name = "pydantic-settings", specifier = ">=2.16.3,<3" },
     { name = "pytest", specifier = ">=9.0.3" },
     { name = "structlog", specifier = ">=25.1.0,<26.0.0" },
+    { name = "urllib3", specifier = ">=2.8.0" },
 ]
 
 [package.metadata.requires-dev]
@@ -823,6 +835,7 @@ dependencies = [
     { name = "impacket" },
     { name = "pyasn1" },
     { name = "pycryptodome" },
+    { name = "pycryptodomex" },
     { name = "pydantic" },
     { name = "pytest" },
 ]
@@ -837,6 +850,7 @@ requires-dist = [
     { name = "impacket", specifier = ">=0.13.0,<0.14.0" },
     { name = "pyasn1", specifier = ">=0.6.3" },
     { name = "pycryptodome", specifier = ">=3.23.0,<4.0.0" },
+    { name = "pycryptodomex", specifier = ">=3.23.0" },
     { name = "pydantic", specifier = ">=2.0.0,<3.0.0" },
     { name = "pytest", specifier = ">=9.0.3" },
 ]

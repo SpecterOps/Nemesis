@@ -27,6 +27,14 @@ if ! uvx ruff version &> /dev/null; then
     exit 1
 fi
 
+# ty's missing-direct-dependency rule reads the dependency graph from uv, which needs uv 0.12.3 or newer
+UV_VERSION="$(uv --version | awk '{print $2}')"
+if [ "$(printf '%s\n' 0.12.3 "$UV_VERSION" | sort -V | head -n1)" != "0.12.3" ]; then
+    echo "Error: uv $UV_VERSION is too old for ty's dependency checks; 0.12.3 or newer is required."
+    echo "  Upgrade with: uv self update"
+    exit 1
+fi
+
 echo "Running ruff check with --fix..."
 uvx ruff check . --fix
 
@@ -39,6 +47,8 @@ TY_PROJECTS=$(grep -l '^\[tool\.ty' "$BASE_DIR"/projects/*/pyproject.toml "$BASE
 
 echo ""
 echo "Running ty type checking..."
+# Check against the lockfiles as they are; don't let uv re-lock (or reformat) them during a lint run
+export UV_FROZEN=1
 TY_FAILED=0
 for PROJECT_DIR in $TY_PROJECTS; do
     PROJECT_NAME="$(basename "$PROJECT_DIR")"

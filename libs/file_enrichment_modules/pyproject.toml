@@ -40,6 +40,11 @@ dependencies = [
     "pydecipher",
     # minikerberos (impacket/pypykatz) needs oscrypto; the PyPI release fails with OpenSSL 3
     "oscrypto",
+    "aiowinreg>=0.0.13",
+    "cryptography>=50.0.2",
+    "pycryptodome>=3.23.0",
+    "pycryptodomex>=3.24.2",
+    "pyyaml>=6.0.3",
 ]
 
 [dependency-groups]
@@ -80,6 +85,11 @@ possibly-missing-import = "error"
 division-by-zero = "error"
 disjoint-cast = "error"
 blanket-ignore-comment = "error"
+# Imports must come from a declared dependency, not another package's (needs uv >= 0.12.3)
+missing-direct-dependency = "error"
+
+[tool.ty.project-manager]
+project = "uv"
 
 [tool.ty.environment]
 python-version = "3.13"

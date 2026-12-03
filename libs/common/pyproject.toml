@@ -29,6 +29,11 @@ dependencies = [
     "opentelemetry-instrumentation-aiohttp-client>=0.66b2",
     "opentelemetry-instrumentation-httpx>=0.66b2",
     "pydantic-settings>=2.16.3,<3",
+    "certifi>=2026.10.23",
+    "grpcio>=1.85.3",
+    "opentelemetry-semantic-conventions>=0.66b2",
+    "pydantic-core>=2.41.5",
+    "urllib3>=2.8.0",
 ]
 
 [dependency-groups]
@@ -55,6 +60,11 @@ possibly-missing-import = "error"
 division-by-zero = "error"
 disjoint-cast = "error"
 blanket-ignore-comment = "error"
+# Imports must come from a declared dependency, not another package's (needs uv >= 0.12.3)
+missing-direct-dependency = "error"
+
+[tool.ty.project-manager]
+project = "uv"
 
 [tool.ty.environment]
 python-version = "3.13"
