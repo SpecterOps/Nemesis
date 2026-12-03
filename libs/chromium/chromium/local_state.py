@@ -572,18 +572,18 @@ async def retry_decrypt_state_key(state_key_id: int, dpapi_manager: DpapiManager
             logger.warning("State key not found", state_key_id=state_key_id)
             return result
 
-        _record_id = row["id"]  # noqa: F841
+        _record_id = row["id"]
         # Keys are only looked up within the state key's own project
         state_key_project = row["project"]
         source = row["source"]
         username = row["username"]
         browser = row["browser"]
-        _key_masterkey_guid = row["key_masterkey_guid"]  # noqa: F841
+        _key_masterkey_guid = row["key_masterkey_guid"]
         key_bytes_enc = row["key_bytes_enc"]
         key_bytes_dec = row["key_bytes_dec"]
         key_is_decrypted = row["key_is_decrypted"]
         app_bound_key_enc = row["app_bound_key_enc"]
-        _app_bound_key_system_masterkey_guid = row["app_bound_key_system_masterkey_guid"]  # noqa: F841
+        _app_bound_key_system_masterkey_guid = row["app_bound_key_system_masterkey_guid"]
         app_bound_key_user_masterkey_guid = row["app_bound_key_user_masterkey_guid"]
         app_bound_key_system_dec = row["app_bound_key_system_dec"]
         app_bound_key_user_dec = row["app_bound_key_user_dec"]
@@ -985,7 +985,7 @@ async def retry_decrypt_state_keys_for_chromekey(
             username = row["username"]
             browser = row["browser"]
             app_bound_key_user_dec = row["app_bound_key_user_dec"]
-            _user_masterkey_guid = row["app_bound_key_user_masterkey_guid"]  # noqa: F841
+            _user_masterkey_guid = row["app_bound_key_user_masterkey_guid"]
 
             result["state_keys_attempted"] += 1
 

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import document_conversion.global_vars as global_vars
 import jpype
-import jpype.imports  # noqa: F401
+import jpype.imports
 from common.helpers import as_uuid
 from common.logger import get_logger
 from common.models import Transform

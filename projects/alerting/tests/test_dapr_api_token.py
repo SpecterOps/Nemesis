@@ -12,7 +12,7 @@ _mock_dapr.__enter__ = MagicMock(return_value=_mock_dapr)
 _mock_dapr.__exit__ = MagicMock(return_value=False)
 
 with patch("dapr.clients.DaprClient", return_value=_mock_dapr):
-    import alerting.main as alerting_main  # noqa: E402,F401  (importable with the mocked client)
+    import alerting.main as alerting_main  # noqa: F401  (importable with the mocked client)
 
 import alerting.finding_alerts as finding_alerts  # noqa: E402
 

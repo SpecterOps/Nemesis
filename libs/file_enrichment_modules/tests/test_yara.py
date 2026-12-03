@@ -9,8 +9,8 @@ import yara_x
 # The rule manager checks its rules folder at import time
 os.environ.setdefault("YARA_RULES_FOLDER_PATH", tempfile.gettempdir())
 
-from file_enrichment_modules.yara import analyzer as yara_analyzer  # noqa: E402
-from file_enrichment_modules.yara.analyzer import YaraScanner, yara_match_to_markdown  # noqa: E402
+from file_enrichment_modules.yara import analyzer as yara_analyzer
+from file_enrichment_modules.yara.analyzer import YaraScanner, yara_match_to_markdown
 
 
 class _FakeRuleManager:

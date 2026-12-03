@@ -18,7 +18,7 @@ _fake_workflow.document_conversion_workflow = MagicMock(name="document_conversio
 sys.modules.setdefault("document_conversion.workflow", _fake_workflow)
 
 with patch("common.storage.StorageS3", MagicMock()):  # extract_text creates one at import
-    import document_conversion.subscriptions.conversion_input as handler  # noqa: E402
+    import document_conversion.subscriptions.conversion_input as handler
 import document_conversion.workflow_manager as wm  # noqa: E402
 
 

@@ -22,8 +22,8 @@ exclude = [
     "dist",
     "node_modules",
     "venv",
+    # Vendored from John the Ripper with minimal changes; kept close to upstream
     "libs/file_enrichment_modules/file_enrichment_modules/office_doc/office2john.py",
-    "projects/jupyter/jupyter_config.py",
     # Verbatim copies of libs/common modules (checked there); tests/test_shared_copies.py keeps them identical
     "projects/cli/nemesis_cli/shared",
 ]
@@ -68,6 +68,10 @@ quote-style = "double"
 indent-style = "space"
 skip-magic-trailing-comma = false
 line-ending = "auto"
+
+[tool.ruff.lint.per-file-ignores]
+# Jupyter injects the config object `c` when it executes this file
+"projects/jupyter/jupyter_config.py" = ["F821"]
 
 
 # TODO: Enable this later and address problems

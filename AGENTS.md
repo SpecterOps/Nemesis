@@ -64,13 +64,13 @@ For adding, upgrading, or removing packages, use the `$managing-packages` skill.
 Run linting/formatting after each fix/change.
 ```bash
 # Check all Python code (configured in root pyproject.toml)
-uv run ruff check . --fix
+uvx ruff check . --fix
 
 # Format code
-uv run ruff format .
+uvx ruff format .
 
 # Check specific project
-cd projects/web_api && uv run ruff check . --fix
+cd projects/web_api && uvx ruff check . --fix
 ```
 
 ### Type Checking (ty)

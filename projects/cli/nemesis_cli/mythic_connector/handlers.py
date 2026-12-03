@@ -879,7 +879,7 @@ class FileHandler:
 #                 metadata
 #             }
 #         }
-#         """  # noqa: UP031
+#         """
 #             % start_id
 #         )
 

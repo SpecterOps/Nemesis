@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from nemesis_client import NemesisClient, SmokeConfig  # noqa: E402
+from nemesis_client import NemesisClient, SmokeConfig
 
 
 @pytest.fixture(scope="session")

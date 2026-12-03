@@ -72,7 +72,7 @@ async def lifespan(app: FastAPI):
         # Initialize OpenTelemetry tracer provider first (needed for Phoenix)
         from agents.logger import get_tracer
 
-        _tracer = get_tracer("agents")  # noqa: F841
+        _tracer = get_tracer("agents")
         logger.debug("OpenTelemetry tracer initialized")
 
         # Initialize ModelManager if we have a model

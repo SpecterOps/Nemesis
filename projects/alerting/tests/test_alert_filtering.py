@@ -14,7 +14,7 @@ _mock_dapr.__enter__ = MagicMock(return_value=_mock_dapr)
 _mock_dapr.__exit__ = MagicMock(return_value=False)
 
 with patch("dapr.clients.DaprClient", return_value=_mock_dapr):
-    import alerting.main as alerting_main  # noqa: E402
+    import alerting.main as alerting_main
 
 
 @pytest.fixture(autouse=True)

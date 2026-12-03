@@ -19,7 +19,7 @@ _mock_dapr.__enter__ = MagicMock(return_value=_mock_dapr)
 _mock_dapr.__exit__ = MagicMock(return_value=False)
 
 with patch("dapr.clients.DaprClient", return_value=_mock_dapr):
-    import alerting.main as alerting_main  # noqa: E402
+    import alerting.main as alerting_main
 
 OBJECT_ID = UUID("8c4ad9b5-3c1a-4c55-9f5e-1f8f2a6e0c11")
 URL = "https://nemesis.example/"

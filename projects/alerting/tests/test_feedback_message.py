@@ -11,7 +11,7 @@ _mock_dapr.__enter__ = MagicMock(return_value=_mock_dapr)
 _mock_dapr.__exit__ = MagicMock(return_value=False)
 
 with patch("dapr.clients.DaprClient", return_value=_mock_dapr):
-    from alerting.main import build_feedback_message  # noqa: E402
+    from alerting.main import build_feedback_message
 
 OBJECT_ID = "0f8fad5b-d9cb-469f-a165-70867728950e"
 
