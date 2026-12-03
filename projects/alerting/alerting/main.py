@@ -153,7 +153,7 @@ async def load_alert_settings():
                 logger.warning("Failed to load alert settings, using defaults")
 
     except Exception as e:
-        logger.error("Error loading alert settings, using defaults", error=str(e))
+        logger.exception("Error loading alert settings, using defaults", error=str(e))
 
 
 @asynccontextmanager
@@ -394,7 +394,7 @@ async def handle_feedback_subscription():
                                 UPDATE_ALERT_SENT, variable_values={"object_id": feedback["object_id"]}
                             )
                         except Exception as e:
-                            logger.error("Failed to update alert_sent status", error=str(e))
+                            logger.exception("Failed to update alert_sent status", error=str(e))
                     elif result == "failed":
                         logger.error("Failed to send feedback notification through Apprise after retries")
 
@@ -633,7 +633,7 @@ def should_filter_alert(alert: Alert) -> tuple[bool, str]:
                         matched_any = True
                         break
                 except re.error as e:
-                    logger.error(f"Invalid included regex pattern: {pattern}", error=str(e))
+                    logger.exception(f"Invalid included regex pattern: {pattern}", error=str(e))
 
             if not matched_any:
                 return True, "File path does not match any included regex patterns"
@@ -647,7 +647,7 @@ def should_filter_alert(alert: Alert) -> tuple[bool, str]:
                     if re.search(pattern, alert.file_path):
                         return True, f"File path matches excluded regex: {pattern}"
                 except re.error as e:
-                    logger.error(f"Invalid excluded regex pattern: {pattern}", error=str(e))
+                    logger.exception(f"Invalid excluded regex pattern: {pattern}", error=str(e))
 
     # Alert passes all filters
     return False, "Alert passes all filters"
@@ -706,7 +706,7 @@ async def send_alert_with_retries(alert) -> str:
                 await asyncio.sleep(RETRY_DELAY_SECONDS)
             except Exception as e:
                 retry_count += 1
-                logger.error(
+                logger.exception(
                     f"Error sending alert, retrying ({retry_count}/{MAX_ALERT_RETRIES})",
                     error=mask(e),
                     title=mask(title),

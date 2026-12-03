@@ -96,7 +96,7 @@ async def test_timeout_kills_the_process_group(tmp_path):
             os.kill(child, 0)
         except ProcessLookupError:
             break
-        time.sleep(0.05)
+        await asyncio.sleep(0.05)
     else:
         pytest.fail("the worker child outlived the timed-out run")
 

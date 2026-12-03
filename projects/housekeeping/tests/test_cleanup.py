@@ -161,7 +161,7 @@ async def test_database_failure_after_storage_delete_is_reported(conn, storage, 
 async def test_all_cleanup_sweeps_objects_written_before_the_job(conn, storage, monkeypatch):
     monkeypatch.setattr(hk, "get_expired_object_ids", AsyncMock(return_value=[]))
     before = datetime.now(UTC)
-    await hk.run_cleanup_job(datetime.max)
+    await hk.run_cleanup_job(hk.EXPIRE_ALL)
     cutoff = storage.delete_objects_modified_before.call_args.args[0]
     assert before <= cutoff <= datetime.now(UTC)
     # every table family is cleared in "all" mode
@@ -205,7 +205,7 @@ async def test_cleanup_job_aborts_without_storage(monkeypatch):
 @pytest.mark.asyncio
 async def test_dpapi_deleted_per_project_once_its_files_expired(conn):
     """Each project's DPAPI rows go only once that project has no unexpired files; other projects keep theirs."""
-    cutoff = datetime(2026, 11, 24)
+    cutoff = datetime(2026, 11, 24, tzinfo=UTC)
     assert await hk.delete_expired_dpapi_data(cutoff) is True
     deletes = [(s, a) for s, a in conn.executed if s.startswith("DELETE FROM dpapi")]
     assert [s.split()[2] for s, _ in deletes] == [
@@ -228,7 +228,7 @@ async def test_dpapi_deleted_per_project_once_its_files_expired(conn):
 
 @pytest.mark.asyncio
 async def test_dpapi_all_mode_deletes_everything(conn):
-    assert await hk.delete_expired_dpapi_data(datetime.max) is True
+    assert await hk.delete_expired_dpapi_data(hk.EXPIRE_ALL) is True
     assert conn.sql("DELETE FROM dpapi.masterkeys") and conn.sql("DELETE FROM dpapi.system_credentials")
     assert not [s for s, _ in conn.executed if "EXISTS" in s]
 
@@ -245,7 +245,7 @@ async def test_dpapi_failure_returns_false(conn):
 )
 @pytest.mark.asyncio
 async def test_listings_and_linkings_deleted_by_source_without_live_files(conn, func, table):
-    cutoff = datetime(2026, 11, 24)
+    cutoff = datetime(2026, 11, 24, tzinfo=UTC)
     assert await func(cutoff) is True
     sql, args = conn.executed[-1]
     assert sql.startswith(f"DELETE FROM {table} WHERE NOT")
@@ -261,7 +261,7 @@ async def test_listings_and_linkings_deleted_by_source_without_live_files(conn, 
 )
 @pytest.mark.asyncio
 async def test_listings_and_linkings_all_mode(conn, func, table):
-    assert await func(datetime.max) is True
+    assert await func(hk.EXPIRE_ALL) is True
     assert conn.executed[-1][0].startswith(f"DELETE FROM {table} RETURNING")
 
 
@@ -276,7 +276,7 @@ async def test_listings_and_linkings_failure_returns_false(conn, func):
 async def test_chromium_only_cleared_in_all_mode(conn):
     assert await hk.delete_expired_chromium_data() is True
     assert not conn.executed  # ON DELETE CASCADE handles expiring files
-    assert await hk.delete_expired_chromium_data(datetime.max) is True
+    assert await hk.delete_expired_chromium_data(hk.EXPIRE_ALL) is True
     assert conn.sql("DELETE FROM chromium.logins")
 
 
@@ -309,3 +309,18 @@ async def test_trigger_accepts_aware_expiration_as_utc(monkeypatch, value):
     await asyncio.sleep(0)
     assert result["expiration_mode"] == "custom"
     assert run.call_args.args[0] == datetime(2026, 1, 1, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["all", "ALL"])
+async def test_trigger_all_uses_aware_expire_all_sentinel(monkeypatch, value):
+    monkeypatch.setattr(hk, "is_initialized", True)
+    run = AsyncMock()
+    monkeypatch.setattr(hk, "run_cleanup_job", run)
+    result = await hk.trigger_cleanup(hk.CleanupRequest(expiration=value))
+    await asyncio.sleep(0)
+    assert result["expiration_mode"] == "all"
+    cutoff = run.call_args.args[0]
+    assert cutoff is hk.EXPIRE_ALL
+    assert cutoff.tzinfo is UTC  # aware, so it compares with the other (aware) cutoffs and expirations
+    assert cutoff > datetime(9999, 12, 31, tzinfo=UTC)

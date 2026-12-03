@@ -123,7 +123,7 @@ def test_repo_manifest_takes_only_tracked_files(tmp_path):
 
 
 def test_repo_manifest_needs_compose_yaml(tmp_path):
-    with pytest.raises(bundle.BundleError, match="no compose.yaml"):
+    with pytest.raises(bundle.BundleError, match=r"no compose\.yaml"):
         bundle.repo_manifest(tmp_path)
 
 
@@ -197,7 +197,7 @@ def test_init_writes_bundle_env_and_marker(tmp_path):
 
 def test_init_refuses_an_existing_deployment_without_upgrade(tmp_path):
     deploy.init_deployment(tmp_path / "d", make_bundle(BASE), "2.2.3", upgrade=False)
-    with pytest.raises(deploy.DeployError, match="already a Nemesis deployment.*--upgrade"):
+    with pytest.raises(deploy.DeployError, match=r"already a Nemesis deployment.*--upgrade"):
         deploy.init_deployment(tmp_path / "d", make_bundle(BASE), "2.2.4", upgrade=False)
 
 
@@ -332,7 +332,7 @@ def test_nothing_found_suggests_init(outside):
 
 
 def test_bad_explicit_dir_suggests_init(outside):
-    with pytest.raises(ConfigError, match="not a Nemesis checkout.*or deployment.*nemesis init --project-dir"):
+    with pytest.raises(ConfigError, match=r"not a Nemesis checkout.*or deployment.*nemesis init --project-dir"):
         resolve_project_dir(outside / "work", None)
 
 
@@ -403,7 +403,7 @@ def test_dev_is_refused_in_a_deployment(release_deployment, monkeypatch, action)
 
 def test_build_is_refused_in_a_deployment(release_deployment, monkeypatch):
     controller, recorded, _ = deployment_controller(release_deployment, monkeypatch)
-    with pytest.raises(CtlError, match="--build .* needs a Nemesis checkout"):
+    with pytest.raises(CtlError, match=r"--build .* needs a Nemesis checkout"):
         controller.start(Deployment("prod", build=True))
     assert recorded == []
 

@@ -564,9 +564,9 @@ def stream_files(paths: list[Path], recursive: bool, file_queue: Queue, max_file
                     logger.warning(f"Error with {item}: {str(e)}")
 
         except PermissionError:
-            logger.error(f"Cannot access path: {path}")
+            logger.exception(f"Cannot access path: {path}")
         except Exception as e:
-            logger.error(f"Error with path {path}: {str(e)}")
+            logger.exception(f"Error with path {path}: {str(e)}")
 
     return total_files
 
@@ -616,16 +616,16 @@ def validate_auth(
             return False
         return True
     except httpx.TimeoutException:
-        logger.error(f"Timed out waiting for {host_port} when testing authentication")
+        logger.exception(f"Timed out waiting for {host_port} when testing authentication")
         return False
     except httpx.ConnectError as e:
         if _is_tls_error(e):
-            logger.error(_tls_error_message(host_port, e))
+            logger.exception(_tls_error_message(host_port, e))
         else:
-            logger.error(f"Could not connect to server when testing authentication: {host_port}")
+            logger.exception(f"Could not connect to server when testing authentication: {host_port}")
         return False
     except httpx.HTTPError as e:
-        logger.error(f"Error during auth check: {str(e)}")
+        logger.exception(f"Error during auth check: {str(e)}")
         return False
 
 

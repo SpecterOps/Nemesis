@@ -127,7 +127,7 @@ def test_missing_table_is_refused(tmp_path):
 
 def test_endless_query_is_aborted_at_the_time_budget(cookies_table):
     start = time.monotonic()
-    with pytest.raises(SqliteTimeBudgetExceeded, match="0.3s budget"):
+    with pytest.raises(SqliteTimeBudgetExceeded, match=r"0\.3s budget"):
         read_untrusted_sqlite(cookies_table, run_endless, time_budget=0.3)
     assert time.monotonic() - start < 5
 
@@ -228,12 +228,17 @@ def test_generated_column_read_directly_stays_bounded(tmp_path, expression):
     """Even a reader that skips require_tables can't make SQLite build a value over the size limit."""
     path = generated_cookies(tmp_path / "Cookies", expression)
     before = max_rss_mb()
+    # Either outcome is bounded: SQLite refuses the value, or printf returns NULL past the limit
+    rows: list = []
+    error: sqlite3.DataError | None = None
     try:
         rows = read_untrusted_sqlite(path, lambda c: c.execute("SELECT name FROM cookies").fetchall())
     except sqlite3.DataError as e:
-        assert "too big" in str(e)
+        error = e
+    if error is not None:
+        assert "too big" in str(error)
     else:
-        assert all(value is None for (value,) in rows)  # printf returns NULL past the limit
+        assert all(value is None for (value,) in rows)
     # Unbounded, five 100 MB rows take about 500 MB
     assert max_rss_mb() - before < 100
 
@@ -296,6 +301,6 @@ def test_select_list_reads_missing_optional_columns_as_null(tmp_path):
 def test_select_list_refuses_a_missing_required_column(tmp_path):
     db = make_db(tmp_path / "a.db", "CREATE TABLE t (a)")
     conn = sqlite3.connect(db)
-    with pytest.raises(UnexpectedSqliteSchema, match="missing column.*b"):
+    with pytest.raises(UnexpectedSqliteSchema, match=r"missing column.*b"):
         select_list(conn, "t", ["a", "b"], required=("b",))
     conn.close()

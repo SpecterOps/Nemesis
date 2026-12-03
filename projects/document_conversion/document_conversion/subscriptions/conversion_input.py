@@ -144,7 +144,7 @@ async def conversion_input_subscription_handler(event: CloudEvent[FileEnriched])
         # Handle MinIO-specific errors
         if e.code in ["NoSuchKey", "NoSuchBucket"]:
             # Non-retryable error: file doesn't exist in MinIO
-            logger.error(
+            logger.exception(
                 "File not found in MinIO - dropping message to prevent retry loop",
                 object_id=file_enriched.object_id,
                 error_code=e.code,

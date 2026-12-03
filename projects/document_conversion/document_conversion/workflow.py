@@ -121,6 +121,6 @@ def document_conversion_workflow(ctx: DaprWorkflowContext, workflow_input: dict)
                 },
             )
         except Exception:
-            logger.error("Failed to finalize workflow failure status")
+            logger.exception("Failed to finalize workflow failure status")
 
         raise

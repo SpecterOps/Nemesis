@@ -184,7 +184,7 @@ Be concise, factual, and focus on risk impact rather than detection methods."""
             }
 
         except Exception as e:
-            logger.error("Report synthesis failed", report_type=report_type, source_name=source_name, error=str(e))
+            logger.exception("Report synthesis failed", report_type=report_type, source_name=source_name, error=str(e))
             return {"success": False, "error": str(e)}
 
     def _build_source_prompt(self, source_name: str, report_data: dict) -> str:

@@ -236,7 +236,7 @@ def test_missing_settings(tmp_path, content, environ, missing):
         result = subprocess.run(
             ["bash", "-c", f'set -euo pipefail; source "{ENV_SECRETS_SH}"; check_required_settings "$1" "$2"', "bash",
              str(env), str(compose)],
-            capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", **environ},
+            capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", **environ}, check=False,
         )  # fmt: skip
         assert (result.returncode == 0) == (not missing)
         reported = [line.strip() for line in result.stderr.splitlines()[1:]]
@@ -280,7 +280,11 @@ def test_warn_if_env_file_shared(tmp_path, capsys):
 )
 def test_apr1_matches_openssl(password, salt):
     expected = subprocess.run(
-        ["openssl", "passwd", "-apr1", "-salt", salt, "-stdin"], input=password + "\n", capture_output=True, text=True
+        ["openssl", "passwd", "-apr1", "-salt", salt, "-stdin"],
+        input=password + "\n",
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout.strip()
     assert envfile.apr1(password, salt) == expected
 
@@ -418,13 +422,20 @@ def test_bash_prepares_storage_the_same_way(tmp_path, content):
     )
     result = subprocess.run(
         ["bash", "-c", f'set -euo pipefail; source "{ENV_SECRETS_SH}"; {script}', "bash", str(env_file)],
-        capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"},
+        capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"}, check=False,
     )  # fmt: skip
-    try:
-        backend, env = envfile.storage_environment(env_file, {})
-    except envfile.EnvFileError as e:
-        assert result.returncode != 0 and str(e) in result.stderr
+
+    def python_outcome() -> tuple[str, dict[str, str]] | envfile.EnvFileError:
+        try:
+            return envfile.storage_environment(env_file, {})
+        except envfile.EnvFileError as e:
+            return e
+
+    outcome = python_outcome()
+    if isinstance(outcome, envfile.EnvFileError):
+        assert result.returncode != 0 and str(outcome) in result.stderr
         return
+    backend, env = outcome
     assert result.returncode == 0, result.stderr
     expected = [
         "true" if backend == "seaweedfs" else "false",

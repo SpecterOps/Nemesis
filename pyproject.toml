@@ -54,6 +54,20 @@ select = [
     "TC001", # Move application-only imports into TYPE_CHECKING block
     "TC002", # Move third-party imports into TYPE_CHECKING block
     "TC003", # Move standard library imports into TYPE_CHECKING block
+    # Bug-catching rules beyond the defaults
+    "PLE",     # pylint errors (e.g. bare raise outside an except)
+    "DTZ",     # naive datetimes
+    "ASYNC",   # blocking calls inside async functions
+    "ISC",     # implicit string concatenation (missing commas)
+    "T10",     # leftover debugger calls
+    "PIE",     # unnecessary/duplicate code (e.g. duplicate enum values)
+    "RUF006",  # asyncio task without a stored reference can be garbage-collected
+    "RUF043",  # pytest.raises(match=) pattern with unescaped regex metacharacters
+    "SIM115",  # file opened without a context manager
+    "PLW1510", # subprocess.run without check=
+    "RET503",  # missing explicit return in a function that returns a value
+    "PT017",   # assert on the exception inside an except block
+    "TRY400",  # logging.error inside except drops the traceback; use logging.exception
 ]
 ignore = [
     "E501",  # line too long, handled by black
@@ -72,6 +86,14 @@ line-ending = "auto"
 [tool.ruff.lint.per-file-ignores]
 # Jupyter injects the config object `c` when it executes this file
 "projects/jupyter/jupyter_config.py" = ["F821"]
+# Blocking file I/O in async functions is fine here:
+# - Enrichment module calls run on file_enrichment's module_runner worker threads, each with its own event loop that
+#   runs one module call at a time (nothing else is scheduled on it), so a blocking read only delays that call. A
+#   to_thread hop per read would cost more than the read. (yara_manager's disk-rule load runs once, at startup.)
+# - A test's event loop runs only that test, and an example script's only its demo.
+"libs/file_enrichment_modules/file_enrichment_modules/**" = ["ASYNC230", "ASYNC240"]
+"**/tests/**" = ["ASYNC230", "ASYNC240"]
+"libs/nemesis_dpapi/examples/**" = ["ASYNC230", "ASYNC240"]
 
 
 # TODO: Enable this later and address problems

@@ -7,7 +7,8 @@ from nemesis_cli.c2_metadata import as_utc, collection_times, join_remote_path
 
 
 def test_as_utc_naive_is_utc():
-    assert as_utc(datetime(2026, 1, 2, 3, 4, 5)) == datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    naive = datetime(2026, 1, 2, 3, 4, 5)  # noqa: DTZ001 - deliberately naive: as_utc must treat it as UTC
+    assert as_utc(naive) == datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 
 
 def test_as_utc_converts_aware():

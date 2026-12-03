@@ -23,7 +23,7 @@ def _sha512_crypt(openssl: str | None) -> bool:
     macOS's LibreSSL can't."""
     if openssl is None or not Path(openssl).is_file():
         return False
-    result = subprocess.run([openssl, "passwd", "-6", "-salt", "x", "y"], capture_output=True, text=True)
+    result = subprocess.run([openssl, "passwd", "-6", "-salt", "x", "y"], capture_output=True, text=True, check=False)
     return result.returncode == 0 and result.stdout.startswith("$6$")
 
 
@@ -64,6 +64,7 @@ def render(**env: str) -> subprocess.CompletedProcess:
         env={"PATH": PATH, "EGRESS_PROXY_RENDER_ONLY": "true", "EGRESS_PROXY_LLM_PASSWORD": "l", **env},
         capture_output=True,
         text=True,
+        check=False,  # callers check the return code; some expect a failure
     )
 
 
@@ -168,7 +169,7 @@ def test_the_other_roles_are_unchanged():
 def test_vey_proxy_accepts_the_rendered_configuration(tmp_path):
     """vey-proxy itself parses the configuration (when its image is present: no pull in tests)."""
     image = "ghcr.io/vey-oss/vey-proxy:1.15.2-debian"
-    if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode != 0:
+    if subprocess.run(["docker", "image", "inspect", image], capture_output=True, check=False).returncode != 0:
         pytest.skip(f"{image} not pulled")
     (tmp_path / "main.yaml").write_text(render(**STORAGE).stdout)
     (tmp_path / "main.yaml").chmod(0o644)
@@ -176,6 +177,6 @@ def test_vey_proxy_accepts_the_rendered_configuration(tmp_path):
     result = subprocess.run(
         ["docker", "run", "--rm", "-v", f"{tmp_path}:/conf:ro", "--entrypoint", "vey-proxy", image,
          "-t", "-c", "/conf/main.yaml"],
-        capture_output=True, text=True,
+        capture_output=True, text=True, check=False,
     )  # fmt: skip
     assert result.returncode == 0, result.stderr

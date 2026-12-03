@@ -241,7 +241,7 @@ async def test_live_watch_batches_stay_stable_and_close_on_cancellation(db, monk
 
     async def wait_for(predicate):
         async def poll():
-            while not predicate():
+            while not predicate():  # noqa: ASYNC110  # an arbitrary predicate: nothing to wait on but polling
                 await asyncio.sleep(0)
 
         await asyncio.wait_for(poll(), 2)

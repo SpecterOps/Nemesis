@@ -158,7 +158,7 @@ class CobaltStrikeDownloadProcessor:
                 try:
                     os.unlink(file_path)
                 except Exception as e:
-                    logger.error(f"Failed to delete temporary file {file_path} in upload_file finally block: {e}")
+                    logger.exception(f"Failed to delete temporary file {file_path} in upload_file finally block: {e}")
 
     async def process_cobaltstrike_download(self, download: Download, beacon: Beacon | None) -> None:
         """Download a file from Cobalt Strike and upload it to Nemesis.
@@ -231,7 +231,7 @@ class CobaltStrikeDownloadProcessor:
             raise
         except Exception as e:
             if classify_download_error(e) is PermanentDownloadError:
-                logger.error(f"Cobalt Strike download {download.id} failed permanently: {e}")
+                logger.exception(f"Cobalt Strike download {download.id} failed permanently: {e}")
                 self.mark_processed(download, success=False, error=str(e))
             else:
                 self.record_retry(download, str(e) or type(e).__name__)

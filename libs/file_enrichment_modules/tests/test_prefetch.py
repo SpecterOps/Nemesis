@@ -275,7 +275,8 @@ class FakeScca:
         self.run_count = 3
         self.volumes = []
         self.filenames = ["\\WINDOWS\\SYSTEM32\\NTDLL.DLL"]
-        self._times = [datetime(2024, 1, i + 1, 12, 0, 0) for i in range(stored_times)]
+        # pyscca returns naive datetimes (UTC)
+        self._times = [datetime(2024, 1, i + 1, 12, 0, 0) for i in range(stored_times)]  # noqa: DTZ001
         self.requested: list[int] = []
 
     def open(self, path):

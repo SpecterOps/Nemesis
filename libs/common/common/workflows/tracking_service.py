@@ -82,7 +82,7 @@ class WorkflowTrackingService:
 
             return instance_id
         except Exception as e:
-            logger.error(
+            logger.exception(
                 "Failed to start tracking workflow",
                 instance_id=instance_id,
                 object_id=object_id,
@@ -154,7 +154,7 @@ class WorkflowTrackingService:
                 has_error=bool(error_message),
             )
         except Exception as e:
-            logger.error(
+            logger.exception(
                 "Failed to update workflow status",
                 instance_id=instance_id,
                 status=status,
@@ -217,7 +217,7 @@ class WorkflowTrackingService:
                 failure_count=len(failure_list) if failure_list else 0,
             )
         except Exception as e:
-            logger.error(
+            logger.exception(
                 "Failed to update enrichment results",
                 instance_id=instance_id,
                 error=str(e),
@@ -258,7 +258,7 @@ class WorkflowTrackingService:
                     }
                 return None
         except Exception as e:
-            logger.error(
+            logger.exception(
                 "Failed to get workflow status",
                 instance_id=instance_id,
                 error=str(e),
@@ -320,7 +320,7 @@ class WorkflowTrackingService:
                 failure_count=len(failure_list) if failure_list else 0,
             )
         except Exception as e:
-            logger.error(
+            logger.exception(
                 "Failed to update enrichment results by object_id",
                 object_id=object_id,
                 error=str(e),
@@ -378,7 +378,7 @@ class WorkflowTrackingService:
                 runtime_seconds=runtime_seconds,
             )
         except Exception as e:
-            logger.error(
+            logger.exception(
                 "Failed to finalize workflow",
                 instance_id=instance_id,
                 error=str(e),

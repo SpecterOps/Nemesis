@@ -166,7 +166,6 @@ class MockAsyncpgPool:
 
     async def close(self) -> None:
         """Close the pool (no-op for mock)."""
-        pass
 
     async def __aenter__(self):
         """Async context manager entry."""
@@ -174,4 +173,3 @@ class MockAsyncpgPool:
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         """Async context manager exit."""
-        pass

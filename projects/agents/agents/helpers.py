@@ -79,7 +79,7 @@ async def get_litellm_token():
                 )
                 models = [model.id for model in client.models.list().data]
             except Exception as e:
-                logger.error(f"Error initializing OpenAI client for https://litellm:4000: {e}")
+                logger.exception(f"Error initializing OpenAI client for https://litellm:4000: {e}")
                 return None
 
             if models:
@@ -92,7 +92,7 @@ async def get_litellm_token():
             return None
 
     except Exception as e:
-        logger.error("Error initializing LiteLLM connection", error=str(e))
+        logger.exception("Error initializing LiteLLM connection", error=str(e))
         return None
 
 

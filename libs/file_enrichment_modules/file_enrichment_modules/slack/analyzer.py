@@ -2,7 +2,7 @@
 import csv
 import json
 import tempfile
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import UUID
 
 import yara_x
@@ -84,7 +84,7 @@ rule Detect_Slack_RootState {
         """Convert timestamp to readable format."""
         if timestamp:
             try:
-                return datetime.fromtimestamp(timestamp / 1000).isoformat()
+                return datetime.fromtimestamp(timestamp / 1000, tz=UTC).isoformat()
             except (ValueError, TypeError):
                 return ""
         return ""

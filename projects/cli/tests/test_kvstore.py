@@ -93,10 +93,10 @@ def test_second_process_cannot_open_a_store_in_use(tmp_path):
                 raise SystemExit(3)
             """
         )
-        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
         assert result.returncode == 3, result.stderr
     # Once closed, another opener succeeds.
-    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
 
 

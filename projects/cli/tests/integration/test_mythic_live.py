@@ -99,7 +99,7 @@ async def client(cfg):
     return service.mythic
 
 
-async def wait_until(predicate, task=None, timeout=15):
+async def wait_until(predicate, task=None, timeout=15):  # noqa: ASYNC109  # test helper; wraps wait_for
     async def poll():
         while not predicate():
             if task and task.done():
@@ -327,7 +327,8 @@ async def test_real_cli_dry_run_downloads_without_nemesis(cfg, files, tmp_path):
     output = tmp_path / "connector.log"
     child_env = {key: value for key, value in os.environ.items() if not key.startswith("NEMESIS_MYTHIC__")}
     with output.open("w") as stream:
-        process = subprocess.Popen(
+        # Popen returns once the child is started; the test then only polls it
+        process = subprocess.Popen(  # noqa: ASYNC220
             [sys.executable, "-m", "nemesis_cli", "connect-mythic", "--config", str(settings), "--dry-run"],
             stdout=stream,
             stderr=subprocess.STDOUT,

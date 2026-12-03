@@ -87,7 +87,7 @@ rule Windows_Unattended_Answer_File {
             line = line.strip()
 
             # Skip empty lines and comments
-            if not line or line.startswith(";") or line.startswith("#"):
+            if not line or line.startswith((";", "#")):
                 continue
 
             # Check for section headers

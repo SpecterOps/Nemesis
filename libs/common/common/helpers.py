@@ -476,7 +476,7 @@ def jsonb_dumps(obj: Any, *, column: str, object_id: UUID | None = None, **conte
 def binary_format(magic_type: str | None) -> Literal["pe", "elf", "macho"] | None:
     """The executable format a decompiler loads, from libmagic's description of the file; None when it isn't one."""
     magic = magic_type or ""
-    if magic.startswith("PE32") or "PE32+" in magic or magic.startswith("MS-DOS executable PE"):
+    if magic.startswith(("PE32", "MS-DOS executable PE")) or "PE32+" in magic:
         return "pe"
     if magic.startswith("ELF "):
         return "elf"

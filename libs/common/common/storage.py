@@ -80,7 +80,7 @@ class StorageS3:
 
     def download(self, file_uuid: UUID, delete: bool = True) -> tempfile._TemporaryFileWrapper:
         try:
-            temp_file = tempfile.NamedTemporaryFile(dir=self.data_download_dir, delete=delete)
+            temp_file = tempfile.NamedTemporaryFile(dir=self.data_download_dir, delete=delete)  # noqa: SIM115 - returned to the caller, who owns closing it
 
             logger.debug(
                 "Downloading from storage",

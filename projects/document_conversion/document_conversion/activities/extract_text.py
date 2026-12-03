@@ -102,7 +102,7 @@ async def extract_text(ctx: WorkflowActivityContext, file_input: dict) -> dict |
                 failure_list=[f"extract_tika_text:{str(e)[:100]}"],
             )
         except Exception as db_error:
-            logger.error(f"Failed to update extract_tika_text failure in database: {str(db_error)}")
+            logger.exception(f"Failed to update extract_tika_text failure in database: {str(db_error)}")
 
         raise
 

@@ -150,7 +150,7 @@ class AutoDecryptionObserver(DpapiObserver):
                 logger.info(f"Successfully decrypted masterkey {encrypted_mk.guid} with DPAPI_SYSTEM credential")
                 await self.dpapi_manager.upsert_masterkey(plaintext_mk, project=project)
             except Exception as e:
-                logger.error(
+                logger.exception(
                     f"Error decrypting masterkey with DPAPI_SYSTEM credential. MasterKey UUID: {encrypted_mk.guid}: {e}"
                 )
                 continue
@@ -240,10 +240,12 @@ class AutoDecryptionObserver(DpapiObserver):
                         await self.dpapi_manager.upsert_masterkey(new_mk, project=project)
                     except WriteOnceViolationError as e:
                         # Logged at error by the manager; carry on with the other masterkeys
-                        logger.error(f"Could not store masterkey {enc_masterkey.guid} decrypted with backup key: {e}")
+                        logger.exception(
+                            f"Could not store masterkey {enc_masterkey.guid} decrypted with backup key: {e}"
+                        )
 
         except Exception as e:
-            logger.error(f"Auto-decrypt _attempt_masterkey_decryption_with_backup_key error: {e}")
+            logger.exception(f"Auto-decrypt _attempt_masterkey_decryption_with_backup_key error: {e}")
 
     async def _decrypt_with_backup_keys(self, masterkey: MasterKey, project: str) -> None:
         """Attempt to decrypt a masterkey using the project's backup keys."""

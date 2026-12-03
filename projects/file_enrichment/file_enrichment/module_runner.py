@@ -334,7 +334,7 @@ class ModuleRunner:
         self,
         label: str,
         coro_factory: Callable[[], Awaitable[Any]],
-        timeout: float,
+        timeout: float,  # noqa: ASYNC109  # also reported in ModuleTimeoutError, and overridden by `deadline`
         deadline: Callable[[], float] | None = None,
     ) -> Any:
         """Run `coro_factory()` on a worker loop and return its result.
@@ -364,7 +364,7 @@ class ModuleRunner:
             finally:
                 self._release(worker, label)
 
-    async def aclose(self, timeout: float = 10) -> None:
+    async def aclose(self, timeout: float = 10) -> None:  # noqa: ASYNC109  # per wait, not for the whole call
         """Stop the idle workers. Abandoned workers are daemon threads and stop on their own."""
         self._closed = True
         futures = [f for worker in self._idle if (f := worker.stop()) is not None]
@@ -376,7 +376,12 @@ class ModuleRunner:
             await asyncio.to_thread(thread.join, timeout)
 
 
-async def _wait_until(waiter: asyncio.Future, deadline: Callable[[], float], label: str, timeout: float) -> Any:
+async def _wait_until(
+    waiter: asyncio.Future,
+    deadline: Callable[[], float],
+    label: str,
+    timeout: float,  # noqa: ASYNC109  # only reported in ModuleTimeoutError; `deadline` sets the time limit
+) -> Any:
     """Await `waiter` until `deadline()` passes (re-read each time it does); cancel it then, or when cancelled."""
     try:
         while True:

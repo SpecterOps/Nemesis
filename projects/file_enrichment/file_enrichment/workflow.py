@@ -86,7 +86,7 @@ def _await_each(ctx: wf.DaprWorkflowContext, named_tasks, object_id: UUID):
         except TaskFailedError as e:
             failed.append(name)
             if not ctx.is_replaying:
-                logger.error(
+                logger.exception(
                     "Workflow activity failed; continuing with the remaining steps",
                     activity=name,
                     object_id=object_id,
@@ -219,7 +219,7 @@ def enrichment_pipeline_workflow(ctx: wf.DaprWorkflowContext, file_dict: dict):
                 },
             )
         except Exception:
-            logger.error("Failed to finalize workflow failure status")
+            logger.exception("Failed to finalize workflow failure status")
 
         raise
 
@@ -236,7 +236,7 @@ def enrichment_pipeline_workflow(ctx: wf.DaprWorkflowContext, file_dict: dict):
                 },
             )
         except Exception:
-            logger.error("Failed to finalize workflow failure status")
+            logger.exception("Failed to finalize workflow failure status")
 
         raise
 
@@ -267,7 +267,7 @@ def single_enrichment_workflow(ctx: wf.DaprWorkflowContext, workflow_input: dict
         )
     except TaskFailedError as e:
         if not ctx.is_replaying:
-            logger.error(
+            logger.exception(
                 "Single enrichment workflow failed",
                 enrichment_name=enrichment_name,
                 object_id=object_id,
@@ -284,7 +284,7 @@ def single_enrichment_workflow(ctx: wf.DaprWorkflowContext, workflow_input: dict
     except TaskFailedError as e:
         # The results are stored; a failed alert doesn't fail the run (as in the main workflow)
         if not ctx.is_replaying:
-            logger.error("Publishing alerts failed", object_id=object_id, error_message=e.details.message)
+            logger.exception("Publishing alerts failed", object_id=object_id, error_message=e.details.message)
 
     yield ctx.call_activity(finalize_workflow_success, input={"start_time": start_time.isoformat()})
 

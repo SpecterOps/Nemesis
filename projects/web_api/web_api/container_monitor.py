@@ -294,7 +294,7 @@ class ContainerFileHandler(FileSystemEventHandler):
                 try:
                     metadata = parse_config_file(config_path, file_path)
                 except ContainerMetadataError as e:
-                    logger.error(f"Invalid container config, not processing {file_path}: {e}")
+                    logger.exception(f"Invalid container config, not processing {file_path}: {e}")
                     return
 
                 # Add to processing queue
@@ -328,7 +328,7 @@ class ContainerMonitor:
             file_path.unlink()
             logger.info(f"Deleted processed container: {file_path}")
         except Exception as e:
-            logger.error(f"Error deleting file {file_path}: {e}")
+            logger.exception(f"Error deleting file {file_path}: {e}")
 
     def _move_to_folder(self, file_path: Path, dest_folder: Path):
         """Move a container file into dest_folder, avoiding name conflicts"""
@@ -347,7 +347,7 @@ class ContainerMonitor:
             logger.info(f"Moved container to: {dest_path}")
 
         except Exception as e:
-            logger.error(f"Error moving file {file_path} to {dest_folder}: {e}")
+            logger.exception(f"Error moving file {file_path} to {dest_folder}: {e}")
 
     def _move_to_completed(self, file_path: Path):
         """Move a container file to the completed folder"""
@@ -417,7 +417,9 @@ class ContainerMonitor:
                         self._move_to_completed(file_path)
 
                 except ContainerExtractionError as e:
-                    logger.error(f"Could not extract container, keeping source in {self.failed_path}: {file_path}: {e}")
+                    logger.exception(
+                        f"Could not extract container, keeping source in {self.failed_path}: {file_path}: {e}"
+                    )
                     self._move_to_failed(file_path)
 
                 except Exception as e:
@@ -452,7 +454,7 @@ class ContainerMonitor:
                     try:
                         metadata = parse_config_file(config_path, file_path)
                     except ContainerMetadataError as e:
-                        logger.error(f"Invalid container config, not processing {file_path}: {e}")
+                        logger.exception(f"Invalid container config, not processing {file_path}: {e}")
                         continue
 
                     # Add to processing queue

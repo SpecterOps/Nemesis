@@ -23,7 +23,8 @@ EXTRACTION = {"extract_text", "extract_strings", "convert_to_pdf"}
 
 class _Ctx:
     is_replaying = False
-    current_utc_datetime = datetime.datetime(2026, 1, 1)
+    # naive, like Dapr's own current_utc_datetime
+    current_utc_datetime = datetime.datetime(2026, 1, 1)  # noqa: DTZ001 - mirrors Dapr's naive UTC value
     instance_id = "document_conversion.test"
 
     def call_activity(self, fn, **kwargs):

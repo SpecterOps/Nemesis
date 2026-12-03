@@ -58,7 +58,7 @@ class TestValidateAuth:
 
         with _auth_client(handler) as client:
             assert validate_auth(client, "nemesis:7443", ("u", "p")) is False
-        message = mock_logger.error.call_args.args[0]
+        message = mock_logger.exception.call_args.args[0]
         assert "--ignore-cert-errors" in message
         assert IGNORE_CERT_ERRORS_ENVVAR in message
 
@@ -69,7 +69,7 @@ class TestValidateAuth:
 
         with _auth_client(handler) as client:
             assert validate_auth(client, "nemesis:7443", None) is False
-        assert "Could not connect" in mock_logger.error.call_args.args[0]
+        assert "Could not connect" in mock_logger.exception.call_args.args[0]
 
 
 class TestClientVerification:

@@ -105,7 +105,7 @@ class ContainerAnalyzer(EnrichmentModule):
 
             git_repo_count = 0
             for filepath, _size in sorted(files):
-                if filepath.endswith(".git/config") or filepath.endswith(".git\\config"):
+                if filepath.endswith((".git/config", ".git\\config")):
                     git_repo_count += 1
             if git_repo_count > 0:
                 report_lines.append(f"- Contains {git_repo_count} .git repos")

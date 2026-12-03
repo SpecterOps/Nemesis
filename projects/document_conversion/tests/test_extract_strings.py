@@ -34,7 +34,9 @@ def _reference(path, min_len=5):
     """The previous behaviour: every non-blank output line of the three `strings` passes, in order."""
     out = []
     for enc in ([], ["-e", "l"], ["-e", "b"]):
-        text = subprocess.run(["strings", "-a", "-n", str(min_len), *enc, str(path)], capture_output=True).stdout
+        text = subprocess.run(
+            ["strings", "-a", "-n", str(min_len), *enc, str(path)], capture_output=True, check=True
+        ).stdout
         for line in text.decode("utf-8").split("\n"):
             line = line.rstrip("\r")
             if line and line.strip():
@@ -85,7 +87,8 @@ class _Storage:
 
     def upload_file(self, path):
         self.upload_paths.append(path)
-        self.uploaded.append(open(path, encoding="utf-8").read())
+        with open(path, encoding="utf-8") as f:
+            self.uploaded.append(f.read())
         return uuid4()
 
 

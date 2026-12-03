@@ -21,7 +21,7 @@ async def start(config_path: str, debug: bool, dry_run: bool = False, ignore_cer
     else:
         logger.setLevel(logging.INFO)
 
-    logger.info("Starting Mythic connector using the config file: %s", Path(config_path).resolve())
+    logger.info("Starting Mythic connector using the config file: %s", Path(config_path).resolve())  # noqa: ASYNC240
 
     if cfg.networking.validate_https_certs is False:
         logger.warning("HTTPS certificate verification is disabled; connections can be intercepted")

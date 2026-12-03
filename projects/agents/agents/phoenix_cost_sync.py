@@ -31,7 +31,7 @@ async def fetch_litellm_model_info(admin_key: str) -> dict | None:
             response.raise_for_status()
             return response.json()
     except Exception as e:
-        logger.error(f"Failed to fetch LiteLLM model info: {e}")
+        logger.exception(f"Failed to fetch LiteLLM model info: {e}")
         return None
 
 

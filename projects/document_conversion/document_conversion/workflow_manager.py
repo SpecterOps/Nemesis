@@ -96,7 +96,7 @@ async def monitor_workflow_completion(instance_id: str):
                 try:
                     await client.terminate_workflow(instance_id)
                 except Exception as term_error:
-                    logger.error(f"Failed to terminate workflow {instance_id}: {term_error}")
+                    logger.exception(f"Failed to terminate workflow {instance_id}: {term_error}")
                 break
 
             try:

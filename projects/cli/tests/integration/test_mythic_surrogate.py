@@ -79,9 +79,10 @@ async def make_handler(cfg: Settings, nemesis_server: NemesisSurrogate) -> tuple
     return FileHandler(client, nemesis, db, cfg), db, nemesis
 
 
-async def wait_for_uploads(server: NemesisSurrogate, count: int, timeout: float = 3) -> None:
+async def wait_for_uploads(server: NemesisSurrogate, count: int, timeout: float = 3) -> None:  # noqa: ASYNC109
     async def poll() -> None:
-        while len(server.uploads) < count:
+        # The surrogate server has no event to wait on; poll it
+        while len(server.uploads) < count:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
 
     await asyncio.wait_for(poll(), timeout)
@@ -435,7 +436,8 @@ async def test_service_recovers_from_ws_drop_and_mythic_server_restart(servers, 
 
     async def wait_for_ws_ready(target: int) -> None:
         async def poll() -> None:
-            while sum(event["event"] == "ws_ready" for event in mythic_server.event_log) < target:
+            # The surrogate server has no event to wait on; poll it
+            while sum(event["event"] == "ws_ready" for event in mythic_server.event_log) < target:  # noqa: ASYNC110
                 await asyncio.sleep(0.01)
 
         await asyncio.wait_for(poll(), timeout=5)

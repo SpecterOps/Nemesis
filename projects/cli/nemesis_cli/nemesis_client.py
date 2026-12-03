@@ -169,12 +169,14 @@ class NemesisClient:
         stream: BinaryIO | None = None
         try:
             if owned:
+                # Blocking checks and open on purpose: three syscalls on a local file, while httpx reads the stream
+                # synchronously (in 64 KB pieces) during the upload anyway
                 path = Path(file)
-                if not path.exists():
+                if not path.exists():  # noqa: ASYNC240
                     raise FileNotFoundError(f"File not found: {path}")
                 if not os.access(path, os.R_OK):
                     raise PermissionError(f"No read permission for {path}")
-                stream = path.open("rb")
+                stream = path.open("rb")  # noqa: ASYNC230
             else:
                 stream = file
             async with self._upload_slots:
@@ -193,16 +195,16 @@ class NemesisClient:
         except asyncio.CancelledError:
             raise
         except (FileNotFoundError, PermissionError) as exc:
-            logger.error("File access error uploading to Nemesis: %s", exc)
+            logger.exception("File access error uploading to Nemesis: %s", exc)
             return ErrorResponse(detail=str(exc))
         except Exception as exc:
-            logger.error("Upload request to Nemesis failed: %s", type(exc).__name__)
+            logger.exception("Upload request to Nemesis failed: %s", type(exc).__name__)
             return ErrorResponse(detail=f"Upload failed: {exc}")
         finally:
             if owned and stream is not None:
                 stream.close()
 
-    async def get_health(self, timeout: float = 10) -> HealthResponse | ErrorResponse:
+    async def get_health(self, timeout: float = 10) -> HealthResponse | ErrorResponse:  # noqa: ASYNC109  # httpx timeout
         self._ensure_open()
         try:
             response = await self._request("GET", f"{self.cfg.url}/api/system/health", timeout=httpx.Timeout(timeout))
@@ -212,7 +214,7 @@ class NemesisClient:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.error("Health request to Nemesis failed: %s", type(exc).__name__)
+            logger.exception("Health request to Nemesis failed: %s", type(exc).__name__)
             return ErrorResponse(detail=f"Error getting health status: {exc}")
 
     async def get_api_info(self) -> APIInfo | ErrorResponse:

@@ -115,5 +115,5 @@ class PromptManager:
             return True
 
         except Exception as e:
-            logger.error("Failed to save prompt to database", agent_name=agent_name, error=str(e))
+            logger.exception("Failed to save prompt to database", agent_name=agent_name, error=str(e))
             return False

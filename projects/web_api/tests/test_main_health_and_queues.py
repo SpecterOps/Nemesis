@@ -142,7 +142,7 @@ class TestExternalStoreStartupCheck:
 
         logged = []
         monkeypatch.setattr(main, "_check_storage", missing)
-        monkeypatch.setattr(main.logger, "error", lambda message, **kw: logged.append((message, kw)))
+        monkeypatch.setattr(main.logger, "exception", lambda message, **kw: logged.append((message, kw)))
         assert asyncio.run(main.report_storage_at_startup()) is False
         ((message, fields),) = logged
         assert "S3_BUCKET (it must already exist)" in message

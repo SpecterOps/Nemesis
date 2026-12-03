@@ -120,7 +120,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
                     return result["object_id"]
 
         except Exception as e:
-            logger.error(f"Failed to find existing hive {target_hive_path}: {e}")
+            logger.exception(f"Failed to find existing hive {target_hive_path}: {e}")
 
         return None
 
@@ -147,7 +147,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
                         logger.debug(f"Found existing hive at {result['path']} instead of {standard_path}")
                         return result["path"]
             except Exception as e:
-                logger.error(f"Failed to get path for existing hive {object_id}: {e}")
+                logger.exception(f"Failed to get path for existing hive {object_id}: {e}")
 
         # Fall back to standard path if not found or on error
         return standard_path
@@ -189,7 +189,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
             )
 
         except Exception as e:
-            logger.error(f"Failed to create proactive file linkings: {e}")
+            logger.exception(f"Failed to create proactive file linkings: {e}")
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
         """Process masterkey file and add to DPAPI manager.
@@ -230,7 +230,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
                 await self.dpapi_manager.upsert_masterkey(mk, project=file_enriched.project)
             except WriteOnceViolationError as e:
                 # Another file already supplied different data for this GUID: one of them is corrupted or planted
-                logger.error(
+                logger.exception(
                     "Masterkey file conflicts with the stored masterkey",
                     masterkey_guid=str(masterkey_file.masterkey_guid),
                     fields=e.fields,

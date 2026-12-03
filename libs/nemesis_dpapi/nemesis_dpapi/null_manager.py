@@ -19,11 +19,9 @@ class NullDpapiManager(DpapiManagerProtocol):
 
     async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         """Async context manager exit."""
-        pass
 
     async def upsert_masterkey(self, masterkey: MasterKey, *, project: str) -> None:
         """Add or update a masterkey (does nothing)."""
-        pass
 
     async def upsert_domain_backup_key(self, backup_key: DomainBackupKey, *, project: str) -> int:
         """Add or update a domain backup key (does nothing)."""
@@ -31,7 +29,6 @@ class NullDpapiManager(DpapiManagerProtocol):
 
     async def upsert_system_credential(self, cred: DpapiSystemCredential, *, project: str) -> None:
         """Add or update a DPAPI system credential (does nothing)."""
-        pass
 
     async def decrypt_blob(self, blob: Blob, entropy: bytes | None = None, *, project: str) -> bytes:
         """Decrypt a DPAPI blob (always fails)."""

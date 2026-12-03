@@ -1,4 +1,5 @@
 import logging
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -27,7 +28,7 @@ async def test_healthy_nemesis_passes_with_the_given_timeout():
 @pytest.mark.asyncio
 async def test_error_response_fails_with_its_detail():
     client = client_returning(ErrorResponse(detail="Error getting health status: 503"))
-    with pytest.raises(RuntimeError, match="https://nemesis.local: Error getting health status: 503"):
+    with pytest.raises(RuntimeError, match=re.escape("https://nemesis.local: Error getting health status: 503")):
         await check_nemesis_availability(client, timeout=1, logger=LOGGER)
 
 

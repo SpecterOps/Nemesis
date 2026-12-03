@@ -11,6 +11,17 @@ from nemesis_cli.c2_download_state import DOWNLOAD_READ_TIMEOUT_SEC, download_ti
 from nemesis_cli.tls_trust import aiohttp_ssl
 
 
+def _unexpected_status(response: aiohttp.ClientResponse) -> aiohttp.ClientResponseError:
+    """Error for a non-200 reply that raise_for_status() lets through (1xx/2xx/3xx), raised the same way as a 4xx/5xx."""
+    return aiohttp.ClientResponseError(
+        response.request_info,
+        response.history,
+        status=response.status,
+        message=f"Unexpected status {response.status} (expected 200)",
+        headers=response.headers,
+    )
+
+
 @dataclass
 class Beacon:
     bid: str
@@ -198,7 +209,7 @@ class CobaltStrikeClient:
                         self.logger.info("Reauthentication successful, retrying original request")
                         return await func(self, *args, **kwargs)
                     else:
-                        self.logger.error("Reauthentication failed")
+                        self.logger.exception("Reauthentication failed")
                         raise
                 raise
 
@@ -245,7 +256,7 @@ class CobaltStrikeClient:
                 self.logger.warning(f"Authentication failed with status code: {response.status}")
                 return False
         except Exception as e:
-            self.logger.error(f"Authentication error: {str(e)}")
+            self.logger.exception(f"Authentication error: {str(e)}")
             raise
 
     @requires_auth
@@ -265,9 +276,9 @@ class CobaltStrikeClient:
                     return beacons
                 self.logger.error(f"Failed to get beacons, status code: {response.status}")
                 response.raise_for_status()
-                raise  # unreachable, but clarifies control flow for type checker
+                raise _unexpected_status(response)
         except Exception as e:
-            self.logger.error(f"Error getting beacons: {str(e)}")
+            self.logger.exception(f"Error getting beacons: {str(e)}")
             raise
 
     @requires_auth
@@ -288,9 +299,9 @@ class CobaltStrikeClient:
 
                 self.logger.error(f"Failed to get downloads, status code: {response.status}")
                 response.raise_for_status()
-                raise  # unreachable, but clarifies control flow for type checker
+                raise _unexpected_status(response)
         except Exception as e:
-            self.logger.error(f"Error getting downloads: {str(e)}")
+            self.logger.exception(f"Error getting downloads: {str(e)}")
             raise
 
     @requires_auth
@@ -331,8 +342,8 @@ class CobaltStrikeClient:
                 return False
 
         except OSError as e:
-            self.logger.error(f"Error writing file to {output_path}: {str(e)}")
+            self.logger.exception(f"Error writing file to {output_path}: {str(e)}")
             raise
         except Exception as e:
-            self.logger.error(f"Error downloading file: {str(e)}")
+            self.logger.exception(f"Error downloading file: {str(e)}")
             raise

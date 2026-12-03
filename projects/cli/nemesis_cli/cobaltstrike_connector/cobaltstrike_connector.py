@@ -65,7 +65,7 @@ async def run_cobaltstrike_connector(config: Config, logger: logging.Logger, dry
                 tempdir.cleanup()
 
     except Exception as e:
-        logger.error(f"Error running connector: {e}")
+        logger.exception(f"Error running connector: {e}")
         raise
     finally:
         logger.info("Shutting down")
@@ -131,7 +131,7 @@ async def setup_cobaltstrike_monitor(
         try:
             await monitor.start()
         except Exception as e:
-            logger.error("Cobalt Strike monitor failed for %s: %s", base_url, e)
+            logger.exception("Cobalt Strike monitor failed for %s: %s", base_url, e)
             raise
         finally:
             nemesis_file_processor.close()

@@ -179,7 +179,7 @@ class WorkflowQueueMonitor:
                     "error": "Timeout",
                 }
             except Exception as e:
-                logger.error(f"Exception getting queue {topic}: {e}")
+                logger.exception(f"Exception getting queue {topic}: {e}")
                 queue_metrics[topic] = {
                     "total_messages": 0,
                     "ready_messages": 0,
@@ -353,10 +353,10 @@ class WorkflowQueueMonitor:
                     "messages_purged": 0,
                     "error": "Timeout during purge operation",
                 }
-                logger.error(f"Timeout purging queue for topic {topic}")
+                logger.exception(f"Timeout purging queue for topic {topic}")
             except Exception as e:
                 purge_results[topic] = {"success": False, "messages_purged": 0, "error": str(e)}
-                logger.error(f"Exception purging queue for topic {topic}: {e}")
+                logger.exception(f"Exception purging queue for topic {topic}: {e}")
 
         successful_purges = sum(1 for result in purge_results.values() if result["success"])
 
@@ -439,9 +439,7 @@ class WorkflowQueueMonitor:
 
             # Optionally exclude system queues
             if exclude_system_queues and (
-                queue_name.startswith("amq.")
-                or queue_name.startswith("rabbitmq-")
-                or "management" in queue_name.lower()
+                queue_name.startswith(("amq.", "rabbitmq-")) or "management" in queue_name.lower()
             ):
                 continue
 

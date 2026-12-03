@@ -22,6 +22,10 @@ logger = get_logger(__name__)
 # project with no files are kept this long after their last update.
 DEFAULT_EXPIRATION_DAYS = get_settings().default_expiration_days
 
+# Cutoff for the "all" cleanup mode: later than any real expiration, so every object counts as expired. Aware (UTC)
+# like every other cutoff, so it compares cleanly with them and is sent to Postgres as a timestamptz.
+EXPIRE_ALL = datetime.max.replace(tzinfo=UTC)
+
 # Global variables
 scheduler = AsyncIOScheduler()
 is_initialized = False
@@ -47,7 +51,7 @@ async def get_expired_object_ids(expiration_date: datetime | None = None) -> lis
     Args:
         expiration_date: Optional date to use for comparison instead of current datetime.
                          If None, current datetime is used.
-                         If datetime.max, all objects will be considered expired.
+                         If EXPIRE_ALL, all objects will be considered expired.
     """
     try:
         pool = await get_db_pool()
@@ -170,18 +174,18 @@ async def delete_database_entries(object_ids: list[UUID]) -> bool:
 
 async def delete_expired_chromium_data(expiration_date: datetime | None = None) -> bool:
     """
-    Delete chromium data only when expiration_date is datetime.max (delete all mode).
+    Delete chromium data only when expiration_date is EXPIRE_ALL (delete all mode).
     Otherwise, CASCADE deletion handles chromium data when files are deleted.
 
     Args:
         expiration_date: Optional date to use for comparison.
-                         Only deletes if expiration_date == datetime.max.
+                         Only deletes if expiration_date == EXPIRE_ALL.
 
     Returns:
         bool: True if successful, False otherwise.
     """
     # Only delete chromium data in "delete all" mode
-    if expiration_date != datetime.max:
+    if expiration_date != EXPIRE_ALL:
         # TODO: Delete based on expiration timestamp (currently not in the schema)
         logger.info("Skipping chromium deletion - CASCADE will handle expired entries")
         return True
@@ -225,7 +229,7 @@ async def delete_expired_file_listings(expiration_date: datetime | None = None) 
     Args:
         expiration_date: Optional date to use for comparison instead of current datetime.
                          If None, current datetime is used.
-                         If datetime.max, all file_listings will be considered expired.
+                         If EXPIRE_ALL, all file_listings will be considered expired.
 
     Returns:
         bool: True if successful, False otherwise.
@@ -237,7 +241,7 @@ async def delete_expired_file_listings(expiration_date: datetime | None = None) 
             comparison_date = expiration_date if expiration_date is not None else datetime.now(UTC)
 
             # Use DELETE...RETURNING to get count in a single query
-            if expiration_date != datetime.max:
+            if expiration_date != EXPIRE_ALL:
                 deleted_records = await conn.fetch(
                     f"""
                     DELETE FROM file_listings
@@ -263,7 +267,7 @@ async def delete_expired_file_listings(expiration_date: datetime | None = None) 
             logger.info(
                 "Successfully deleted expired file_listings",
                 file_listings_count=count_result,
-                expiration_date=comparison_date if expiration_date != datetime.max else "all",
+                expiration_date=comparison_date if expiration_date != EXPIRE_ALL else "all",
             )
             return True
 
@@ -279,7 +283,7 @@ async def delete_expired_file_linkings(expiration_date: datetime | None = None) 
     Args:
         expiration_date: Optional date to use for comparison instead of current datetime.
                          If None, current datetime is used.
-                         If datetime.max, all file_linkings will be considered expired.
+                         If EXPIRE_ALL, all file_linkings will be considered expired.
 
     Returns:
         bool: True if successful, False otherwise.
@@ -291,7 +295,7 @@ async def delete_expired_file_linkings(expiration_date: datetime | None = None) 
             comparison_date = expiration_date if expiration_date is not None else datetime.now(UTC)
 
             # Use DELETE...RETURNING to get count in a single query
-            if expiration_date != datetime.max:
+            if expiration_date != EXPIRE_ALL:
                 deleted_records = await conn.fetch(
                     f"""
                     DELETE FROM file_linkings
@@ -317,7 +321,7 @@ async def delete_expired_file_linkings(expiration_date: datetime | None = None) 
             logger.info(
                 "Successfully deleted expired file_linkings",
                 file_linkings_count=count_result,
-                expiration_date=comparison_date if expiration_date != datetime.max else "all",
+                expiration_date=comparison_date if expiration_date != EXPIRE_ALL else "all",
             )
             return True
 
@@ -341,7 +345,7 @@ async def delete_expired_dpapi_data(expiration_date: datetime | None = None) -> 
     Args:
         expiration_date: Optional date to use for comparison instead of current datetime.
                          If None, current datetime is used.
-                         If datetime.max, all dpapi data will be considered expired.
+                         If EXPIRE_ALL, all dpapi data will be considered expired.
 
     Returns:
         bool: True if successful, False otherwise.
@@ -354,7 +358,7 @@ async def delete_expired_dpapi_data(expiration_date: datetime | None = None) -> 
 
             # Delete all dpapi tables in a transaction
             async with conn.transaction():
-                if expiration_date != datetime.max:
+                if expiration_date != EXPIRE_ALL:
                     for table in ("dpapi.masterkeys", "dpapi.domain_backup_keys", "dpapi.system_credentials"):
                         result = await conn.execute(
                             f"""
@@ -398,7 +402,7 @@ async def delete_expired_containers(expiration_date: datetime | None = None) -> 
     Args:
         expiration_date: Optional date to use for comparison instead of current datetime.
                          If None, current datetime is used.
-                         If datetime.max, all containers will be considered expired.
+                         If EXPIRE_ALL, all containers will be considered expired.
 
     Returns:
         bool: True if successful, False otherwise.
@@ -410,7 +414,7 @@ async def delete_expired_containers(expiration_date: datetime | None = None) -> 
             comparison_date = expiration_date if expiration_date is not None else datetime.now(UTC)
 
             # Use DELETE...RETURNING to get count in a single query
-            if expiration_date != datetime.max:
+            if expiration_date != EXPIRE_ALL:
                 deleted_records = await conn.fetch(
                     """
                     DELETE FROM container_processing
@@ -436,7 +440,7 @@ async def delete_expired_containers(expiration_date: datetime | None = None) -> 
             logger.info(
                 "Successfully deleted expired containers",
                 container_count=count_result,
-                expiration_date=comparison_date if expiration_date != datetime.max else "all",
+                expiration_date=comparison_date if expiration_date != EXPIRE_ALL else "all",
             )
             return True
 
@@ -466,7 +470,7 @@ async def run_cleanup_job(expiration_date: datetime | None = None):
     Args:
         expiration_date: Optional date to use for comparison instead of current datetime.
                          If None, current datetime is used.
-                         If datetime.max, all objects will be considered expired.
+                         If EXPIRE_ALL, all objects will be considered expired.
     """
     global storage, is_initialized
 
@@ -481,7 +485,7 @@ async def run_cleanup_job(expiration_date: datetime | None = None):
 
     try:
         # Run cleanup three times over a minute to catch processing edge cases
-        for round_num in range(0, _CLEANUP_RETRY_COUNT):
+        for round_num in range(_CLEANUP_RETRY_COUNT):
             # Get expired object IDs from database
             expired_object_ids = await get_expired_object_ids(expiration_date)
             logger.info("Found expired objects", count=len(expired_object_ids), round=round_num)
@@ -570,7 +574,7 @@ async def run_cleanup_job(expiration_date: datetime | None = None):
                 logger.info(f"Waiting {_CLEANUP_RETRY_DELAY} seconds before next cleanup round")
                 await asyncio.sleep(_CLEANUP_RETRY_DELAY)
 
-        if expiration_date == datetime.max:
+        if expiration_date == EXPIRE_ALL:
             # "all": also remove objects no database row points to any more (e.g. from failed deletes in earlier
             # versions, or uploads whose processing never recorded them). Only in this mode: an ordinary run can't
             # tell an orphan from a file still waiting in the processing queue.
@@ -697,8 +701,8 @@ async def trigger_cleanup(request: CleanupRequest):
 
     if request.expiration:
         if request.expiration.lower() == "all":
-            # Special case: use datetime.max to match all records
-            expiration_date = datetime.max
+            # Special case: a cutoff past every expiration matches all records
+            expiration_date = EXPIRE_ALL
             logger.info("Triggering cleanup with 'all' option - will remove ALL files")
         else:
             # Parse the provided ISO format datetime; it must carry a timezone (Z or an offset)
@@ -723,7 +727,7 @@ async def trigger_cleanup(request: CleanupRequest):
     return {
         "message": "Cleanup job triggered successfully",
         "expiration_mode": "all"
-        if expiration_date == datetime.max
+        if expiration_date == EXPIRE_ALL
         else ("custom" if expiration_date else "current_datetime"),
     }
 

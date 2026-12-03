@@ -46,6 +46,7 @@ class _Pool:
         if self.conns:
             return self.conns.pop(0)
         await asyncio.Event().wait()
+        raise AssertionError("unreachable: nothing sets the event")
 
     async def release(self, conn):
         conn.calls.append("release")

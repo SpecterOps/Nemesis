@@ -2,7 +2,7 @@
 
 import os
 import tempfile
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -22,7 +22,7 @@ UNSAFE_IDS = ["..", ".", "../etc/passwd", "/etc/passwd", "a/b", "a\\b", "", "x\x
 def outflank_download(uid):
     return OutflankDownload(
         uid=uid,
-        timestamp=datetime.now(),
+        timestamp=datetime.now(UTC),
         path="C:/Users/bob/secret.txt",
         name="secret.txt",
         size=4,
@@ -36,7 +36,7 @@ def outflank_download(uid):
 
 def cs_download(download_id):
     return CSDownload(
-        id=download_id, bid="12345", name="secret.txt", path="C:/Users/bob", size=4, timestamp=datetime.now()
+        id=download_id, bid="12345", name="secret.txt", path="C:/Users/bob", size=4, timestamp=datetime.now(UTC)
     )
 
 

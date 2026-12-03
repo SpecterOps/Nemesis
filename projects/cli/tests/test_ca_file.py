@@ -67,7 +67,7 @@ class TestResolveCaFile:
             tls_trust.resolve_ca_file(value, "nemesis.ca_file")
 
     def test_rejects_missing_file(self, tmp_path):
-        with pytest.raises(ValueError, match="nemesis.ca_file not found"):
+        with pytest.raises(ValueError, match=r"nemesis\.ca_file not found"):
             tls_trust.resolve_ca_file(tmp_path / "missing.pem", "nemesis.ca_file")
 
     def test_rejects_directory(self, tmp_path):
@@ -203,7 +203,7 @@ class TestConnectorConfig:
         assert mythic_config.NemesisConfig.from_dict({**data, "ca_file": str(ca_file)}).ca_file == str(
             ca_file.resolve()
         )
-        with pytest.raises(ValueError, match="nemesis.ca_file not found"):
+        with pytest.raises(ValueError, match=r"nemesis\.ca_file not found"):
             mythic_config.NemesisConfig.from_dict({**data, "ca_file": str(tmp_path / "x.pem")})
 
 

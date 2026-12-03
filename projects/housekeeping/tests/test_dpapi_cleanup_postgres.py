@@ -88,6 +88,6 @@ async def test_all_mode_still_deletes_everything(pool):
     await add_backup_key(pool, "hk-test-live", NOW - timedelta(days=5))
     await add_file(pool, "hk-test-live", NOW + timedelta(days=30))
 
-    assert await hk.delete_expired_dpapi_data(datetime.max) is True
+    assert await hk.delete_expired_dpapi_data(hk.EXPIRE_ALL) is True
 
     assert await projects_with_keys(pool) == set()

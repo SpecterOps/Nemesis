@@ -57,7 +57,8 @@ def test_sevenzip_member_details():
     when = datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC)
     assert sevenzip_member_details(when) == {"modification_time": when}
     assert sevenzip_member_details(None) == {}
-    assert sevenzip_member_details(datetime(2023, 1, 1)) == {}  # never store a naive time
+    naive = datetime(2023, 1, 1)  # noqa: DTZ001 - deliberately naive: such times must be dropped
+    assert sevenzip_member_details(naive) == {}  # never store a naive time
 
 
 def test_tsk_meta_details():

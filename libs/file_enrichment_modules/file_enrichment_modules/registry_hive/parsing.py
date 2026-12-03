@@ -91,7 +91,7 @@ def extract_bootkey(registry: OfflineRegistry) -> str | None:
                 )
         return None
     except Exception as e:
-        logger.error(f"Failed to extract bootkey: {e}")
+        logger.exception(f"Failed to extract bootkey: {e}")
         return None
 
 
@@ -429,7 +429,7 @@ def process_sam_hive(sam_file: str, system_file: str | None) -> dict:
                     results["accounts"].append(user_info)
 
     except Exception as e:
-        logger.error(f"Failed to process SAM hive with pypykatz: {e}")
+        logger.exception(f"Failed to process SAM hive with pypykatz: {e}")
         # Return empty results on error
         results["accounts"] = []
         results["error"] = "Could not parse SAM hive"
@@ -686,7 +686,7 @@ def process_security_hive(security_file: str, system_file: str | None) -> dict:
                         results["cached_credentials"].append(cred_info)
 
             except Exception as e:
-                logger.error(f"Failed to extract security dictionary: {e}")
+                logger.exception(f"Failed to extract security dictionary: {e}")
                 # Try string representation as fallback
                 try:
                     security_str = str(security_obj)
@@ -701,7 +701,7 @@ def process_security_hive(security_file: str, system_file: str | None) -> dict:
                         }
                         results["lsa_secrets"].append(secret_info)
                 except Exception as e2:
-                    logger.error(f"Failed to get security string representation: {e2}")
+                    logger.exception(f"Failed to get security string representation: {e2}")
 
             # Also check for cached credentials via attribute access
             if hasattr(security_obj, "cached_creds"):
@@ -717,12 +717,12 @@ def process_security_hive(security_file: str, system_file: str | None) -> dict:
                             }
                             results["cached_credentials"].append(cred_info)
                     except Exception as e:
-                        logger.error(f"Failed to extract cached credentials: {e}")
+                        logger.exception(f"Failed to extract cached credentials: {e}")
         else:
             logger.warning("No security object found in registry after parsing")
 
     except Exception as e:
-        logger.error(f"Failed to process SECURITY hive with pypykatz: {e}")
+        logger.exception(f"Failed to process SECURITY hive with pypykatz: {e}")
         # Return empty results on error
         results["lsa_secrets"] = []
         results["error"] = "Could not parse SECURITY hive"

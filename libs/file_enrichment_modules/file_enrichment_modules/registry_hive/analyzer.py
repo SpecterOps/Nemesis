@@ -248,7 +248,7 @@ class RegistryHiveAnalyzer(EnrichmentModule):
                         return row["object_id"]
 
         except Exception as e:
-            logger.error(f"Failed to find existing hive {target_hive_path}: {e}")
+            logger.exception(f"Failed to find existing hive {target_hive_path}: {e}")
 
         return None
 
@@ -275,7 +275,7 @@ class RegistryHiveAnalyzer(EnrichmentModule):
                         logger.debug(f"Found existing hive at {result['path']} instead of {standard_path}")
                         return result["path"]
             except Exception as e:
-                logger.error(f"Failed to get path for existing hive {object_id}: {e}")
+                logger.exception(f"Failed to get path for existing hive {object_id}: {e}")
 
         # Fall back to standard path if not found or on error
         return standard_path
@@ -334,7 +334,7 @@ class RegistryHiveAnalyzer(EnrichmentModule):
                 )
 
         except Exception as e:
-            logger.error(f"Failed to create proactive file linkings: {e}")
+            logger.exception(f"Failed to create proactive file linkings: {e}")
 
     def _format_sam_accounts_markdown(self, accounts: list[dict], limit: int = 10) -> str:
         """Format SAM accounts as detailed markdown."""
@@ -657,7 +657,7 @@ class RegistryHiveAnalyzer(EnrichmentModule):
                         analysis_results["sam_analysis"] = sam_results
                         logger.debug(f"Processed paired SAM hive for SYSTEM: {sam_path}")
                 except Exception as e:
-                    logger.error(f"Failed to process paired SAM hive: {e}")
+                    logger.exception(f"Failed to process paired SAM hive: {e}")
 
             # Process SECURITY if found
             if security_object_id:
@@ -669,7 +669,7 @@ class RegistryHiveAnalyzer(EnrichmentModule):
                         analysis_results["security_analysis"] = sam_results
                         logger.debug(f"Processed paired SECURITY hive for SYSTEM: {security_path}")
                 except Exception as e:
-                    logger.error(f"Failed to process paired SECURITY hive: {e}")
+                    logger.exception(f"Failed to process paired SECURITY hive: {e}")
 
         elif hive_type in ["SAM", "SECURITY"]:
             # Look for SYSTEM hive
@@ -693,7 +693,7 @@ class RegistryHiveAnalyzer(EnrichmentModule):
                         logger.debug(f"Processed {hive_type} hive with SYSTEM bootkey")
 
                 except Exception as e:
-                    logger.error(f"Error downloading SYSTEM hive: {e}")
+                    logger.exception(f"Error downloading SYSTEM hive: {e}")
                     # Process without SYSTEM hive
                     if hive_type == "SAM":
                         analysis_results = await self._process_sam_hive(hive_file_path, None)

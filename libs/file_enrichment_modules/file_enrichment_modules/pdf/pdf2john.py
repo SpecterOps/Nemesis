@@ -32,9 +32,8 @@ PY3 = sys.version_info[0] == 3
 class PdfParser:
     def __init__(self, file_name):
         self.file_name = file_name
-        f = open(file_name, "rb")
-        self.encrypted = f.read()
-        f.close()
+        with open(file_name, "rb") as f:
+            self.encrypted = f.read()
         self.process = True
         psr = re.compile(rb"PDF-\d\.\d")
         try:
@@ -120,6 +119,7 @@ class PdfParser:
         # else:
         #     gecos = self.parse_meta_data(trailer)
         #     sys.stdout.write("%s:%s:::%s::%s\n" % (os.path.basename(self.file_name.encode('UTF-8')), output.encode('UTF-8'), gecos.encode('UTF-8'), self.file_name.encode('UTF-8')))
+        return None
 
     def get_passwords_for_JtR(self, encryption_dictionary):
         output = ""

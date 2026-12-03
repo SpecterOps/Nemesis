@@ -1,6 +1,8 @@
 """PDF conversion activities."""
 
+import asyncio
 import os
+from typing import BinaryIO
 
 import document_conversion.global_vars as global_vars
 import httpx
@@ -13,6 +15,7 @@ from common.state_helpers import get_file_enriched_async
 from common.storage import StorageS3
 from common.workflows.setup import workflow_activity
 from dapr.ext.workflow.workflow_activity_context import WorkflowActivityContext
+from document_conversion.activities.storage_io import downloaded
 
 logger = get_logger(__name__)
 
@@ -46,69 +49,66 @@ async def convert_to_pdf(ctx: WorkflowActivityContext, file_input: dict) -> dict
             ".xlw",
         ]
 
-        with storage.download(file_enriched.object_id) as temp_file:
+        async with downloaded(storage, file_enriched.object_id) as temp_file:
             temp_file_with_ext = f"{temp_file.name}.{file_enriched.extension}"
-            os.rename(temp_file.name, temp_file_with_ext)
+            file_data = await asyncio.to_thread(_open_renamed, temp_file.name, temp_file_with_ext)
 
             try:
-                with open(temp_file_with_ext, "rb") as file_data:
-                    files = {"file": file_data}
-                    data = {}
+                files = {"file": file_data}
+                data = {}
 
-                    if landscape:
-                        data["landscape"] = "true"
+                if landscape:
+                    data["landscape"] = "true"
 
-                    # Use httpx async client instead of requests
-                    async with httpx.AsyncClient(timeout=180.0) as client:
-                        response = await client.post(
-                            global_vars.gotenberg_url,
-                            files=files,
-                            data=data,
-                            headers=dapr_api_headers(),
-                        )
+                # Use httpx async client instead of requests
+                async with httpx.AsyncClient(timeout=180.0) as client:
+                    response = await client.post(
+                        global_vars.gotenberg_url,
+                        files=files,
+                        data=data,
+                        headers=dapr_api_headers(),
+                    )
 
-                    if response.status_code == 200:
-                        object_id = storage.upload(response.content)
+                if response.status_code == 200:
+                    object_id = await asyncio.to_thread(storage.upload, response.content)
 
-                        transform = Transform(
-                            type="converted_pdf",
-                            object_id=object_id,
-                            metadata={
-                                "file_name": f"{file_enriched.file_name}.pdf",
-                                "display_type_in_dashboard": "pdf",
-                                "display_title": "Converted PDF",
-                            },
-                        )
+                    transform = Transform(
+                        type="converted_pdf",
+                        object_id=object_id,
+                        metadata={
+                            "file_name": f"{file_enriched.file_name}.pdf",
+                            "display_type_in_dashboard": "pdf",
+                            "display_title": "Converted PDF",
+                        },
+                    )
 
-                        # Record success in database
-                        await global_vars.tracking_service.update_enrichment_results(
-                            instance_id=ctx.workflow_id,
-                            success_list=["convert_to_pdf"],
-                        )
+                    # Record success in database
+                    await global_vars.tracking_service.update_enrichment_results(
+                        instance_id=ctx.workflow_id,
+                        success_list=["convert_to_pdf"],
+                    )
 
-                        logger.debug(
-                            "File successfully converted to PDF with Gotenberg", object_id=file_enriched.object_id
-                        )
+                    logger.debug("File successfully converted to PDF with Gotenberg", object_id=file_enriched.object_id)
 
-                        result = transform.model_dump()
-                        return result
-                    else:
-                        logger.error(
-                            "Error calling Gotenberg",
-                            status_code=response.status_code,
-                            response_text=mask(response.text),
-                        )
+                    result = transform.model_dump()
+                    return result
+                else:
+                    logger.error(
+                        "Error calling Gotenberg",
+                        status_code=response.status_code,
+                        response_text=mask(response.text),
+                    )
 
-                        # Record failure in database due to Gotenberg error
-                        await global_vars.tracking_service.update_enrichment_results(
-                            instance_id=ctx.workflow_id,
-                            failure_list=[f"convert_to_pdf:Gotenberg returned status code {response.status_code}"],
-                        )
+                    # Record failure in database due to Gotenberg error
+                    await global_vars.tracking_service.update_enrichment_results(
+                        instance_id=ctx.workflow_id,
+                        failure_list=[f"convert_to_pdf:Gotenberg returned status code {response.status_code}"],
+                    )
 
-                        return None
+                    return None
 
             finally:
-                os.rename(temp_file_with_ext, temp_file.name)
+                await asyncio.to_thread(_close_and_rename, file_data, temp_file_with_ext, temp_file.name)
 
     except Exception as e:
         logger.exception(message="Error in PDF conversion", object_id=object_id)
@@ -120,6 +120,24 @@ async def convert_to_pdf(ctx: WorkflowActivityContext, file_input: dict) -> dict
                 failure_list=[f"convert_to_pdf:{str(e)[:100]}"],
             )
         except Exception as db_error:
-            logger.error(f"Failed to update convert_to_pdf failure in database: {str(db_error)}")
+            logger.exception(f"Failed to update convert_to_pdf failure in database: {str(db_error)}")
 
         raise
+
+
+def _open_renamed(path: str, new_path: str) -> BinaryIO:
+    """Rename `path` to `new_path` (Gotenberg goes by the extension) and open it. Blocking."""
+    os.rename(path, new_path)
+    try:
+        return open(new_path, "rb")
+    except BaseException:
+        os.rename(new_path, path)
+        raise
+
+
+def _close_and_rename(file_data: BinaryIO, path: str, original_path: str) -> None:
+    """Close the file and give it back its original name, so the download's temp file is deleted. Blocking."""
+    try:
+        file_data.close()
+    finally:
+        os.rename(path, original_path)

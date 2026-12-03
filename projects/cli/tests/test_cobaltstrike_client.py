@@ -275,3 +275,45 @@ class TestCobaltStrikeClientAuthenticate:
             with pytest.raises(RuntimeError, match="Client session not established"):
                 # Call the unwrapped function directly
                 await CobaltStrikeClient.get_beacons.__wrapped__(c)
+
+
+def _session_replying(status: int) -> MagicMock:
+    """A session whose GET yields a response with `status` and a raise_for_status() that (like aiohttp's) only
+    raises for 4xx/5xx."""
+    response = MagicMock(spec=aiohttp.ClientResponse)
+    response.status = status
+    response.history = ()
+    response.headers = {}
+    response.raise_for_status = MagicMock()
+    ctx = MagicMock()
+    ctx.__aenter__ = AsyncMock(return_value=response)
+    ctx.__aexit__ = AsyncMock(return_value=False)
+    session = MagicMock()
+    session.get = MagicMock(return_value=ctx)
+    return session
+
+
+class TestCobaltStrikeClientUnexpectedStatus:
+    """A non-200 status that raise_for_status() lets through must still fail loudly, as a ClientResponseError."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["get_beacons", "get_downloads"])
+    @pytest.mark.parametrize("status", [204, 302])
+    async def test_non_error_non_200_raises_client_response_error(self, method, status):
+        client = CobaltStrikeClient("https://cs.local:50050")
+        client._session = _session_replying(status)
+
+        with pytest.raises(aiohttp.ClientResponseError, match=f"Unexpected status {status}") as excinfo:
+            await getattr(client, method)()
+        assert excinfo.value.status == status
+
+    @pytest.mark.asyncio
+    async def test_error_status_still_raised_by_raise_for_status(self):
+        client = CobaltStrikeClient("https://cs.local:50050")
+        session = _session_replying(500)
+        response = session.get.return_value.__aenter__.return_value
+        response.raise_for_status.side_effect = aiohttp.ClientResponseError(MagicMock(), (), status=500, message="boom")
+        client._session = session
+
+        with pytest.raises(aiohttp.ClientResponseError, match="boom"):
+            await client.get_beacons()

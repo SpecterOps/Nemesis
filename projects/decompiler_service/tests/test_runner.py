@@ -57,7 +57,7 @@ class FakeStorage:
         self.objects: dict[UUID, bytes] = {}
 
     def download(self, file_uuid, delete=True):
-        f = tempfile.NamedTemporaryFile()
+        f = tempfile.NamedTemporaryFile()  # noqa: SIM115 - returned to the caller, like StorageS3.download
         f.write(self.objects.get(file_uuid, b"MZ binary"))
         f.flush()
         return f

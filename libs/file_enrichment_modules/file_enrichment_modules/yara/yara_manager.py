@@ -207,7 +207,7 @@ class YaraRuleManager:
                 )
                 return result["content"] if result else None
         except Exception as e:
-            logger.error(f"Error retrieving rule: {e}", rule=rule_name)
+            logger.exception(f"Error retrieving rule: {e}", rule=rule_name)
             return None
 
     async def load_db_rules(self):
@@ -251,7 +251,7 @@ class YaraRuleManager:
                     self._clear_scanner()
                     logger.info(f"Successfully compiled {valid_rules} database rules")
                 except Exception as e:
-                    logger.error(f"Error in final compilation of database rules: {e}")
+                    logger.exception(f"Error in final compilation of database rules: {e}")
                     self._compiled_rules = None
                     self._clear_scanner()
             else:
@@ -282,5 +282,5 @@ class YaraRuleManager:
                     target = target.encode()
                 return list(scanner.scan(target).matching_rules)
         except Exception as e:
-            logger.error(f"Error during Yara scanning: {e}")
+            logger.exception(f"Error during Yara scanning: {e}")
             return []

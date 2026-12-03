@@ -23,6 +23,7 @@ class APIStressTest:
         self.num_submissions = num_submissions
         self.base_url = base_url
         self.results: list[TestResult] = []
+        self.file_bytes = b""  # read once by run_stress_test, sent by every submission
 
         # Configure logging
         logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -34,7 +35,7 @@ class APIStressTest:
         try:
             # Prepare form data with both file and metadata
             form = aiohttp.FormData()
-            form.add_field("file", open(self.file_path, "rb"), filename=self.file_path.name)
+            form.add_field("file", self.file_bytes, filename=self.file_path.name)
 
             # Create metadata
             current_time = datetime.now(UTC)
@@ -70,12 +71,13 @@ class APIStressTest:
             return TestResult(success=False, duration=time.time() - start_time, error=str(e))
 
     async def run_stress_test(self):
-        start_time = datetime.now()
+        self.file_bytes = await asyncio.to_thread(self.file_path.read_bytes)
+        start_time = datetime.now(UTC)
         connector = aiohttp.TCPConnector(limit=100)  # Limit concurrent connections
         async with aiohttp.ClientSession(connector=connector) as session:
             tasks = [self.submit_single_file(session, i) for i in range(self.num_submissions)]
             self.results = await asyncio.gather(*tasks)
-        print(f"Files processed in: {datetime.now() - start_time} seconds")
+        print(f"Files processed in: {datetime.now(UTC) - start_time} seconds")
 
     def print_results(self):
         successful = [r for r in self.results if r.success]

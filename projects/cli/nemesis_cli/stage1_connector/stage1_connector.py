@@ -63,7 +63,7 @@ async def run_outflank_connector(config: Config, logger: logging.Logger, dry_run
                 tempdir.cleanup()
 
     except Exception as e:
-        logger.error(f"Error running connector: {e}")
+        logger.exception(f"Error running connector: {e}")
         raise
     finally:
         logger.info("Shutting down")

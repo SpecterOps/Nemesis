@@ -44,7 +44,7 @@ async def external_result_subscription_handler(event: dict[str, Any] = Body(...)
     try:
         result = _EVENT.validate_python(event).data
     except ValidationError as e:
-        logger.error("Dropping malformed external result", event_id=event.get("id"), error=str(e))
+        logger.exception("Dropping malformed external result", event_id=event.get("id"), error=str(e))
         return DROP
     if mismatched := [f.finding_name for f in result.findings if f.object_id != result.object_id]:
         logger.error(

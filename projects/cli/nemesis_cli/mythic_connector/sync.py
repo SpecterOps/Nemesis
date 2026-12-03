@@ -139,7 +139,7 @@ class SyncService:
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.error(
+            logger.exception(
                 "Mythic initialization failed for %s (project %s): %s",
                 self.cfg.mythic.url,
                 self.cfg.project,

@@ -146,7 +146,7 @@ rule Detect_FileZilla_Config {
                 decoded = base64.b64decode(password_text).decode("utf-8")
                 return decoded
             except Exception as e:
-                logger.error(f"Error decoding base64 password: {str(e)}")
+                logger.exception(f"Error decoding base64 password: {str(e)}")
                 return f"<BASE64 DECODE ERROR: {password_text}>"
         elif encoding == "crypt":
             return "<PROTECTED BY MASTER PASSWORD>"
@@ -208,7 +208,7 @@ rule Detect_FileZilla_Config {
                 servers.append(server_config)
 
         except Exception as e:
-            logger.error(f"Error parsing FileZilla XML: {str(e)}")
+            logger.exception(f"Error parsing FileZilla XML: {str(e)}")
 
         return servers
 

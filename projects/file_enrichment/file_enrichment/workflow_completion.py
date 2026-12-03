@@ -78,4 +78,4 @@ async def publish_workflow_completion(instance_id, completed=True):
             )
 
     except Exception as e:
-        logger.error("Error publishing workflow completion event", workflow_id=instance_id, error=str(e))
+        logger.exception("Error publishing workflow completion event", workflow_id=instance_id, error=str(e))

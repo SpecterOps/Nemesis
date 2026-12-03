@@ -34,7 +34,11 @@ PYDECIPHER_TIMEOUT_SECONDS = _settings.pydecipher_timeout_seconds
 _PYDECIPHER_COMMAND = "import sys, pydecipher.main; pydecipher.main.run(sys.argv[1:])"
 
 
-async def run_pydecipher(file_path: str, output_dir: str, timeout: float = PYDECIPHER_TIMEOUT_SECONDS) -> None:
+async def run_pydecipher(
+    file_path: str,
+    output_dir: str,
+    timeout: float = PYDECIPHER_TIMEOUT_SECONDS,  # noqa: ASYNC109  # on expiry it also kills the process group
+) -> None:
     """Unpack a Python-packed PE into output_dir in a separate process.
 
     Raises TimeoutError if it runs longer than timeout and RuntimeError if it fails.

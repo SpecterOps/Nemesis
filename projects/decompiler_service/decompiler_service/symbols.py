@@ -140,7 +140,7 @@ async def seed_stores(pool: asyncpg.Pool, configured: str | None = None) -> int:
     try:
         stores = TypeAdapter(list[SymbolStoreConfig]).validate_json(raw)
     except ValidationError as e:
-        logger.error("SYMBOL_STORES is not a valid list of symbol stores; nothing seeded", error=str(e))
+        logger.exception("SYMBOL_STORES is not a valid list of symbol stores; nothing seeded", error=str(e))
         return 0
     added = 0
     for store in stores:
@@ -176,7 +176,9 @@ async def _download(
             if declared and declared.isdigit() and int(declared) > limit:
                 return FetchResult("error", f"PDB is larger than the {limit // (1024 * 1024)} MB limit")
             size = 0
-            with dest.open("wb") as out:
+            # Blocking writes on purpose: a chunk written to the page cache costs less than a thread hop (measured
+            # for nemesis_cli.c2_download_state.stream_response_to_file, which does the same)
+            with dest.open("wb") as out:  # noqa: ASYNC240
                 async for chunk in response.aiter_bytes():
                     size += len(chunk)
                     if size > limit:
@@ -184,10 +186,10 @@ async def _download(
                     out.write(chunk)
             return FetchResult("found")
     except FetchError as e:
-        dest.unlink(missing_ok=True)
+        await _remove(dest)
         return FetchResult(e.status, str(e))
     except httpx.ProxyError as e:
-        dest.unlink(missing_ok=True)
+        await _remove(dest)
         # The egress proxy refuses CONNECT to hosts not on the symbols role's allowlist (403). Name the host it refused:
         # after a redirect (msdl.microsoft.com sends downloads to a CDN) that is not the store's own host.
         try:
@@ -196,8 +198,13 @@ async def _download(
             refused = url
         return FetchResult("blocked", f"{_blocked_message(refused)} ({e})")
     except httpx.HTTPError as e:
-        dest.unlink(missing_ok=True)
+        await _remove(dest)
         return FetchResult("error", f"{type(e).__name__}: {e}"[:500])
+
+
+async def _remove(path: Path) -> None:
+    """Delete a partial download, on a thread: unlinking a large file blocks for ~20 ms per 200 MB."""
+    await asyncio.to_thread(path.unlink, missing_ok=True)
 
 
 def _blocked_message(url: str) -> str:

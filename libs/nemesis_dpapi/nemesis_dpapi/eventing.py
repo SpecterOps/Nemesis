@@ -114,7 +114,6 @@ class DpapiObserver:
     @abstractmethod
     async def update(self, event: DpapiEvent) -> None:
         """Called when an observed event occurs."""
-        pass
 
 
 class DpapiEventPublisher:
@@ -123,12 +122,10 @@ class DpapiEventPublisher:
     @abstractmethod
     async def register_subscriber(self, observer: DpapiObserver) -> None:
         """Attach an observer to this publisher."""
-        pass
 
     @abstractmethod
     async def publish_event(self, event: DpapiEvent) -> None:
         """Publish an event to all subscribed observers."""
-        pass
 
 
 class InMemoryPublisher(DpapiEventPublisher):

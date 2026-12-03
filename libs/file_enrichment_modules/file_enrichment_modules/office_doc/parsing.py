@@ -334,7 +334,8 @@ def _parse_core_properties(file_path: str, parsed_data: dict[str, Any]) -> None:
     for date_field, tag in [("created", "dcterms:created"), ("modified", "dcterms:modified")]:
         try:
             date_string = first_text(tag)
-            dt = datetime.datetime.strptime(date_string, "%Y-%m-%dT%H:%M:%Sz")
+            # W3CDTF, e.g. 2024-01-02T03:04:05Z; %z accepts the "Z" (UTC) and explicit offsets alike
+            dt = datetime.datetime.strptime(date_string, "%Y-%m-%dT%H:%M:%S%z")
             parsed_data[date_field] = dt.isoformat()
         except (IndexError, AttributeError, ValueError):
             continue

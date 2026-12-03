@@ -1,5 +1,6 @@
 """Plaintext file handling activity."""
 
+import asyncio
 import io
 import json
 from uuid import UUID
@@ -21,6 +22,11 @@ logger = get_logger(__name__)
 # unique tokens (log or CSV IDs) expand roughly 2-3x, so ~600 KB of such text already overflows; 100 KB keeps even a
 # worst-case chunk well under the limit.
 PLAINTEXT_CHUNK_MAX_BYTES = 100_000
+
+# Reading, decoding and splitting a file is CPU work that holds the GIL. It runs on a thread, off the service loop,
+# but one at a time: every CPU-bound thread more makes the loop wait longer for the GIL, and they would not run in
+# parallel anyway.
+_SPLIT_SLOTS = asyncio.Semaphore(1)
 
 
 @workflow_activity
@@ -51,9 +57,9 @@ async def handle_file_if_plaintext(ctx: WorkflowActivityContext, activity_input)
     if file_enriched.is_plaintext:
         try:
             with await global_vars.storage.download_async(object_id) as tmp_file:
-                with open(tmp_file.name, "rb") as binary_file:
-                    with create_text_reader(binary_file) as text_file:
-                        await index_plaintext_content(object_id, text_file)
+                async with _SPLIT_SLOTS:
+                    chunks = await asyncio.to_thread(_read_plaintext_chunks, tmp_file.name, PLAINTEXT_CHUNK_MAX_BYTES)
+            await _store_plaintext_chunks(object_id, chunks)
             result["indexed"] = True
         except Exception as e:
             logger.exception(message="Plaintext indexing failed; continuing with the Titus scan", object_id=object_id)
@@ -93,41 +99,53 @@ async def index_plaintext_content(
     object_id: UUID, file_obj: io.TextIOWrapper, max_chunk_bytes: int = PLAINTEXT_CHUNK_MAX_BYTES
 ):
     """Used to index plaintext content with byte-based chunking to avoid tsvector limits"""
+    async with _SPLIT_SLOTS:
+        chunks = await asyncio.to_thread(_split_plaintext, file_obj, max_chunk_bytes)
+    await _store_plaintext_chunks(object_id, chunks)
+
+
+def _read_plaintext_chunks(path: str, max_chunk_bytes: int) -> list[str]:
+    """Read the file at `path` as text (BOM-aware) and split it with _split_plaintext. Blocking."""
+    with open(path, "rb") as binary_file, create_text_reader(binary_file) as text_file:
+        return _split_plaintext(text_file, max_chunk_bytes)
+
+
+def _split_plaintext(file_obj: io.TextIOBase, max_chunk_bytes: int) -> list[str]:
+    """Read `file_obj` and split it into chunks of at most max_chunk_bytes UTF-8 bytes. Blocking (I/O and CPU)."""
+    file_content = file_obj.read()
+
+    # Sanitize content: PostgreSQL text can't store null bytes or lone surrogates
+    file_content = file_content.replace("\x00", "").encode("utf-8", errors="replace").decode("utf-8")
+
+    # Split on character boundaries
+    chunks = []
+    i = 0
+    while i < len(file_content):
+        encoded = file_content[i : i + max_chunk_bytes].encode("utf-8")
+        # Cutting the bytes can split the last character; "ignore" drops only that partial character.
+        chunk_content = encoded[:max_chunk_bytes].decode("utf-8", errors="ignore")
+        if not chunk_content:
+            break
+        chunks.append(chunk_content)
+        # Continue right after what was stored, so trimmed characters are never skipped
+        i += len(chunk_content)
+    return chunks
+
+
+async def _store_plaintext_chunks(object_id: UUID, chunks: list[str]) -> None:
+    """Replace the object's plaintext_content rows with `chunks`."""
     logger.debug(f"indexing plaintext for {object_id}")
 
     assert global_vars.asyncpg_pool is not None
     async with global_vars.asyncpg_pool.acquire() as conn:
         async with conn.transaction():
             await conn.execute("DELETE FROM plaintext_content WHERE object_id = $1", object_id)
-
-            chunk_number = 0
             insert_query = """
             INSERT INTO plaintext_content (object_id, chunk_number, content)
             VALUES ($1, $2, $3);
             """
-
-            # Read file content
-            file_content = file_obj.read()
-
-            # Sanitize content: PostgreSQL text can't store null bytes or lone surrogates
-            file_content = file_content.replace("\x00", "").encode("utf-8", errors="replace").decode("utf-8")
-
-            # Process in chunks of at most max_chunk_bytes UTF-8 bytes, split on character boundaries
-            i = 0
-            while i < len(file_content):
-                encoded = file_content[i : i + max_chunk_bytes].encode("utf-8")
-                # Cutting the bytes can split the last character; "ignore" drops only that partial character.
-                chunk_content = encoded[:max_chunk_bytes].decode("utf-8", errors="ignore")
-
-                if not chunk_content:
-                    break
-
-                actual_bytes = len(chunk_content.encode("utf-8"))
-                logger.debug(f"Inserting chunk {chunk_number} with {actual_bytes} bytes")
+            for chunk_number, chunk_content in enumerate(chunks):
+                logger.debug(f"Inserting chunk {chunk_number} with {len(chunk_content)} characters")
                 await conn.execute(insert_query, object_id, chunk_number, chunk_content)
-                chunk_number += 1
 
-                # Continue right after what was stored, so trimmed characters are never skipped
-                i += len(chunk_content)
-
-            logger.debug("Indexed chunked content", object_id=object_id, num_chunks=chunk_number)
+            logger.debug("Indexed chunked content", object_id=object_id, num_chunks=len(chunks))

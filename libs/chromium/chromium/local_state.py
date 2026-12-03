@@ -95,13 +95,15 @@ async def process_chromium_local_state(
     logger.debug("[process_chromium_local_state()]", username=username, browser=browser)
 
     # Get file content
+    # Blocking reads are fine: this runs in the chromium_localstate enrichment module, on a module_runner worker loop
+    # that runs nothing else (see projects/file_enrichment/file_enrichment/module_runner.py)
     if file_path:
-        with open(file_path, encoding="utf-8") as f:
+        with open(file_path, encoding="utf-8") as f:  # noqa: ASYNC230
             content = f.read()
     else:
         storage = StorageMinio()
         with storage.download(file_enriched.object_id) as temp_file:
-            with open(temp_file.name, encoding="utf-8") as f:
+            with open(temp_file.name, encoding="utf-8") as f:  # noqa: ASYNC230
                 content = f.read()
 
     assert asyncpg_pool is not None, "asyncpg_pool is required for Local State processing"

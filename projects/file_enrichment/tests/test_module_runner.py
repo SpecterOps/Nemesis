@@ -31,8 +31,8 @@ OBJECT_ID = "00000000-0000-0000-0000-000000000001"
 WORKFLOW_ID = "file_enrichment.runner-test"
 
 
-async def _wait_until(predicate, timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
+async def _wait_until(predicate) -> None:
+    deadline = time.monotonic() + 5.0
     while not predicate():
         if time.monotonic() > deadline:
             raise AssertionError("condition not met in time")
@@ -61,7 +61,7 @@ async def test_blocking_module_does_not_block_the_service_loop(runner):
             await asyncio.sleep(0.01)
 
     async def blocking_module():
-        time.sleep(0.3)  # a synchronous parser
+        time.sleep(0.3)  # noqa: ASYNC251  # a synchronous parser
         return "parsed"
 
     ticker_task = asyncio.create_task(ticker())
@@ -87,7 +87,7 @@ async def test_module_runs_on_a_worker_thread_with_its_own_loop(runner):
 @pytest.mark.asyncio
 async def test_blocking_module_over_the_timeout_is_abandoned_then_retired(runner):
     async def hung_module():
-        time.sleep(0.5)
+        time.sleep(0.5)  # noqa: ASYNC251  # simulates a module blocking its worker loop
         return "too late"
 
     with pytest.raises(ModuleTimeoutError, match=r"hung\.process timed out after 0\.1s"):
@@ -165,7 +165,7 @@ async def test_calls_are_limited_to_the_worker_count():
         with lock:
             running += 1
             peak = max(peak, running)
-        time.sleep(0.05)
+        time.sleep(0.05)  # noqa: ASYNC251  # simulates a module blocking its worker loop
         with lock:
             running -= 1
 
@@ -277,12 +277,12 @@ class _Module:
         self.processed = 0
 
     async def should_process(self, object_id, path):
-        time.sleep(self.should_sleep)
+        time.sleep(self.should_sleep)  # noqa: ASYNC251  # simulates a module blocking its worker loop
         return self.applies
 
     async def process(self, object_id, path):
         self.processed += 1
-        time.sleep(self.sleep)
+        time.sleep(self.sleep)  # noqa: ASYNC251  # simulates a module blocking its worker loop
         if self.error:
             raise self.error
         return SimpleNamespace(transforms=[], findings=[])

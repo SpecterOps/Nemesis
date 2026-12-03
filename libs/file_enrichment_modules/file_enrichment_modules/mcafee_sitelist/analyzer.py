@@ -131,7 +131,7 @@ rule Detect_McAfee_SiteList_XML {
             return password if password else "<empty>"
 
         except Exception as e:
-            logger.error(f"Error decrypting password: {str(e)}")
+            logger.exception(f"Error decrypting password: {str(e)}")
             return None
 
     def _parse_sitelist_xml(self, xml_content: str) -> list[dict]:
@@ -192,13 +192,13 @@ rule Detect_McAfee_SiteList_XML {
                             credentials.append(entry)
 
                     except Exception as e:
-                        logger.error(f"Error parsing sitelist entry: {str(e)}")
+                        logger.exception(f"Error parsing sitelist entry: {str(e)}")
                         continue
 
             return credentials
 
         except Exception as e:
-            logger.error(f"Error parsing SiteList.xml: {str(e)}")
+            logger.exception(f"Error parsing SiteList.xml: {str(e)}")
             return []
 
     def _create_finding_summary(self, credentials: list[dict]) -> str:

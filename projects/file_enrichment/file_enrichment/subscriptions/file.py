@@ -142,7 +142,7 @@ async def _handle_file_event(event: dict[str, Any], span: Span) -> dict[str, str
     try:
         file = CloudEvent[File].model_validate(event).data
     except ValidationError as e:
-        logger.error("Dropping malformed file event", event_id=event.get("id"), error=str(e))
+        logger.exception("Dropping malformed file event", event_id=event.get("id"), error=str(e))
         return DROP
     set_object_id_attribute(span, file.object_id)
 

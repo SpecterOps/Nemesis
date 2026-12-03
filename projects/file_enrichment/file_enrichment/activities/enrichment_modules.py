@@ -73,7 +73,7 @@ async def run_enrichment_modules(ctx: WorkflowActivityContext, activity_input: d
                 set_object_id_attribute(download_span, object_id)
                 temp_file = await global_vars.storage.download_async(object_id)
                 temp_file.__enter__()
-                file_size = os.path.getsize(temp_file.name)
+                file_size = os.path.getsize(temp_file.name)  # noqa: ASYNC240  # a stat of a local file just written
                 download_span.set_attribute("file_size", file_size)
 
                 logger.debug(
@@ -136,7 +136,7 @@ async def run_enrichment_modules(ctx: WorkflowActivityContext, activity_input: d
 
                         except Exception as e:
                             if isinstance(e, ModuleTimeoutError):
-                                logger.error(
+                                logger.exception(
                                     "Enrichment module timed out",
                                     module_name=module_name,
                                     object_id=object_id,

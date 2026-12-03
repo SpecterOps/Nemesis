@@ -325,7 +325,7 @@ async def run_isolated(
     module: str,
     function: str,
     *args,
-    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,  # noqa: ASYNC109  # enforced by the worker process, which is killed
     memory_limit: int = DEFAULT_MEMORY_LIMIT_BYTES,
     max_output: int = DEFAULT_MAX_OUTPUT_BYTES,
 ):

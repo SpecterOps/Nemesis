@@ -335,7 +335,8 @@ def test_end_date_at_midnight_includes_whole_day():
 
 
 def test_end_date_naive_midnight_and_plain_date_include_whole_day():
-    assert rr._end_date_condition("c", datetime(2026, 11, 19)) == ("c < %s", datetime(2026, 11, 20))
+    naive_end = datetime(2026, 11, 19)  # noqa: DTZ001 - deliberately naive: a naive end date must work too
+    assert rr._end_date_condition("c", naive_end) == ("c < %s", naive_end + timedelta(days=1))
     assert rr._end_date_condition("c", date(2026, 11, 19)) == ("c < %s", date(2026, 11, 20))
 
 

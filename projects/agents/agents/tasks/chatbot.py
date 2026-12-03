@@ -492,7 +492,7 @@ This order ensures you check the most relevant credential sources first before f
             )
 
         except Exception as e:
-            logger.error("Chatbot streaming failed", error=mask(e))
+            logger.exception("Chatbot streaming failed", error=mask(e))
             yield f"\n\n[Error: {str(e)}]"
 
 
@@ -527,7 +527,7 @@ async def chatbot_stream(request: ChatbotRequest) -> StreamingResponse:
     try:
         await agent.ensure_mcp_ready()
     except RuntimeError as e:
-        logger.error("MCP server not available", error=str(e))
+        logger.exception("MCP server not available", error=str(e))
         raise HTTPException(status_code=503, detail=f"MCP server unavailable: {e}") from e
 
     # Stream the response (connects to MCP server via HTTP)

@@ -668,7 +668,7 @@ def test_env_override_missing_ca_file_rejected(tmp_path, monkeypatch):
     monkeypatch.setenv("NEMESIS_MYTHIC__NEMESIS__CA_FILE", str(tmp_path / "missing.pem"))
     mythic_config.get_settings.cache_clear()
     try:
-        with pytest.raises(ValueError, match="nemesis.ca_file not found"):
+        with pytest.raises(ValueError, match=r"nemesis\.ca_file not found"):
             mythic_config.get_settings(write_settings(tmp_path, ""))
     finally:
         mythic_config.get_settings.cache_clear()

@@ -118,7 +118,7 @@ rule Detect_GPP_CPassword_XML {
             return password if password else "<empty>"
 
         except Exception as e:
-            logger.error(f"Error decrypting cpassword: {str(e)}")
+            logger.exception(f"Error decrypting cpassword: {str(e)}")
             return None
 
     def _parse_gpp_xml(self, xml_content: str) -> list[dict]:
@@ -178,13 +178,13 @@ rule Detect_GPP_CPassword_XML {
                             credentials.append(entry)
 
                 except Exception as e:
-                    logger.error(f"Error parsing GPP entry: {str(e)}")
+                    logger.exception(f"Error parsing GPP entry: {str(e)}")
                     continue
 
             return credentials
 
         except Exception as e:
-            logger.error(f"Error parsing Group Policy Preferences XML: {str(e)}")
+            logger.exception(f"Error parsing Group Policy Preferences XML: {str(e)}")
             return []
 
     def _create_finding_summary(self, credentials: list[dict], file_name: str) -> str:

@@ -1,6 +1,7 @@
 """Startup preflight and failure propagation for the Cobalt Strike connector."""
 
 import asyncio
+import re
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -113,7 +114,9 @@ async def test_authentication_failure_includes_server(config, error):
     with patch(f"{MODULE}.CobaltStrikeClient") as client, patch(f"{MODULE}.ImplantCache") as cache:
         session = client.return_value.__aenter__.return_value
         session.authenticate = AsyncMock(return_value=False, side_effect=error)
-        with pytest.raises(RuntimeError, match="Cobalt Strike authentication failed for https://cs.local:50443"):
+        with pytest.raises(
+            RuntimeError, match=re.escape("Cobalt Strike authentication failed for https://cs.local:50443")
+        ):
             await setup_cobaltstrike_monitor(config.cobaltstrike[0], config, MagicMock(), MagicMock())
         cache.assert_not_called()
         client.return_value.__aexit__.assert_awaited_once()

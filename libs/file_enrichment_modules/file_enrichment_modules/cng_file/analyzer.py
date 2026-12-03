@@ -295,7 +295,7 @@ class CngFileAnalyzer(EnrichmentModule):
                     )
 
         except Exception as e:
-            logger.error(f"Failed to store Chrome key: {e}")
+            logger.exception(f"Failed to store Chrome key: {e}")
 
     async def _decrypt_private_key(
         self, file_enriched, private_key_data: bytes, cng_file_name: str = ""

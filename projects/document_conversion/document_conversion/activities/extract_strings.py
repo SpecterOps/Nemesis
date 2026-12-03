@@ -3,6 +3,7 @@
 import asyncio
 import os
 import tempfile
+from uuid import UUID
 
 import document_conversion.global_vars as global_vars
 from common.helpers import as_uuid
@@ -12,6 +13,7 @@ from common.state_helpers import get_file_enriched_async
 from common.storage import StorageS3
 from common.workflows.setup import workflow_activity
 from dapr.ext.workflow.workflow_activity_context import WorkflowActivityContext
+from document_conversion.activities.storage_io import downloaded
 
 logger = get_logger(__name__)
 
@@ -32,20 +34,17 @@ async def extract_strings(ctx: WorkflowActivityContext, file_input: dict) -> dic
         if file_enriched.is_container:
             return None
 
-        with storage.download(file_enriched.object_id) as temp_file:
+        async with downloaded(storage, file_enriched.object_id) as temp_file:
             # Temp file for the strings output, removed when closed
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".txt") as tmp_file:
                 # Stream strings directly to temp file with filtering
                 await extract_all_strings(temp_file.name, tmp_file, min_len=5)
 
-                # The size check and the upload read the file by path: without a flush, output still in the write
-                # buffer (up to 8 KB) was missing - small outputs looked empty and larger ones lost their end
-                tmp_file.flush()
-                if os.path.getsize(tmp_file.name) == 0:
+                uploaded = await asyncio.to_thread(_upload_strings, tmp_file)
+                if uploaded is None:
                     logger.info("Temporary strings file is empty", object_id=file_enriched.object_id)
                     return None
-
-                object_id = storage.upload_file(tmp_file.name)
+                object_id = uploaded
 
         transform = Transform(
             type="extracted_strings",
@@ -81,9 +80,19 @@ async def extract_strings(ctx: WorkflowActivityContext, file_input: dict) -> dic
                 failure_list=[f"extract_strings:{str(e)[:100]}"],
             )
         except Exception as db_error:
-            logger.error(f"Failed to update extract_strings module failure in database: {str(db_error)}")
+            logger.exception(f"Failed to update extract_strings module failure in database: {str(db_error)}")
 
         raise
+
+
+def _upload_strings(tmp_file) -> UUID | None:
+    """Upload the strings output, or return None when it is empty. Blocking."""
+    # The size check and the upload read the file by path: without a flush, output still in the write
+    # buffer (up to 8 KB) was missing - small outputs looked empty and larger ones lost their end
+    tmp_file.flush()
+    if os.path.getsize(tmp_file.name) == 0:
+        return None
+    return storage.upload_file(tmp_file.name)
 
 
 _READ_CHUNK = 1024 * 1024

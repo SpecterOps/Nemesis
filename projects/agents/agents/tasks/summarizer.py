@@ -75,12 +75,12 @@ class TextSummarizer(BaseAgent):
                     transform_bytes = self.storage.download_bytes(transform_object_id, length=_max_text_bytes())
                     return transform_bytes.decode("utf-8", errors="replace")
                 except Exception as e:
-                    logger.error(f"Failed to get extracted text transform content: {e}")
+                    logger.exception(f"Failed to get extracted text transform content: {e}")
 
             return ""
 
         except Exception as e:
-            logger.error(f"Error getting text content: {e}")
+            logger.exception(f"Error getting text content: {e}")
             return ""
 
     def get_prompt(self) -> str:
@@ -193,7 +193,7 @@ class TextSummarizer(BaseAgent):
             return {"success": True, "transform_id": summary_id}
 
         except Exception as e:
-            logger.error("Text summarization failed", object_id=object_id, error=str(e))
+            logger.exception("Text summarization failed", object_id=object_id, error=str(e))
             return {"success": False, "error": str(e)}
 
 

@@ -138,7 +138,7 @@ class DotnetReversing:
                         return _decompile_token(self.file_path, module_type.MetadataToken)
             return f"Type '{type_name}' not found in assembly"
         except Exception as e:
-            logger.error(f"Error decompiling type '{type_name}': {e}")
+            logger.exception(f"Error decompiling type '{type_name}': {e}")
             return f"Error decompiling type '{type_name}': {str(e)}"
 
     def list_namespaces(self) -> list[str]:
@@ -423,7 +423,7 @@ Provide analysis in markdown format with actionable security findings."""
             file_enriched = get_file_enriched(object_id)
             return "mono/.net assembly" in file_enriched.magic_type.lower()
         except Exception as e:
-            logger.error(f"Error checking if file is .NET assembly: {e}")
+            logger.exception(f"Error checking if file is .NET assembly: {e}")
             return False
 
     def get_prompt(self) -> str:
@@ -533,7 +533,7 @@ Prioritize findings by exploitability and business impact.
                         ),
                     )
                 except UsageLimitExceeded as e:
-                    logger.error(".NET analysis hit usage limit", error=str(e), object_id=object_id)
+                    logger.exception(".NET analysis hit usage limit", error=str(e), object_id=object_id)
                     return {"success": False, "error": f"Analysis hit usage limit: {str(e)}"}
                 logger.debug(
                     ".NET analysis LLM analysis completed",
@@ -579,7 +579,7 @@ Prioritize findings by exploitability and business impact.
                 return {"success": True, "transform_id": analysis_id}
 
         except Exception as e:
-            logger.error(".NET analysis failed", object_id=object_id, error=str(e))
+            logger.exception(".NET analysis failed", object_id=object_id, error=str(e))
             return {"success": False, "error": str(e)}
 
 

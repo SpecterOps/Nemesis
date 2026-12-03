@@ -84,7 +84,7 @@ async def decompile_request_handler(event: dict[str, Any] = Body(...)) -> dict[s
     try:
         request = CloudEvent[DecompileRequest].model_validate(event).data
     except ValidationError as e:
-        logger.error("Dropping malformed decompile request", event_id=event.get("id"), error=str(e))
+        logger.exception("Dropping malformed decompile request", event_id=event.get("id"), error=str(e))
         return DROP
     async with slots:
         result = await state["runner"].run(request)  # raises on transient failures: Dapr redelivers

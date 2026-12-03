@@ -184,7 +184,7 @@ rule Keytab_File
             }
 
         except Exception as e:
-            logger.error(f"Error parsing keytab entry: {e}")
+            logger.exception(f"Error parsing keytab entry: {e}")
             return None
 
     def _parse_keytab_manual(self, file_data):
@@ -228,7 +228,7 @@ rule Keytab_File
                     entries.append(entry)
 
             except Exception as e:
-                logger.error(f"Error parsing keytab entry at offset {offset}: {e}")
+                logger.exception(f"Error parsing keytab entry at offset {offset}: {e}")
                 break
 
         return entries

@@ -30,7 +30,7 @@ async def update_workflow_status_to_running(ctx: WorkflowActivityContext, activi
             status=WorkflowStatus.RUNNING,
         )
     except Exception as e:
-        logger.error(
+        logger.exception(
             "Failed to update workflow status to RUNNING",
             instance_id=instance_id,
             error=str(e),
@@ -60,7 +60,7 @@ async def finalize_workflow_success(ctx: WorkflowActivityContext, activity_input
             instance_id=instance_id,
         )
     except Exception as e:
-        logger.error(
+        logger.exception(
             "Failed to finalize workflow status",
             instance_id=instance_id,
             error=str(e),
@@ -93,7 +93,7 @@ async def finalize_workflow_failure(ctx: WorkflowActivityContext, activity_input
             error_message=error_message,
         )
     except Exception as e:
-        logger.error(
+        logger.exception(
             "Failed to finalize workflow failure status",
             instance_id=instance_id,
             error=str(e),

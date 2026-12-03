@@ -22,7 +22,7 @@ class Database:
             value = self.db.get(str(key))
             return int(value.decode("utf-8")) if value else None
         except Exception as e:
-            logger.error(f"Error getting key {key}: {e}")
+            logger.exception(f"Error getting key {key}: {e}")
             return None
 
     def mset(self, mapping: dict[str, int]) -> None:
@@ -30,13 +30,13 @@ class Database:
         try:
             self.db.write_batch({str(key): str(value) for key, value in mapping.items()})
         except Exception as e:
-            logger.error(f"Error setting values: {e}")
+            logger.exception(f"Error setting values: {e}")
 
     def delete(self, key: str) -> None:
         try:
             self.db.delete(str(key))
         except Exception as e:
-            logger.error(f"Error deleting key {key}: {e}")
+            logger.exception(f"Error deleting key {key}: {e}")
 
     def close(self) -> None:
         self.db.close()

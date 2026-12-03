@@ -1,6 +1,7 @@
 """StorageS3 deletion helpers: per-object status, already-absent objects, and the bounded bucket sweep."""
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import UUID
@@ -35,7 +36,7 @@ def test_delete_object_success(storage):
 
 
 def test_delete_object_rejects_str_ids(storage):
-    with pytest.raises(TypeError, match="uuid.UUID"):
+    with pytest.raises(TypeError, match=r"uuid\.UUID"):
         storage.delete_object("00000000-0000-0000-0000-00000000000a")
     storage.minio_client.remove_object.assert_not_called()
 
@@ -109,7 +110,7 @@ async def test_download_async_runs_off_the_event_loop_thread(download_storage):
 
     download_storage.minio_client.fget_object.side_effect = fget_object
     with await download_storage.download_async(A) as temp_file:
-        assert open(temp_file.name, "rb").read() == b"payload"
+        assert Path(temp_file.name).read_bytes() == b"payload"
     assert seen["thread"] is not threading.main_thread()
     download_storage.minio_client.fget_object.assert_called_once()
     assert download_storage.minio_client.fget_object.call_args.args[:2] == ("files", str(A))

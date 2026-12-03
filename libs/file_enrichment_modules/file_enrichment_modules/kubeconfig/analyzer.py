@@ -462,7 +462,7 @@ rule Detect_Kubeconfig {
             try:
                 kubeconfig = load_kubeconfig_yaml(content)
             except yaml.YAMLError as e:
-                logger.error(f"Failed to parse kubeconfig YAML: {e}")
+                logger.exception(f"Failed to parse kubeconfig YAML: {e}")
                 return None
 
             if not kubeconfig or not isinstance(kubeconfig, dict):

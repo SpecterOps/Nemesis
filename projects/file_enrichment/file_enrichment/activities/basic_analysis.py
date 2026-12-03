@@ -42,7 +42,7 @@ async def get_basic_analysis(ctx: WorkflowActivityContext, file_dict: dict) -> N
             status=WorkflowStatus.RUNNING,
         )
     except Exception as e:
-        logger.error(
+        logger.exception(
             "Failed to update workflow status to RUNNING",
             instance_id=instance_id,
             error=str(e),

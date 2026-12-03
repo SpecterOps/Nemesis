@@ -141,7 +141,7 @@ class LsassDumpParser(EnrichmentModule):
             except WriteOnceViolationError as e:
                 # The store already holds a different key for this GUID (merging fills NULL fields, so only a
                 # genuine disagreement lands here)
-                logger.error(
+                logger.exception(
                     "LSASS masterkey conflicts with the stored masterkey", masterkey_guid=entry["guid"], fields=e.fields
                 )
                 conflicts.append(masterkey_conflict_details(e))

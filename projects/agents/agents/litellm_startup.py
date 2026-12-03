@@ -83,7 +83,7 @@ async def get_token_from_dapr() -> str | None:
 
             logger.info("No existing token found in Dapr state store")
     except Exception as e:
-        logger.error(f"Unexpected error retrieving token from Dapr: {e}")
+        logger.exception(f"Unexpected error retrieving token from Dapr: {e}")
 
     return None
 
@@ -99,7 +99,7 @@ async def save_token_to_dapr(token: str) -> bool:
             return True
 
     except Exception as e:
-        logger.error(f"Unexpected error saving token to Dapr: {e}")
+        logger.exception(f"Unexpected error saving token to Dapr: {e}")
 
     return False
 
@@ -122,7 +122,7 @@ async def validate_token(token: str) -> bool:
                     logger.error(f"Token validation failed: {response.status}")
 
     except (TimeoutError, aiohttp.ClientError) as e:
-        logger.error(f"Token validation failed: {e}")
+        logger.exception(f"Token validation failed: {e}")
 
     return False
 
@@ -175,7 +175,7 @@ async def create_new_token() -> str | None:
                 logger.error(f"Failed to generate API key: {response.status}")
 
         except (TimeoutError, aiohttp.ClientError) as e:
-            logger.error(f"Failed to create token: {e}")
+            logger.exception(f"Failed to create token: {e}")
 
     return None
 

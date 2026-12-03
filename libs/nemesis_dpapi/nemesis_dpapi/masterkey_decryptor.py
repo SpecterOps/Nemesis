@@ -74,7 +74,7 @@ class MasterKeyDecryptorService:
                     await self.dpapi_manager.upsert_masterkey(plaintext_mk, project=project)
                 except WriteOnceViolationError as e:
                     # Logged at error by the manager; keep going with the other masterkeys
-                    logger.error(f"Could not store decrypted master key {masterkey.guid}: {e}")
+                    logger.exception(f"Could not store decrypted master key {masterkey.guid}: {e}")
                     continue
                 decrypted_count += 1
                 logger.info(f"Successfully decrypted master key {masterkey.guid} with {credential_type.__name__}")
@@ -87,7 +87,7 @@ class MasterKeyDecryptorService:
 
         except Exception as e:
             elapsed_time = perf_counter() - start_time
-            logger.error(
+            logger.exception(
                 f"Error in background masterkey decryption task. Cred type: {credential_type.__name__}. Error: {e}. Elapsed time: {elapsed_time:.2f} seconds"
             )
 

@@ -121,7 +121,7 @@ def test_default_expiration_accepts_aware_datetime_timestamp():
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("timestamp", datetime(2021, 6, 1)),
+        ("timestamp", datetime(2021, 6, 1)),  # noqa: DTZ001 - deliberately naive: must be rejected
         ("timestamp", "2021-06-01T00:00:00"),
         ("expiration", "2031-06-01T00:00:00"),
         ("timestamp", "not a date"),

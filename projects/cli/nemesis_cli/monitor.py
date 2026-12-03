@@ -231,7 +231,7 @@ class NewFileHandler(FileSystemEventHandler):
                 ca_file=self.ca_file,
             )
         except Exception as e:
-            self.logger.error(f"Failed to submit file {file_path}: {e}")
+            self.logger.exception(f"Failed to submit file {file_path}: {e}")
             ok = False
         else:
             if ok is False:
@@ -246,7 +246,7 @@ class NewFileHandler(FileSystemEventHandler):
             try:
                 self.process_ready()
             except Exception as e:  # keep monitoring even if one check fails
-                self.logger.error(f"Error checking pending files: {e}")
+                self.logger.exception(f"Error checking pending files: {e}")
 
     def _upload_loop(self) -> None:
         while True:

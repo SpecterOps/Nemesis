@@ -35,7 +35,7 @@ async def postgres_notify_listener(asyncpg_pool: asyncpg.Pool) -> None:
                 try:
                     queue.put_nowait((channel, payload))
                 except Exception as e:
-                    logger.error("Error queuing notification", error=str(e))
+                    logger.exception("Error queuing notification", error=str(e))
 
             # Add listeners for our notification channels
             await conn.add_listener("nemesis_yara_reload", notification_handler)
@@ -97,4 +97,4 @@ async def postgres_notify_listener(asyncpg_pool: asyncpg.Pool) -> None:
                     await asyncpg_pool.release(conn)
                     logger.debug("Released PostgreSQL connection back to pool")
                 except Exception as e:
-                    logger.error("Error releasing connection to pool", error=str(e))
+                    logger.exception("Error releasing connection to pool", error=str(e))

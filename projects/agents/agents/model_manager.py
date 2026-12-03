@@ -63,7 +63,7 @@ class ModelManager:
                 )
                 logger.info(f"Created model instance: {cls._model_name}")
             except Exception as e:
-                logger.error(f"Failed to create model: {e}")
+                logger.exception(f"Failed to create model: {e}")
                 return None
 
         return cls._model

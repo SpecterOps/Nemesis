@@ -150,6 +150,7 @@ def test_override_is_valid_compose(tmp_path):
         cwd=tmp_path,
         capture_output=True,
         text=True,
+        check=False,
     )
     if proc.returncode != 0 and "is not a docker command" in proc.stderr:
         pytest.skip("docker compose plugin unavailable")

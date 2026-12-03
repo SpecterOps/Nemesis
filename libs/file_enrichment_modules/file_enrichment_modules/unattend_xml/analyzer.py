@@ -99,7 +99,7 @@ rule Detect_Windows_Unattend_XML {
         try:
             decoded = base64.b64decode(password_value, validate=True).decode("utf-16-le")
         except Exception as e:
-            logger.error(f"Error decoding password: {str(e)}")
+            logger.exception(f"Error decoding password: {str(e)}")
             return None
         if decoded.endswith(suffix):
             decoded = decoded[: -len(suffix)]
@@ -176,7 +176,7 @@ rule Detect_Windows_Unattend_XML {
             return credentials
 
         except Exception as e:
-            logger.error(f"Error parsing unattend.xml: {str(e)}")
+            logger.exception(f"Error parsing unattend.xml: {str(e)}")
             return []
 
     def _create_finding_summary(self, credentials: list[dict]) -> str:

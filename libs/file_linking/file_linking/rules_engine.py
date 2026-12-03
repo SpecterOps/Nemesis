@@ -82,7 +82,7 @@ class FileLinkingEngine:
 
         for root, _, files in os.walk(self.rules_dir):
             for file in files:
-                if file.endswith(".yaml") or file.endswith(".yml"):
+                if file.endswith((".yaml", ".yml")):
                     rule_path = os.path.join(root, file)
                     try:
                         rule = self._load_rule_file(rule_path)
@@ -333,7 +333,7 @@ class FileLinkingEngine:
         )
 
         # Skip marking these commonly derived files as collected
-        if file_path.endswith("/strings.txt") or file_path.endswith("/decompiled.zip"):
+        if file_path.endswith(("/strings.txt", "/decompiled.zip")):
             return 0
 
         # Forward resolution: Try to resolve existing placeholder entries with this real file

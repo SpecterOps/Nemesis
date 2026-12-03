@@ -30,19 +30,13 @@ ZIP_FLAG_ENCRYPTED = 0x1
 class FileNotSupportedException(Exception):
     """Raised when a file is not supported"""
 
-    pass
-
 
 class ArchiveExtractionError(Exception):
     """Raised when there's an error during archive extraction"""
 
-    pass
-
 
 class ExtractionLimitExceeded(Exception):
     """Raised when an archive decompresses to more bytes than the extraction budget allows"""
-
-    pass
 
 
 def is_safe_path(base_path: str, path_to_check: str) -> bool:

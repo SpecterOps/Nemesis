@@ -339,7 +339,7 @@ def test_validate_auth_times_out(hanging_server):
         patch.object(submit, "logger") as mock_logger,
     ):
         assert validate_auth(client, HOST, ("u", "p"), timeout=httpx.Timeout(0.3)) is False
-    assert "Timed out" in mock_logger.error.call_args.args[0]
+    assert "Timed out" in mock_logger.exception.call_args.args[0]
 
 
 def test_validate_auth_has_default_timeout():

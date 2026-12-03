@@ -137,7 +137,7 @@ with this information (i.e., the risk). If it's not a true_positive omit this co
             return response
 
         except Exception as e:
-            logger.error("Validation failed", file_path=file_path, error=str(e))
+            logger.exception("Validation failed", file_path=file_path, error=str(e))
             return {
                 "decision": TriageCategory.NOT_TRIAGED,
                 "explanation": f"Validation error: {str(e)}",

@@ -137,7 +137,8 @@ class FileHandler:
         Returns:
             Formatted timestamp string
         """
-        dt = datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%S.%f")
+        # Mythic timestamps carry no offset but are UTC
+        dt = datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%S.%f").replace(tzinfo=UTC)
         if days_to_add:
             dt += timedelta(days=days_to_add)
         return dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")

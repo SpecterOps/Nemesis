@@ -240,8 +240,8 @@ def setup_phoenix_llm_tracing():
             return True
 
         except ImportError as e:
-            logger.error(f"Failed to import Phoenix instrumentation: {e}")
-            logger.error("Make sure openinference-instrumentation-pydantic-ai is installed")
+            logger.exception(f"Failed to import Phoenix instrumentation: {e}")
+            logger.exception("Make sure openinference-instrumentation-pydantic-ai is installed")
             return False
         except Exception as e:
             logger.exception("Failed to setup Phoenix tracing", error=str(e))

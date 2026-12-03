@@ -63,7 +63,10 @@ async def stream_response_to_file(response: aiohttp.ClientResponse, output_path:
     if max_bytes is not None and response.content_length is not None and response.content_length > max_bytes:
         raise FileTooLargeError(f"Download is {response.content_length} bytes; the limit is {max_bytes}")
     written = 0
-    with open(output_path, "wb") as f:
+    # Blocking open/write on the loop on purpose: a 64 KB write to the page cache takes ~15 us, less than a thread
+    # hop. Measured with 16 concurrent 100 MB downloads, max loop lag stays ~1 ms either way, and offloading each
+    # write (or 1 MB batches) to a thread cost 2-4x the CPU time
+    with open(output_path, "wb") as f:  # noqa: ASYNC230
         async for chunk in response.content.iter_chunked(65536):
             written += len(chunk)
             if max_bytes is not None and written > max_bytes:

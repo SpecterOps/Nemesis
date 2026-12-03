@@ -60,7 +60,7 @@ class CobaltStrikeDownloadMonitor:
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                logger.error(f"Error processing download from queue: {e}")
+                logger.exception(f"Error processing download from queue: {e}")
             finally:
                 self.in_flight.discard(download.id)
                 self.queue.task_done()
@@ -95,7 +95,7 @@ class CobaltStrikeDownloadMonitor:
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                logger.error(f"Error checking downloads: {e}")
+                logger.exception(f"Error checking downloads: {e}")
 
             await asyncio.sleep(self.polling_interval)
 

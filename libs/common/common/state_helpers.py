@@ -122,7 +122,7 @@ def get_file_enriched(object_id: UUID) -> FileEnriched:
                 return FileEnriched.model_validate(file_data)
 
     except ValueError as e:
-        logger.error(f"File not found: {str(e)}")
+        logger.exception(f"File not found: {str(e)}")
         raise
     except Exception:
         logger.exception(message="Error retrieving file_enriched from PostgreSQL")
@@ -164,7 +164,7 @@ async def get_file_enriched_async(object_id: UUID, pool: asyncpg.Pool) -> FileEn
         return FileEnriched.model_validate(file_data)
 
     except ValueError as e:
-        logger.error(f"File not found: {str(e)}")
+        logger.exception(f"File not found: {str(e)}")
         raise
     except Exception:
         logger.exception(message="Error retrieving file_enriched from PostgreSQL (async)")

@@ -264,7 +264,7 @@ async def submit_dpapi_credential(
             }
 
         except ValueError as e:
-            logger.error("Invalid credential format", credential_type=request.type, error=str(e))
+            logger.exception("Invalid credential format", credential_type=request.type, error=str(e))
             raise HTTPException(status_code=400, detail=f"Invalid credential format: {str(e)}") from e
 
         except Exception as e:
@@ -345,7 +345,7 @@ async def _handle_master_key_guid_pairs(dpapi_manager: DpapiManager, request: Ma
             await dpapi_manager.upsert_masterkey(masterkey, project=request.project)
         except WriteOnceViolationError as e:
             # A different plaintext is already stored for this GUID (logged at error by the manager)
-            logger.error(
+            logger.exception(
                 "Submitted masterkey conflicts with the stored masterkey",
                 masterkey_guid=str(masterkey_guid),
                 project=request.project,

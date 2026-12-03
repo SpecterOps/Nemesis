@@ -202,10 +202,10 @@ class CredKeyHashType(Enum):
     """Type of one-way function (OWF) hashes used in credential key derivation."""
 
     MD4 = "md4"  # MD4 hash (16 bytes)
-    NTLM = "md4"  # Alias for MD4
+    NTLM = "md4"  # noqa: PIE796 - intentional alias: CredKeyHashType.NTLM is CredKeyHashType.MD4
     SHA1 = "sha1"  # SHA1 hash (20 bytes)
     PBKDF2 = "pbkdf2"  # "Secure" Cred Key, 16 bytes derived from PBKDF2
-    SECURE_CRED_KEY = "pbkdf2"  # Alias for PBKDF2
+    SECURE_CRED_KEY = "pbkdf2"  # noqa: PIE796 - intentional alias: SECURE_CRED_KEY is PBKDF2
 
 
 class CredKey(BaseModel):

@@ -143,6 +143,7 @@ def submit_file(
             capture_output=True,
             text=True,
             timeout=120,  # Docker pull might take time on first run
+            check=False,  # the return code is checked below
         )
 
         print(f"STDOUT: {result.stdout}")

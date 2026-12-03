@@ -6,7 +6,12 @@ from nemesis_cli.nemesis_client import NemesisClient, PreviewNemesisClient
 from nemesis_cli.shared.api import ErrorResponse
 
 
-async def check_nemesis_availability(client: NemesisClient, *, timeout: float, logger: logging.Logger) -> None:
+async def check_nemesis_availability(
+    client: NemesisClient,
+    *,
+    timeout: float,  # noqa: ASYNC109  # passed to get_health's HTTP request
+    logger: logging.Logger,
+) -> None:
     """Require a healthy Nemesis API before starting a connector."""
     # Dry runs must never reach Nemesis; fail locally if a preview backend is passed in by mistake.
     if isinstance(client, PreviewNemesisClient):

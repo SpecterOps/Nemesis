@@ -121,7 +121,8 @@ async def lifespan(app: FastAPI):
         # Try to acquire exclusive lock for container monitoring
         # This ensures only one worker process handles container monitoring
         lock_path = "/tmp/nemesis_container_monitor.lock"
-        lock_file = open(lock_path, "w")
+        # At startup, before requests are served; held open (it carries the flock) until shutdown
+        lock_file = open(lock_path, "w")  # noqa: ASYNC230, SIM115
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
         # If we got here, we acquired the lock - start the monitor
@@ -229,7 +230,12 @@ UPSTREAM_ERRORS = (httpx.HTTPError, json.JSONDecodeError)
 
 
 async def _http_request(
-    method: str, url: str, *, timeout: float, json_body: Any = None, headers: dict[str, str] | None = None
+    method: str,
+    url: str,
+    *,
+    timeout: float,  # noqa: ASYNC109  # httpx's own timeout (connect is capped separately)
+    json_body: Any = None,
+    headers: dict[str, str] | None = None,
 ) -> httpx.Response:
     """Make a non-blocking HTTP request with a total timeout of `timeout` seconds."""
     client_timeout = httpx.Timeout(timeout, connect=min(DAPR_CONNECT_TIMEOUT, timeout))
@@ -237,7 +243,13 @@ async def _http_request(
         return await client.request(method, url, json=json_body, headers=headers)
 
 
-async def _dapr_request(method: str, url: str, *, timeout: float, json_body: Any = None) -> httpx.Response:
+async def _dapr_request(
+    method: str,
+    url: str,
+    *,
+    timeout: float,  # noqa: ASYNC109  # passed on to _http_request
+    json_body: Any = None,
+) -> httpx.Response:
     """_http_request to the local Dapr sidecar, which requires the Dapr API token."""
     return await _http_request(method, url, timeout=timeout, json_body=json_body, headers=dapr_api_headers())
 
@@ -710,7 +722,7 @@ async def submit_container(
     except HTTPException:
         raise
     except ValidationError as e:
-        logger.error("Validation error in container metadata", errors=e.errors())
+        logger.exception("Validation error in container metadata", errors=e.errors())
         raise HTTPException(status_code=400, detail=e.errors(include_url=False, include_context=False)) from e
     except json.JSONDecodeError as e:
         raise HTTPException(status_code=400, detail=f"Metadata is not valid JSON: {e}") from e
@@ -1204,7 +1216,7 @@ async def run_enrichment(
         return response.json()
 
     except httpx.TimeoutException as e:
-        logger.error("Timeout connecting to enrichment service", enrichment_name=enrichment_name)
+        logger.exception("Timeout connecting to enrichment service", enrichment_name=enrichment_name)
         raise HTTPException(status_code=504, detail="Request to enrichment service timed out") from e
     except UPSTREAM_ERRORS as e:
         logger.exception(message="Error connecting to enrichment service")
@@ -1364,7 +1376,7 @@ async def submit_dpapi_credential(
         return response.json()
 
     except httpx.TimeoutException as e:
-        logger.error("Timeout connecting to file enrichment service for DPAPI credential")
+        logger.exception("Timeout connecting to file enrichment service for DPAPI credential")
         raise HTTPException(status_code=504, detail="Request to file enrichment service timed out") from e
     except UPSTREAM_ERRORS as e:
         logger.exception(message="Error connecting to file enrichment service")
@@ -1524,7 +1536,7 @@ async def trigger_cleanup(request: CleanupRequest = Body(default=None, descripti
 
     except httpx.TimeoutException as e:
         # The housekeeping call is the only HTTP request made by this route
-        logger.error("Timeout connecting to housekeeping service")
+        logger.exception("Timeout connecting to housekeeping service")
         raise HTTPException(status_code=504, detail="Request to housekeeping service timed out") from e
     except UPSTREAM_ERRORS as e:
         logger.exception(message="Error connecting to services")
@@ -1562,7 +1574,7 @@ async def report_storage_at_startup() -> bool:
     try:
         await asyncio.wait_for(asyncio.to_thread(_check_storage), timeout=30)
     except Exception as e:
-        logger.error(
+        logger.exception(
             "The external object store isn't usable: check S3_ENDPOINT, S3_BUCKET (it must already exist), S3_REGION, "
             "S3_ACCESS_KEY/S3_SECRET_KEY and EGRESS_PROXY_STORAGE_ALLOW",
             endpoint=settings.s3_endpoint,
@@ -1664,7 +1676,7 @@ async def get_apprise_info():
         return response.json()
 
     except httpx.TimeoutException as e:
-        logger.error("Timeout connecting to alerting service")
+        logger.exception("Timeout connecting to alerting service")
         raise HTTPException(status_code=504, detail="Request to alerting service timed out") from e
     except UPSTREAM_ERRORS as e:
         logger.exception(message="Error connecting to alerting service")
@@ -1796,7 +1808,7 @@ async def run_text_summarizer(request: dict = Body(..., description="Request con
             raise HTTPException(status_code=response.status_code, detail=f"Error from agents service: {response.text}")
 
     except httpx.TimeoutException as e:
-        logger.error("Timeout starting text summarizer")
+        logger.exception("Timeout starting text summarizer")
         raise HTTPException(status_code=504, detail="Request to agents service timed out") from e
     except UPSTREAM_ERRORS as e:
         logger.exception(message="Error connecting to agents service")
@@ -1827,7 +1839,7 @@ async def run_llm_credential_analysis(request: dict = Body(..., description="Req
             raise HTTPException(status_code=response.status_code, detail=f"Error from agents service: {response.text}")
 
     except httpx.TimeoutException as e:
-        logger.error("Timeout starting credential analysis")
+        logger.exception("Timeout starting credential analysis")
         raise HTTPException(status_code=504, detail="Request to agents service timed out") from e
     except UPSTREAM_ERRORS as e:
         logger.exception(message="Error connecting to agents service")
@@ -1856,7 +1868,7 @@ async def run_dotnet_analysis(request: dict = Body(..., description="Request con
             logger.warning(f"Failed to start .NET analysis: {response.status_code}")
             raise HTTPException(status_code=response.status_code, detail=f"Error from agents service: {response.text}")
     except httpx.TimeoutException as e:
-        logger.error("Timeout starting .NET analysis")
+        logger.exception("Timeout starting .NET analysis")
         raise HTTPException(status_code=504, detail="Request to agents service timed out") from e
     except UPSTREAM_ERRORS as e:
         logger.exception(message="Error connecting to agents service")
@@ -1887,7 +1899,7 @@ async def run_translation(
             logger.warning(f"Failed to start translation: {response.status_code}")
             raise HTTPException(status_code=response.status_code, detail=f"Error from agents service: {response.text}")
     except httpx.TimeoutException as e:
-        logger.error("Timeout starting translation")
+        logger.exception("Timeout starting translation")
         raise HTTPException(status_code=504, detail="Request to agents service timed out") from e
     except UPSTREAM_ERRORS as e:
         logger.exception(message="Error connecting to agents service")
@@ -1933,11 +1945,11 @@ async def chatbot_stream(
                             if chunk:
                                 yield chunk
             except httpx.HTTPStatusError as e:
-                logger.error("HTTP error from agents service", status_code=e.response.status_code)
+                logger.exception("HTTP error from agents service", status_code=e.response.status_code)
                 error_msg = f"\n\n[Error: Agents service returned {e.response.status_code}]"
                 yield error_msg.encode()
             except httpx.TimeoutException:
-                logger.error("Timeout streaming from agents service")
+                logger.exception("Timeout streaming from agents service")
                 yield b"\n\n[Error: Request timeout]"
             except Exception as e:
                 logger.exception("Error in stream proxy")

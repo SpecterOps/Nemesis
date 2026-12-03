@@ -68,7 +68,7 @@ class MockStorageS3:
             source_path = self._registered_files[label_key(file_uuid)]
         elif label_key(file_uuid) in self._uploaded_files:
             # Create temp file from uploaded bytes
-            temp_file = tempfile.NamedTemporaryFile(
+            temp_file = tempfile.NamedTemporaryFile(  # noqa: SIM115 - returned to the caller, like StorageS3.download
                 dir=self.data_download_dir,
                 delete=delete,
             )
@@ -82,7 +82,7 @@ class MockStorageS3:
             raise FileNotFoundError(f"No file registered for UUID: {file_uuid}")
 
         # Copy the file to a temporary location
-        temp_file = tempfile.NamedTemporaryFile(
+        temp_file = tempfile.NamedTemporaryFile(  # noqa: SIM115 - returned to the caller, like StorageS3.download
             dir=self.data_download_dir,
             delete=delete,
         )

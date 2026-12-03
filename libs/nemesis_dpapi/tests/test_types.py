@@ -48,7 +48,7 @@ class TestSidValidation:
         ]
 
         for sid in invalid_sids:
-            with pytest.raises(ValueError, match="Invalid|SID"):
+            with pytest.raises(ValueError, match=r"Invalid|SID"):
                 validate_windows_sid(sid)
 
             with pytest.raises(ValidationError):

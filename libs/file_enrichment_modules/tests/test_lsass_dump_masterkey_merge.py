@@ -55,7 +55,7 @@ async def test_conflicting_lsass_plaintext_is_logged_and_first_key_kept():
         module = make_module(manager)
         await module._store_masterkeys([lsass_entry()], PROJECT)
 
-        with patch.object(lsass_analyzer.logger, "error") as log_error:
+        with patch.object(lsass_analyzer.logger, "exception") as log_error:
             await module._store_masterkeys([lsass_entry("bb" * 64)], PROJECT)
 
         log_error.assert_called_once()

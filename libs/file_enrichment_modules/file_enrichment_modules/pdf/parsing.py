@@ -6,7 +6,7 @@ importable without the storage/database stack and must return JSON-serializable 
 
 import re
 import xml.etree.ElementTree as ET
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from typing import Any
 
 import fitz  # PyMuPDF
@@ -175,6 +175,13 @@ def _parse_pdf_date(value: str | None) -> str | None:
         return value
     year, month, day, hour, minute, second, sign, tz_hour, tz_minute = m.groups()
     try:
+        # No offset means "unknown", so the result stays naive rather than being assumed UTC
+        tz: tzinfo | None = None
+        if sign == "Z":
+            tz = UTC
+        elif sign in ("+", "-"):
+            offset = timedelta(hours=int(tz_hour or 0), minutes=int(tz_minute or 0))
+            tz = timezone(offset if sign == "+" else -offset)
         dt = datetime(
             int(year),
             int(month or 1),
@@ -182,12 +189,8 @@ def _parse_pdf_date(value: str | None) -> str | None:
             int(hour or 0),
             int(minute or 0),
             int(second or 0),
+            tzinfo=tz,
         )
-        if sign == "Z":
-            dt = dt.replace(tzinfo=UTC)
-        elif sign in ("+", "-"):
-            offset = timedelta(hours=int(tz_hour or 0), minutes=int(tz_minute or 0))
-            dt = dt.replace(tzinfo=timezone(offset if sign == "+" else -offset))
     except ValueError:
         return value
     return dt.isoformat()

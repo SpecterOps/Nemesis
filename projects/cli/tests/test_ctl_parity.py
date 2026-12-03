@@ -134,7 +134,11 @@ def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, mask_log
         }
         if impl == "bash":
             proc = subprocess.run(
-                [str(checkout / "tools" / "nemesis-ctl.sh"), *args], env=env, capture_output=True, text=True
+                [str(checkout / "tools" / "nemesis-ctl.sh"), *args],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
             )
             rc = proc.returncode
         else:

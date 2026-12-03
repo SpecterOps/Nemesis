@@ -21,14 +21,16 @@ def install_uv_dependencies(module_path: Path):
 
     logger.info("Installing dependencies with uv...")
     try:
-        result = subprocess.run(["uv", "sync", "--frozen"], cwd=module_path, capture_output=True, text=True)
+        result = subprocess.run(
+            ["uv", "sync", "--frozen"], cwd=module_path, capture_output=True, text=True, check=False
+        )
         if result.returncode != 0:
             logger.error(f"uv sync failed: {result.stderr}")
             return False
         logger.info("Dependencies installed successfully")
         return True
     except subprocess.CalledProcessError as e:
-        logger.error(f"Error running uv: {e}")
+        logger.exception(f"Error running uv: {e}")
         return False
 
 
@@ -38,7 +40,7 @@ def run_analyzer(module_path: Path, target_file: Path, use_uv: bool = True):
         command = ["uv", "run", "python"] if use_uv else ["python"]
         command.extend(["analyzer.py", str(target_file.absolute())])
 
-        result = subprocess.run(command, cwd=module_path, capture_output=True, text=True)
+        result = subprocess.run(command, cwd=module_path, capture_output=True, text=True, check=False)
 
         if result.returncode != 0:
             logger.error(f"Analyzer execution failed: {result.stderr}")
@@ -48,12 +50,12 @@ def run_analyzer(module_path: Path, target_file: Path, use_uv: bool = True):
         try:
             return json.loads(result.stdout)
         except json.JSONDecodeError:
-            logger.error("Failed to parse analyzer output as JSON")
+            logger.exception("Failed to parse analyzer output as JSON")
             logger.debug(f"Raw output: {result.stdout}")
             return None
 
     except subprocess.CalledProcessError as e:
-        logger.error(f"Error running analyzer: {e}")
+        logger.exception(f"Error running analyzer: {e}")
         return None
 
 

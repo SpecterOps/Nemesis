@@ -1,8 +1,9 @@
 # projects/agents/agents/main.py
 import asyncio
+from collections.abc import Coroutine
 from contextlib import asynccontextmanager
-from datetime import datetime
-from typing import cast
+from datetime import UTC, datetime
+from typing import Any, cast
 from uuid import UUID
 
 import asyncpg
@@ -465,7 +466,7 @@ async def handle_findings_subscription():
                                     )
 
                             except TimeoutError:
-                                logger.error("Workflow client timed out internally", instance_id=instance_id)
+                                logger.exception("Workflow client timed out internally", instance_id=instance_id)
                             except Exception:
                                 logger.exception(message=f"Error waiting for workflow completion for {finding_id}")
 
@@ -485,10 +486,10 @@ async def get_agents_metadata():
     try:
         # Run in thread pool to avoid blocking event loop
         agents = await asyncio.to_thread(agent_manager.get_agent_metadata)
-        return {"agents": agents, "total_count": len(agents), "timestamp": datetime.now().isoformat()}
+        return {"agents": agents, "total_count": len(agents), "timestamp": datetime.now(UTC).isoformat()}
     except Exception as e:
         logger.exception(message="Error getting agent metadata")
-        return {"agents": [], "total_count": 0, "error": str(e), "timestamp": datetime.now().isoformat()}
+        return {"agents": [], "total_count": 0, "error": str(e), "timestamp": datetime.now(UTC).isoformat()}
 
 
 @app.get("/agents/spend-data")
@@ -522,7 +523,7 @@ async def get_llm_spend_data():
                 "total_prompt_tokens": int(result["total_prompt_tokens"]),
                 "total_completion_tokens": int(result["total_completion_tokens"]),
                 "total_requests": int(result["total_requests"]),
-                "timestamp": datetime.now().isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
             }
         finally:
             await conn.close()
@@ -536,8 +537,30 @@ async def get_llm_spend_data():
             "total_completion_tokens": 0,
             "total_requests": 0,
             "error": str(e),
-            "timestamp": datetime.now().isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
         }
+
+
+# Strong references to fire-and-forget tasks: the event loop only keeps weak ones, so an unreferenced task can be
+# garbage-collected mid-run. Each task removes itself when it finishes.
+_background_tasks: set[asyncio.Task[Any]] = set()
+
+
+def _on_background_task_done(task: asyncio.Task[Any]) -> None:
+    _background_tasks.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error("Background task failed", task=task.get_name(), exc_info=exc)
+
+
+def _spawn_background(coro: Coroutine[Any, Any, Any], name: str) -> asyncio.Task[Any]:
+    """Start `coro` without awaiting it, keeping it alive until done and logging any exception it raises."""
+    task = asyncio.create_task(coro, name=name)
+    _background_tasks.add(task)
+    task.add_done_callback(_on_background_task_done)
+    return task
 
 
 async def _run_summarization_task(object_id: UUID):
@@ -559,7 +582,7 @@ async def run_text_summarizer(request: dict):
         object_id = as_uuid(request["object_id"])
 
         # Start background task
-        asyncio.create_task(_run_summarization_task(object_id))
+        _spawn_background(_run_summarization_task(object_id), name=f"text_summarizer:{object_id}")
 
         return {"success": True, "message": "Text summarization started in background"}
 
@@ -580,7 +603,10 @@ async def run_credential_analysis(request: dict):
         mock_ctx = _mock_activity_ctx()
 
         # Run in background task - don't wait for completion
-        asyncio.create_task(asyncio.to_thread(analyze_credentials, mock_ctx, {"object_id": object_id}))
+        _spawn_background(
+            asyncio.to_thread(analyze_credentials, mock_ctx, {"object_id": object_id}),
+            name=f"llm_credential_analysis:{object_id}",
+        )
 
         return {"success": True, "message": "Credential analysis started in background"}
 
@@ -601,7 +627,10 @@ async def run_dotnet_analysis(request: dict):
         mock_ctx = _mock_activity_ctx()
 
         # Run in background task - don't wait for completion
-        asyncio.create_task(asyncio.to_thread(analyze_dotnet_assembly, mock_ctx, {"object_id": object_id}))
+        _spawn_background(
+            asyncio.to_thread(analyze_dotnet_assembly, mock_ctx, {"object_id": object_id}),
+            name=f"dotnet_analysis:{object_id}",
+        )
 
         return {"success": True, "message": ".NET analysis started in background"}
 
@@ -624,8 +653,9 @@ async def run_translation(request: dict):
         mock_ctx = _mock_activity_ctx()
 
         # Run in background task - don't wait for completion
-        asyncio.create_task(
-            asyncio.to_thread(translate_text, mock_ctx, {"object_id": object_id, "target_language": target_language})
+        _spawn_background(
+            asyncio.to_thread(translate_text, mock_ctx, {"object_id": object_id, "target_language": target_language}),
+            name=f"translate:{object_id}",
         )
 
         return {"success": True, "message": f"Translation to {target_language} started in background"}

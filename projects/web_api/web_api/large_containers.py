@@ -815,7 +815,7 @@ class DDImageContainerExtractor(BaseContainerExtractor):
                 processed_count += self._process_filesystem(fs_info, img_info, prefix)
                 readable_filesystems += 1
             except ContainerExtractionError as e:
-                logger.error(str(e), container_id=self.container_id, partition=prefix or None)
+                logger.exception(str(e), container_id=self.container_id, partition=prefix or None)
                 self.filter_stats["files_skipped_by_error"] += 1
 
         # Log final statistics
@@ -982,7 +982,7 @@ class LargeContainerProcessor:
                 "Created container processing record", container_id=container_id, estimated_files=estimated_files
             )
         except Exception as e:
-            logger.error(f"Error creating container record: {e}", container_id=container_id)
+            logger.exception(f"Error creating container record: {e}", container_id=container_id)
             raise
 
     def update_container_status(self, container_id: UUID, status: str) -> None:
@@ -1007,7 +1007,7 @@ class LargeContainerProcessor:
 
             logger.debug("Updated container status", container_id=container_id, status=status)
         except Exception as e:
-            logger.error(f"Error updating container status: {e}", container_id=container_id)
+            logger.exception(f"Error updating container status: {e}", container_id=container_id)
 
     def mark_container_failed(self, container_id: UUID, error_message: str) -> None:
         """Mark a container as failed and record the error message (best-effort)."""
@@ -1024,7 +1024,7 @@ class LargeContainerProcessor:
                     )
                     conn.commit()
         except Exception as e:
-            logger.error(f"Error marking container as failed: {e}", container_id=container_id)
+            logger.exception(f"Error marking container as failed: {e}", container_id=container_id)
 
     def record_container_error_message(self, container_id: UUID, error_message: str) -> None:
         """Record an error message for a container without changing its status (best-effort)."""
@@ -1037,7 +1037,7 @@ class LargeContainerProcessor:
                     )
                     conn.commit()
         except Exception as e:
-            logger.error(f"Error recording container error message: {e}", container_id=container_id)
+            logger.exception(f"Error recording container error message: {e}", container_id=container_id)
 
     def update_container_extraction_progress(
         self, container_id: UUID, total_files_extracted: int, total_bytes_extracted: int
@@ -1185,7 +1185,7 @@ class LargeContainerProcessor:
                     return False
 
         except Exception as e:
-            logger.error(f"Error updating workflow progress: {e}", container_id=container_id)
+            logger.exception(f"Error updating workflow progress: {e}", container_id=container_id)
             return False
 
     def get_container_status(self, container_id: UUID) -> dict[str, Any] | None:
@@ -1221,7 +1221,7 @@ class LargeContainerProcessor:
                         }
                     return None
         except Exception as e:
-            logger.error(f"Error getting container status: {e}", container_id=container_id)
+            logger.exception(f"Error getting container status: {e}", container_id=container_id)
             return None
 
     def detect_container_type(self, filename: str, container_file_path: Path) -> str | None:

@@ -6,8 +6,6 @@ from uuid import UUID
 class DpapiError(Exception):
     """Base exception for DPAPI operations."""
 
-    pass
-
 
 class MasterKeyNotFoundError(DpapiError):
     """Raised when required masterkey is not present."""
@@ -28,43 +26,29 @@ class MasterKeyNotDecryptedError(DpapiError):
 class StorageError(DpapiError):
     """Raised when storage backend operations fail."""
 
-    pass
-
 
 class DpapiCryptoError(DpapiError):
     """Base exception for DPAPI cryptographic operations."""
-
-    pass
 
 
 class InvalidBackupKeyError(DpapiCryptoError):
     """Raised when domain backup key is invalid or malformed."""
 
-    pass
-
 
 class MasterKeyDecryptionError(DpapiCryptoError):
     """Raised when masterkey decryption fails."""
-
-    pass
 
 
 class MasterKeyIterationCountError(MasterKeyDecryptionError):
     """Raised when a masterkey asks for more key-derivation rounds than we are willing to compute."""
 
-    pass
-
 
 class BlobParsingError(DpapiError):
     """Raised when DPAPI blob data is invalid or malformed."""
 
-    pass
-
 
 class BlobDecryptionError(DpapiError):
     """Raised when DPAPI blob decryption fails."""
-
-    pass
 
 
 class WriteOnceViolationError(StorageError):

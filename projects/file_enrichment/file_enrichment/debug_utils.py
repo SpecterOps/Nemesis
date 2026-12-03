@@ -8,7 +8,7 @@ import sys
 import threading
 import traceback
 import types
-from datetime import datetime
+from datetime import UTC, datetime
 
 from common.logger import get_logger
 
@@ -18,7 +18,7 @@ logger = get_logger(__name__)
 def dump_all_stacks(sig=None, frame=None):
     """Dump stack traces of all threads when SIGUSR1 is received."""
     logger.warning("=" * 80)
-    logger.warning(f"STACK TRACE DUMP - {datetime.now().isoformat()}")
+    logger.warning(f"STACK TRACE DUMP - {datetime.now(UTC).isoformat()}")
     logger.warning(f"PID: {os.getpid()}")
     logger.warning("=" * 80)
 

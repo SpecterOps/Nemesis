@@ -294,3 +294,34 @@ class TestOutflankC2ClientReauthenticate:
         result = await client._reauthenticate()
         assert result is True
         client.authenticate.assert_called_once_with("user", "key123")
+
+
+def _session_replying(status: int) -> MagicMock:
+    """A session whose GET yields a response with `status` and a raise_for_status() that (like aiohttp's) only
+    raises for 4xx/5xx."""
+    response = MagicMock(spec=aiohttp.ClientResponse)
+    response.status = status
+    response.history = ()
+    response.headers = {}
+    response.raise_for_status = MagicMock()
+    ctx = MagicMock()
+    ctx.__aenter__ = AsyncMock(return_value=response)
+    ctx.__aexit__ = AsyncMock(return_value=False)
+    session = MagicMock()
+    session.get = MagicMock(return_value=ctx)
+    return session
+
+
+class TestOutflankC2ClientUnexpectedStatus:
+    """A non-200 status that raise_for_status() lets through must still fail loudly, as a ClientResponseError."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["get_project_info", "get_implants", "get_downloads"])
+    @pytest.mark.parametrize("status", [204, 302])
+    async def test_non_error_non_200_raises_client_response_error(self, method, status):
+        client = OutflankC2Client("https://outflank.local")
+        client._session = _session_replying(status)
+
+        with pytest.raises(aiohttp.ClientResponseError, match=f"Unexpected status {status}") as excinfo:
+            await getattr(client, method)()
+        assert excinfo.value.status == status

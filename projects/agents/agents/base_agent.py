@@ -32,7 +32,6 @@ class BaseAgent(ABC):
         Returns:
             Dict containing the agent's result
         """
-        pass
 
     def get_prompt(self) -> str | None:
         """
