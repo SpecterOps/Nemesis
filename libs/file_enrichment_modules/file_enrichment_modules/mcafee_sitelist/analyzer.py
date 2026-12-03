@@ -1,6 +1,5 @@
 # enrichment_modules/mcafee_sitelist/analyzer.py
 import base64
-import codecs
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -8,7 +7,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    pass
 
 import yara_x
 from common.logger import get_logger
@@ -16,7 +15,7 @@ from common.models import EnrichmentResult, FileObject, Finding, FindingCategory
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
 from Cryptodome.Cipher import DES3
-from Cryptodome.Hash import SHA
+from Cryptodome.Hash import SHA1
 from file_enrichment_modules.module_loader import EnrichmentModule
 
 logger = get_logger(__name__)
@@ -103,10 +102,8 @@ rule Detect_McAfee_SiteList_XML {
         Adapted from https://github.com/funoverip/mcafee-sitelist-pwd-decryption/blob/master/mcafee_sitelist_pwd_decrypt.py
         Credit to funoverip
         """
-        decode_hex: Callable[[bytes], tuple[bytes, int]] = codecs.getdecoder("hex_codec")  # type: ignore
-
         # hardcoded XOR key
-        KEY: bytes = decode_hex(b"12150F10111C1A060A1F1B1817160519")[0]
+        KEY = bytes.fromhex("12150F10111C1A060A1F1B1817160519")
 
         return bytes([c ^ KEY[i % 16] for i, c in enumerate(xs)])
 
@@ -119,10 +116,8 @@ rule Detect_McAfee_SiteList_XML {
         """
         try:
             data = self._sitelist_xor(base64.b64decode(b64data))
-            decode_hex = codecs.getdecoder("hex_codec")
-
             # hardcoded 3DES key
-            key = SHA.new(b"<!@#$%^>").digest() + decode_hex(b"00000000")[0]  # type: ignore
+            key = SHA1.new(b"<!@#$%^>").digest() + bytes.fromhex("00000000")
 
             try:
                 des3 = DES3.new(key, DES3.MODE_ECB, None)

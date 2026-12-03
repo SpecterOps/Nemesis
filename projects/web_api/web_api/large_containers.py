@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 from uuid import UUID
 
 import psycopg
-import pytsk3  # ty: ignore[import-not-found]
+import pytsk3
 from common.data_issues import DataIssueKind, log_data_issue
 from common.db import get_postgres_connection_str
 from common.file_details import tsk_meta_details, zip_member_details

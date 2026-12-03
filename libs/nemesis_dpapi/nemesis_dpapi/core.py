@@ -124,25 +124,27 @@ class BaseModel(PydanticBaseModel):
         return cls.model_validate(parsed)
 
 
-class FlagMixin:
+class FlagMixin(IntFlag):
+    """Bit helpers for IntFlag enums; subclasses define the members."""
+
     def has_any(self: Self, flags: Self) -> bool:
         """True if *any* bit in `flags` is set in `self`."""
-        return bool(self & flags)  # ty: ignore[unsupported-operator]
+        return bool(self & flags)
 
     def has_all(self: Self, flags: Self) -> bool:
         """True if *all* bits in `flags` are set in `self`."""
-        return (self & flags) == flags  # ty: ignore[unsupported-operator]
+        return (self & flags) == flags
 
     def enable(self: Self, flags: Self) -> Self:
         """Return self | flags."""
-        return self | flags  # ty: ignore[unsupported-operator]
+        return self | flags
 
     def disable(self: Self, flags: Self) -> Self:
         """Return self with `flags` cleared."""
-        return self & ~flags  # ty: ignore[unsupported-operator]
+        return self & ~flags
 
 
-class MasterKeyPolicy(FlagMixin, IntFlag):
+class MasterKeyPolicy(FlagMixin):
     """Policy bits for DPAPI masterkey."""
 
     NONE = 0x0  # No special policy

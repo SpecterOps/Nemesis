@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
+from typing import IO, cast
 
 import click
 import colorlog
@@ -842,14 +843,18 @@ def upload_file(
                 file_size = os.fstat(f.fileno()).st_size
                 # httpx reads the file in chunks while sending, so memory use doesn't grow with file size
                 files = {
-                    "file": (file_path.name, _ChunkedFile(f, chunk_size), "application/octet-stream"),
+                    "file": (
+                        file_path.name,
+                        cast("IO[bytes]", _ChunkedFile(f, chunk_size)),
+                        "application/octet-stream",
+                    ),
                     "metadata": (None, metadata_json, "application/json"),
                 }
                 # httpx's post() takes no auth=None; the shared client has no auth of its own, so its default
                 # means no Authorization header, the same as None
                 response = client.post(
                     url,
-                    files=files,  # ty: ignore[invalid-argument-type]  # _ChunkedFile is a duck-typed IO[bytes]
+                    files=files,
                     auth=auth if auth is not None else httpx.USE_CLIENT_DEFAULT,
                 )
 

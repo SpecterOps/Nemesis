@@ -23,8 +23,6 @@ from file_enrichment_modules.module_loader import EnrichmentModule
 from nemesis_dpapi import Blob, BlobDecryptionError, DpapiManager, MasterKeyNotDecryptedError, MasterKeyNotFoundError
 
 if TYPE_CHECKING:
-    import asyncio
-
     import asyncpg
 
 logger = get_logger(__name__)
@@ -93,8 +91,7 @@ class CngFileAnalyzer(EnrichmentModule):
         self.storage = StorageMinio()
 
         self.asyncpg_pool = None
-        self.dpapi_manager: DpapiManager = None  # type: ignore
-        self.loop: asyncio.AbstractEventLoop = None  # type: ignore
+        self.dpapi_manager: DpapiManager = None  # ty: ignore[invalid-assignment]  # set by file_enrichment at startup
         self.workflows = ["default"]
         self.asyncpg_pool: asyncpg.Pool | None = None  # Connection pool for database operations
 

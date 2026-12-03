@@ -24,10 +24,12 @@ OnTimeout = Callable[[str], Awaitable[None]]
 
 def _is_missing_instance_error(error: grpc.RpcError) -> bool:
     """True when Dapr reports that the workflow instance does not exist."""
-    code = error.code() if callable(getattr(error, "code", None)) else None  # ty: ignore[missing-attribute]
-    if code == grpc.StatusCode.NOT_FOUND:
+    # grpc.RpcError declares neither method; errors raised by a call (grpc.Call) have both
+    code_fn = getattr(error, "code", None)
+    if callable(code_fn) and code_fn() == grpc.StatusCode.NOT_FOUND:
         return True
-    details = error.details() if callable(getattr(error, "details", None)) else None  # ty: ignore[missing-attribute]
+    details_fn = getattr(error, "details", None)
+    details = details_fn() if callable(details_fn) else None
     return bool(details and "no such instance exists" in details)
 
 

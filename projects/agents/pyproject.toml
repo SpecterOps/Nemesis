@@ -63,5 +63,11 @@ common = { path = "../../libs/common", editable = true }
 python-version = "3.13"
 python-platform = "linux"
 
+[tool.ty.analysis]
+# .NET assemblies loaded at runtime through pythonnet
+allowed-unresolved-imports = ["ICSharpCode.**", "Mono.**"]
+# pythonnet adds clr members (AddReference) at runtime
+replace-imports-with-any = ["clr"]
+
 [tool.ty.src]
 include = ["agents"]

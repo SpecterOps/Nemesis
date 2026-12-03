@@ -58,5 +58,9 @@ nemesis_dpapi = { path = "../../libs/nemesis_dpapi", editable = true }
 python-version = "3.13"
 python-platform = "linux"
 
+[tool.ty.analysis]
+# C extension without type information
+allowed-unresolved-imports = ["pytsk3"]
+
 [tool.ty.src]
 include = ["web_api"]

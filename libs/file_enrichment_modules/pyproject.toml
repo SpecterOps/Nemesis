@@ -76,6 +76,10 @@ addopts = "--ignore=tests/integration"
 python-version = "3.13"
 python-platform = "linux"
 
+[tool.ty.analysis]
+# C extension without type information
+allowed-unresolved-imports = ["pyscca"]
+
 [tool.ty.src]
 include = ["file_enrichment_modules"]
 

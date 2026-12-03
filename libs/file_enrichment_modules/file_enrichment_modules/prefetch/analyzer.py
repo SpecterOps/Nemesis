@@ -14,7 +14,7 @@ Handles MAM-compressed prefetch files (Windows 10+) via libscca.
 import tempfile
 from uuid import UUID
 
-import pyscca  # ty: ignore[import-not-found]
+import pyscca
 import yara_x
 from common.logger import get_logger
 from common.models import EnrichmentResult, Transform

@@ -42,19 +42,19 @@ import clr  # noqa: E402
 lib_dir = Path(__file__).parent.parent / "lib"
 sys.path.append(str(lib_dir))
 
-clr.AddReference("ICSharpCode.Decompiler")  # ty: ignore[missing-attribute]
-clr.AddReference("Mono.Cecil")  # ty: ignore[missing-attribute]
+clr.AddReference("ICSharpCode.Decompiler")
+clr.AddReference("Mono.Cecil")
 
-from ICSharpCode.Decompiler import (  # ty: ignore[import-not-found] # noqa: E402
+from ICSharpCode.Decompiler import (  # noqa: E402
     DecompilerSettings,
 )
-from ICSharpCode.Decompiler.CSharp import (  # ty: ignore[import-not-found] # noqa: E402
+from ICSharpCode.Decompiler.CSharp import (  # noqa: E402
     CSharpDecompiler,
 )
-from ICSharpCode.Decompiler.Metadata import (  # ty: ignore[import-not-found] # noqa: E402
+from ICSharpCode.Decompiler.Metadata import (  # noqa: E402
     MetadataTokenHelpers,
 )
-from Mono.Cecil import AssemblyDefinition  # ty: ignore[import-not-found] # noqa: E402
+from Mono.Cecil import AssemblyDefinition  # noqa: E402
 
 # Helper functions (adapted from dotnet_reversing/reversing.py)
 

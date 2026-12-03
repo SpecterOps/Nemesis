@@ -28,7 +28,7 @@ class ChromeLocalStateParser(EnrichmentModule):
         # the workflows this module should automatically run in
         self.workflows = ["default"]
 
-        self.dpapi_manager: DpapiManager = None  # type: ignore
+        self.dpapi_manager: DpapiManager = None  # ty: ignore[invalid-assignment]  # set by file_enrichment at startup
         self.asyncpg_pool = None
 
         # Yara rule to check for Chrome Login Data tables

@@ -20,7 +20,7 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from pydantic_ai import Agent
-from pydantic_ai.mcp import MCPServerStreamableHTTP  # ty: ignore[deprecated]
+from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.settings import ModelSettings
 
 logger = structlog.get_logger(__name__)
@@ -403,7 +403,7 @@ This order ensures you check the most relevant credential sources first before f
             conversation += f"User: {request.message}\n\nAssistant:"
 
             # Connect to MCP HTTP server (genai-toolbox running on http://127.0.0.1:5000/mcp)
-            mcp_server = MCPServerStreamableHTTP(url="http://127.0.0.1:5000/mcp")  # ty: ignore[deprecated]
+            mcp_server = MCPToolset("http://127.0.0.1:5000/mcp")
 
             # Create agent with MCP tools
             agent = Agent(

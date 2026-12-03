@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import struct
 from enum import Enum
 from typing import TYPE_CHECKING
 from uuid import UUID  # noqa: TC003 - need for pydantic
 
 from Crypto.Hash import HMAC, MD4, SHA1, SHA256
-from Crypto.Protocol.KDF import PBKDF2
 from impacket.dpapi import PRIVATE_KEY_BLOB
 from pydantic import BaseModel, ConfigDict, field_serializer, field_validator
 
@@ -194,9 +194,8 @@ class Pbkdf2Hash(BaseModel):
 
 def _derive_secure_cred_key(ntlm_hash: bytes, user_sid_bytes: bytes) -> bytes:
     """Compute PBKDF2 hash using two-step derivation process."""
-    derived_key = PBKDF2(ntlm_hash, user_sid_bytes, dkLen=32, count=10000, hmac_hash_module=SHA256)  # type: ignore
-    derived_key = PBKDF2(derived_key, user_sid_bytes, dkLen=16, count=1, hmac_hash_module=SHA256)  # type: ignore
-    return derived_key
+    derived_key = hashlib.pbkdf2_hmac("sha256", ntlm_hash, user_sid_bytes, 10000, dklen=32)
+    return hashlib.pbkdf2_hmac("sha256", derived_key, user_sid_bytes, 1, dklen=16)
 
 
 class CredKeyHashType(Enum):

@@ -318,16 +318,22 @@ def _parse_core_properties(file_path: str, parsed_data: dict[str, Any]) -> None:
         "revision": ("cp:revision", int),
     }
 
+    def first_text(tag: str) -> str:
+        node = doc.getElementsByTagName(tag)[0].childNodes[0]
+        if not isinstance(node, xml.dom.minidom.CharacterData):
+            raise AttributeError(f"{tag} has no text")
+        return node.data
+
     for field, (tag, type_converter) in metadata_fields.items():
         try:
-            value = doc.getElementsByTagName(tag)[0].childNodes[0].data  # ty: ignore[missing-union-attribute]
+            value = first_text(tag)
             parsed_data[field] = type_converter(value) if value else None
         except (IndexError, AttributeError, ValueError):
             continue
 
     for date_field, tag in [("created", "dcterms:created"), ("modified", "dcterms:modified")]:
         try:
-            date_string = doc.getElementsByTagName(tag)[0].childNodes[0].data  # ty: ignore[missing-union-attribute]
+            date_string = first_text(tag)
             dt = datetime.datetime.strptime(date_string, "%Y-%m-%dT%H:%M:%Sz")
             parsed_data[date_field] = dt.isoformat()
         except (IndexError, AttributeError, ValueError):

@@ -422,12 +422,14 @@ def parse_pe_file(file_path: str) -> dict[str, Any]:
             for resource_type in binary.resources.childs:
                 for resource_id in resource_type.childs:
                     for resource_lang in resource_id.childs:
+                        if not isinstance(resource_lang, lief.PE.ResourceData):
+                            continue
                         try:
                             resource_data = {
                                 "type": str(resource_type.id),
                                 "id": resource_id.id,
                                 "language": resource_lang.id,
-                                "size": resource_lang.content.nbytes,  # ty: ignore[missing-attribute]
+                                "size": resource_lang.content.nbytes,
                             }
                             result["resources"].append(resource_data)
                         except Exception as e:

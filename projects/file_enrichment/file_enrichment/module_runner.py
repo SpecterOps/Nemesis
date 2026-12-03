@@ -28,7 +28,7 @@ import functools
 import inspect
 import threading
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import asyncpg
 from common.db import skip_session_reset
@@ -287,8 +287,14 @@ class ModuleRunner:
     def saturated(self) -> bool:
         return self._stuck >= self._max_stuck
 
-    def main_loop_proxy(self, target: Any) -> MainLoopProxy:
-        return MainLoopProxy(target, self.main_loop)
+    @property
+    def module_pool(self) -> asyncpg.Pool:
+        """The pool to give modules; LoopLocalPool forwards every attribute, so it stands in for an asyncpg.Pool."""
+        return cast(asyncpg.Pool, self.pool_proxy)
+
+    def main_loop_proxy[T](self, target: T) -> T:
+        """`target` with its coroutine methods run on the service loop; MainLoopProxy forwards every attribute."""
+        return cast(T, MainLoopProxy(target, self.main_loop))
 
     def _new_worker(self) -> _Worker:
         self._count += 1

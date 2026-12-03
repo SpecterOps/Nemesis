@@ -20,8 +20,6 @@ from nemesis_dpapi.core import PlaintextSource
 from nemesis_dpapi.exceptions import WriteOnceViolationError
 
 if TYPE_CHECKING:
-    import asyncio
-
     from nemesis_dpapi import DpapiManager
 
 logger = get_logger(__name__)
@@ -72,8 +70,7 @@ class LsassDumpParser(EnrichmentModule):
         self.asyncpg_pool = None
         # the workflows this module should automatically run in
         self.workflows = ["default"]
-        self.dpapi_manager: DpapiManager = None  # type: ignore
-        self.loop: asyncio.AbstractEventLoop = None  # type: ignore
+        self.dpapi_manager: DpapiManager = None  # ty: ignore[invalid-assignment]  # set by file_enrichment at startup
         self.size_limit = LSASS_DUMP_MAX_FILE_SIZE
 
     async def should_process(self, object_id: UUID, file_path: str | None = None) -> bool:

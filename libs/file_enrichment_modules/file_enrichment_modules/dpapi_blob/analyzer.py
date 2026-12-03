@@ -15,7 +15,7 @@ from file_enrichment_modules.module_loader import EnrichmentModule
 from nemesis_dpapi import Blob, BlobDecryptionError, DpapiManager, MasterKeyNotDecryptedError, MasterKeyNotFoundError
 
 if TYPE_CHECKING:
-    import asyncio
+    pass
 
 logger = get_logger(__name__)
 
@@ -30,8 +30,7 @@ class DpapiBlobAnalyzer(EnrichmentModule):
         self.asyncpg_pool = None
         self.size_limit = 50000000  # only check the first 50 megs for DPAPI blobs, for performance
         self.max_blobs = 100
-        self.dpapi_manager: DpapiManager = None  # type: ignore
-        self.loop: asyncio.AbstractEventLoop = None  # type: ignore
+        self.dpapi_manager: DpapiManager = None  # ty: ignore[invalid-assignment]  # set by file_enrichment at startup
         # the workflows this module should automatically run in
         self.workflows = ["default"]
 

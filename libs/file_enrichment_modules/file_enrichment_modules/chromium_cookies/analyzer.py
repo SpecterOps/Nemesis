@@ -15,8 +15,6 @@ from common.untrusted_sqlite import read_schema_objects_async, read_untrusted_sq
 from file_enrichment_modules.module_loader import EnrichmentModule
 
 if TYPE_CHECKING:
-    import asyncio
-
     from nemesis_dpapi import DpapiManager
 
 logger = get_logger(__name__)
@@ -60,8 +58,7 @@ class ChromeCookiesParser(EnrichmentModule):
         # the workflows this module should automatically run in
         self.workflows = ["default"]
 
-        self.dpapi_manager: DpapiManager = None  # type: ignore
-        self.loop: asyncio.AbstractEventLoop = None  # type: ignore
+        self.dpapi_manager: DpapiManager = None  # ty: ignore[invalid-assignment]  # set by file_enrichment at startup
         self.asyncpg_pool = None
 
         # Schema objects Chromium creates in every Cookies database

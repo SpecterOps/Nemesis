@@ -1,6 +1,6 @@
 # src/workflow/workflow.py
 
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 from uuid import UUID
 
 import dapr.ext.workflow as wf
@@ -308,6 +308,13 @@ def single_enrichment_workflow(ctx: wf.DaprWorkflowContext, workflow_input: dict
 ##########################################
 
 
+@runtime_checkable
+class _UsesDpapiManager(Protocol):
+    """A module that decrypts DPAPI data: it gets the service's DpapiManager at startup."""
+
+    dpapi_manager: DpapiManager
+
+
 async def initialize_enrichment_modules(dpapi_manager: DpapiManager) -> list[str]:
     """Initialize the workflow runtime and load modules. Returns the execution order for modules."""
 
@@ -329,17 +336,17 @@ async def initialize_enrichment_modules(dpapi_manager: DpapiManager) -> list[str
     # Module calls run on worker event loops (see module_runner), so modules get loop-safe stand-ins: a pool that
     # resolves to the running loop's pool, and a DPAPI manager whose coroutines run on the service loop.
     runner = global_vars.module_runner
-    module_pool = runner.pool_proxy if runner else global_vars.asyncpg_pool
+    module_pool = runner.module_pool if runner else global_vars.asyncpg_pool
     module_dpapi_manager = runner.main_loop_proxy(dpapi_manager) if runner else dpapi_manager
 
     # janky pass-through for any modules that have a 'dpapi_manager' property
     for module in module_loader.modules.values():
-        if hasattr(module, "dpapi_manager"):
-            module.dpapi_manager = module_dpapi_manager  # ty: ignore[invalid-assignment]
+        if isinstance(module, _UsesDpapiManager):
+            module.dpapi_manager = module_dpapi_manager
 
         if hasattr(module, "asyncpg_pool"):
             logger.debug(f"Setting 'asyncpg_pool' for '{module}'")
-            module.asyncpg_pool = module_pool  # ty: ignore[invalid-assignment]
+            module.asyncpg_pool = module_pool
 
     # Initialize YaraRuleManager if present
     if "yara" in module_loader.modules:

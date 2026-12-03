@@ -10,7 +10,7 @@ from common.data_issues import DataIssueKind, log_data_issue
 from common.helpers import MAX_EXTENSION_LENGTH
 from common.models2.api import AgentId, ProjectName, SecurityInfo, SourceName, UTCDatetime, is_known_source
 from common.models2.base import NemesisModel
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
+from pydantic import BaseModel, Field, field_serializer, field_validator, model_validator
 
 from .logger import get_logger
 
@@ -239,11 +239,6 @@ class SingleEnrichmentWorkflowInput(NemesisModel):
 #
 ##########################################
 class File(NemesisModel):
-    model_config = ConfigDict(
-        exclude_none=True,  # ty: ignore[unknown-typed-dict-constructor-key]
-        exclude_unset=True,  # ty: ignore[unknown-typed-dict-constructor-key]
-    )
-
     object_id: UUID
     agent_id: AgentId
     source: SourceName

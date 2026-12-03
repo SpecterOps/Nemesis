@@ -92,7 +92,7 @@ class RegistryHiveAnalyzer(EnrichmentModule):
 
         self.asyncpg_pool = None
         self.workflows = ["default"]
-        self.dpapi_manager: DpapiManager = None  # type: ignore
+        self.dpapi_manager: DpapiManager = None  # ty: ignore[invalid-assignment]  # set by file_enrichment at startup
         self.asyncpg_pool: asyncpg.Pool | None = None
 
     async def should_process(self, object_id: UUID, file_path: str | None = None) -> bool:

@@ -17,8 +17,6 @@ from nemesis_dpapi import DpapiManager, MasterKey, MasterKeyFile, MasterKeyType
 from nemesis_dpapi.exceptions import WriteOnceViolationError
 
 if TYPE_CHECKING:
-    import asyncio
-
     import asyncpg
     from nemesis_dpapi import DpapiManager
 
@@ -34,8 +32,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
         self.storage = StorageMinio()
 
         self.asyncpg_pool = None
-        self.dpapi_manager: DpapiManager = None  # type: ignore
-        self.loop: asyncio.AbstractEventLoop = None  # type: ignore
+        self.dpapi_manager: DpapiManager = None  # ty: ignore[invalid-assignment]  # set by file_enrichment at startup
         self.asyncpg_pool: asyncpg.Pool | None = None
 
         # the workflows this module should automatically run in

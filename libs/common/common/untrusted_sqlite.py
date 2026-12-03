@@ -142,14 +142,13 @@ async def read_untrusted_sqlite_async[T](
     **connect_kwargs: Any,
 ) -> T:
     """read_untrusted_sqlite in a worker thread, so a slow database never blocks the event loop."""
-    return await asyncio.to_thread(  # ty: ignore[invalid-explicit-return]
-        read_untrusted_sqlite,
-        path,
-        reader,
-        time_budget=time_budget,
-        max_value_bytes=max_value_bytes,
-        **connect_kwargs,
-    )
+
+    def read() -> T:
+        return read_untrusted_sqlite(
+            path, reader, time_budget=time_budget, max_value_bytes=max_value_bytes, **connect_kwargs
+        )
+
+    return await asyncio.to_thread(read)
 
 
 async def read_schema_objects_async(path: str | Path, *, time_budget: float = 5.0) -> dict[str, str]:

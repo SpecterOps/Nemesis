@@ -54,7 +54,7 @@ def workflow_activity(fn: Callable | None = None, *, name: str | None = None) ->
     """
 
     def decorator(func: Callable) -> Callable:
-        activity_name = name or func.__name__  # ty: ignore[missing-attribute]
+        activity_name = name or getattr(func, "__name__", repr(func))
 
         if not inspect.iscoroutinefunction(func):
             return wf_runtime.activity(name=name)(func)
