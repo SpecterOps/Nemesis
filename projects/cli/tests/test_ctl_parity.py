@@ -359,3 +359,13 @@ def test_both_refuse_a_misconfigured_external_store(tmp_path, stub_path, endpoin
     bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=external_store(endpoint))
     assert bash["rc"] != 0 and py["rc"] != 0
     assert bash["calls"] == py["calls"] == ""
+
+
+@pytest.mark.parametrize("action", ["stop", "clean"])
+def test_both_stop_with_every_profile_and_an_old_env(tmp_path, stub_path, action):
+    """A .env without the required settings (e.g. one from before they were required) can still be torn down."""
+    bash, py = run_both(
+        tmp_path, stub_path, [action, "prod", "--monitoring", "--jupyter", "--llm"], env_content='DAPR_API_TOKEN="t"\n'
+    )
+    assert bash["rc"] == py["rc"] == 0, bash
+    assert "--profile seaweedfs" in bash["calls"]

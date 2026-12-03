@@ -180,7 +180,8 @@ fi
 
 if [ "$LLM" = "true" ]; then
   DOCKER_CMD+=("--profile" "llm")
-  if [ -n "${PHOENIX_ENABLED:-}" ] && [ "$PHOENIX_ENABLED" != "true" ] && [ "$PHOENIX_ENABLED" != "false" ]; then
+  # Checked on start only: stop/clean supply a throwaway value for every required setting .env lacks
+  if [ "$ACTION" = "start" ] && [ -n "${PHOENIX_ENABLED:-}" ] && [ "$PHOENIX_ENABLED" != "true" ] && [ "$PHOENIX_ENABLED" != "false" ]; then
     echo "Error: PHOENIX_ENABLED must be 'true' or 'false', got '$PHOENIX_ENABLED'." >&2
     exit 1
   fi
