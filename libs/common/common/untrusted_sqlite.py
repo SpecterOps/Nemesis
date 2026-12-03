@@ -142,7 +142,7 @@ async def read_untrusted_sqlite_async[T](
     **connect_kwargs: Any,
 ) -> T:
     """read_untrusted_sqlite in a worker thread, so a slow database never blocks the event loop."""
-    return await asyncio.to_thread(
+    return await asyncio.to_thread(  # ty: ignore[invalid-explicit-return]
         read_untrusted_sqlite,
         path,
         reader,

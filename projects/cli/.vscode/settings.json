@@ -45,7 +45,7 @@
         "reportMissingImports": "none",
         "reportMissingModuleSource": "none",
     },
-    "python.analysis.useLibraryCodeForTypes": true, // Pyright
+    "python.analysis.useLibraryCodeForTypes": true, // Pylance
     "python.testing.pytestArgs": [
         "tests"
     ],

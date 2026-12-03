@@ -50,7 +50,7 @@ class TestSymbolStore:
 
     def test_unknown_auth_type_is_rejected(self):
         with pytest.raises(ValidationError):
-            SymbolStore(name="s", url="https://s.example.com", auth_type="digest")  # pyright: ignore[reportArgumentType]
+            SymbolStore(name="s", url="https://s.example.com", auth_type="digest")  # ty: ignore[invalid-argument-type]
 
 
 class TestDecompileRequest:
@@ -138,7 +138,7 @@ class TestRunInProgress:
         with pytest.raises(ValidationError):
             DecompilationMetadata(
                 decompiler="kuna", status="running", file_name="", display_title="t", updated_at="2026-12-01T10:00:00"
-            )  # pyright: ignore[reportArgumentType]
+            )
 
     @pytest.mark.parametrize(
         "progress",
@@ -251,4 +251,4 @@ def test_a_symbol_lookup_reports_why_a_store_had_no_pdb(status):
 
     assert SymbolLookup(store="Microsoft", status="blocked", error="x").status == "blocked"
     with pytest.raises(ValidationError):
-        SymbolLookup(store="Microsoft", status=status)  # pyright: ignore[reportArgumentType]
+        SymbolLookup(store="Microsoft", status=status)

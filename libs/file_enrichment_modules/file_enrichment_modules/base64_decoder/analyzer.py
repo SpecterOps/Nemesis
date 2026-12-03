@@ -24,7 +24,7 @@
 #     def __init__(self, max_extractions: int = 30):
 #         self.storage = StorageMinio()
 
-#         self.asyncpg_pool = None  # type: ignore
+#         self.asyncpg_pool = None
 #         # the workflows this module should automatically run in
 #         self.workflows = ["default"]
 #         # Maximum number of base64 extractions to process

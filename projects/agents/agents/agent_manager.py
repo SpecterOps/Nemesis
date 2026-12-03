@@ -137,8 +137,9 @@ class AgentManager:
             try:
                 agent = self.get_agent_instance(agent_key)
                 if hasattr(agent, "has_prompt") and agent.has_prompt:
-                    if hasattr(agent, "system_prompt"):
-                        success = prompt_manager.save_prompt(agent.name, agent.system_prompt, agent.description)  # pyright: ignore[reportAttributeAccessIssue]
+                    system_prompt = getattr(agent, "system_prompt", None)
+                    if isinstance(system_prompt, str):
+                        success = prompt_manager.save_prompt(agent.name, system_prompt, agent.description)
                         if success:
                             logger.debug("Initialized prompt for agent", agent_key=agent_key)
                         else:

@@ -112,7 +112,7 @@ class OfficeAnalyzer(EnrichmentModule):
     def __init__(self):
         self.storage = StorageMinio()
 
-        self.asyncpg_pool = None  # type: ignore
+        self.asyncpg_pool = None
         # the workflows this module should automatically run in
         self.workflows = ["default"]
 

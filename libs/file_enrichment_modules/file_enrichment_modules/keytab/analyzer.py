@@ -27,7 +27,7 @@ class KeytabAnalyzer(EnrichmentModule):
 
         self.size_limit = 50000000  # only check the first 50 megs for DPAPI blobs, for performance
 
-        self.asyncpg_pool = None  # type: ignore
+        self.asyncpg_pool = None
 
         # Key types mapping for readable output
         self.key_types = {

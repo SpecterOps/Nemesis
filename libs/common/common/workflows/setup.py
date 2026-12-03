@@ -54,10 +54,10 @@ def workflow_activity(fn: Callable | None = None, *, name: str | None = None) ->
     """
 
     def decorator(func: Callable) -> Callable:
-        activity_name = name or func.__name__
+        activity_name = name or func.__name__  # ty: ignore[missing-attribute]
 
         if not inspect.iscoroutinefunction(func):
-            return wf_runtime.activity(name=name)(func)  # pyright: ignore[reportCallIssue]
+            return wf_runtime.activity(name=name)(func)
 
         @wraps(func)
         async def run_on_app_loop(*args, **kwargs) -> Any:
@@ -69,7 +69,7 @@ def workflow_activity(fn: Callable | None = None, *, name: str | None = None) ->
             # Cancelling this await (worker shutdown) also cancels the coroutine on the app loop
             return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(func(*args, **kwargs), workflow_loop))
 
-        return wf_runtime.activity(name=name)(run_on_app_loop)  # pyright: ignore[reportCallIssue]
+        return wf_runtime.activity(name=name)(run_on_app_loop)
 
     # If called without parentheses, fn will be the function
     if fn is not None:

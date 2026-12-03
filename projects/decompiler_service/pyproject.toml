@@ -21,7 +21,7 @@ dev = [
     "ruff>=0.9.2",
     "pytest>=9.0.3",
     "pytest-asyncio>=1.2.0",
-    "pyright>=1.1",
+    "ty>=1.1",
     "cabarchive>=0.2.4",
     "pyyaml>=6.0.2,<7.0.0",
 ]
@@ -38,3 +38,10 @@ common = { path = "../../libs/common", editable = true }
 
 [tool.pytest.ini_options]
 asyncio_default_fixture_loop_scope = "function"
+
+[tool.ty.environment]
+python-version = "3.13"
+python-platform = "linux"
+
+[tool.ty.src]
+include = ["decompiler_service"]

@@ -102,7 +102,7 @@ class WorkflowQueueMonitor:
         if not self._session:
             raise RuntimeError("Monitor must be used as async context manager")
 
-        queue_metrics = {}
+        queue_metrics: dict[str, dict[str, Any]] = {}
         total_queued = 0
         total_processing = 0
         total_consumers = 0

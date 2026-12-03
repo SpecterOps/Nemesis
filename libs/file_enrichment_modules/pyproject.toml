@@ -47,7 +47,7 @@ dev = [
     "ruff>=0.9.2",
     "pytest>=9.0.3",
     "pytest-asyncio>=1.2.0",
-    "pyright>=1.1",
+    "ty>=1.1",
 ]
 
 [build-system]
@@ -71,3 +71,19 @@ oscrypto = { git = "https://github.com/wbond/oscrypto.git", rev = "d5f3437" }
 [tool.pytest.ini_options]
 asyncio_default_fixture_loop_scope = "function"
 addopts = "--ignore=tests/integration"
+
+[tool.ty.environment]
+python-version = "3.13"
+python-platform = "linux"
+
+[tool.ty.src]
+include = ["file_enrichment_modules"]
+
+# Vendored from John the Ripper; keep it close to upstream rather than fixing its typing
+[[tool.ty.overrides]]
+include = ["file_enrichment_modules/office_doc/office2john.py"]
+
+[tool.ty.overrides.rules]
+missing-attribute = "ignore"
+missing-union-attribute = "ignore"
+invalid-argument-type = "ignore"

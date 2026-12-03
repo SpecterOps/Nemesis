@@ -87,7 +87,7 @@ def load_yaml_settings[S: BaseSettings](
     (command-line values) > environment variables `<env_prefix><KEY>` (nested keys joined by "__", e.g.
     NEMESIS_MYTHIC__DB__PATH; lists and tables as JSON) > the YAML file > the model's defaults."""
 
-    class _Bound(settings_cls):  # type: ignore[misc,valid-type]
+    class _Bound(settings_cls):  # ty: ignore[shadowed-type-variable, unsupported-base]
         model_config = SettingsConfigDict(
             **{
                 **settings_cls.model_config,

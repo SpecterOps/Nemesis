@@ -114,7 +114,7 @@ def estimate_container_size(path: str, limit: int | None = None) -> int:
                 return total_size
         elif py7zr.is_7zfile(path):
             with py7zr.SevenZipFile(path) as f:
-                return f.archiveinfo().uncompressed  # pyright: ignore[reportReturnType]
+                return f.archiveinfo().uncompressed
         elif tarfile.is_tarfile(path):
             return _tar_regular_file_total(path, stop_after=limit)
         else:

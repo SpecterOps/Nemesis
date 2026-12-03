@@ -85,7 +85,7 @@ def extract_bootkey(registry: OfflineRegistry) -> str | None:
             # The bootkey is available in the system object
             if hasattr(registry.system, "bootkey"):
                 return (
-                    registry.system.bootkey.hex()  # pyright: ignore[reportOptionalMemberAccess]
+                    registry.system.bootkey.hex()
                     if hasattr(registry.system.bootkey, "hex")
                     else str(registry.system.bootkey)
                 )
@@ -106,7 +106,7 @@ def _sha256_rounds(key: bytes, value: bytes, rounds: int = 1000) -> bytes:
 def _read_hive_value(hive_path: str, value_path: str) -> bytes | None:
     """Read one raw registry value with aiowinreg (the reader pypykatz uses), or None if it is missing."""
     with open(hive_path, "rb") as f:
-        value = AIOWinRegHive(f).get_value(value_path, False)
+        value = AIOWinRegHive(f).get_value(value_path, False)  # ty: ignore[invalid-argument-type]
     if not value or not isinstance(value[1], bytes):
         return None
     return value[1]
@@ -391,7 +391,7 @@ def process_sam_hive(sam_file: str, system_file: str | None) -> dict:
         if hasattr(registry, "sam") and registry.sam:
             sam_obj = registry.sam
             if hasattr(sam_obj, "secrets"):
-                for user in sam_obj.secrets:  # pyright: ignore[reportAttributeAccessIssue]
+                for user in sam_obj.secrets:
                     rid = getattr(user, "rid", None)
                     meta = user_metadata.get(rid, {}) if rid else {}
 
@@ -816,11 +816,11 @@ def process_system_hive(system_file: str) -> dict:
 
             # Get computer name if available
             if hasattr(system_obj, "machinename"):
-                results["computer_name"] = system_obj.machinename  # pyright: ignore[reportAttributeAccessIssue]
+                results["computer_name"] = system_obj.machinename
 
             # Get current control set info if available
             if hasattr(system_obj, "currentcontrol"):
-                results["current_control_set"] = system_obj.currentcontrol  # pyright: ignore[reportAttributeAccessIssue]
+                results["current_control_set"] = system_obj.currentcontrol
 
         results["services"] = get_installed_services(system_file, INTERESTING_SERVICES)
 

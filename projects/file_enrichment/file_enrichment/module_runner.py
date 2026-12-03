@@ -36,7 +36,7 @@ from common.logger import get_logger
 from file_enrichment.settings import get_settings
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Coroutine
 
 logger = get_logger(__name__)
 
@@ -69,7 +69,7 @@ class ModuleRunnerSaturatedError(RuntimeError):
 
 def _run_on_loop(
     loop: asyncio.AbstractEventLoop,
-    coro_factory: Callable[[], Awaitable[Any]],
+    coro_factory: Callable[[], Coroutine[Any, Any, Any]],
     context: contextvars.Context,
     on_done: Callable[[], None] | None = None,
 ) -> concurrent.futures.Future:
@@ -86,7 +86,7 @@ def _run_on_loop(
                 on_done()
             return
         try:
-            task = loop.create_task(coro_factory())  # pyright: ignore[reportArgumentType]
+            task = loop.create_task(coro_factory())
         except BaseException as e:
             if on_done:
                 on_done()
@@ -388,8 +388,8 @@ async def _wait_until(waiter: asyncio.Future, deadline: Callable[[], float], lab
 
 def _pool_factory_like(main_pool: asyncpg.Pool, max_size: int) -> Callable[[], Awaitable[asyncpg.Pool]]:
     """A factory for small pools with the main pool's connection settings (created on the calling loop)."""
-    connect_args = main_pool._connect_args  # pyright: ignore[reportAttributeAccessIssue]
-    connect_kwargs = main_pool._connect_kwargs  # pyright: ignore[reportAttributeAccessIssue]
+    connect_args = main_pool._connect_args
+    connect_kwargs = main_pool._connect_kwargs
 
     async def create() -> asyncpg.Pool:
         pool = await asyncpg.create_pool(

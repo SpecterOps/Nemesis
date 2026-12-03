@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime
+from typing import cast
 from uuid import UUID
 
 import asyncpg
@@ -168,6 +169,11 @@ app = FastAPI(lifespan=lifespan)
 # dapr_app = DaprApp(app) # for pub/sub, if used
 
 
+def _mock_activity_ctx() -> WorkflowActivityContext:
+    """Placeholder context for calling activity functions directly, outside a workflow."""
+    return cast(WorkflowActivityContext, type("MockContext", (), {})())
+
+
 # Workflow Activities
 
 
@@ -280,7 +286,7 @@ def finding_triage_workflow(ctx: DaprWorkflowContext, workflow_input: dict):
             )
 
             yield ctx.call_activity(
-                insert_triage_result,  # pyright: ignore[reportArgumentType]
+                insert_triage_result,
                 input={
                     "finding_id": finding_id,
                     "triage_result": result.model_dump(),
@@ -294,7 +300,7 @@ def finding_triage_workflow(ctx: DaprWorkflowContext, workflow_input: dict):
         #         If we hit this number of the same triage values for the same file, all future findings get that value
         consensus_threshold = load_settings(TaskSettings).triage_consensus_threshold
         consensus = yield ctx.call_activity(
-            check_consensus_activity,  # pyright: ignore[reportArgumentType]
+            check_consensus_activity,
             input=jsonable({"object_id": object_id, "threshold": consensus_threshold}),
         )
 
@@ -314,7 +320,7 @@ def finding_triage_workflow(ctx: DaprWorkflowContext, workflow_input: dict):
             )
 
             yield ctx.call_activity(
-                insert_triage_result,  # pyright: ignore[reportArgumentType]
+                insert_triage_result,
                 input={
                     "finding_id": finding_id,
                     "triage_result": result.model_dump(),
@@ -351,7 +357,7 @@ def finding_triage_workflow(ctx: DaprWorkflowContext, workflow_input: dict):
             )
 
             yield ctx.call_activity(
-                insert_triage_result,  # pyright: ignore[reportArgumentType]
+                insert_triage_result,
                 input={"finding_id": finding_id, "triage_result": result.model_dump()},
             )
             return
@@ -537,8 +543,8 @@ async def get_llm_spend_data():
 async def _run_summarization_task(object_id: UUID):
     """Background task for text summarization."""
     try:
-        mock_ctx = type("MockContext", (), {})()
-        result = await asyncio.to_thread(summarize_text, mock_ctx, {"object_id": object_id})  # pyright: ignore[reportArgumentType]
+        mock_ctx = _mock_activity_ctx()
+        result = await asyncio.to_thread(summarize_text, mock_ctx, {"object_id": object_id})
         logger.info("Text summarization completed", object_id=object_id, success=result.get("success"))
     except Exception:
         logger.exception(message="Error in background text summarization", object_id=object_id)
@@ -571,10 +577,10 @@ async def run_credential_analysis(request: dict):
         object_id = as_uuid(request["object_id"])
 
         # Create a mock workflow context for compatibility
-        mock_ctx = type("MockContext", (), {})()
+        mock_ctx = _mock_activity_ctx()
 
         # Run in background task - don't wait for completion
-        asyncio.create_task(asyncio.to_thread(analyze_credentials, mock_ctx, {"object_id": object_id}))  # pyright: ignore[reportArgumentType]
+        asyncio.create_task(asyncio.to_thread(analyze_credentials, mock_ctx, {"object_id": object_id}))
 
         return {"success": True, "message": "Credential analysis started in background"}
 
@@ -592,10 +598,10 @@ async def run_dotnet_analysis(request: dict):
         object_id = as_uuid(request["object_id"])
 
         # Create a mock workflow context for compatibility
-        mock_ctx = type("MockContext", (), {})()
+        mock_ctx = _mock_activity_ctx()
 
         # Run in background task - don't wait for completion
-        asyncio.create_task(asyncio.to_thread(analyze_dotnet_assembly, mock_ctx, {"object_id": object_id}))  # pyright: ignore[reportArgumentType]
+        asyncio.create_task(asyncio.to_thread(analyze_dotnet_assembly, mock_ctx, {"object_id": object_id}))
 
         return {"success": True, "message": ".NET analysis started in background"}
 
@@ -615,11 +621,11 @@ async def run_translation(request: dict):
         target_language = request.get("target_language", "English")
 
         # Create a mock workflow context for compatibility
-        mock_ctx = type("MockContext", (), {})()
+        mock_ctx = _mock_activity_ctx()
 
         # Run in background task - don't wait for completion
         asyncio.create_task(
-            asyncio.to_thread(translate_text, mock_ctx, {"object_id": object_id, "target_language": target_language})  # pyright: ignore[reportArgumentType]
+            asyncio.to_thread(translate_text, mock_ctx, {"object_id": object_id, "target_language": target_language})
         )
 
         return {"success": True, "message": f"Translation to {target_language} started in background"}
@@ -642,12 +648,12 @@ def run_report_generator(request: dict):
         max_tokens = request.get("max_tokens", 150000)
 
         # Create a mock workflow context for compatibility
-        mock_ctx = type("MockContext", (), {})()
+        mock_ctx = _mock_activity_ctx()
 
         from agents.tasks.reporting_agent import generate_report
 
         result = generate_report(
-            mock_ctx,  # pyright: ignore[reportArgumentType]
+            mock_ctx,
             {
                 "report_data": report_data,
                 "report_type": report_type,

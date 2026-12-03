@@ -661,7 +661,7 @@ class TestDomainBackupKey:
 
         # Test with non-bytes key data should be caught by Pydantic
         with pytest.raises(ValueError):
-            DomainBackupKey(guid=guid, key_data="not_bytes")  # type: ignore
+            DomainBackupKey(guid=guid, key_data="not_bytes")
 
     def test_decrypt_masterkey_file_unexpected_key_length(self, get_file_path):
         """Test decrypting masterkey with unexpected decrypted key length."""

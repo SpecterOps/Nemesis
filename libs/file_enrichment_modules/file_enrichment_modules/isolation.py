@@ -195,7 +195,8 @@ class _Worker:
             self._closed = True
             os.close(self._responses)
             try:
-                self.process.stdin.close()  # type: ignore[union-attr]
+                if self.process.stdin is not None:
+                    self.process.stdin.close()
             except OSError:
                 pass
 

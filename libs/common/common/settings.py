@@ -90,7 +90,7 @@ class LoggingSettings(ServiceSettings):
 
     @property
     def numeric_log_level(self) -> int:
-        return logging.getLevelName(self.log_level)
+        return logging.getLevelNamesMapping()[self.log_level]
 
 
 class TracingSettings(ServiceSettings):

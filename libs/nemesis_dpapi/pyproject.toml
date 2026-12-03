@@ -25,7 +25,7 @@ dev = [
     "pytest-asyncio>=0.25.0",
     "pytest-cov>=6.3.0",
     "pytest-benchmark>=5.1.0",
-    "pyright>=1.1",
+    "ty>=1.1",
 ]
 
 [build-system]
@@ -52,3 +52,10 @@ testpaths = ["tests"]
 python_files = ["test_*.py", "bench_*.py"]
 
 asyncio_default_fixture_loop_scope = "function"
+
+[tool.ty.environment]
+python-version = "3.13"
+python-platform = "linux"
+
+[tool.ty.src]
+include = ["nemesis_dpapi"]

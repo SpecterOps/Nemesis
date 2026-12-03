@@ -145,7 +145,7 @@ async def test_too_many_stuck_calls_fail_fast_and_fail_the_healthcheck(monkeypat
         with pytest.raises(ModuleRunnerSaturatedError):
             await runner.run("next.process", AsyncMock(), timeout=5)
         response = await health.healthcheck()
-        assert response.status_code == 503  # pyright: ignore[reportAttributeAccessIssue]
+        assert response.status_code == 503
     finally:
         release.set()
     await _wait_until(lambda: not runner.saturated)
@@ -200,7 +200,7 @@ async def test_closed_runner_refuses_calls():
 async def test_modules_get_the_pool_of_the_loop_they_run_on():
     main_pool = SimpleNamespace(name="main")
     runner = ModuleRunner(workers=1)
-    runner.pool_proxy = LoopLocalPool(main_pool, runner.main_loop)  # pyright: ignore[reportArgumentType]
+    runner.pool_proxy = LoopLocalPool(main_pool, runner.main_loop)  # ty: ignore[invalid-argument-type]
     created = []
 
     async def worker_pool():

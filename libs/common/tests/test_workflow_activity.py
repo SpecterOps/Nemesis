@@ -36,7 +36,7 @@ def app_loop():
     loop.call_soon_threadsafe(loop.stop)
     thread.join(timeout=5)
     loop.close()
-    setup.set_workflow_runtime_loop(None)  # pyright: ignore[reportArgumentType]
+    setup.set_workflow_runtime_loop(None)  # ty: ignore[invalid-argument-type]
 
 
 def test_async_activity_is_registered_as_async(registered):
@@ -92,7 +92,7 @@ def test_activity_runs_inline_when_already_on_the_app_loop(registered):
         try:
             return await registered["where"](None), asyncio.get_running_loop()
         finally:
-            setup.set_workflow_runtime_loop(None)  # pyright: ignore[reportArgumentType]
+            setup.set_workflow_runtime_loop(None)  # ty: ignore[invalid-argument-type]
 
     ran_on, current = asyncio.run(main())
     assert ran_on is current
@@ -142,7 +142,7 @@ def test_sync_activity_is_registered_unchanged(registered):
 
 
 def test_async_activity_without_loop_fails_clearly(registered):
-    setup.set_workflow_runtime_loop(None)  # pyright: ignore[reportArgumentType]
+    setup.set_workflow_runtime_loop(None)  # ty: ignore[invalid-argument-type]
 
     @setup.workflow_activity
     async def orphan(ctx):
@@ -157,12 +157,12 @@ def test_real_registration_is_async():
     async def probe(ctx, value):
         return value
 
-    registry = setup.wf_runtime._WorkflowRuntime__worker._registry  # pyright: ignore[reportAttributeAccessIssue]
+    registry = setup.wf_runtime._WorkflowRuntime__worker._registry  # ty: ignore[missing-attribute]
     assert is_async_callable(registry.get_activity("nemesis_test_probe"))
 
 
 def test_runtime_uses_the_configured_limits():
-    options = setup.wf_runtime._WorkflowRuntime__worker.concurrency_options  # pyright: ignore[reportAttributeAccessIssue]
+    options = setup.wf_runtime._WorkflowRuntime__worker.concurrency_options  # ty: ignore[missing-attribute]
     assert options.maximum_concurrent_activity_work_items == setup.WORKFLOW_MAX_CONCURRENT_ACTIVITIES
     assert options.maximum_concurrent_orchestration_work_items == setup.WORKFLOW_MAX_CONCURRENT_ORCHESTRATIONS
     assert options.maximum_thread_pool_workers == setup.WORKFLOW_THREAD_POOL_WORKERS

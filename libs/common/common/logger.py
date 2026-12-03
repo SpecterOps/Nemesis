@@ -5,6 +5,7 @@ import warnings
 import structlog
 from common.settings import LoggingSettings, cached_settings
 from structlog.stdlib import ProcessorFormatter
+from structlog.typing import EventDict, Processor
 
 # Ignore DeprecationWarnings from third-party packages (site-packages)
 warnings.filterwarnings("ignore", category=DeprecationWarning, module=r".*site-packages.*")
@@ -19,7 +20,7 @@ WORKFLOW_RUNTIME_LOG_LEVEL = _logging_settings.workflow_runtime_log_level
 WORKFLOW_CLIENT_LOG_LEVEL = _logging_settings.workflow_client_log_level
 
 
-def add_callsite_from_record(_logger: logging.Logger, _method_name: str, event_dict: dict) -> dict:
+def add_callsite_from_record(_logger: logging.Logger, _method_name: str, event_dict: EventDict) -> EventDict:
     record = event_dict.get("_record")
     if record is not None:
         event_dict.setdefault("logger", record.name)
@@ -29,7 +30,7 @@ def add_callsite_from_record(_logger: logging.Logger, _method_name: str, event_d
     return event_dict
 
 
-foreign_pre_chain = [
+foreign_pre_chain: list[Processor] = [
     add_callsite_from_record,
     structlog.stdlib.add_log_level,
     structlog.processors.StackInfoRenderer(),

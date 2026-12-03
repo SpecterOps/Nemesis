@@ -14,7 +14,7 @@ thousands of listings per source. These helpers return one folder level at a tim
 Folder paths are the UI form: leading slashes stripped, '/'-separated, '' for the root.
 """
 
-from typing import Any
+from typing import Any, LiteralString
 
 from psycopg import Connection
 from psycopg.rows import TupleRow
@@ -52,12 +52,13 @@ def list_sources(pool: ConnectionPool[Connection[TupleRow]]) -> list[dict[str, A
 
 def _child_folders(cur, source: str, folder: str, max_folders: int) -> tuple[list[str], bool]:
     """Names of the immediate sub-folders of `folder` (C/byte order), and whether the list was truncated."""
+    params: dict[str, Any]
     if folder:
         lower = folder + "/"  # descendants' parents are 'folder/...'
         upper = folder + "0"  # '0' is the byte after '/'
         offset = len(folder) + 2  # 1-based start of the part after 'folder/'
         range_cond = f"{PARENT} > %(lower)s AND {PARENT} < %(upper)s"
-        params: dict[str, Any] = {"source": source, "lower": lower, "upper": upper}
+        params = {"source": source, "lower": lower, "upper": upper}
     else:
         offset = 1
         range_cond = f"{PARENT} > ''"
@@ -120,7 +121,7 @@ def list_children(
     limit = max(1, min(limit, MAX_PAGE_SIZE))
     search = (search or "").strip()
 
-    file_conds = ["source = %(source)s", f"{PARENT} = %(folder)s"]
+    file_conds: list[LiteralString] = ["source = %(source)s", f"{PARENT} = %(folder)s"]
     params: dict[str, Any] = {"source": source, "folder": folder, "limit": limit + 1}
     if search:
         file_conds.append("regexp_replace(path, '^.*/', '') ILIKE %(pattern)s")
@@ -191,7 +192,7 @@ def list_collection_paths(
     offset = max(0, offset)
     search = (search or "").strip()
 
-    conds = ["source = %(source)s", "status = %(status)s"]
+    conds: list[LiteralString] = ["source = %(source)s", "status = %(status)s"]
     params: dict[str, Any] = {"source": source, "status": COLLECTION_STATUS, "limit": limit, "offset": offset}
     if search:
         conds.append("path ILIKE %(pattern)s")

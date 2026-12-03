@@ -4,6 +4,7 @@ Everything here runs in a resource-limited worker process (see CertificateAnalyz
 module must stay importable without the storage/database stack.
 """
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -102,7 +103,7 @@ def _new_encryption_info(is_encrypted: bool | None) -> dict:
     }
 
 
-def _try_passwords(load, info: dict, passwords) -> object | None:
+def _try_passwords[T](load: Callable[[bytes | None], T], info: dict, passwords) -> T | None:
     """Call load(password) for each candidate (None = no password) until one works.
 
     Records the working password in `info` and returns what `load` returned, or None when nothing worked.
@@ -175,7 +176,7 @@ def _parse_pkcs12(data: bytes, result: dict) -> dict:
             info["is_encrypted"] = False
             info["password_found"] = None
 
-    private_key, certificate, additional_certificates = loaded  # type: ignore[misc]
+    private_key, certificate, additional_certificates = loaded
     certificates = [c for c in [certificate, *(additional_certificates or [])] if c is not None]
     _add_certificates_and_key(result, certificates, private_key)
     return result

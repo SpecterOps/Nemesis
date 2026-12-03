@@ -51,8 +51,8 @@ def _decoded_size(batch: pa.RecordBatch) -> int:
     total = 0
     for column in batch.columns:
         if pa.types.is_dictionary(column.type):
-            lengths = pc.binary_length(column.dictionary)
-            total += pc.sum(pc.take(lengths, column.indices)).as_py() or 0
+            lengths = pc.binary_length(column.dictionary)  # ty: ignore[missing-attribute]
+            total += pc.sum(pc.take(lengths, column.indices)).as_py() or 0  # ty: ignore[missing-attribute]
             total += column.indices.nbytes
         else:
             total += column.nbytes
@@ -65,9 +65,9 @@ def _truncate_for_display(batch: pa.RecordBatch, limit: int = SAMPLE_CELL_CHARS)
     for column in batch.columns:
         values = column.dictionary if pa.types.is_dictionary(column.type) else column
         if pa.types.is_string(values.type) or pa.types.is_large_string(values.type):
-            values = pc.utf8_slice_codeunits(values, 0, limit)
+            values = pc.utf8_slice_codeunits(values, 0, limit)  # ty: ignore[missing-attribute]
         elif pa.types.is_binary(values.type) or pa.types.is_large_binary(values.type):
-            values = pc.binary_slice(values, 0, limit)
+            values = pc.binary_slice(values, 0, limit)  # ty: ignore[missing-attribute]
         if pa.types.is_dictionary(column.type):
             column = pa.DictionaryArray.from_arrays(column.indices, values)
         else:
@@ -91,7 +91,7 @@ class ParquetFileParser(EnrichmentModule):
     def __init__(self):
         self.storage = StorageMinio()
 
-        self.asyncpg_pool = None  # type: ignore
+        self.asyncpg_pool = None
 
         # the workflows this module should automatically run in
         self.workflows = ["default"]

@@ -594,7 +594,7 @@ class FileFeatureExtractor:
         created_time: str | None = None,
         modified_time: str | None = None,
         accessed_time: str | None = None,
-    ) -> dict[str, float]:
+    ) -> dict[str, float | str]:
         features = {}
 
         try:
@@ -693,7 +693,7 @@ class FileFeatureExtractor:
         created_time: str | None = None,
         modified_time: str | None = None,
         accessed_time: str | None = None,
-    ) -> dict[str, float]:
+    ) -> dict[str, float | str]:
         """
         Extract population-based features including time patterns
         """
@@ -855,7 +855,7 @@ class FileFeatureExtractor:
         created_time: str | None = None,
         modified_time: str | None = None,
         accessed_time: str | None = None,
-    ) -> dict[str, float]:
+    ) -> dict[str, float | str]:
         """
         Extract features for an individual file from file metadata.
 

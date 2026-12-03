@@ -15,7 +15,7 @@ class FilenameScanner(EnrichmentModule):
     def __init__(self):
         self.workflows = ["default"]
 
-        self.asyncpg_pool = None  # type: ignore
+        self.asyncpg_pool = None
 
         # List of sensitive terms to check for in filenames
         self.sensitive_terms = [

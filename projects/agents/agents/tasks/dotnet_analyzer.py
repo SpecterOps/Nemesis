@@ -29,32 +29,32 @@ from pydantic_ai import Agent, RunContext
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import UsageLimits
-from pythonnet import load  # type: ignore [import-untyped]
+from pythonnet import load
 
 logger = structlog.get_logger(__name__)
 
 # Load .NET runtime
 load("coreclr")
 
-import clr  # type: ignore [import-untyped] # noqa: E402
+import clr  # noqa: E402
 
 # Add references to .NET libraries
 lib_dir = Path(__file__).parent.parent / "lib"
 sys.path.append(str(lib_dir))
 
-clr.AddReference("ICSharpCode.Decompiler")  # pyright: ignore[reportAttributeAccessIssue]
-clr.AddReference("Mono.Cecil")  # pyright: ignore[reportAttributeAccessIssue]
+clr.AddReference("ICSharpCode.Decompiler")  # ty: ignore[missing-attribute]
+clr.AddReference("Mono.Cecil")  # ty: ignore[missing-attribute]
 
-from ICSharpCode.Decompiler import (  # type: ignore [import-not-found] # noqa: E402
+from ICSharpCode.Decompiler import (  # ty: ignore[import-not-found] # noqa: E402
     DecompilerSettings,
 )
-from ICSharpCode.Decompiler.CSharp import (  # type: ignore [import-not-found] # noqa: E402
+from ICSharpCode.Decompiler.CSharp import (  # ty: ignore[import-not-found] # noqa: E402
     CSharpDecompiler,
 )
-from ICSharpCode.Decompiler.Metadata import (  # type: ignore [import-not-found] # noqa: E402
+from ICSharpCode.Decompiler.Metadata import (  # ty: ignore[import-not-found] # noqa: E402
     MetadataTokenHelpers,
 )
-from Mono.Cecil import AssemblyDefinition  # type: ignore [import-not-found] # noqa: E402
+from Mono.Cecil import AssemblyDefinition  # ty: ignore[import-not-found] # noqa: E402
 
 # Helper functions (adapted from dotnet_reversing/reversing.py)
 
@@ -69,9 +69,10 @@ def _get_decompiler(path: Path | str) -> CSharpDecompiler:
     return CSharpDecompiler(str(path), settings)
 
 
-def _decompile_token(path: Path | str, token: int) -> str:
-    entity_handle = MetadataTokenHelpers.TryAsEntityHandle(token.ToUInt32())  # type: ignore [attr-defined]
-    return _get_decompiler(path).DecompileAsString(entity_handle)  # type: ignore [no-any-return]
+def _decompile_token(path: Path | str, token: t.Any) -> str:
+    """Decompile the entity for a Mono.Cecil MetadataToken."""
+    entity_handle = MetadataTokenHelpers.TryAsEntityHandle(token.ToUInt32())
+    return _get_decompiler(path).DecompileAsString(entity_handle)
 
 
 def _find_references(assembly: AssemblyDefinition, search: str) -> list[str]:
@@ -123,7 +124,7 @@ class DotnetReversing:
     def decompile_module(self) -> str:
         """Decompile the entire module and return the decompiled code as a string."""
         logger.info(f"decompile_module({self.file_path})")
-        return _get_decompiler(self.file_path).DecompileWholeModuleAsString()  # type: ignore [no-any-return]
+        return _get_decompiler(self.file_path).DecompileWholeModuleAsString()
 
     def decompile_type(self, type_name: str) -> str:
         """Decompile a specific type and return the decompiled code as a string."""
@@ -489,7 +490,7 @@ Provide analysis in markdown format with actionable security findings."""
                     model=model,
                     system_prompt=current_prompt,
                     output_type=DotNetAnalysisResponse,
-                    instrument=ModelManager.is_instrumentation_enabled(),
+                    capabilities=ModelManager.instrumentation_capabilities(),
                     retries=3,
                     model_settings=ModelSettings(
                         temperature=self.llm_temperature,
@@ -538,8 +539,8 @@ Prioritize findings by exploitability and business impact.
                     ".NET analysis LLM analysis completed",
                     object_id=object_id,
                     total_tokens=result.usage().total_tokens,
-                    request_tokens=result.usage().request_tokens,
-                    response_tokens=result.usage().response_tokens,
+                    request_tokens=result.usage().input_tokens,
+                    response_tokens=result.usage().output_tokens,
                 )
 
                 analysis = result.output.analysis

@@ -25,7 +25,7 @@ class ContainerContentsAnalyzer(EnrichmentModule):
         # Configuration for container extraction
         self.extracted_archive_size_limit = 1_073_741_824  # 1GB default
 
-        self.asyncpg_pool = None  # type: ignore
+        self.asyncpg_pool = None
 
     async def should_process(self, object_id: UUID, file_path: str | None = None) -> bool:
         """Determine if this module should run."""

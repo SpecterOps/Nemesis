@@ -45,7 +45,7 @@ class FakeContext:
 
 
 def run_workflow(ctx: FakeContext, workflow_input: dict, replies: list):
-    gen = agents_main.finding_triage_workflow.__wrapped__(ctx, workflow_input)  # pyright: ignore[reportFunctionMemberAccess]
+    gen = agents_main.finding_triage_workflow.__wrapped__(ctx, workflow_input)
     next(gen)
     for reply in replies:
         try:

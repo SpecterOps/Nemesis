@@ -1,4 +1,3 @@
-# pyright: reportAttributeAccessIssue=false
 import asyncio
 import json
 import os

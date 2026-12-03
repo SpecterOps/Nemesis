@@ -1,5 +1,4 @@
 """Chatbot agent for interactive querying of Nemesis data."""
-# pyright: reportAttributeAccessIssue=false
 
 import asyncio
 import os
@@ -21,7 +20,7 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from pydantic_ai import Agent
-from pydantic_ai.mcp import MCPServerStreamableHTTP
+from pydantic_ai.mcp import MCPServerStreamableHTTP  # ty: ignore[deprecated]
 from pydantic_ai.settings import ModelSettings
 
 logger = structlog.get_logger(__name__)
@@ -404,14 +403,14 @@ This order ensures you check the most relevant credential sources first before f
             conversation += f"User: {request.message}\n\nAssistant:"
 
             # Connect to MCP HTTP server (genai-toolbox running on http://127.0.0.1:5000/mcp)
-            mcp_server = MCPServerStreamableHTTP(url="http://127.0.0.1:5000/mcp")
+            mcp_server = MCPServerStreamableHTTP(url="http://127.0.0.1:5000/mcp")  # ty: ignore[deprecated]
 
             # Create agent with MCP tools
             agent = Agent(
                 model=model,
                 system_prompt=current_prompt,
                 toolsets=[mcp_server],
-                instrument=ModelManager.is_instrumentation_enabled(),
+                capabilities=ModelManager.instrumentation_capabilities(),
                 retries=5,  # Increased from 2 to handle transient MCP tool failures
                 model_settings=ModelSettings(temperature=request.temperature),
             )

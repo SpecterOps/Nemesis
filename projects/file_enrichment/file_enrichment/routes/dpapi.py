@@ -61,26 +61,26 @@ class PlaintextMasterKeyMonitor(DpapiObserver):
         """Initialize the monitor with a reference to the DpapiManager."""
         self.dpapi_manager = dpapi_manager
 
-    async def update(self, evnt: DpapiEvent) -> None:
+    async def update(self, event: DpapiEvent) -> None:
         """Called when a DPAPI event occurs."""
-        if isinstance(evnt, NewPlaintextMasterKeyEvent):
+        if isinstance(event, NewPlaintextMasterKeyEvent):
             logger.info(
                 "New plaintext masterkey detected, checking for state_keys to decrypt",
-                event_type=type(evnt).__name__,
-                masterkey_guid=evnt.masterkey_guid,
+                event_type=type(event).__name__,
+                masterkey_guid=event.masterkey_guid,
             )
 
             # Everything below stays within the masterkey's project
-            project = evnt.project
+            project = event.project
 
             # Get the masterkey to check its type
-            masterkeys = await self.dpapi_manager.get_masterkeys(guid=evnt.masterkey_guid, project=project)
+            masterkeys = await self.dpapi_manager.get_masterkeys(guid=event.masterkey_guid, project=project)
             masterkey_type = masterkeys[0].masterkey_type.value if masterkeys else None
 
             # Try to decrypt chrome_keys with this masterkey
             assert global_vars.asyncpg_pool is not None
             chrome_key_result = await retry_decrypt_chrome_keys_for_masterkey(
-                evnt.masterkey_guid,
+                event.masterkey_guid,
                 self.dpapi_manager,
                 global_vars.asyncpg_pool,
                 masterkey_type,
@@ -89,14 +89,14 @@ class PlaintextMasterKeyMonitor(DpapiObserver):
 
             logger.debug(
                 "Completed retroactive chrome_key decryption",
-                masterkey_guid=evnt.masterkey_guid,
+                masterkey_guid=event.masterkey_guid,
                 masterkey_type=masterkey_type,
                 result=chrome_key_result,
             )
 
             # Then try to decrypt any state keys with this masterkey
             result = await retry_decrypt_state_keys_for_masterkey(
-                evnt.masterkey_guid,
+                event.masterkey_guid,
                 self.dpapi_manager,
                 global_vars.asyncpg_pool,
                 masterkey_type,
@@ -105,7 +105,7 @@ class PlaintextMasterKeyMonitor(DpapiObserver):
 
             logger.debug(
                 "Completed retroactive state_key decryption",
-                masterkey_guid=evnt.masterkey_guid,
+                masterkey_guid=event.masterkey_guid,
                 masterkey_type=masterkey_type,
                 result=result,
             )
@@ -114,7 +114,7 @@ class PlaintextMasterKeyMonitor(DpapiObserver):
             # key/abe rows when a state key progressed with it
             state_keys_progressed = bool(result and result["state_keys_progressed"] > 0)
             chromium_data_result = await retry_decrypt_chromium_data(
-                evnt.masterkey_guid,
+                event.masterkey_guid,
                 self.dpapi_manager,
                 global_vars.asyncpg_pool,
                 masterkey_type,
@@ -124,7 +124,7 @@ class PlaintextMasterKeyMonitor(DpapiObserver):
 
             logger.debug(
                 "Completed retroactive chromium data decryption",
-                masterkey_guid=evnt.masterkey_guid,
+                masterkey_guid=event.masterkey_guid,
                 masterkey_type=masterkey_type,
                 result=chromium_data_result,
             )

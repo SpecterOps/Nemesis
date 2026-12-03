@@ -23,7 +23,7 @@ dev = [
     "ruff>=0.9.2",
     "pytest>=8.4.2",
     "pytest-asyncio>=1.2.0",
-    "pyright>=1.1",
+    "ty>=1.1",
 ]
 
 [build-system]
@@ -40,3 +40,10 @@ constraint-dependencies = ["pyasn1>=0.6.3"]
 nemesis_dpapi = { path = "../nemesis_dpapi", editable = true }
 file_linking = { path = "../file_linking", editable = true }
 common = { path = "../common", editable = true }
+
+[tool.ty.environment]
+python-version = "3.13"
+python-platform = "linux"
+
+[tool.ty.src]
+include = ["chromium"]

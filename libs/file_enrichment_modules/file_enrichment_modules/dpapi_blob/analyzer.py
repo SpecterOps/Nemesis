@@ -27,7 +27,7 @@ class DpapiBlobAnalyzer(EnrichmentModule):
     def __init__(self):
         self.storage = StorageMinio()
 
-        self.asyncpg_pool = None  # type: ignore
+        self.asyncpg_pool = None
         self.size_limit = 50000000  # only check the first 50 megs for DPAPI blobs, for performance
         self.max_blobs = 100
         self.dpapi_manager: DpapiManager = None  # type: ignore

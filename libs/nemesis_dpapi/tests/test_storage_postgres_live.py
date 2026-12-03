@@ -141,7 +141,7 @@ async def test_reingest_is_idempotent_and_publishes_nothing(pool, project, get_f
             async def update(self, event):
                 events.append(event)
 
-        await manager.subscribe(Recorder())  # pyright: ignore[reportArgumentType]
+        await manager.subscribe(Recorder())  # ty: ignore[invalid-argument-type]
         await manager.upsert_masterkey(file_record(get_file_path), project=project)
         await manager.upsert_masterkey(lsass_record(), project=project)
 

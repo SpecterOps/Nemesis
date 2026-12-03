@@ -12,7 +12,7 @@ of findings, so every query here is written to make a single pass over each tabl
 """
 
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, LiteralString
 
 from common.logger import get_logger
 from common.models2.api import UNKNOWN_SOURCE
@@ -66,7 +66,7 @@ SEVERITY_LEVEL_SQL = """
 FAILED_WORKFLOW_STATUSES_SQL = "('FAILED', 'failed', 'ERROR', 'error', 'TIMEOUT', 'timeout')"
 
 
-def _end_date_condition(column: str, end_date: date | datetime) -> tuple[str, Any]:
+def _end_date_condition(column: LiteralString, end_date: date | datetime) -> tuple[LiteralString, Any]:
     """Upper-bound filter on `column` that keeps the whole end day for date-only end dates.
 
     A plain date (or a datetime at exactly midnight, which is how "2026-11-19" arrives through a
@@ -84,9 +84,9 @@ def _file_filters(
     project: str | None = None,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
-) -> tuple[list[str], list[Any]]:
+) -> tuple[list[LiteralString], list[Any]]:
     """Build WHERE conditions (on alias `fe` = files_enriched) for the common report filters."""
-    conditions: list[str] = []
+    conditions: list[LiteralString] = []
     params: list[Any] = []
     if project:
         conditions.append("fe.project = %s")
@@ -101,7 +101,7 @@ def _file_filters(
     return conditions, params
 
 
-def _where(conditions: list[str]) -> str:
+def _where(conditions: list[LiteralString]) -> LiteralString:
     return " AND ".join(conditions) if conditions else "TRUE"
 
 
@@ -109,7 +109,9 @@ def _timeline_days(today: date) -> list[date]:
     return [today - timedelta(days=offset) for offset in range(TIMELINE_DAYS - 1, -1, -1)]
 
 
-def _source_stats(cur, conditions: list[str], params: list[Any]) -> list[tuple[str, int, int | None, Any, int, int]]:
+def _source_stats(
+    cur, conditions: list[LiteralString], params: list[Any]
+) -> list[tuple[str, int, int | None, Any, int, int]]:
     """Per-source (UPPER(source)) file and finding statistics in two table scans.
 
     Files without a known origin are stored as ``unknown://unknown`` and appear as that one bucket.
@@ -262,7 +264,7 @@ def get_source_report_data(
     source_name_upper = source_name.upper()
 
     date_conditions, date_params = _file_filters(None, start_date, end_date)
-    conditions = ["UPPER(fe.source) = %s", *date_conditions]
+    conditions: list[LiteralString] = ["UPPER(fe.source) = %s", *date_conditions]
     params: list[Any] = [source_name_upper, *date_params]
     where = _where(conditions)
 

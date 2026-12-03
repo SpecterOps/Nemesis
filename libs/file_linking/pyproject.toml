@@ -21,7 +21,7 @@ dev = [
     "ruff>=0.9.2",
     "pytest>=8.4.2",
     "pytest-asyncio>=1.2.0",
-    "pyright>=1.1",
+    "ty>=1.1",
 ]
 
 [build-system]
@@ -36,3 +36,10 @@ common = { path = "../common", editable = true }
 
 [tool.pytest.ini_options]
 asyncio_default_fixture_loop_scope = "function"
+
+[tool.ty.environment]
+python-version = "3.13"
+python-platform = "linux"
+
+[tool.ty.src]
+include = ["file_linking"]

@@ -62,7 +62,7 @@ class ChromeCookiesParser(EnrichmentModule):
 
         self.dpapi_manager: DpapiManager = None  # type: ignore
         self.loop: asyncio.AbstractEventLoop = None  # type: ignore
-        self.asyncpg_pool = None  # type: ignore
+        self.asyncpg_pool = None
 
         # Schema objects Chromium creates in every Cookies database
         self.required_schema = {"cookies": "table", "cookies_unique_index": "index"}

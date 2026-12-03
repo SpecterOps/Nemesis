@@ -23,7 +23,7 @@ class ContainerAnalyzer(EnrichmentModule):
     def __init__(self):
         self.storage = StorageMinio()
 
-        self.asyncpg_pool = None  # type: ignore
+        self.asyncpg_pool = None
         self.workflows = ["default"]
 
     async def should_process(self, object_id: UUID, file_path: str | None = None) -> bool:

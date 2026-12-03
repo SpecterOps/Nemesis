@@ -164,7 +164,7 @@ Return your findings as a structured list. If no credentials are found, return a
                 model=model,
                 system_prompt=current_prompt,
                 output_type=CredentialAnalysisResponse,
-                instrument=ModelManager.is_instrumentation_enabled(),
+                capabilities=ModelManager.instrumentation_capabilities(),
                 retries=3,
                 model_settings=ModelSettings(temperature=self.llm_temperature),
             )
@@ -178,8 +178,8 @@ Return your findings as a structured list. If no credentials are found, return a
                 "Credential LLM analysis completed",
                 object_id=object_id,
                 total_tokens=result.usage().total_tokens,
-                request_tokens=result.usage().request_tokens,
-                response_tokens=result.usage().response_tokens,
+                request_tokens=result.usage().input_tokens,
+                response_tokens=result.usage().output_tokens,
             )
 
             credentials = result.output.credentials

@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 from uuid import UUID
 
 import psycopg
-import pytsk3
+import pytsk3  # ty: ignore[import-not-found]
 from common.data_issues import DataIssueKind, log_data_issue
 from common.db import get_postgres_connection_str
 from common.file_details import tsk_meta_details, zip_member_details
@@ -643,9 +643,9 @@ class DDImageContainerExtractor(BaseContainerExtractor):
 
     @staticmethod
     def _is_allocated_partition(part: Any) -> bool:
-        flags = getattr(part, "flags", None)
+        flags: Any = getattr(part, "flags", None)
         try:
-            return bool(int(flags) & int(pytsk3.TSK_VS_PART_FLAG_ALLOC))  # type: ignore[arg-type]
+            return bool(int(flags) & int(pytsk3.TSK_VS_PART_FLAG_ALLOC))
         except (TypeError, ValueError):
             return flags == pytsk3.TSK_VS_PART_FLAG_ALLOC
 

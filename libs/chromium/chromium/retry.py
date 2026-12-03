@@ -223,7 +223,7 @@ async def _retry_decrypt_cookies(
     asyncpg_pool: asyncpg.Pool,
     *,
     project: str,
-    state_key_scope: tuple[str, str, str] | None = None,
+    state_key_scope: tuple[str, str | None, str] | None = None,
     dpapi_only: bool = False,
 ) -> dict:
     """Retry decrypting cookies that previously failed.
@@ -414,7 +414,7 @@ async def _retry_decrypt_logins(
     asyncpg_pool: asyncpg.Pool,
     *,
     project: str,
-    state_key_scope: tuple[str, str, str] | None = None,
+    state_key_scope: tuple[str, str | None, str] | None = None,
     dpapi_only: bool = False,
 ) -> dict:
     """Retry decrypting logins that previously failed.

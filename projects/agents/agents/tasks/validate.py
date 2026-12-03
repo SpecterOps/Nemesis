@@ -104,7 +104,7 @@ with this information (i.e., the risk). If it's not a true_positive omit this co
                 model=model,
                 system_prompt=current_prompt,
                 output_type=ValidateResponse,
-                instrument=ModelManager.is_instrumentation_enabled(),
+                capabilities=ModelManager.instrumentation_capabilities(),
                 retries=3,
                 model_settings=ModelSettings(temperature=self.llm_temperature),
             )
@@ -120,8 +120,8 @@ with this information (i.e., the risk). If it's not a true_positive omit this co
                 "Finding LLM validation completed",
                 file_path=file_path,
                 total_tokens=result.usage().total_tokens,
-                request_tokens=result.usage().request_tokens,
-                response_tokens=result.usage().response_tokens,
+                request_tokens=result.usage().input_tokens,
+                response_tokens=result.usage().output_tokens,
             )
 
             response = {

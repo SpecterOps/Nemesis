@@ -14,7 +14,7 @@ Handles MAM-compressed prefetch files (Windows 10+) via libscca.
 import tempfile
 from uuid import UUID
 
-import pyscca
+import pyscca  # ty: ignore[import-not-found]
 import yara_x
 from common.logger import get_logger
 from common.models import EnrichmentResult, Transform
@@ -44,7 +44,7 @@ class PrefetchAnalyzer(EnrichmentModule):
 
     def __init__(self):
         self.storage = StorageMinio()
-        self.asyncpg_pool = None  # type: ignore
+        self.asyncpg_pool = None
         self.workflows = ["default"]
 
         # YARA rule to detect prefetch files by magic bytes

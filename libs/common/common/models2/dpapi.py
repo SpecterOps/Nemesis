@@ -7,7 +7,7 @@ from uuid import UUID
 from common.data_issues import DataIssueKind, log_data_issue
 from common.logger import get_logger
 from common.models2.api import MAX_SOURCE_LENGTH, SOURCE_SCHEME_RE, ProjectName
-from nemesis_dpapi.types import Sid  # pyright: ignore[reportMissingImports]
+from nemesis_dpapi.types import Sid
 from pydantic import BaseModel, Discriminator, Field, Tag, field_serializer, field_validator
 
 logger = get_logger(__name__)

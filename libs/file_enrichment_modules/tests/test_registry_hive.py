@@ -1,4 +1,3 @@
-# pyright: reportAttributeAccessIssue=false
 """Tests for the registry_hive enrichment module.
 
 Test fixtures (SAM, SYSTEM, SECURITY hives) are from the NIST CFReDS project:

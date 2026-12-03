@@ -92,7 +92,7 @@ class CngFileAnalyzer(EnrichmentModule):
     def __init__(self):
         self.storage = StorageMinio()
 
-        self.asyncpg_pool = None  # type: ignore
+        self.asyncpg_pool = None
         self.dpapi_manager: DpapiManager = None  # type: ignore
         self.loop: asyncio.AbstractEventLoop = None  # type: ignore
         self.workflows = ["default"]

@@ -1,6 +1,7 @@
 import asyncio
 import re
 from contextlib import asynccontextmanager
+from typing import Any
 
 import apprise
 import common.helpers as helpers
@@ -31,7 +32,7 @@ apobj = apprise.Apprise()
 is_initialized = False
 
 # Global alert settings
-alert_settings = {
+alert_settings: dict[str, Any] = {
     "alerting_enabled": True,
     "minimum_severity": 4,
     "category_excluded": [],

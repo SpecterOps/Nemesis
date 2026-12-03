@@ -11,5 +11,5 @@ from pydantic import BaseModel
 
 
 class NemesisModel(BaseModel):
-    def model_dump(self, *, mode: Literal["json", "python"] | str = "json", **kwargs: Any) -> dict[str, Any]:  # pyright: ignore[reportIncompatibleMethodOverride]
+    def model_dump(self, *, mode: Literal["json", "python"] | str = "json", **kwargs: Any) -> dict[str, Any]:
         return super().model_dump(mode=mode, **kwargs)

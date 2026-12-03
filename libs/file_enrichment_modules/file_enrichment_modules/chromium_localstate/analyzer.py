@@ -29,7 +29,7 @@ class ChromeLocalStateParser(EnrichmentModule):
         self.workflows = ["default"]
 
         self.dpapi_manager: DpapiManager = None  # type: ignore
-        self.asyncpg_pool = None  # type: ignore
+        self.asyncpg_pool = None
 
         # Yara rule to check for Chrome Login Data tables
         self.yara_rule = yara_x.compile("""

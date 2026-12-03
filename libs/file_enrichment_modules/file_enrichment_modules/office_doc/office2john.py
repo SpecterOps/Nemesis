@@ -1,5 +1,4 @@
 #!/usr/bin/env python
-# pyright: reportOptionalMemberAccess=false, reportAttributeAccessIssue=false, reportCallIssue=false, reportArgumentType=false, reportUndefinedVariable=false, reportUnboundVariable=false
 
 # office2john.py from John the Ripper (https://github.com/openwall/john/blob/bleeding-jumbo/run/office2john.py)
 # This software is Copyright (c) 2012-2013 Dhiru Kholia <dhiru at openwall.com>
@@ -797,7 +796,7 @@ def process_file(filename, hashcat_format=True):
                         continue
                     if not PY3:
                         # We are only interested in strings
-                        if not isinstance(v, unicode):  # pyright: ignore[reportUndefinedVariable]
+                        if not isinstance(v, unicode):
                             continue
                     else:
                         if not isinstance(v, str):  # We are only interested in strings

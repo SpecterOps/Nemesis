@@ -14,7 +14,7 @@ from minio.error import S3Error
 
 # document_conversion.workflow imports activities that reach Dapr/SeaweedFS at import time
 _fake_workflow = types.ModuleType("document_conversion.workflow")
-_fake_workflow.document_conversion_workflow = MagicMock(name="document_conversion_workflow")  # pyright: ignore[reportAttributeAccessIssue]
+_fake_workflow.document_conversion_workflow = MagicMock(name="document_conversion_workflow")
 sys.modules.setdefault("document_conversion.workflow", _fake_workflow)
 
 with patch("common.storage.StorageS3", MagicMock()):  # extract_text creates one at import

@@ -43,7 +43,7 @@ class CertificateAnalyzer(EnrichmentModule):
         self.storage = StorageMinio()
         self.workflows = ["default"]
 
-        self.asyncpg_pool = None  # type: ignore
+        self.asyncpg_pool = None
 
     async def should_process(self, object_id: UUID, file_path: str | None = None) -> bool:
         """Determine if this module should run."""

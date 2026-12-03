@@ -143,7 +143,7 @@ class TextTranslator(BaseAgent):
                 model=model,
                 system_prompt=current_prompt,
                 output_type=TranslationResponse,
-                instrument=ModelManager.is_instrumentation_enabled(),
+                capabilities=ModelManager.instrumentation_capabilities(),
                 retries=3,
                 model_settings=ModelSettings(temperature=self.llm_temperature),
             )
@@ -156,8 +156,8 @@ class TextTranslator(BaseAgent):
                 object_id=object_id,
                 target_language=target_language,
                 total_tokens=result.usage().total_tokens,
-                request_tokens=result.usage().request_tokens,
-                response_tokens=result.usage().response_tokens,
+                request_tokens=result.usage().input_tokens,
+                response_tokens=result.usage().output_tokens,
             )
 
             translated_text = result.output.translated_text

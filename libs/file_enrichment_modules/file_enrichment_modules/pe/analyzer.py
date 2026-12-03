@@ -1,4 +1,3 @@
-# pyright: reportAttributeAccessIssue=false, reportCallIssue=false
 # enrichment_modules/pe_analyzer/analzyer.py
 import asyncio
 import os
@@ -11,7 +10,7 @@ import tempfile
 import zipfile
 from glob import glob
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 import lief
@@ -257,10 +256,11 @@ def parse_pe_file(file_path: str) -> dict[str, Any]:
             raise FileNotFoundError(f"File not found: {file_path}")
 
         # Parse the PE file
-        binary = lief.parse(file_path)
+        # This module only receives PE files; lief.parse returns the format-specific Binary
+        binary = cast("lief.PE.Binary | None", lief.parse(file_path))
 
         if binary is None:
-            raise lief.lief_errors.parsing_error("Failed to parse PE file")
+            raise ValueError("Failed to parse PE file")
 
         # Initialize the result dictionary
         result = {
@@ -427,7 +427,7 @@ def parse_pe_file(file_path: str) -> dict[str, Any]:
                                 "type": str(resource_type.id),
                                 "id": resource_id.id,
                                 "language": resource_lang.id,
-                                "size": resource_lang.content.nbytes,
+                                "size": resource_lang.content.nbytes,  # ty: ignore[missing-attribute]
                             }
                             result["resources"].append(resource_data)
                         except Exception as e:
@@ -491,7 +491,7 @@ class PEAnalyzer(EnrichmentModule):
     def __init__(self):
         self.storage = StorageMinio()
 
-        self.asyncpg_pool = None  # type: ignore
+        self.asyncpg_pool = None
         # the workflows this module should automatically run in
         self.workflows = ["default"]
 
@@ -647,7 +647,8 @@ rule python_packed_executable
         if not log_file and not py_files:
             return None
 
-        zip_path = tempfile.mktemp(suffix=".zip", prefix="UnpackedPython_")
+        fd, zip_path = tempfile.mkstemp(suffix=".zip", prefix="UnpackedPython_")
+        os.close(fd)
         try:
             with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
                 if log_file and os.path.exists(log_file):

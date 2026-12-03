@@ -41,7 +41,7 @@ dev = [
     "ruff>=0.9.2",
     "pytest>=9.0.3",
     "pytest-asyncio>=1.2.0",
-    "pyright>=1.1",
+    "ty>=1.1",
 ]
 
 [project.scripts]
@@ -80,3 +80,10 @@ only-include = ["nemesis_cli", "hatch_build.py", "README.md", "LICENSE", "pyproj
 # gql 3.5.x caps graphql-core <3.2.7; 3.2.12 fixes GHSA-r77w-qph3-7vf8 / GHSA-vj8h-fx38-h3vc
 override-dependencies = ["graphql-core>=3.2.12,<3.3"]
 
+
+[tool.ty.environment]
+python-version = "3.13"
+python-platform = "linux"
+
+[tool.ty.src]
+include = ["nemesis_cli"]

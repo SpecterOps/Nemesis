@@ -2,7 +2,7 @@
 import posixpath
 import tempfile
 import textwrap
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from common.helpers import get_drive_from_path
@@ -90,10 +90,10 @@ class RegistryHiveAnalyzer(EnrichmentModule):
     def __init__(self):
         self.storage = StorageMinio()
 
-        self.asyncpg_pool = None  # type: ignore
+        self.asyncpg_pool = None
         self.workflows = ["default"]
         self.dpapi_manager: DpapiManager = None  # type: ignore
-        self.asyncpg_pool: asyncpg.Pool | None = None  # type: ignore
+        self.asyncpg_pool: asyncpg.Pool | None = None
 
     async def should_process(self, object_id: UUID, file_path: str | None = None) -> bool:
         """Determine if this module should run based on file type."""
@@ -629,7 +629,7 @@ class RegistryHiveAnalyzer(EnrichmentModule):
             logger.warning(f"Could not identify registry hive type for {file_enriched.file_name}")
             return None
 
-        analysis_results = {}
+        analysis_results: dict[str, Any] = {}
         linked_system_object_id = None
 
         # Create proactive file linkings

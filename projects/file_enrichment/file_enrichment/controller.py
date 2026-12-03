@@ -29,7 +29,7 @@ from fastapi import FastAPI
 from file_enrichment.postgres_notifications import postgres_notify_listener
 from file_enrichment.settings import Settings, get_settings
 from file_linking import FileLinkingEngine
-from grpc import RpcError
+from grpc import Call, RpcError
 from nemesis_dpapi import DpapiManager as NemesisDpapiManager
 from nemesis_dpapi.eventing import DaprDpapiEventPublisher
 
@@ -85,7 +85,7 @@ def terminate_workflow_safe(workflow_id: str, workflow_name: str) -> None:
         global_vars.workflow_client.terminate_workflow(workflow_id)
         logger.info(f"Terminated {workflow_name}")
     except RpcError as e:
-        details = e.details()
+        details = e.details() if isinstance(e, Call) else None
         if details and "no such instance exists" in details:
             pass  # Workflow doesn't exist, nothing to terminate
         else:

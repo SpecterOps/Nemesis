@@ -91,8 +91,9 @@ def parse_dotnet_assembly(filename: str | Path) -> dict:
 
             # P/Invoke type signatures
             try:
-                if assembly.net.mdtables.ImplMap:
-                    for row in assembly.net.mdtables.ImplMap:
+                mdtables = assembly.net.mdtables
+                if mdtables and mdtables.ImplMap:
+                    for row in mdtables.ImplMap:
                         entry = {
                             "module_name": str(row.ImportScope.row.Name) if row.ImportScope.row else None,
                             "function_name": str(row.ImportName),
@@ -127,7 +128,7 @@ class DotNetAnalyzer(EnrichmentModule):
     def __init__(self):
         self.storage = StorageMinio()
 
-        self.asyncpg_pool = None  # type: ignore
+        self.asyncpg_pool = None
         # the workflows this module should automatically run in
         self.workflows = ["default"]
 

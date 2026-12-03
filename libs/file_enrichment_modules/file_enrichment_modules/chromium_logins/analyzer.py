@@ -55,7 +55,7 @@ class ChromeLoginsParser(EnrichmentModule):
 
         self.dpapi_manager: DpapiManager = None  # type: ignore
         self.loop: asyncio.AbstractEventLoop = None  # type: ignore
-        self.asyncpg_pool = None  # type: ignore
+        self.asyncpg_pool = None
 
         # Tables Chromium creates in every Login Data database
         self.required_schema = {"logins": "table", "insecure_credentials": "table"}

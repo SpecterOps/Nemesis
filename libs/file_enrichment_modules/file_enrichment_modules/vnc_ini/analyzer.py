@@ -35,7 +35,7 @@ class VncParser(EnrichmentModule):
     def __init__(self):
         self.storage = StorageMinio()
 
-        self.asyncpg_pool = None  # type: ignore
+        self.asyncpg_pool = None
 
         self.des_key = VNC_DES_KEY
 

@@ -174,7 +174,7 @@ def setup_phoenix_llm_tracing():
 
             from openinference.instrumentation.pydantic_ai import OpenInferenceSpanProcessor, is_openinference_span
             from openinference.semconv.trace import SpanAttributes
-            from opentelemetry.sdk.trace import Span
+            from opentelemetry.trace import Span
 
             # Custom processor that enhances Pydantic AI spans with our metadata
             class CustomPydanticAIProcessor(OpenInferenceSpanProcessor):
@@ -183,7 +183,8 @@ def setup_phoenix_llm_tracing():
                     super().on_start(span, parent_context)
 
                     # Check if this is a Pydantic AI span
-                    if hasattr(span, "name") and "agent" in span.name.lower():
+                    span_name = getattr(span, "name", None)
+                    if isinstance(span_name, str) and "agent" in span_name.lower():
                         global _agent_metadata
                         if _agent_metadata:
                             # Update span name if agent_name provided

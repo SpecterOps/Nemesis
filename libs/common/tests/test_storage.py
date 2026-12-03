@@ -36,7 +36,7 @@ def test_delete_object_success(storage):
 
 def test_delete_object_rejects_str_ids(storage):
     with pytest.raises(TypeError, match="uuid.UUID"):
-        storage.delete_object("00000000-0000-0000-0000-00000000000a")  # pyright: ignore[reportArgumentType]
+        storage.delete_object("00000000-0000-0000-0000-00000000000a")
     storage.minio_client.remove_object.assert_not_called()
 
 

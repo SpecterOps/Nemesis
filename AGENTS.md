@@ -73,6 +73,17 @@ uv run ruff format .
 cd projects/web_api && uv run ruff check . --fix
 ```
 
+### Type Checking (ty)
+
+Each project configures [ty](https://github.com/astral-sh/ty) under `[tool.ty]` in its `pyproject.toml`. Suppress false positives with `# ty: ignore[rule-name]`.
+```bash
+# Type check one project
+cd projects/web_api && uv run ty check
+
+# Ruff + ty across every project
+./tools/lint.sh
+```
+
 ### Testing
 
 ```bash

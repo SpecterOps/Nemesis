@@ -9,8 +9,8 @@ try:  # POSIX only; absent on Windows
     import grp
     import pwd
 except ImportError:  # pragma: no cover - exercised on Windows only
-    grp = None  # type: ignore[assignment]
-    pwd = None  # type: ignore[assignment]
+    grp = None
+    pwd = None
 
 
 def _utc_iso(epoch_seconds: float) -> str:

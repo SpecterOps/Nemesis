@@ -15,7 +15,7 @@ dependencies = [
     "gql[requests]>=3.5.3,<4.0.0",
     "websockets>=15.0.1,<16.0",
     "common",
-    "pydantic-ai>=1.56.0,<2.0.0",
+    "pydantic-ai>=1.107.10,<2.0.0",
     "logfire>=4.3.3,<6.0.0",
     "colorlog>=6.9.0,<7.0.0",
     "opentelemetry-instrumentation-fastapi>=0.59b0",
@@ -40,7 +40,7 @@ dev = [
     "pytest>=8.4.2",
     "pytest-asyncio>=1.2.0",
     "watchfiles>=1.0.0",
-    "pyright>=1.1",
+    "ty>=1.1",
     "pyyaml>=6.0.2,<7.0.0",
 ]
 
@@ -58,3 +58,10 @@ override-dependencies = ["graphql-core>=3.2.12,<3.3"]
 
 [tool.uv.sources]
 common = { path = "../../libs/common", editable = true }
+
+[tool.ty.environment]
+python-version = "3.13"
+python-platform = "linux"
+
+[tool.ty.src]
+include = ["agents"]

@@ -4,6 +4,7 @@ import tempfile
 import uuid
 from datetime import datetime
 from io import BytesIO
+from typing import Any
 from urllib.parse import unquote, urlsplit
 from uuid import UUID
 
@@ -34,7 +35,7 @@ def s3_http_client(settings: StorageSettings) -> PoolManager:
     """The HTTP client for the S3 client: TLS verified (SSL_CERT_FILE or certifi's CAs, like minio's own client), and
     through S3_PROXY_URL when set (an external store, reached through the egress proxy's storage listener: plain
     requests for http://, a CONNECT tunnel for https://). The process-wide HTTPS_PROXY is never used for storage."""
-    options = {
+    options: dict[str, Any] = {
         "timeout": Timeout(connect=30, read=300),
         "maxsize": 30,
         "retries": Retry(total=3, backoff_factor=0.2),

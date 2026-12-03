@@ -1,5 +1,4 @@
 """Debug utilities for identifying asyncio blocking issues."""
-# pyright: reportAttributeAccessIssue=false, reportOptionalMemberAccess=false
 
 import asyncio
 import faulthandler
@@ -8,6 +7,7 @@ import signal
 import sys
 import threading
 import traceback
+import types
 from datetime import datetime
 
 from common.logger import get_logger
@@ -50,7 +50,7 @@ def dump_all_stacks(sig=None, frame=None):
 
             try:
                 coro = task.get_coro()
-                if coro.cr_frame:
+                if isinstance(coro, types.CoroutineType) and coro.cr_frame:
                     logger.warning(f"  Coroutine: {coro.__name__}")
                     logger.warning(f"  File: {coro.cr_frame.f_code.co_filename}:{coro.cr_frame.f_lineno}")
                     logger.warning(f"  Function: {coro.cr_frame.f_code.co_name}")

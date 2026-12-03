@@ -37,7 +37,7 @@ dev = [
     "pytest>=8.4.2",
     "pytest-asyncio>=1.2.0",
     "watchfiles>=1.0.0",
-    "pyright>=1.1",
+    "ty>=1.1",
 ]
 
 [build-system]
@@ -53,3 +53,10 @@ constraint-dependencies = ["pyasn1>=0.6.3"]
 [tool.uv.sources]
 common = { path = "../../libs/common", editable = true }
 nemesis_dpapi = { path = "../../libs/nemesis_dpapi", editable = true }
+
+[tool.ty.environment]
+python-version = "3.13"
+python-platform = "linux"
+
+[tool.ty.src]
+include = ["web_api"]

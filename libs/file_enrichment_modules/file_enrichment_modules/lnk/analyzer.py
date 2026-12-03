@@ -47,12 +47,12 @@ def get_lnk_file_display(lnk_file, print_all=False):
     res_json = make_keys_nice(res, uppercase=True)
 
     # insert placeholders for empty lines
-    res_json = {"EMPTY_LINE_PLACEHOLDER" + k: v for k, v in res_json.items()}  # pyright: ignore[reportAttributeAccessIssue]
+    res_json = {"EMPTY_LINE_PLACEHOLDER" + k: v for k, v in res_json.items()}
 
     # remove header key
     new_res_json = res_json["EMPTY_LINE_PLACEHOLDERHEADER"]
     res_json.pop("EMPTY_LINE_PLACEHOLDERHEADER")
-    new_res_json.update(res_json)  # pyright: ignore[reportAttributeAccessIssue]
+    new_res_json.update(res_json)
 
     res_yaml = yaml.dump(new_res_json, indent=3, sort_keys=False, width=132, allow_unicode=True)
 
@@ -81,7 +81,7 @@ class LnkParser(EnrichmentModule):
     def __init__(self):
         self.storage = StorageMinio()
 
-        self.asyncpg_pool = None  # type: ignore
+        self.asyncpg_pool = None
         # the workflows this module should automatically run in
         self.workflows = ["default"]
 
@@ -106,7 +106,7 @@ class LnkParser(EnrichmentModule):
             with open(file_path, "rb") as f:
                 lnk = LnkParse3.lnk_file(f)
 
-            enrichment_result.results = convert_datetime(lnk.get_json())  # pyright: ignore[reportAttributeAccessIssue]
+            enrichment_result.results = convert_datetime(lnk.get_json())
 
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_display_file:
                 display = get_lnk_file_display(lnk)

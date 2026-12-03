@@ -1,5 +1,6 @@
 # src/workflow/workflow.py
 
+from typing import Any
 from uuid import UUID
 
 import dapr.ext.workflow as wf
@@ -334,21 +335,22 @@ async def initialize_enrichment_modules(dpapi_manager: DpapiManager) -> list[str
     # janky pass-through for any modules that have a 'dpapi_manager' property
     for module in module_loader.modules.values():
         if hasattr(module, "dpapi_manager"):
-            module.dpapi_manager = module_dpapi_manager  # type: ignore
+            module.dpapi_manager = module_dpapi_manager  # ty: ignore[invalid-assignment]
 
         if hasattr(module, "asyncpg_pool"):
             logger.debug(f"Setting 'asyncpg_pool' for '{module}'")
-            module.asyncpg_pool = module_pool  # type: ignore
+            module.asyncpg_pool = module_pool  # ty: ignore[invalid-assignment]
 
     # Initialize YaraRuleManager if present
     if "yara" in module_loader.modules:
         yara_module = module_loader.modules["yara"]
         if hasattr(yara_module, "rule_manager"):
             # Pass asyncpg_pool to rule_manager before initializing
-            if hasattr(yara_module.rule_manager, "asyncpg_pool"):  # pyright: ignore[reportAttributeAccessIssue]
-                yara_module.rule_manager.asyncpg_pool = module_pool  # pyright: ignore[reportAttributeAccessIssue]
-            if hasattr(yara_module.rule_manager, "initialize"):  # pyright: ignore[reportAttributeAccessIssue]
-                await yara_module.rule_manager.initialize()  # pyright: ignore[reportAttributeAccessIssue]
+            rule_manager: Any = yara_module.rule_manager
+            if hasattr(rule_manager, "asyncpg_pool"):
+                rule_manager.asyncpg_pool = module_pool
+            if hasattr(rule_manager, "initialize"):
+                await rule_manager.initialize()
 
     # Build dependency graph from filtered modules
     graph = build_dependency_graph(available_modules)
@@ -381,7 +383,8 @@ async def reload_yara_rules():
     if not hasattr(yara_module, "rule_manager"):
         raise ValueError(f"Yara module missing rule_manager attribute. Type: {type(yara_module)}")
 
-    await yara_module.rule_manager.load_db_rules()  # pyright: ignore[reportAttributeAccessIssue]
+    rule_manager: Any = yara_module.rule_manager
+    await rule_manager.load_db_rules()
 
 
 # endregion

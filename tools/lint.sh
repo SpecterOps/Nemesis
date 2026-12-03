@@ -34,39 +34,29 @@ echo ""
 echo "Running ruff format..."
 uvx ruff format .
 
-# Check that pyright is available in at least one project
-PYRIGHT_FOUND=0
-for config in $(find "$BASE_DIR/projects" "$BASE_DIR/libs" -name "pyrightconfig.json" -maxdepth 2 2>/dev/null); do
-    PROJECT_DIR="$(dirname "$config")"
-    if (cd "$PROJECT_DIR" && uv run pyright --version &> /dev/null); then
-        PYRIGHT_FOUND=1
-        break
-    fi
-done
-if [ "$PYRIGHT_FOUND" -eq 0 ]; then
-    echo "Error: 'pyright' not found in any project's dev dependencies."
-    echo "  Add pyright to your project's [dependency-groups] dev and run: uv sync"
-    exit 1
-fi
+# Projects opt into type checking with a [tool.ty] section in pyproject.toml
+TY_PROJECTS=$(grep -l '^\[tool\.ty' "$BASE_DIR"/projects/*/pyproject.toml "$BASE_DIR"/libs/*/pyproject.toml 2>/dev/null | xargs -n1 dirname)
 
 echo ""
-echo "Running pyright type checking..."
-PYRIGHT_FAILED=0
-for config in $(find "$BASE_DIR/projects" "$BASE_DIR/libs" -name "pyrightconfig.json" -maxdepth 2 2>/dev/null); do
-    PROJECT_DIR="$(dirname "$config")"
+echo "Running ty type checking..."
+TY_FAILED=0
+for PROJECT_DIR in $TY_PROJECTS; do
     PROJECT_NAME="$(basename "$PROJECT_DIR")"
     echo "  Checking $PROJECT_NAME..."
-    if (cd "$PROJECT_DIR" && uv run pyright); then
+    if ! (cd "$PROJECT_DIR" && uv run ty --version &> /dev/null); then
+        echo "  $PROJECT_NAME: ty not installed; add ty to [dependency-groups] dev and run: uv sync"
+        TY_FAILED=1
+    elif (cd "$PROJECT_DIR" && uv run ty check); then
         echo "  $PROJECT_NAME: passed"
     else
         echo "  $PROJECT_NAME: failed"
-        PYRIGHT_FAILED=1
+        TY_FAILED=1
     fi
 done
 
-if [ "$PYRIGHT_FAILED" -eq 1 ]; then
+if [ "$TY_FAILED" -eq 1 ]; then
     echo ""
-    echo "Pyright type checking failed."
+    echo "ty type checking failed."
     exit 1
 fi
 

@@ -47,7 +47,7 @@ class ChromeHistoryParser(EnrichmentModule):
     def __init__(self):
         self.storage = StorageMinio()
         self.workflows = ["default"]
-        self.asyncpg_pool = None  # type: ignore
+        self.asyncpg_pool = None
 
         # Tables Chromium creates in every History database
         self.required_schema = {"downloads_url_chains": "table", "downloads_slices": "table"}

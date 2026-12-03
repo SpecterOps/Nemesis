@@ -1,6 +1,7 @@
 # enrichment_modules/ccache/analyzer.py
 import tempfile
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 import yara_x
@@ -139,13 +140,13 @@ rule CCache_File {
             ccache = CCache.loadFile(file_path)
 
             # Extract principal
-            principal = ccache.principal.prettyPrint().decode("utf-8") if ccache.principal else "Unknown"  # pyright: ignore[reportOptionalMemberAccess]
+            principal = ccache.principal.prettyPrint().decode("utf-8") if ccache.principal else "Unknown"
 
             # Parse all credentials
             credentials = []
             unexpired_credentials = []
 
-            for cred in ccache.credentials:  # pyright: ignore[reportOptionalMemberAccess]
+            for cred in ccache.credentials:
                 # Extract credential details
                 client = cred["client"].prettyPrint().decode("utf-8") if cred["client"] else "Unknown"
                 server = cred["server"].prettyPrint().decode("utf-8") if cred["server"] else "Unknown"
@@ -169,7 +170,7 @@ rule CCache_File {
                 # Check expiration
                 is_expired = self._is_ticket_expired(endtime)
 
-                cred_info = {
+                cred_info: dict[str, Any] = {
                     "client": client,
                     "server": server,
                     "encryption_type": etype,

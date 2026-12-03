@@ -28,7 +28,7 @@ dev = [
     "pytest>=8.4.2",
     "pytest-asyncio>=1.2.0",
     "watchfiles>=1.0.0",
-    "pyright>=1.1",
+    "ty>=1.1",
     "pyyaml>=6.0.2,<7.0.0",
 ]
 
@@ -45,3 +45,10 @@ override-dependencies = ["graphql-core>=3.2.12,<3.3"]
 
 [tool.uv.sources]
 common = { path = "../../libs/common", editable = true }
+
+[tool.ty.environment]
+python-version = "3.13"
+python-platform = "linux"
+
+[tool.ty.src]
+include = ["alerting"]

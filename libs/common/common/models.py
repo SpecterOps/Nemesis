@@ -239,9 +239,9 @@ class SingleEnrichmentWorkflowInput(NemesisModel):
 #
 ##########################################
 class File(NemesisModel):
-    model_config = ConfigDict(  # pyright: ignore[reportCallIssue]
-        exclude_none=True,
-        exclude_unset=True,
+    model_config = ConfigDict(
+        exclude_none=True,  # ty: ignore[unknown-typed-dict-constructor-key]
+        exclude_unset=True,  # ty: ignore[unknown-typed-dict-constructor-key]
     )
 
     object_id: UUID
@@ -334,7 +334,7 @@ class File(NemesisModel):
 #
 ##########################################
 class Transform(FileObject):
-    object_id: UUID  # pyright: ignore[reportGeneralTypeIssues]  # required: transforms.transform_object_id is NOT NULL
+    object_id: UUID  # ty: ignore[incompatible-mutable-override]  # required: transforms.transform_object_id is NOT NULL
 
 
 # what's returned by enrichment modules
