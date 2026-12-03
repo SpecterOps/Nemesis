@@ -172,13 +172,17 @@ required_compose_names() {
 
 # Percent-encode a value for the user or password part of a URL (bytes, so UTF-8 works too).
 url_encode() {
-  local LC_ALL=C value=$1 out="" char hex i
+  local LC_ALL=C value=$1 out="" char code hex i
   for ((i = 0; i < ${#value}; i++)); do
     char="${value:i:1}"
     case "$char" in
       [A-Za-z0-9._~-]) out+="$char" ;;
       *)
-        printf -v hex '%%%02X' "'$char"
+        # The byte's value: bash reports a byte >= 0x80 sign-extended (3.2, macOS) or as a larger code point (some
+        # bash 5 builds), so keep its low 8 bits
+        printf -v code '%d' "'$char"
+        code=$((code & 255))
+        printf -v hex '%%%02X' "$code"
         out+="$hex"
         ;;
     esac

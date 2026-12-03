@@ -4,6 +4,7 @@ hosts and ports; every other role keeps the shared listener and the full block l
 
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -12,9 +13,46 @@ import yaml
 REPO = Path(__file__).resolve().parents[3]
 ENTRYPOINT = REPO / "infra/egress-proxy/entrypoint.sh"
 
+
+# Homebrew's OpenSSL 3 (keg-only, so not on the PATH), where macOS's own openssl (LibreSSL) can't make $6$ hashes
+HOMEBREW_OPENSSL_DIRS = ("/opt/homebrew/opt/openssl@3/bin", "/usr/local/opt/openssl@3/bin")
+
+
+def _sha512_crypt(openssl: str | None) -> bool:
+    """Whether OPENSSL can make the entrypoint's password hashes (`openssl passwd -6`): OpenSSL can (the proxy's image),
+    macOS's LibreSSL can't."""
+    if openssl is None or not Path(openssl).is_file():
+        return False
+    result = subprocess.run([openssl, "passwd", "-6", "-salt", "x", "y"], capture_output=True, text=True)
+    return result.returncode == 0 and result.stdout.startswith("$6$")
+
+
+def _path() -> str:
+    """PATH for the entrypoint: the system bash (3.2 on macOS, 5 on Linux: the script supports both) and an openssl
+    that makes SHA-512 crypt hashes: the system's, else Homebrew's OpenSSL 3, else (as a last resort) a stand-in, since
+    the hashes aren't what these tests check."""
+    if _sha512_crypt(shutil.which("openssl", path="/usr/bin:/bin")):
+        return "/usr/bin:/bin"
+    for directory in HOMEBREW_OPENSSL_DIRS:
+        if _sha512_crypt(f"{directory}/openssl"):
+            return f"{directory}:/usr/bin:/bin"
+    stub = Path(tempfile.mkdtemp()) / "openssl"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        "  rand) echo 0123456789abcdef ;;\n"
+        "  passwd) echo '$6$0123456789abcdef$stubhashstubhashstubhash' ;;\n"
+        "  *) exit 1 ;;\n"
+        "esac\n"
+    )
+    stub.chmod(0o755)
+    return f"{stub.parent}:/usr/bin:/bin"
+
+
+PATH = _path()
+
 pytestmark = pytest.mark.skipif(
-    not ENTRYPOINT.is_file() or shutil.which("bash") is None or shutil.which("openssl") is None,
-    reason="bash, openssl or the entrypoint unavailable",
+    not ENTRYPOINT.is_file() or shutil.which("bash") is None, reason="bash or the entrypoint unavailable"
 )
 PRIVATE = {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7"}
 NEVER = {"127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "::1/128", "fe80::/10"}
@@ -23,7 +61,7 @@ NEVER = {"127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "::1/128", "fe80::/10"}
 def render(**env: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["bash", str(ENTRYPOINT)],
-        env={"PATH": "/usr/bin:/bin", "EGRESS_PROXY_RENDER_ONLY": "true", "EGRESS_PROXY_LLM_PASSWORD": "l", **env},
+        env={"PATH": PATH, "EGRESS_PROXY_RENDER_ONLY": "true", "EGRESS_PROXY_LLM_PASSWORD": "l", **env},
         capture_output=True,
         text=True,
     )

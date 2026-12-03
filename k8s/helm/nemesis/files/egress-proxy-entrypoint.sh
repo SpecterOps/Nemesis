@@ -29,7 +29,9 @@
 #   EGRESS_PROXY_CONF_DIR          where the rendered config is written (default /run/vey-proxy/conf, a tmpfs)
 #   EGRESS_PROXY_RENDER_ONLY       "true": print the rendered config (password hashes included) and exit
 set -euo pipefail
-shopt -s inherit_errexit
+# Portable to bash 3.2 (macOS, where the tests also run it) as well as the image's bash 5: no inherit_errexit there, so
+# every command substitution that can fail is checked explicitly (|| exit 1)
+shopt -s inherit_errexit 2> /dev/null || true
 
 CONF_DIR="${EGRESS_PROXY_CONF_DIR:-/run/vey-proxy/conf}"
 PORT="${EGRESS_PROXY_PORT:-3128}"
@@ -40,6 +42,11 @@ STORAGE_PORTS="${EGRESS_PROXY_STORAGE_PORTS:-443}"
 die() {
   echo "egress-proxy: $*" >&2
   exit 1
+}
+
+# Lower case (bash 3.2 has no ${var,,})
+lower() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
 }
 
 # Host name, "*.domain" or "*" (validated so a value can't inject YAML)
@@ -68,7 +75,8 @@ IPV4_RE='^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$'
 ports_yaml() {
   local list=$1 name=$2 port ports=() out=""
   IFS=$', \t\n' read -r -a ports <<< "$list" || true
-  for port in "${ports[@]}"; do
+  # (${a[@]+"${a[@]}"}: an empty array is "unbound" under set -u before bash 4.4)
+  for port in ${ports[@]+"${ports[@]}"}; do
     [[ "$port" =~ ^[0-9]{1,5}$ ]] && ((port >= 1 && port <= 65535)) || die "invalid port in ${name}: $port"
     out+="${out:+, }${port}"
   done
@@ -84,7 +92,7 @@ user_yaml() {
   local entry entries=() exact=() suffix=() regex=() subnet=() any=false hash salt
   # Split on commas and whitespace (read, not word splitting: "*" must not glob)
   IFS=$', \t\n' read -r -a entries <<< "$allow" || true
-  for entry in "${entries[@]}"; do
+  for entry in ${entries[@]+"${entries[@]}"}; do
     if [ "$strict" = true ]; then
       if [[ "$entry" =~ $IPV4_RE ]]; then
         local octet
@@ -96,7 +104,7 @@ user_yaml() {
       fi
       [[ "$entry" =~ $HOST_RE && "$entry" != *"*"* ]] \
         || die "invalid destination '${entry}' for the ${role} role (exact host names or IPv4 addresses only)"
-      exact+=("${entry,,}")
+      exact+=("$(lower "$entry")")
       continue
     fi
     if [[ "$entry" == "~"* ]]; then
@@ -105,7 +113,7 @@ user_yaml() {
       continue
     fi
     [[ "$entry" =~ $HOST_RE ]] || die "invalid destination '${entry}' for the ${role} role (use host names, *.domain, ~^regex\$ or *)"
-    entry="${entry,,}"
+    entry="$(lower "$entry")"
     case "$entry" in
       "*") any=true ;;
       "*."*) suffix+=("${entry#\*.}") ;;
@@ -114,9 +122,9 @@ user_yaml() {
   done
   # Outside the heredoc below, so a bad port list stops the proxy (a failure inside a heredoc goes unnoticed)
   local ports
-  ports="$(ports_yaml "$ports_list" "$ports_name")"
-  salt="$(openssl rand -hex 8)"
-  hash="$(printf '%s\n' "$password" | openssl passwd -6 -salt "$salt" -stdin)"
+  ports="$(ports_yaml "$ports_list" "$ports_name")" || exit 1
+  salt="$(openssl rand -hex 8)" || exit 1
+  hash="$(printf '%s\n' "$password" | openssl passwd -6 -salt "$salt" -stdin)" || exit 1
   [[ "$hash" == '$6$'* ]] || die "could not hash the ${role} password"
   cat << EOF
       - name: ${role}
@@ -171,7 +179,7 @@ render() {
       continue
     fi
     allow="${!allow_var-$default_allow}"
-    users+="$(user_yaml "$role" "$password" "$allow" "$PORTS" EGRESS_PROXY_ALLOWED_PORTS)"$'\n'
+    users+="$(user_yaml "$role" "$password" "$allow" "$PORTS" EGRESS_PROXY_ALLOWED_PORTS)"$'\n' || exit 1
     echo "egress-proxy: role ${role} may reach: ${allow:-(nothing)}" >&2
   done
   [ -n "$users" ] || users=$'      []\n'
@@ -181,7 +189,7 @@ render() {
   if [ -n "${EGRESS_PROXY_STORAGE_PASSWORD:-}" ] && [ -n "${EGRESS_PROXY_STORAGE_ALLOW:-}" ]; then
     [ "$STORAGE_PORT" != "$PORT" ] || die "EGRESS_PROXY_STORAGE_PORT must differ from EGRESS_PROXY_PORT"
     storage_users="$(user_yaml storage "$EGRESS_PROXY_STORAGE_PASSWORD" "$EGRESS_PROXY_STORAGE_ALLOW" \
-      "$STORAGE_PORTS" EGRESS_PROXY_STORAGE_PORTS true)"$'\n'
+      "$STORAGE_PORTS" EGRESS_PROXY_STORAGE_PORTS true)"$'\n' || exit 1
     echo "egress-proxy: role storage may reach (on port ${STORAGE_PORT}): ${EGRESS_PROXY_STORAGE_ALLOW}" >&2
     for net in "${STORAGE_BLOCKED_NETWORKS[@]}"; do
       storage_blocked+="          - ${net}"$'\n'
@@ -254,7 +262,7 @@ ${blocked}${storage_escaper}
 EOF
 }
 
-config="$(render)"
+config="$(render)" || exit 1
 if [ "${EGRESS_PROXY_RENDER_ONLY:-false}" = true ]; then
   printf '%s\n' "$config"
   exit 0

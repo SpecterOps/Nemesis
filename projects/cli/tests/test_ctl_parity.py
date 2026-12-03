@@ -228,7 +228,8 @@ def test_both_create_the_same_certificate(tmp_path, stub_path):
         )  # fmt: skip
         assert (crt.parent / "server.key").stat().st_mode & 0o777 == 0o600
     assert described[0] == described[1]
-    assert "CN = nemesis.corp.local" in described[0] and "DNS:nemesis.corp.local" in described[0]
+    # OpenSSL versions differ in spacing ("CN = host" vs "CN=host")
+    assert re.search(r"CN ?= ?nemesis\.corp\.local", described[0]) and "DNS:nemesis.corp.local" in described[0]
 
 
 def test_both_refuse_invalid_phoenix(tmp_path, stub_path):

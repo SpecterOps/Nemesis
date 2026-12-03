@@ -55,5 +55,11 @@ jobs:
           uv run ruff check .
           uv run ruff format --check .
 
+      # macOS's openssl (LibreSSL) can't make the SHA-512 crypt hashes the egress proxy's entrypoint uses (openssl
+      # passwd -6); the render tests use Homebrew's OpenSSL 3 instead
+      - name: Install OpenSSL 3 (macOS)
+        if: runner.os == 'macOS'
+        run: brew list openssl@3 > /dev/null 2>&1 || brew install openssl@3
+
       - name: Unit tests
         run: uv run pytest tests -q --ignore=tests/integration
