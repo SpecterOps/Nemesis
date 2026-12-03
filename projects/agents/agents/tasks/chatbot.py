@@ -488,7 +488,7 @@ This order ensures you check the most relevant credential sources first before f
             # Log completion metrics
             logger.info(
                 "Chatbot response completed",
-                total_tokens=result.usage().total_tokens if hasattr(result, "usage") else None,
+                total_tokens=result.usage.total_tokens if hasattr(result, "usage") else None,
             )
 
         except Exception as e:

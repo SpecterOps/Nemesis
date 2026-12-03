@@ -119,9 +119,9 @@ with this information (i.e., the risk). If it's not a true_positive omit this co
             logger.debug(
                 "Finding LLM validation completed",
                 file_path=file_path,
-                total_tokens=result.usage().total_tokens,
-                request_tokens=result.usage().input_tokens,
-                response_tokens=result.usage().output_tokens,
+                total_tokens=result.usage.total_tokens,
+                request_tokens=result.usage.input_tokens,
+                response_tokens=result.usage.output_tokens,
             )
 
             response = {

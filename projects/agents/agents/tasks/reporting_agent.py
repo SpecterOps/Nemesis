@@ -164,9 +164,9 @@ Be concise, factual, and focus on risk impact rather than detection methods."""
                 "Report synthesis completed",
                 report_type=report_type,
                 source_name=source_name,
-                total_tokens=result.usage().total_tokens,
-                request_tokens=result.usage().input_tokens,
-                response_tokens=result.usage().output_tokens,
+                total_tokens=result.usage.total_tokens,
+                request_tokens=result.usage.input_tokens,
+                response_tokens=result.usage.output_tokens,
             )
 
             synthesis = result.output
@@ -180,7 +180,7 @@ Be concise, factual, and focus on risk impact rather than detection methods."""
                 "sensitive_data_exposure": synthesis.sensitive_data_exposure,
                 "attack_surface": synthesis.attack_surface,
                 "full_report_markdown": synthesis.full_report_markdown,
-                "token_usage": result.usage().total_tokens,
+                "token_usage": result.usage.total_tokens,
             }
 
         except Exception as e:

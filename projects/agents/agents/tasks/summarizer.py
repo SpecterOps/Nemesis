@@ -152,9 +152,9 @@ class TextSummarizer(BaseAgent):
             logger.debug(
                 "Text summarization LLM analysis completed",
                 object_id=object_id,
-                total_tokens=result.usage().total_tokens,
-                request_tokens=result.usage().input_tokens,
-                response_tokens=result.usage().output_tokens,
+                total_tokens=result.usage.total_tokens,
+                request_tokens=result.usage.input_tokens,
+                response_tokens=result.usage.output_tokens,
             )
 
             summary = result.output.summary

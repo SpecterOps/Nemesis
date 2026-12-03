@@ -155,9 +155,9 @@ class TextTranslator(BaseAgent):
                 "Text translation LLM analysis completed",
                 object_id=object_id,
                 target_language=target_language,
-                total_tokens=result.usage().total_tokens,
-                request_tokens=result.usage().input_tokens,
-                response_tokens=result.usage().output_tokens,
+                total_tokens=result.usage.total_tokens,
+                request_tokens=result.usage.input_tokens,
+                response_tokens=result.usage.output_tokens,
             )
 
             translated_text = result.output.translated_text
