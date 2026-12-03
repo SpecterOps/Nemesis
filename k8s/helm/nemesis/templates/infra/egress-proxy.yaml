@@ -19,7 +19,7 @@ metadata:
     {{- include "nemesis.labels" . | nindent 4 }}
 type: Opaque
 stringData:
-  {{- range $role := list "llm" "alerting" "titus" "jupyter" "symbols" }}
+  {{- range $role := list "llm" "alerting" "titus" "jupyter" "symbols" "storage" }}
   EGRESS_PROXY_{{ upper $role }}_PASSWORD: {{ include "nemesis.egressProxyPassword" (dict "context" $ "role" $role) | quote }}
   {{ $role }}-url: {{ include "nemesis.egressProxyUrl" (dict "context" $ "role" $role) | quote }}
   {{- end }}
@@ -55,7 +55,7 @@ spec:
       annotations:
         dapr.io/enabled: "false"
         # Restart on a new allowlist or entrypoint (the configuration is rendered at start)
-        checksum/config: {{ printf "%s|%s|%s" (toJson $ep.allow) (join "," $ports) (.Files.Get "files/egress-proxy-entrypoint.sh") | sha256sum }}
+        checksum/config: {{ printf "%s|%s|%s|%s|%s" (toJson $ep.allow) (join "," $ports) (include "nemesis.storageAllow" .) (include "nemesis.storagePorts" .) (.Files.Get "files/egress-proxy-entrypoint.sh") | sha256sum }}
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -72,6 +72,8 @@ spec:
           ports:
             - containerPort: {{ $ep.port }}
               name: proxy
+            - containerPort: {{ $ep.storagePort }}
+              name: storage
           env:
             - name: EGRESS_PROXY_PORT
               value: {{ $ep.port | quote }}
@@ -86,6 +88,19 @@ spec:
             - name: EGRESS_PROXY_{{ upper $role }}_ALLOW
               value: {{ index $ep.allow $role | default "" | quote }}
             {{- end }}
+            # An external object store (storage.backend "s3"): the storage user, on its own listener (no user for the
+            # bundled store: its allowlist is empty)
+            - name: EGRESS_PROXY_STORAGE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-egress-proxy
+                  key: EGRESS_PROXY_STORAGE_PASSWORD
+            - name: EGRESS_PROXY_STORAGE_ALLOW
+              value: {{ include "nemesis.storageAllow" . | quote }}
+            - name: EGRESS_PROXY_STORAGE_PORTS
+              value: {{ include "nemesis.storagePorts" . | quote }}
+            - name: EGRESS_PROXY_STORAGE_PORT
+              value: {{ $ep.storagePort | quote }}
             # The titus user exists only while Titus secret validation is on
             - name: ENABLE_VALIDATION
               value: {{ .Values.titusScanner.env.enableValidation | quote }}
@@ -138,4 +153,7 @@ spec:
     - port: {{ $ep.port }}
       targetPort: proxy
       name: proxy
+    - port: {{ $ep.storagePort }}
+      targetPort: storage
+      name: storage
 {{- end }}

@@ -49,7 +49,7 @@ spec:
             - name: DISK_SPACE_ALERT_THRESHOLD_PERCENT
               value: {{ .Values.webApi.env.diskSpaceAlertThresholdPercent | quote }}
             - name: SEAWEEDFS_METRICS_URL
-              value: "http://seaweedfs:9324/metrics"
+              value: {{ .Values.webApi.env.seaweedfsMetricsUrl | quote }}
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
             {{- include "nemesis.s3Env" . | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}

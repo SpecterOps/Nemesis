@@ -376,7 +376,8 @@ All configuration is in `k8s/helm/nemesis/values.yaml`. Key sections:
 | `postgres.*` | Database image, storage, max connections |
 | `pgbouncer.*` | Connection pooling image, pool size, max client connections |
 | `rabbitmq.*` | Message queue image, storage |
-| `seaweedfs.*` | Object storage (SeaweedFS) image, buckets, storage |
+| `storage.*` | Object store: `backend` (`seaweedfs` bundled, or `s3` external), `s3.endpoint`, `s3.region`, `s3.bucket` |
+| `seaweedfs.*` | The bundled object store (SeaweedFS): image, volume size, resources |
 
 ### PostgreSQL Connection Tuning
 

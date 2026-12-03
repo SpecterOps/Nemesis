@@ -169,10 +169,74 @@ Common environment variables for services that need S3-compatible storage access
     secretKeyRef:
       name: nemesis-secrets
       key: S3_SECRET_KEY
+- name: STORAGE_BACKEND
+  value: {{ .Values.storage.backend | quote }}
 - name: S3_ENDPOINT
-  value: "http://seaweedfs:8333"
+  value: {{ include "nemesis.storageEndpoint" . | quote }}
+- name: S3_REGION
+  value: {{ .Values.storage.s3.region | quote }}
 - name: S3_BUCKET
-  value: "files"
+  value: {{ .Values.storage.s3.bucket | quote }}
+{{- if eq .Values.storage.backend "s3" }}
+# The egress proxy's storage listener, as the storage user
+- name: S3_PROXY_URL
+  valueFrom:
+    secretKeyRef:
+      name: nemesis-egress-proxy
+      key: storage-url
+{{- end }}
+{{- end }}
+
+{{/*
+The object store's S3 endpoint URL (S3_ENDPOINT): storage.s3.endpoint for an external store (storage.backend "s3"),
+else the bundled SeaweedFS. Fails on a bad backend or endpoint (an http:// or https:// URL with a host and optional
+port), or on "s3" without an external endpoint or the store's secret key.
+*/}}
+{{- define "nemesis.storageEndpoint" -}}
+{{- $backend := .Values.storage.backend -}}
+{{- if eq $backend "seaweedfs" -}}
+http://seaweedfs:8333
+{{- else if eq $backend "s3" -}}
+{{- $endpoint := required "storage.s3.endpoint is required for storage.backend=s3 (the store's URL, e.g. https://s3.us-east-1.amazonaws.com)" .Values.storage.s3.endpoint -}}
+{{- if not (regexMatch "^https?://[A-Za-z0-9._-]+(:[0-9]{1,5})?/?$" $endpoint) -}}
+{{- fail (printf "storage.s3.endpoint must be an http:// or https:// URL with a host and optional port, got %q" $endpoint) -}}
+{{- end -}}
+{{- if eq (include "nemesis.storageHost" (dict "endpoint" $endpoint)) "seaweedfs" -}}
+{{- fail "storage.backend=s3 is an external store: set storage.s3.endpoint to its URL" -}}
+{{- end -}}
+{{- if not .Values.credentials.s3.secretKey -}}
+{{- fail "credentials.s3.secretKey (the external store's secret key) is required for storage.backend=s3" -}}
+{{- end -}}
+{{- trimSuffix "/" $endpoint -}}
+{{- else -}}
+{{- fail (printf "storage.backend must be seaweedfs or s3, got %q" $backend) -}}
+{{- end -}}
+{{- end }}
+
+{{/* The host (lower case) of an S3 endpoint URL. dict: endpoint */}}
+{{- define "nemesis.storageHost" -}}
+{{- regexReplaceAll "^https?://([A-Za-z0-9._-]+)(:[0-9]+)?/?$" .endpoint "${1}" | lower -}}
+{{- end }}
+
+{{/* The port of an S3 endpoint URL (its own, else 443 for https and 80 for http). dict: endpoint */}}
+{{- define "nemesis.storagePort" -}}
+{{- $port := regexReplaceAll "^https?://[A-Za-z0-9._-]+(:([0-9]+))?/?$" .endpoint "${2}" -}}
+{{- if $port }}{{ $port }}{{ else if hasPrefix "https://" .endpoint }}443{{ else }}80{{ end -}}
+{{- end }}
+
+{{/* The storage role's destinations (egressProxy.allow.storage, else the endpoint's host); empty for the bundled store */}}
+{{- define "nemesis.storageAllow" -}}
+{{- if eq .Values.storage.backend "s3" -}}
+{{- .Values.egressProxy.allow.storage | default (include "nemesis.storageHost" (dict "endpoint" (include "nemesis.storageEndpoint" .))) -}}
+{{- end -}}
+{{- end }}
+
+{{/* The storage role's destination ports (egressProxy.storagePorts, else the endpoint's port), comma-separated */}}
+{{- define "nemesis.storagePorts" -}}
+{{- $ports := list -}}
+{{- range .Values.egressProxy.storagePorts }}{{ $ports = append $ports (toString (int .)) }}{{ end -}}
+{{- if not $ports }}{{ $ports = list (include "nemesis.storagePort" (dict "endpoint" (include "nemesis.storageEndpoint" .))) }}{{ end -}}
+{{- join "," $ports -}}
 {{- end }}
 
 {{/*
@@ -500,7 +564,8 @@ nemesis-egress-proxy Secret. dict: context, role (llm, alerting, titus, jupyter,
 
 {{/* The proxy URL of an egress proxy role, with its credentials. dict: context, role */}}
 {{- define "nemesis.egressProxyUrl" -}}
-http://{{ .role }}:{{ include "nemesis.urlEncode" (include "nemesis.egressProxyPassword" .) }}@egress-proxy:{{ .context.Values.egressProxy.port }}
+{{- $port := ternary .context.Values.egressProxy.storagePort .context.Values.egressProxy.port (eq .role "storage") -}}
+http://{{ .role }}:{{ include "nemesis.urlEncode" (include "nemesis.egressProxyPassword" .) }}@egress-proxy:{{ $port }}
 {{- end }}
 
 {{/*

@@ -299,20 +299,30 @@ Amazon MQ supports RabbitMQ as a broker engine. Create an Amazon MQ broker and u
 
 ### SeaweedFS to Amazon S3
 
-Create an S3 bucket and update the S3 credentials and endpoint in your values file:
+Create an S3 bucket (Nemesis doesn't create it), and an IAM user whose keys may read, write, list and delete in that
+bucket. Then set the object store in a custom values file:
 
 ```yaml
-# In a custom values file
+# In a custom values file (e.g., values-eks-s3.yaml)
+storage:
+  backend: s3
+  s3:
+    endpoint: "https://s3.us-east-1.amazonaws.com"  # the bucket's region
+    region: us-east-1
+    bucket: "your-nemesis-bucket"
 credentials:
   s3:
     accessKey: "YOUR_AWS_ACCESS_KEY"
     secretKey: "YOUR_AWS_SECRET_KEY"
 ```
 
-You would also need to modify the S3 endpoint environment variables in the Helm templates to point to `s3.amazonaws.com` instead of the in-cluster SeaweedFS service, and disable the in-cluster SeaweedFS deployment.
+The in-cluster SeaweedFS isn't deployed then. The services reach S3 through the egress proxy's storage listener,
+which may only reach the endpoint's host and port (`egressProxy.allow.storage` and `egressProxy.storagePorts` set them
+otherwise). The low-storage banner is off: S3 reports no capacity. Nothing is migrated: switch on a fresh install.
 
 !!! note
-    All three managed service integrations require Helm chart modifications that are not yet abstracted into simple values.yaml toggles. They are documented here for advanced users who want to customize their deployment.
+    The PostgreSQL and RabbitMQ integrations above still require Helm chart modifications that are not yet abstracted
+    into values.yaml settings. They are documented here for advanced users who want to customize their deployment.
 
 ## Storage
 

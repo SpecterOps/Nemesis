@@ -19,9 +19,9 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
 {{- $daprApps := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" "gotenberg" }}
 {{- if $llm }}{{ $daprApps = append $daprApps "agents" }}{{ end }}
 {{- $stateApps := without $daprApps "gotenberg" }}
-{{- $s3Clients := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "housekeeping" "seaweedfs-init" }}
+{{- $s3Clients := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "housekeeping" }}
 {{- if $llm }}{{ $s3Clients = append $s3Clients "agents" }}{{ end }}
-{{- if $mon }}{{ $s3Clients = append $s3Clients "loki" }}{{ end }}
+{{- $bundledStore := eq .Values.storage.backend "seaweedfs" }}
 {{- $amqpClients := list "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" }}
 {{- if $llm }}{{ $amqpClients = append $amqpClients "agents" }}{{ end }}
 {{- $pgDirect := list "pgbouncer" }}
@@ -59,11 +59,15 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
     (dict "from" (append $stateApps "hasura") "ports" (list $v.pgbouncer.port))))
   (dict "name" "postgres" "rules" (list
     (dict "from" $pgDirect "ports" (list 5432))))
-  (dict "name" "seaweedfs" "rules" (list
-    (dict "from" $s3Clients "ports" (list 8333))
-    (dict "from" (append $prom "web-api") "ports" (list 9324))
-    (dict "from" (list "seaweedfs"))))
 }}
+{{- /* The bundled object store: its clients (and its bucket-creating Job); an external store is reached through the
+egress proxy's storage listener instead (below) */ -}}
+{{- if $bundledStore }}
+{{- $matrix = append $matrix (dict "name" "seaweedfs" "rules" (list
+    (dict "from" (append $s3Clients "seaweedfs-init") "ports" (list 8333))
+    (dict "from" (append $prom "web-api") "ports" (list 9324))
+    (dict "from" (list "seaweedfs")))) }}
+{{- end }}
 {{- if .Values.jupyter.enabled }}
 {{- $matrix = append $matrix (dict "name" "jupyter" "rules" (list (dict "traefik" true "ports" (list $v.jupyter.port)))) }}
 {{- end }}
@@ -72,7 +76,9 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
 {{- if $llm }}{{ $proxyClients = append $proxyClients "litellm" }}{{ end }}
 {{- if .Values.jupyter.enabled }}{{ $proxyClients = append $proxyClients "jupyter" }}{{ end }}
 {{- if $v.egressProxy.enabled }}
-{{- $matrix = append $matrix (dict "name" "egress-proxy" "rules" (list (dict "from" $proxyClients "ports" (list $v.egressProxy.port)))) }}
+{{- $proxyRules := list (dict "from" $proxyClients "ports" (list $v.egressProxy.port)) }}
+{{- if not $bundledStore }}{{ $proxyRules = append $proxyRules (dict "from" $s3Clients "ports" (list $v.egressProxy.storagePort)) }}{{ end }}
+{{- $matrix = append $matrix (dict "name" "egress-proxy" "rules" $proxyRules) }}
 {{- end }}
 {{- if $llm }}
 {{- $matrix = concat $matrix (list
@@ -312,6 +318,19 @@ spec:
         - protocol: TCP
           port: {{ int . }}
         {{- end }}
+    {{- if not (eq $v.storage.backend "seaweedfs") }}
+    # An external object store, which may be on a private (LAN) address: only its ports (the proxy's storage user may
+    # reach only its hosts); never loopback, link-local (cloud metadata) or multicast
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [127.0.0.0/8, 169.254.0.0/16, 224.0.0.0/4, 240.0.0.0/4]
+      ports:
+        {{- range splitList "," (include "nemesis.storagePorts" $) }}
+        - protocol: TCP
+          port: {{ int . }}
+        {{- end }}
+    {{- end }}
     {{- with $np.egress.extraCidrs }}
     - to:
         {{- range . }}

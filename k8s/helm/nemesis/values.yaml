@@ -28,6 +28,8 @@ credentials:
     # The RabbitMQ UI (/rabbitmq/, after the Nemesis login) logs in with this account
     user: nemesis
     password: ""
+  # The object store's keys. The bundled SeaweedFS: the secret key is generated when empty. An external store
+  # (storage.backend "s3"): both must be the store's own credentials.
   s3:
     accessKey: nemesis
     secretKey: ""
@@ -61,6 +63,7 @@ credentials:
     titusPassword: ""
     jupyterPassword: ""
     symbolsPassword: ""
+    storagePassword: ""
 
 # ============================================
 # Nemesis settings
@@ -369,13 +372,28 @@ rabbitmq:
 # ============================================
 # SeaweedFS (S3-compatible object storage)
 # ============================================
+# ============================================
+# Object storage (uploaded files and their derived files)
+# ============================================
+storage:
+  # "seaweedfs": the bundled SeaweedFS (seaweedfs: below), or "s3": an external S3-compatible store (AWS S3, MinIO,
+  # Ceph, R2, ...) reached through the egress proxy's storage listener (egressProxy.storagePort). Nothing is
+  # migrated between them: switch on a fresh install.
+  backend: seaweedfs
+  s3:
+    # backend "s3": the store's S3 endpoint URL, http:// or https:// (certificates are verified), a host and an optional
+    # port, e.g. "https://s3.us-east-1.amazonaws.com" or "http://10.0.0.5:9000" (a MinIO on the LAN)
+    endpoint: ""
+    # The signing region (AWS: the bucket's region)
+    region: us-east-1
+    # The bucket for Nemesis's files: the bundled store creates it; on an external store it must already exist
+    bucket: files
+
+# The bundled object store (storage.backend "seaweedfs")
 seaweedfs:
   image:
     repository: chrislusf/seaweedfs
     tag: "4.55"
-  buckets:
-    - files
-    - loki-data
   storage:
     size: 50Gi
     storageClass: ""
@@ -483,6 +501,8 @@ webApi:
     # Low storage warning in the UI: shown while a SeaweedFS data disk has less than this percent free
     diskSpaceAlertsEnabled: "true"
     diskSpaceAlertThresholdPercent: "5"
+    # The bundled SeaweedFS's Prometheus endpoint the banner reads (disabled for an external store)
+    seaweedfsMetricsUrl: http://seaweedfs:9324/metrics
   resources:
     requests:
       cpu: 100m
@@ -722,6 +742,11 @@ egressProxy:
   port: 3128
   # Destination ports every role may reach
   allowedPorts: [443, 80]
+  # An external object store (storage.backend "s3") is reached through its own listener, which may reach private (LAN)
+  # addresses, but only the hosts in allow.storage (default: storage.s3.endpoint's host) on storagePorts (default: the
+  # endpoint's port)
+  storagePort: 3129
+  storagePorts: []
   # Destinations per role: comma-separated host names, "*.example.com" (example.com and its subdomains) or "*"
   # (any public destination). Empty: nothing.
   allow:
@@ -740,6 +765,9 @@ egressProxy:
     # Microsoft's public store (seeded and enabled by default) and the Azure blob shards it redirects downloads to:
     # exactly the storage accounts that exist (vsblobprodscussu1shard1-24, vsblobprodscussu5shard1-90)
     symbols: 'msdl.microsoft.com,~^vsblobprodscussu(1shard([1-9]|1[0-9]|2[0-4])|5shard([1-9]|[1-8][0-9]|90))\.blob\.core\.windows\.net$'
+    # An external object store (storage.backend "s3"): exact host names or IPv4 addresses only (default: the endpoint's
+    # host)
+    storage: ""
   # Never reached by the proxy's NetworkPolicy (the proxy refuses these resolved addresses itself as well)
   blockedCidrs:
     - 0.0.0.0/8
