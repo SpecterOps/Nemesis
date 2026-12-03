@@ -1,3 +1,4 @@
+import '@/utils/monacoSetup';
 import Tooltip from '@/components/shared/Tooltip';
 import { useTheme } from '@/components/ThemeProvider';
 import { Card, CardContent } from "@/components/ui/card";
@@ -401,7 +402,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
         </div>
       </CardHeader> */}
       <CardContent className="p-0 pb-0">
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           <div className="p-4">
             <div className="flex justify-between items-center mb-2">
               <button

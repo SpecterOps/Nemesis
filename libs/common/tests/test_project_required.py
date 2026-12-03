@@ -28,7 +28,15 @@ def test_every_project_column_is_required_and_non_blank(path):
 
 @pytest.mark.parametrize("path", SCHEMAS, ids=lambda p: p.parent.name)
 def test_no_null_tolerant_project_uniqueness(path):
-    assert "NULLS NOT DISTINCT" not in path.read_text()
+    # project is NOT NULL everywhere; NULLS NOT DISTINCT is only on the Chromium data-row keys, whose other key
+    # columns (username, url, ...) can be NULL and must still collide on re-ingest (audit #120)
+    lines = [
+        line
+        for line in path.read_text().splitlines()
+        if "NULLS NOT DISTINCT" in line and not line.lstrip().startswith("--")
+    ]
+    assert len(lines) == 4
+    assert all("WHERE source <> 'unknown://unknown'" in line for line in lines)
 
 
 def test_schema_copies_match():

@@ -21,8 +21,10 @@ async def store_transform(ctx, activity_input):
         async with global_vars.asyncpg_pool.acquire() as conn:
             await conn.execute(
                 """
-                INSERT INTO transforms (object_id, type, transform_object_id, metadata)
-                VALUES ($1, $2, $3, $4)
+                INSERT INTO transforms (object_id, type, transform_object_id, metadata, module_name)
+                VALUES ($1, $2, $3, $4, 'document_conversion')
+                -- A replayed store activity stores the same output again: keep one row
+                ON CONFLICT (object_id, transform_object_id) DO NOTHING
             """,
                 object_id,
                 transform["type"],

@@ -1,9 +1,31 @@
-import { AlertCircle, Clock, Download, Filter, Info, RefreshCw, Search, Server } from 'lucide-react';
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { copyText } from '@/utils/clipboard';
+import { AlertCircle, Check, Copy, Download, Filter, Server } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { downloadBlob } from './blobUrl';
+import DataTable from './DataTable';
 
-// A 10MB log preview can hold ~100k entries; render them in slices
-const ROWS_PER_PAGE = 500;
+// Long tokens (paths, URLs, GUID lists) wrap anywhere instead of widening the table
+const WRAP_ANYWHERE = '[overflow-wrap:anywhere]';
+
+/** Copies the selected entry's full message, with brief feedback. @param {{text: string}} props */
+const CopyMessageButton = ({ text }) => {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return undefined;
+    const t = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(t);
+  }, [copied]);
+  return (
+    <button
+      type="button"
+      onClick={async () => { if (await copyText(text)) setCopied(true); }}
+      className="inline-flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 hover:text-blue-600 dark:hover:text-blue-400"
+    >
+      {copied ? <Check className="w-3.5 h-3.5 text-green-600" /> : <Copy className="w-3.5 h-3.5" />}
+      {copied ? 'Copied' : 'Copy message'}
+    </button>
+  );
+};
 
 // Parse the log content into structured data
 const parseLogContent = (content) => {
@@ -33,35 +55,28 @@ const parseLogContent = (content) => {
   return parsedLogs;
 };
 
-// Apply search and filters to the logs
-const filterLogs = (allLogs, search, severityFilters, components) => {
+// Apply the severity and component filters (search, sorting and column filters are the table's)
+const filterLogs = (allLogs, severityFilters, components) => {
   if (!allLogs) return [];
-
   const componentSet = new Set(components);
-  const searchLower = search && search.trim() !== '' ? search.toLowerCase() : null;
-  const filtered = allLogs.filter(log => {
-    // Apply severity filters
+  return allLogs.filter(log => {
     if (log.type === 3 && !severityFilters.error) return false;
     if (log.type === 2 && !severityFilters.warning) return false;
     if (log.type === 1 && !severityFilters.info) return false;
-
-    // Apply component filter
-    if (!componentSet.has(log.component)) return false;
-
-    // Apply text search
-    if (searchLower) {
-      return (
-        log.message.toLowerCase().includes(searchLower) ||
-        log.component.toLowerCase().includes(searchLower) ||
-        log.file.toLowerCase().includes(searchLower) ||
-        log.thread.toLowerCase().includes(searchLower)
-      );
-    }
-
-    return true;
+    return componentSet.has(log.component);
   });
+};
 
-  return filtered;
+const SEVERITY = { 3: 'Error', 2: 'Warning', 1: 'Information' };
+const COLUMNS = ['Time', 'Severity', 'Component', 'Message', 'Thread', 'Source file', 'Context'];
+// Thread, source file and context start hidden (Columns menu); they're also in the details panel
+const DEFAULT_HIDDEN = [4, 5, 6];
+
+// Format the log's date/time for display (MM-DD-YYYY and HH:MM:SS.mmm±TZ in the file)
+const formatDateTime = (date, time) => {
+  if (!date || !time) return '';
+  const [month, day, year] = date.split('-');
+  return `${month}/${day}/${year} ${time.split('-')[0]}`;
 };
 
 // Parse a whole log file; returns the entries and their sorted unique component names
@@ -79,15 +94,12 @@ const parseLogFile = (fileContent) => {
 
 const SCCMLogViewer = ({ fileContent, fileName }) => {
   const { logs, components: availableComponents, error } = useMemo(() => parseLogFile(fileContent), [fileContent]);
-  const [searchTerm, setSearchTerm] = useState('');
-  // Filter against a deferred copy so typing stays responsive on large logs
-  const deferredSearchTerm = useDeferredValue(searchTerm);
-  const [visibleCount, setVisibleCount] = useState(ROWS_PER_PAGE);
   const [selectedSeverityFilters, setSelectedSeverityFilters] = useState({
     error: true,
     warning: true,
     info: true
   });
+
   // Default to showing all components (reset whenever a new file is parsed)
   const [selectedComponents, setSelectedComponents] = useState(availableComponents);
   const [prevAvailableComponents, setPrevAvailableComponents] = useState(availableComponents);
@@ -95,40 +107,18 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
     setPrevAvailableComponents(availableComponents);
     setSelectedComponents(availableComponents);
   }
-  const [isAutoRefresh, setIsAutoRefresh] = useState(false);
+
   const [selectedLogEntry, setSelectedLogEntry] = useState(null);
-  const autoRefreshInterval = useRef(null);
-  const searchInputRef = useRef(null);
 
-  // Handle auto-refresh (in a real application, this would fetch updated content)
-  useEffect(() => {
-    if (isAutoRefresh) {
-      autoRefreshInterval.current = setInterval(() => {
-        // In a real implementation, we would fetch the latest log data here
-        console.log('Auto-refreshing logs...');
-      }, 5000);
-    } else if (autoRefreshInterval.current) {
-      clearInterval(autoRefreshInterval.current);
-    }
-
-    return () => {
-      if (autoRefreshInterval.current) {
-        clearInterval(autoRefreshInterval.current);
-      }
-    };
-  }, [isAutoRefresh]);
-
-  // Apply filters when criteria change
   const filteredLogs = useMemo(
-    () => filterLogs(logs, deferredSearchTerm, selectedSeverityFilters, selectedComponents),
-    [logs, deferredSearchTerm, selectedSeverityFilters, selectedComponents]
+    () => filterLogs(logs, selectedSeverityFilters, selectedComponents),
+    [logs, selectedSeverityFilters, selectedComponents]
   );
-  // Start from the first page whenever the filtered result changes
-  const [prevFilteredLogs, setPrevFilteredLogs] = useState(filteredLogs);
-  if (filteredLogs !== prevFilteredLogs) {
-    setPrevFilteredLogs(filteredLogs);
-    setVisibleCount(ROWS_PER_PAGE);
-  }
+  // Table rows, in COLUMNS order; row ids are indexes into filteredLogs
+  const rows = useMemo(() => filteredLogs.map(log => [
+    formatDateTime(log.date, log.time), SEVERITY[log.type] ?? String(log.type), log.component, log.message,
+    log.thread, log.file, log.context,
+  ]), [filteredLogs]);
 
   // Toggle a severity filter
   const toggleSeverityFilter = (severity) => {
@@ -159,24 +149,6 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
     setSelectedComponents([]);
   };
 
-  // Handle search input change
-  const handleSearchChange = (e) => {
-    setSearchTerm(e.target.value);
-  };
-
-  // Focus search input when Ctrl+F is pressed
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
-
   // Get CSS class for severity level
   const getSeverityClass = (type) => {
     switch (type) {
@@ -186,35 +158,14 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
     }
   };
 
-  // Get background class for the selected log entry
-  const getRowClass = (log) => {
-    let baseClass = 'hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer';
-
-    // Add highlight class based on severity
-    if (log.type === 3) {
-      baseClass += ' bg-red-50 dark:bg-red-900/20';
-    } else if (log.type === 2) {
-      baseClass += ' bg-yellow-50 dark:bg-yellow-900/20';
-    }
-
-    // Add selected class if this is the selected log
-    if (selectedLogEntry && log.index === selectedLogEntry.index) {
-      baseClass += ' bg-blue-100 dark:bg-blue-900/30 border-l-4 border-blue-500';
-    }
-
-    return baseClass;
-  };
-
-  // Format the ISO date/time for display
-  const formatDateTime = (date, time) => {
-    if (!date || !time) return '';
-    // Handle the time format from SCCM logs (HH:MM:SS.mmm±TZ)
-    const timeParts = time.split('-');
-    const timeString = timeParts[0];
-
-    // Format date as MM/DD/YYYY
-    const [month, day, year] = date.split('-');
-    return `${month}/${day}/${year} ${timeString}`;
+  // Severity tint per row; the entry shown in the details panel is highlighted
+  const rowClassName = (rowId) => {
+    const log = filteredLogs[Number(rowId)];
+    if (!log) return '';
+    if (selectedLogEntry && log.index === selectedLogEntry.index) return '!bg-blue-100 dark:!bg-blue-900/40';
+    if (log.type === 3) return 'bg-red-50 dark:bg-red-900/20';
+    if (log.type === 2) return 'bg-yellow-50 dark:bg-yellow-900/20';
+    return '';
   };
 
   if (error) {
@@ -232,16 +183,6 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
         <span className="text-gray-900 dark:text-gray-200">SCCM Log Viewer: {fileName}</span>
         <div className="flex items-center space-x-2">
           <button
-            onClick={() => setIsAutoRefresh(!isAutoRefresh)}
-            className={`p-1 rounded-md ${isAutoRefresh
-              ? 'bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400'
-              : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300'
-            }`}
-            title={isAutoRefresh ? 'Disable auto refresh' : 'Enable auto refresh'}
-          >
-            <RefreshCw className="w-4 h-4" />
-          </button>
-          <button
             onClick={() => {
               downloadBlob(new Blob([fileContent], { type: 'text/plain' }), fileName);
             }}
@@ -257,19 +198,6 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
         {/* Left panel: Filters */}
         <div className="w-64 border-r dark:border-gray-700 bg-white dark:bg-gray-900 overflow-y-auto p-4">
           <h3 className="font-medium text-gray-900 dark:text-gray-100 mb-3">Filters</h3>
-
-          {/* Search box */}
-          <div className="relative mb-4">
-            <Search className="w-4 h-4 absolute left-2 top-1/2 transform -translate-y-1/2 text-gray-400" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              placeholder="Search logs..."
-              value={searchTerm}
-              onChange={handleSearchChange}
-              className="w-full pl-8 pr-4 py-1 text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-200 border border-gray-300 dark:border-gray-600 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-          </div>
 
           {/* Severity filters */}
           <div className="mb-4">
@@ -348,77 +276,27 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
 
           {/* Filter stats */}
           <div className="mt-4 text-xs text-gray-500 dark:text-gray-400">
-            Showing {filteredLogs.length} of {logs.length} log entries
+            {filteredLogs.length.toLocaleString()} of {logs.length.toLocaleString()} entries match the severity and component filters
           </div>
         </div>
 
         {/* Right panel: Log entries */}
         <div className="flex-1 flex flex-col overflow-hidden">
-          {/* Log entries table */}
-          <div className="flex-1 overflow-auto">
-            <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
-              <thead className="bg-gray-100 dark:bg-gray-800 sticky top-0 z-10">
-                <tr>
-                  <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                    Time
-                  </th>
-                  <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                    Component
-                  </th>
-                  <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                    Message
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-                {filteredLogs.slice(0, visibleCount).map(log => (
-                  <tr
-                    key={log.index}
-                    className={getRowClass(log)}
-                    onClick={() => setSelectedLogEntry(log)}
-                  >
-                    <td className="px-3 py-2 whitespace-nowrap text-xs text-gray-500 dark:text-gray-400">
-                      <div className="flex items-center">
-                        <Clock className="w-3 h-3 mr-1" />
-                        {formatDateTime(log.date, log.time)}
-                      </div>
-                    </td>
-                    <td className="px-3 py-2 whitespace-nowrap text-xs">
-                      <span className="px-2 py-1 rounded-full bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-200">
-                        {log.component}
-                      </span>
-                    </td>
-                    <td className={`px-3 py-2 text-sm ${getSeverityClass(log.type)}`}>
-                      {log.message}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-
-            {filteredLogs.length > visibleCount && (
-              <div className="flex items-center justify-between px-3 py-2 text-xs text-gray-500 dark:text-gray-400">
-                <span>Showing {visibleCount.toLocaleString()} of {filteredLogs.length.toLocaleString()} matching entries</span>
-                <button
-                  onClick={() => setVisibleCount(c => c + ROWS_PER_PAGE * 2)}
-                  className="px-3 py-1 rounded bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200"
-                >
-                  Show more
-                </button>
-              </div>
-            )}
-
-            {filteredLogs.length === 0 && (
-              <div className="flex flex-col items-center justify-center h-32 text-gray-500 dark:text-gray-400">
-                <Info className="w-5 h-5 mb-2" />
-                <p>No log entries match your filters</p>
-              </div>
-            )}
-          </div>
+          <DataTable
+            className="flex-1"
+            columns={COLUMNS}
+            rows={rows}
+            label="SCCM log entries"
+            stickyHeader
+            defaultHidden={DEFAULT_HIDDEN}
+            rowClassName={rowClassName}
+            onRowClick={(rowId) => setSelectedLogEntry(filteredLogs[Number(rowId)] ?? null)}
+            emptyMessage="No log entries match your filters"
+          />
 
           {/* Details panel for selected log */}
           {selectedLogEntry && (
-            <div className="h-64 border-t dark:border-gray-700 p-4 bg-gray-50 dark:bg-gray-900 overflow-auto">
+            <div className="h-64 shrink-0 border-t dark:border-gray-700 p-4 bg-gray-50 dark:bg-gray-900 overflow-auto">
               <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100 mb-2">Log Entry Details</h3>
               <div className="grid grid-cols-2 gap-4 mb-4">
                 <div>
@@ -445,18 +323,21 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
                 </div>
                 <div>
                   <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">Source File</p>
-                  <p className="text-sm text-gray-900 dark:text-gray-100">{selectedLogEntry.file}</p>
+                  <p className={`text-sm text-gray-900 dark:text-gray-100 ${WRAP_ANYWHERE}`}>{selectedLogEntry.file}</p>
                 </div>
                 <div>
                   <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">Context</p>
-                  <p className="text-sm text-gray-900 dark:text-gray-100">
+                  <p className={`text-sm text-gray-900 dark:text-gray-100 ${WRAP_ANYWHERE}`}>
                     {selectedLogEntry.context || '<empty>'}
                   </p>
                 </div>
               </div>
               <div>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">Message</p>
-                <p className={`text-sm ${getSeverityClass(selectedLogEntry.type)}`}>
+                <div className="flex items-center justify-between mb-1">
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Message</p>
+                  <CopyMessageButton text={selectedLogEntry.message} />
+                </div>
+                <p className={`text-sm whitespace-pre-wrap select-text ${WRAP_ANYWHERE} ${getSeverityClass(selectedLogEntry.type)}`}>
                   {selectedLogEntry.message}
                 </p>
               </div>

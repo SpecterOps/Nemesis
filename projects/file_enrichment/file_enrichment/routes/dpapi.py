@@ -40,11 +40,13 @@ from nemesis_dpapi import (
     Pbkdf2Hash,
     Sha1Hash,
 )
+from nemesis_dpapi.core import PlaintextSource
 from nemesis_dpapi.eventing import (
     DpapiEvent,
     DpapiObserver,
     NewPlaintextMasterKeyEvent,
 )
+from nemesis_dpapi.exceptions import WriteOnceViolationError
 from nemesis_dpapi.masterkey_decryptor import MasterKeyDecryptorService
 
 logging.getLogger("nemesis_dpapi.eventing").setLevel(logging.DEBUG)
@@ -108,22 +110,24 @@ class PlaintextMasterKeyMonitor(DpapiObserver):
                 result=result,
             )
 
-            if result and result["state_keys_progressed"] > 0:
-                # Finally, try to decrypt chromium cookies and logins with newly available keys
-                chromium_data_result = await retry_decrypt_chromium_data(
-                    evnt.masterkey_guid,
-                    self.dpapi_manager,
-                    global_vars.asyncpg_pool,
-                    masterkey_type,
-                    project=project,
-                )
+            # Finally, decrypt the cookies and logins this masterkey protects directly (DPAPI rows), plus the
+            # key/abe rows when a state key progressed with it
+            state_keys_progressed = bool(result and result["state_keys_progressed"] > 0)
+            chromium_data_result = await retry_decrypt_chromium_data(
+                evnt.masterkey_guid,
+                self.dpapi_manager,
+                global_vars.asyncpg_pool,
+                masterkey_type,
+                project=project,
+                include_state_key_rows=state_keys_progressed,
+            )
 
-                logger.debug(
-                    "Completed retroactive chromium data decryption",
-                    masterkey_guid=evnt.masterkey_guid,
-                    masterkey_type=masterkey_type,
-                    result=chromium_data_result,
-                )
+            logger.debug(
+                "Completed retroactive chromium data decryption",
+                masterkey_guid=evnt.masterkey_guid,
+                masterkey_type=masterkey_type,
+                result=chromium_data_result,
+            )
 
 
 def get_event_loop(request: Request):
@@ -292,10 +296,16 @@ async def _handle_domain_backup_key_credential(
 
 
 async def _handle_master_key_guid_pairs(dpapi_manager: DpapiManager, request: MasterKeyGuidPairList) -> dict:
-    """Handle decrypted master key credential submission."""
+    """Handle decrypted master key credential submission.
+
+    A submitted GUID:key pair cannot be checked against the masterkey file without the user's credential, so it is
+    stored unverified (plaintext_source 'submitted'): a later credential or DPAPI_SYSTEM decryption verifies it, or
+    replaces it if it differs. A pair that differs from the stored plaintext is reported as a conflict, not stored.
+    """
 
     processed_guids = []
     existing_guids = []
+    conflicting_guids = []
 
     # Process each master key data entry
     for master_key_data in request.value:
@@ -303,40 +313,54 @@ async def _handle_master_key_guid_pairs(dpapi_manager: DpapiManager, request: Ma
         masterkey_guid = master_key_data.guid
         masterkey_data = bytes.fromhex(master_key_data.key_hex)
 
-        # Check if masterkey already exists
-        existing_masterkeys = await dpapi_manager.get_masterkeys(guid=masterkey_guid, project=request.project)
-        if existing_masterkeys and existing_masterkeys[0].is_decrypted:
-            logger.info(f"Master key {masterkey_guid} already exists, skipping")
-            existing_guids.append(str(masterkey_guid))
-            continue
-
         if len(masterkey_data) == 20:
             masterkey = MasterKey(
                 guid=masterkey_guid,
                 masterkey_type=MasterKeyType.UNKNOWN,
                 plaintext_key_sha1=masterkey_data,
+                plaintext_source=PlaintextSource.SUBMITTED,
             )
-            await dpapi_manager.upsert_masterkey(masterkey, project=request.project)
-            processed_guids.append(str(masterkey_guid))
         elif len(masterkey_data) == 64:
             masterkey = MasterKey(
                 guid=masterkey_guid,
                 masterkey_type=MasterKeyType.UNKNOWN,
                 plaintext_key=masterkey_data,
                 plaintext_key_sha1=SHA1.new(masterkey_data).digest(),
+                plaintext_source=PlaintextSource.SUBMITTED,
             )
-            await dpapi_manager.upsert_masterkey(masterkey, project=request.project)
-            processed_guids.append(str(masterkey_guid))
         else:
             logger.warning(
                 f"[_handle_master_key_guid_pairs] len(masterkey_data) is not 20 or 64, not handling: {len(masterkey_data)}"
             )
+            continue
+
+        # Same key already stored: nothing to do
+        existing_masterkeys = await dpapi_manager.get_masterkeys(guid=masterkey_guid, project=request.project)
+        if existing_masterkeys and existing_masterkeys[0].plaintext_key_sha1 == masterkey.plaintext_key_sha1:
+            logger.info(f"Master key {masterkey_guid} already exists, skipping")
+            existing_guids.append(str(masterkey_guid))
+            continue
+
+        try:
+            await dpapi_manager.upsert_masterkey(masterkey, project=request.project)
+        except WriteOnceViolationError as e:
+            # A different plaintext is already stored for this GUID (logged at error by the manager)
+            logger.error(
+                "Submitted masterkey conflicts with the stored masterkey",
+                masterkey_guid=str(masterkey_guid),
+                project=request.project,
+                fields=e.fields,
+            )
+            conflicting_guids.append(str(masterkey_guid))
+            continue
+        processed_guids.append(str(masterkey_guid))
 
     return {
-        "status": "success",
+        "status": "success" if not conflicting_guids else "partial",
         "type": "master_key_guid_pair",
         "added": processed_guids,
         "already_exists": existing_guids,
+        "conflicts": conflicting_guids,
     }
 
 

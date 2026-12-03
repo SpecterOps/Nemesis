@@ -30,12 +30,6 @@ export const BlobFrame = ({ data, type, title, className = '' }) => {
   return url ? <iframe title={title} src={url} className={className} /> : null;
 };
 
-/** @param {{ data: BlobPart, type?: string, alt: string, className?: string }} props */
-export const BlobImage = ({ data, type, alt, className = '' }) => {
-  const url = useObjectUrl(data, type);
-  return url ? <img src={url} alt={alt} className={className} /> : null;
-};
-
 /**
  * Save `blob` as a file via a temporary link, releasing the object URL afterwards.
  * @param {Blob} blob

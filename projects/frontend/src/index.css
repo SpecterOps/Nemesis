@@ -27,3 +27,12 @@ body {
 .dark .kbd-nav [data-row-index]:hover {
   background-color: #2d2d2d; /* dark-secondary: the row's normal background */
 }
+
+/* Thin scrollbar for the sidebar when it scrolls on short windows */
+.sidebar-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(156 163 175 / 0.6) transparent;
+}
+.dark .sidebar-scrollbar {
+  scrollbar-color: rgb(75 85 99 / 0.8) transparent;
+}

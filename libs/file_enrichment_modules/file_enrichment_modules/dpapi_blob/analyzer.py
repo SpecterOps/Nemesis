@@ -149,8 +149,9 @@ rule has_dpapi_blob
                         )
                         # TODO: do something with the decrypted blob?
                 except BlobDecryptionError as e:
-                    logger.warning(
-                        f"Could not decrypt local state DPAPI blob with its masterkey. Error: {e}",
+                    # Expected for blobs protected with entropy, and for carved false positives or truncated blobs
+                    logger.debug(
+                        f"Could not decrypt carved DPAPI blob with its masterkey. Error: {e}",
                         masterkey_guid=carved_blob["dpapi_master_key_guid"],
                         error_type=type(e).__name__,
                     )

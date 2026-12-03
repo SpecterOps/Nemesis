@@ -1,15 +1,15 @@
 # enrichment_modules/pii/analyzer.py
-import os
 import tempfile
 import threading
-from pathlib import Path
 from uuid import UUID
 
 from common.logger import get_logger
 from common.models import EnrichmentResult, FileObject, Finding, FindingCategory, FindingOrigin, Transform
+from common.settings import cached_settings
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
 from file_enrichment_modules.module_loader import EnrichmentModule
+from file_enrichment_modules.settings import PiiSettings
 from presidio_analyzer import AnalyzerEngine
 
 logger = get_logger(__name__)
@@ -27,10 +27,41 @@ PII_ENTITY_CONFIG = {
 SUPPORTED_PII_ENTITIES = list(PII_ENTITY_CONFIG.keys())
 
 # Minimum confidence score for PII detection (configurable via ENV variable)
-PII_DETECTION_THRESHOLD = float(os.getenv("PII_DETECTION_THRESHOLD", "0.7"))
+_settings = cached_settings(PiiSettings)
+PII_DETECTION_THRESHOLD = _settings.pii_detection_threshold
+
+# spaCy refuses texts over nlp.max_length (1M characters) and needs about 1 GB per 100k characters for NER, so
+# files are analyzed in chunks of this many characters, overlapping so a value on a boundary is still seen whole
+PII_CHUNK_CHARS = _settings.pii_chunk_chars
+PII_CHUNK_OVERLAP_CHARS = 1000
+
+
+def iter_chunks(content: str, chunk_chars: int = PII_CHUNK_CHARS, overlap: int = PII_CHUNK_OVERLAP_CHARS):
+    """Split content into overlapping chunks of at most chunk_chars, cut at a line break where possible.
+
+    Yields (offset, text, own_start, own_end). The owned ranges [own_start, own_end) tile the content, with each
+    boundary in the middle of an overlap: a match is kept from the chunk that owns its start, so a value cut off
+    at a chunk edge is not reported, and one seen whole by two chunks is reported once.
+    """
+    overlap = min(overlap, chunk_chars // 2)
+    start = 0
+    own_start = 0
+    while start < len(content):
+        end = min(start + chunk_chars, len(content))
+        if end >= len(content):
+            yield start, content[start:], own_start, len(content)
+            return
+        newline = content.rfind("\n", start + overlap + 1, end)
+        if newline != -1:
+            end = newline + 1
+        own_end = end - overlap // 2
+        yield start, content[start:end], own_start, own_end
+        own_start = own_end
+        start = end - overlap
+
 
 # Enable/disable PII detection (must be explicitly enabled)
-ENABLE_PII_DETECTION = os.getenv("ENABLE_PII_DETECTION", "False").lower() == "true"
+ENABLE_PII_DETECTION = _settings.enable_pii_detection
 
 
 class PIIAnalyzer(EnrichmentModule):
@@ -149,17 +180,18 @@ class PIIAnalyzer(EnrichmentModule):
         analyzer = self._get_analyzer()
 
         try:
-            # Read file with size limit
-            content = Path(file_path).read_text(encoding="utf-8")
+            # Read up to the size limit (a multi-byte character cut at the limit is dropped)
+            with open(file_path, "rb") as f:
+                content = f.read(self.size_limit).decode("utf-8", errors="ignore")
 
-            # Truncate content if it exceeds size limit
-            if len(content.encode("utf-8")) > self.size_limit:
-                # Find a safe truncation point (approximate character position)
-                approx_chars = int(self.size_limit * len(content) / len(content.encode("utf-8")))
-                content = content[:approx_chars]
-
-            # Analyze with Presidio
-            results = analyzer.analyze(text=content, entities=SUPPORTED_PII_ENTITIES, language="en")
+            # Analyze with Presidio, chunk by chunk, mapping offsets back to the whole file
+            results = []
+            for offset, chunk, own_start, own_end in iter_chunks(content):
+                for result in analyzer.analyze(text=chunk, entities=SUPPORTED_PII_ENTITIES, language="en"):
+                    if own_start <= result.start + offset < own_end:
+                        result.start += offset
+                        result.end += offset
+                        results.append(result)
 
             # Filter by threshold and organize by type
             findings_by_type = {}

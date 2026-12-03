@@ -25,6 +25,7 @@ spec:
       value: "2"
     - name: publisherConfirm
       value: "true"
+    # true: RETRY here is backpressure (no workflow slot free); permanent failures answer DROP. Not in resiliency.yaml.
     - name: requeueInFailure
       value: "true"
     - name: enableDeadLetter

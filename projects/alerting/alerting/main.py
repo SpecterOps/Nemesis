@@ -1,19 +1,22 @@
 import asyncio
-import os
 import re
 from contextlib import asynccontextmanager
 
-import aiohttp
 import apprise
 import common.helpers as helpers
+from alerting.finding_alerts import LLM_STATUS_TTL_SECONDS, build_finding_alert, is_llm_enabled, left_to_llm_triage
 from alerting.mentions import neutralize_mentions
+from alerting.settings import AppriseSettings, Settings, get_settings
+from common.env_hints import warn_unknown_env
 from common.log_safety import mask
 from common.logger import get_logger
-from common.models import Alert, CloudEvent
+from common.models import Alert, CloudEvent, FindingAlert
 from common.queues import (
+    ALERTING_FINDING_ALERT_TOPIC,
     ALERTING_NEW_ALERT_TOPIC,
     ALERTING_PUBSUB,
 )
+from common.settings import load_settings
 from dapr.clients import DaprClient
 from dapr.ext.fastapi import DaprApp
 from fastapi import FastAPI, HTTPException
@@ -38,20 +41,24 @@ alert_settings = {
     "llm_triage_values_to_alert": ["true_positive"],
 }
 
-# LLM configuration
+# LLM configuration: whether the agents service (LLM triage) is up, kept current by watch_llm_availability
 llm_enabled = False
+# Set once the alert settings have been loaded (or the load failed and the defaults apply): alerts wait for it, so
+# none is filtered with settings that aren't loaded yet. Startup does not wait for it: see lifespan.
+settings_loaded = asyncio.Event()
+SETTINGS_WAIT_SECONDS = get_settings().alert_settings_wait_seconds
+background_tasks: set[asyncio.Task] = set()
 LLM_EXCLUDED_CATEGORIES = ["extracted_hash", "yara_match", "extracted_data"]
 
 # Alert pool configuration
-MAX_CONCURRENT_ALERTS = int(os.getenv("MAX_CONCURRENT_ALERTS", "10"))
-MAX_ALERT_RETRIES = int(os.getenv("MAX_ALERT_RETRIES", "5"))
-RETRY_DELAY_SECONDS = int(os.getenv("RETRY_DELAY_SECONDS", "30"))
+MAX_CONCURRENT_ALERTS = get_settings().max_concurrent_alerts
+MAX_ALERT_RETRIES = get_settings().max_alert_retries
+RETRY_DELAY_SECONDS = get_settings().retry_delay_seconds
 
 # Create a semaphore to limit concurrent alert processing
 alert_semaphore = asyncio.Semaphore(MAX_CONCURRENT_ALERTS)
 
-nemesis_url = os.getenv("NEMESIS_URL", "http://localhost/")
-nemesis_url = f"{nemesis_url}/" if not nemesis_url.endswith("/") else nemesis_url
+nemesis_url = get_settings().nemesis_url  # ends with "/"
 
 
 with DaprClient() as client:
@@ -68,49 +75,6 @@ def process_apprise_url(url):
         return {"url": url.strip("'\""), "tag": "default"}
 
     return (match.group(1).strip("'\""), match.group(2))
-
-
-async def check_llm_enabled():
-    """Check if the agents service is available (LLM functionality enabled).
-
-    Retries up to 5 times with 10-second delays to handle containers starting in different orders.
-    """
-    dapr_port = os.getenv("DAPR_HTTP_PORT", "3500")
-    agents_health_url = f"http://localhost:{dapr_port}/v1.0/invoke/agents/method/healthz"
-
-    max_retries = 3
-    retry_delay = 10
-
-    for attempt in range(1, max_retries + 1):
-        try:
-            # Try to reach agents service via Dapr
-            async with aiohttp.ClientSession() as session:
-                async with session.get(agents_health_url, timeout=aiohttp.ClientTimeout(total=5)) as response:
-                    if response.status == 200:
-                        logger.info("LLM functionality detected - agents service is available", attempt=attempt)
-                        return True
-                    else:
-                        logger.info(
-                            "Agents service responded with non-200 status",
-                            status=response.status,
-                            attempt=attempt,
-                            max_retries=max_retries,
-                        )
-        except Exception as e:
-            logger.info(
-                "LLM functionality not available - agents service not reachable",
-                error=str(e),
-                attempt=attempt,
-                max_retries=max_retries,
-            )
-
-        # If not the last attempt, wait before retrying
-        if attempt < max_retries:
-            logger.info(f"Waiting {retry_delay} seconds before retry...", attempt=attempt)
-            await asyncio.sleep(retry_delay)
-
-    logger.info("LLM functionality disabled - agents service not available after all retries")
-    return False
 
 
 async def load_alert_settings():
@@ -194,10 +158,12 @@ async def load_alert_settings():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan manager for FastAPI - handles startup and shutdown events"""
-    global is_initialized, llm_enabled
+    global is_initialized
+    # Variables that look meant for this service but aren't read as written (typos, wrong case or underscores)
+    warn_unknown_env(Settings, logger)
 
     try:
-        apprise_urls = os.getenv("APPRISE_URLS", "")
+        apprise_urls = load_settings(AppriseSettings).apprise_urls
         if apprise_urls:
             for apprise_url in apprise_urls.split(","):
                 # make sure we grab a passed tag if one exists
@@ -213,25 +179,11 @@ async def lifespan(app: FastAPI):
 
         is_initialized = True
 
-        # Check if LLM functionality is enabled
-        llm_enabled = await check_llm_enabled()
-        logger.info(f"LLM functionality: {'enabled' if llm_enabled else 'disabled'}")
-
-        # Load alert settings from database
-        await load_alert_settings()
-
-        # Start alert settings subscription
-        _settings_subscription_task = asyncio.create_task(handle_alert_settings_subscription())  # noqa: F841
-        logger.info("Started alert settings subscription handler")
-
-        # Start feedback subscription
-        _feedback_subscription_task = asyncio.create_task(handle_feedback_subscription())  # noqa: F841
-        logger.info("Started feedback subscription handler")
-
-        # Start triage subscription if LLM is enabled
-        if llm_enabled:
-            _triage_subscription_task = asyncio.create_task(handle_findings_triage_subscription())  # noqa: F841
-            logger.info("Started findings triage subscription handler")
+        # Nothing here may wait on other services (Hasura, the agents service): the Dapr sidecar subscribes this app
+        # to its topics only once the app is listening, and until then RabbitMQ discards what is published to them
+        # (on a fresh deploy the subscription queues don't exist yet). Settings and LLM detection load in the
+        # background; alert handlers wait for the settings.
+        _start_background(start_background_services())
 
         logger.info(f"Alert rate limiter configured with {MAX_CONCURRENT_ALERTS} concurrent alerts")
         logger.info(f"Alert retry policy: {MAX_ALERT_RETRIES} retries with {RETRY_DELAY_SECONDS}s delay")
@@ -241,6 +193,52 @@ async def lifespan(app: FastAPI):
         raise
 
     yield
+
+
+def _start_background(coro) -> asyncio.Task:
+    task = asyncio.create_task(coro)
+    background_tasks.add(task)
+    task.add_done_callback(background_tasks.discard)
+    return task
+
+
+async def start_background_services() -> None:
+    """Load the alert settings, then start the Hasura subscriptions and the LLM availability watch."""
+    try:
+        await load_alert_settings()  # falls back to the defaults on failure
+    finally:
+        settings_loaded.set()
+    _start_background(handle_alert_settings_subscription())
+    logger.info("Started alert settings subscription handler")
+    _start_background(handle_feedback_subscription())
+    logger.info("Started feedback subscription handler")
+    _start_background(watch_llm_availability())
+
+
+async def watch_llm_availability() -> None:
+    """Track whether the agents service is up; start the triage subscription once it is (also when it starts later)."""
+    global llm_enabled
+    triage_started = False
+    while True:
+        try:
+            llm_enabled = await is_llm_enabled()
+            if llm_enabled and not triage_started:
+                _start_background(handle_findings_triage_subscription())
+                triage_started = True
+                logger.info("Started findings triage subscription handler")
+        except Exception:
+            logger.exception(message="Error checking LLM availability")
+        await asyncio.sleep(LLM_STATUS_TTL_SECONDS)
+
+
+async def wait_for_settings() -> None:
+    """Wait (bounded) until the alert settings are loaded, so an alert is never filtered with unloaded settings."""
+    if settings_loaded.is_set():
+        return
+    try:
+        await asyncio.wait_for(settings_loaded.wait(), timeout=SETTINGS_WAIT_SECONDS)
+    except TimeoutError:
+        logger.warning("Alert settings not loaded yet; using the defaults", waited_seconds=SETTINGS_WAIT_SECONDS)
 
 
 app = FastAPI(lifespan=lifespan)
@@ -683,7 +681,9 @@ async def send_alert_with_retries(alert) -> str:
         title = f"[{alert.service}] {alert.title}"
     title = neutralize_mentions(title)
 
-    kwargs = {"body": neutralize_mentions(alert.body), "title": title, "notify_type": apprise.NotifyType.WARNING}
+    # Our own "View ... in Nemesis" links are kept; any other markup in the body is defused
+    body = neutralize_mentions(alert.body, trusted_link_prefix=nemesis_url)
+    kwargs = {"body": body, "title": title, "notify_type": apprise.NotifyType.WARNING}
 
     if alert.tag:
         kwargs["tag"] = alert.tag
@@ -716,7 +716,6 @@ async def send_alert_with_retries(alert) -> str:
     return "failed"
 
 
-@dapr_app.subscribe(pubsub=ALERTING_PUBSUB, topic=ALERTING_NEW_ALERT_TOPIC)
 async def handle_alert(event: CloudEvent[Alert]):
     """Handler for `alert` events."""
 
@@ -725,6 +724,8 @@ async def handle_alert(event: CloudEvent[Alert]):
         alert = event.data
         if not alert.title:
             alert.title = "Nemesis Alert"
+
+        await wait_for_settings()
 
         # Process the alert through our rate-limited handler
         result = await send_alert_with_retries(alert)
@@ -739,10 +740,34 @@ async def handle_alert(event: CloudEvent[Alert]):
         raise
 
 
+async def handle_finding_alert(event: CloudEvent[FindingAlert]):
+    """Handler for new findings: alert on them, unless LLM triage handles the finding (it alerts after triage)."""
+    finding = event.data
+    try:
+        await wait_for_settings()
+        if await left_to_llm_triage(finding):
+            logger.debug("Leaving finding to LLM triage", finding_id=finding.finding_id, category=str(finding.category))
+            return {}
+
+        result = await send_alert_with_retries(build_finding_alert(finding, nemesis_url))
+        if result == "failed":
+            logger.error("Finding alert could not be delivered after maximum retries", finding_id=finding.finding_id)
+        return {}
+
+    except Exception:
+        logger.exception(message="Error processing finding alert event", finding_id=finding.finding_id)
+        raise
+
+
+# Registered without the decorator, which returns None (the handlers stay callable, e.g. in tests)
+dapr_app.subscribe(pubsub=ALERTING_PUBSUB, topic=ALERTING_NEW_ALERT_TOPIC)(handle_alert)
+dapr_app.subscribe(pubsub=ALERTING_PUBSUB, topic=ALERTING_FINDING_ALERT_TOPIC)(handle_finding_alert)
+
+
 @app.get("/apprise-info")
 async def get_apprise_info():
     """Get information about configured Apprise URLs, specifically Slack channels."""
-    apprise_urls = os.getenv("APPRISE_URLS", "")
+    apprise_urls = load_settings(AppriseSettings).apprise_urls
 
     if not apprise_urls:
         return {"channels": []}

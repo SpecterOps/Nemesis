@@ -5,6 +5,9 @@ Processes KeePass 1.x and 2.x database files into a format suitable for use with
 
 Original C version by Dhiru Kholia and contributors (https://github.com/openwall/john/blob/bleeding-jumbo/src/keepass2john.c)
     GPL license
+
+Unlike the original, hashes are returned bare ("$keepass$..."), without the "<database name>:" prefix, so they
+can be given to hashcat without --username.
 """
 
 import argparse
@@ -160,14 +163,12 @@ def process_kdbx2_database(fp, filename, keyfile=None):
             warn(f"{filename}: Error in validating datasize.")
             return None
 
-        dbname = get_basename_without_ext(filename)
-
         # Read encrypted data
         fp.seek(124)
         encrypted_data = fp.read(datasize)
 
         # Build hash string
-        result = f"{dbname}:$keepass$*1*{key_transf_rounds}*{algorithm}*"
+        result = f"$keepass$*1*{key_transf_rounds}*{algorithm}*"
         result += bytes_to_hex(final_randomseed) + "*"
         result += bytes_to_hex(transf_randomseed) + "*"
         result += bytes_to_hex(enc_iv) + "*"
@@ -212,6 +213,37 @@ def process_keyfile_v1(keyfile_path):
         return None
 
 
+def xml_keyfile_key(keyfile_data):
+    """Return the 32-byte key of a KeePass XML keyfile as hex, or None if it isn't a recognized one.
+
+    Version 1.0 stores the key as Base64 in <Key><Data>; version 2.0 stores it as (whitespace-split) hex.
+    Raises ValueError for a recognized keyfile whose key isn't 32 bytes.
+    """
+    try:
+        root = ET.fromstring(keyfile_data)
+    except ET.ParseError:
+        return None
+    if root.tag != "KeyFile":
+        return None
+
+    version = (root.findtext("Meta/Version") or "").strip()
+    data = root.findtext("Key/Data") or ""
+    if version.startswith("1."):
+        try:
+            key = base64.b64decode("".join(data.split()), validate=True)
+        except ValueError:
+            key = b""
+        if len(key) != 32:
+            raise ValueError("Broken keyfile, can't find 32 bytes worth of Base64 for the key")
+        return bytes_to_hex(key)
+    if version.startswith("2."):
+        key_hex = "".join(data.split()).lower()
+        if len(key_hex) != 64 or any(c not in "0123456789abcdef" for c in key_hex):
+            raise ValueError("Broken keyfile, can't find 32 bytes worth of hex for the key")
+        return key_hex
+    return None
+
+
 def process_keyfile_v2(keyfile_path):
     """Process keyfile for KeePass 2.x."""
     try:
@@ -222,16 +254,9 @@ def process_keyfile_v2(keyfile_path):
 
         # Check if it's an XML keyfile
         if keyfile_data.startswith(b"<?xml"):
-            try:
-                root = ET.fromstring(keyfile_data.decode("utf-8"))
-                data_elem = root.find(".//Data")
-                if data_elem is not None and data_elem.text:
-                    # Decode base64 data and convert to hex
-                    decoded = base64.b64decode(data_elem.text)
-                    result += bytes_to_hex(decoded)
-                    return result
-            except Exception:
-                pass  # Fall through to other methods
+            key_hex = xml_keyfile_key(keyfile_data)
+            if key_hex:
+                return result + key_hex
 
         if len(keyfile_data) == 32:
             result += bytes_to_hex(keyfile_data)
@@ -425,7 +450,6 @@ def process_database(filename, keyfile=None):
                 warn(f"{filename}: parsing failed, missing required fields")
                 return None
 
-            dbname = get_basename_without_ext(filename)
             kdbx_ver = version >> 16
 
             result = ""
@@ -437,7 +461,7 @@ def process_database(filename, keyfile=None):
                     warn(f"{filename}: error reading encrypted data!")
                     return None
 
-                result = f"dbname:$keepass$*2*{transform_rounds}*{algorithm}*"
+                result = f"$keepass$*2*{transform_rounds}*{algorithm}*"
                 result += bytes_to_hex(master_seed) + "*"
                 result += bytes_to_hex(transform_seed) + "*"
                 result += bytes_to_hex(initialization_vectors) + "*"
@@ -467,9 +491,7 @@ def process_database(filename, keyfile=None):
                     warn(f"{filename}: error reading header HMAC!")
                     return None
 
-                result = (
-                    f"{dbname}:$keepass$*{kdbx_ver}*{transform_rounds}*{kdf_uuid:08x}*{argon2_m}*{argon2_v}*{argon2_p}*"
-                )
+                result = f"$keepass$*{kdbx_ver}*{transform_rounds}*{kdf_uuid:08x}*{argon2_m}*{argon2_v}*{argon2_p}*"
                 result += bytes_to_hex(master_seed) + "*"
                 result += bytes_to_hex(transform_seed) + "*"
                 result += bytes_to_hex(header_data) + "*"

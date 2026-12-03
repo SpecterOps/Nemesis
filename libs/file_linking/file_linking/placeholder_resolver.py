@@ -21,8 +21,12 @@ class PlaceholderDefinition:
     """Definition of a placeholder with its regex pattern."""
 
     name: str  # e.g., '<WINDOWS_USERNAME>'
-    pattern: str  # Regex pattern with capture group
+    pattern: str  # Regex pattern with exactly one capture group (any inner groups must be non-capturing)
     description: str
+    # The pattern can match a variable amount of text that is not bounded by literal characters,
+    # so it is only accepted when it fills a whole path segment ('/' on both sides). This keeps every
+    # template unambiguous: each capture can match a given path in exactly one way, so matching is linear.
+    whole_segment: bool = False
 
 
 # Registry of known placeholders - single source of truth
@@ -32,6 +36,7 @@ PLACEHOLDERS = [
         name="<WINDOWS_USERNAME>",
         pattern=r'([^"\\/\[\]:;|=,+*?<>]+)',
         description="Windows username (excludes forbidden characters)",
+        whole_segment=True,
     ),
     PlaceholderDefinition(
         name="<WINDOWS_SECURITY_IDENTIFIER>",
@@ -44,6 +49,19 @@ PLACEHOLDERS = [
         description="Windows Machine GUID (8-4-4-4-12 hex digits)",
     ),
 ]
+
+_PLACEHOLDERS_BY_NAME = {p.name: p for p in PLACEHOLDERS}
+
+# Splits a template into literal text and known placeholder tokens (tokens land at odd indexes)
+_PLACEHOLDER_SPLIT_RE = re.compile("(" + "|".join(re.escape(p.name) for p in PLACEHOLDERS) + ")")
+
+# Upper bound on placeholder tokens in one template; real templates use one or two
+MAX_PLACEHOLDERS_PER_TEMPLATE = 4
+
+
+def _split_template(template_path: str) -> list[str]:
+    """Split a template into alternating literal pieces (even indexes) and placeholder tokens (odd indexes)."""
+    return _PLACEHOLDER_SPLIT_RE.split(template_path)
 
 
 class PlaceholderResolver:
@@ -68,8 +86,10 @@ class PlaceholderResolver:
         """
         Convert a placeholder template path to a compiled regex pattern.
 
-        Replaces each placeholder with its regex pattern and escapes special characters.
-        Handles both full paths and bare filenames.
+        Only known placeholder tokens become regex (one capture group each, in template order);
+        all other text is escaped and matched literally, and the pattern is anchored at the end.
+        Returns None for templates that would make matching ambiguous (too many placeholders, or a
+        whole-segment placeholder that does not fill a path segment).
 
         Args:
             template_path: Path containing placeholders (e.g., '/C:/Users/<WINDOWS_USERNAME>/...')
@@ -84,58 +104,48 @@ class PlaceholderResolver:
         if not template_path or ("<" not in template_path and ">" not in template_path):
             return None
 
-        # Start with the template path
-        regex_str = template_path
-
-        # Track which placeholders we're replacing
-        found_placeholders = []
-
-        # Replace each placeholder with its regex pattern
-        for placeholder_def in PLACEHOLDERS:
-            if placeholder_def.name in regex_str:
-                regex_str = regex_str.replace(placeholder_def.name, placeholder_def.pattern)
-                found_placeholders.append(placeholder_def.name)
+        parts = _split_template(template_path)
+        found_placeholders = parts[1::2]
 
         if not found_placeholders:
             return None
 
-        # Escape special regex characters, but preserve our capture groups
-        # First, temporarily replace capture groups with placeholders
-        group_placeholder = "###CAPTURE_GROUP_{}###"
-        group_count = 0
-        temp_str = regex_str
+        if len(found_placeholders) > MAX_PLACEHOLDERS_PER_TEMPLATE:
+            logger.warning(
+                "Too many placeholders in template, ignoring",
+                template=template_path,
+                count=len(found_placeholders),
+            )
+            return None
 
-        # Extract and protect capture groups
-        capture_groups = []
-        while "(" in temp_str:
-            start = temp_str.find("(")
-            depth = 1
-            i = start + 1
-            while i < len(temp_str) and depth > 0:
-                if temp_str[i] == "(":
-                    depth += 1
-                elif temp_str[i] == ")":
-                    depth -= 1
-                i += 1
+        # Only the known placeholder tokens become regex; everything else (including any
+        # parentheses or regex metacharacters in the path) is matched literally.
+        regex_parts = []
+        for i, part in enumerate(parts):
+            if i % 2 == 0:
+                regex_parts.append(re.escape(part))
+                continue
 
-            if depth == 0:
-                capture_group = temp_str[start:i]
-                capture_groups.append(capture_group)
-                temp_str = temp_str[:start] + group_placeholder.format(group_count) + temp_str[i:]
-                group_count += 1
-            else:
-                break
+            placeholder_def = _PLACEHOLDERS_BY_NAME[part]
+            if placeholder_def.whole_segment:
+                # An empty literal is only a boundary at the start/end of the template, not between two tokens
+                before_ok = parts[i - 1].endswith("/") or (i == 1 and not parts[0])
+                after_ok = parts[i + 1].startswith("/") or (i == len(parts) - 2 and not parts[-1])
+                if not (before_ok and after_ok):
+                    logger.warning(
+                        "Placeholder must be a whole path segment, ignoring template",
+                        template=template_path,
+                        placeholder=part,
+                    )
+                    return None
+            regex_parts.append(placeholder_def.pattern)
 
-        # Escape regex special characters in the non-capture-group parts
-        temp_str = re.escape(temp_str)
-
-        # Restore capture groups
-        for i, capture_group in enumerate(capture_groups):
-            temp_str = temp_str.replace(re.escape(group_placeholder.format(i)), capture_group)
+        # \Z anchors the end so callers' .match() requires the whole path to match
+        regex_str = "".join(regex_parts) + r"\Z"
 
         # Compile with case-insensitive flag for Windows paths
         try:
-            pattern = re.compile(temp_str, re.IGNORECASE)
+            pattern = re.compile(regex_str, re.IGNORECASE)
             logger.debug(
                 "Converted placeholder template to regex",
                 template=template_path,
@@ -161,26 +171,29 @@ class PlaceholderResolver:
             Input:  template='/C:/Users/<WINDOWS_USERNAME>/file.txt', match with group='john.doe'
             Output: '/C:/Users/john.doe/file.txt'
         """
-        result = template_path
         captured_values = match.groups()
 
         if not captured_values:
             return template_path
 
-        # Replace placeholders in order with captured values
-        group_index = 0
-        for placeholder_def in PLACEHOLDERS:
-            if placeholder_def.name in result and group_index < len(captured_values):
-                captured_value = captured_values[group_index]
-                result = result.replace(placeholder_def.name, captured_value)
-                group_index += 1
-                logger.debug(
-                    "Replaced placeholder",
-                    placeholder=placeholder_def.name,
-                    value=captured_value,
-                )
+        # Capture groups appear in the same order as the placeholder tokens in the template
+        parts = _split_template(template_path)
+        placeholder_count = len(parts) // 2
+        if placeholder_count != len(captured_values):
+            logger.warning(
+                "Captured value count does not match placeholders in template",
+                template=template_path,
+                placeholders=placeholder_count,
+                captures=len(captured_values),
+            )
+            return template_path
 
-        return result
+        for group_index, token_index in enumerate(range(1, len(parts), 2)):
+            captured_value = captured_values[group_index]
+            logger.debug("Replaced placeholder", placeholder=parts[token_index], value=captured_value)
+            parts[token_index] = captured_value
+
+        return "".join(parts)
 
     async def resolve_placeholders_for_file(self, file_path: str, source: str) -> int:
         """

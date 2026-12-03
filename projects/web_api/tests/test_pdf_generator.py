@@ -280,6 +280,22 @@ def test_convert_html_to_pdf_posts_to_gotenberg():
     assert kwargs["files"]["index.html"][0] == "index.html"
 
 
+def test_convert_html_to_pdf_sends_the_dapr_api_token(monkeypatch):
+    monkeypatch.setenv("DAPR_API_TOKEN", "tok-123")
+    response = MagicMock(status_code=200, content=b"%PDF-1.7")
+    with patch.object(pdf_generator.requests, "post", return_value=response) as post:
+        convert_html_to_pdf("<html></html>")
+    assert post.call_args.kwargs["headers"] == {"dapr-api-token": "tok-123"}
+
+
+def test_convert_html_to_pdf_without_token_sends_no_token_header(monkeypatch):
+    monkeypatch.delenv("DAPR_API_TOKEN", raising=False)
+    response = MagicMock(status_code=200, content=b"%PDF-1.7")
+    with patch.object(pdf_generator.requests, "post", return_value=response) as post:
+        convert_html_to_pdf("<html></html>")
+    assert "dapr-api-token" not in post.call_args.kwargs["headers"]
+
+
 def test_convert_html_to_pdf_raises_on_error_status():
     response = MagicMock(status_code=500, text="boom")
     with patch.object(pdf_generator.requests, "post", return_value=response):
@@ -290,7 +306,7 @@ def test_convert_html_to_pdf_raises_on_error_status():
 def test_generate_source_report_pdf_sends_sanitized_html():
     sent = {}
 
-    def fake_post(url, files, data, timeout):
+    def fake_post(url, files, data, headers, timeout):
         sent["html"] = files["index.html"][1].read().decode()
         return MagicMock(status_code=200, content=b"%PDF")
 

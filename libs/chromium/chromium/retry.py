@@ -4,9 +4,15 @@ from uuid import UUID
 
 import asyncpg
 from common.logger import get_logger
-from nemesis_dpapi import Blob, DpapiManager, MasterKeyNotDecryptedError, MasterKeyNotFoundError
+from nemesis_dpapi import Blob, DpapiManager, EncryptionFilter, MasterKeyNotDecryptedError, MasterKeyNotFoundError
 
-from .helpers import decrypt_chrome_string, get_state_key_bytes
+from .helpers import (
+    cookie_value_from_plaintext,
+    decrypt_chrome_string,
+    get_all_state_keys_from_source,
+    get_state_key_bytes,
+    try_decrypt_with_all_keys,
+)
 
 logger = get_logger(__name__)
 
@@ -18,12 +24,14 @@ async def retry_decrypt_chromium_data(
     masterkey_type: str | None = None,
     *,
     project: str,
+    include_state_key_rows: bool = True,
 ) -> dict:
     """Retry decrypting one project's cookies and logins that failed to decrypt previously.
 
     When a new masterkey becomes available, this function:
     1. Retries DPAPI-encrypted cookies/logins that use this masterkey
-    2. Retries key/abe-encrypted cookies/logins (state keys may now be decrypted)
+    2. Retries key/abe-encrypted cookies/logins (state keys may now be decrypted), unless
+       ``include_state_key_rows`` is False (no state key progressed with this masterkey)
 
     Args:
         masterkey_guid: The GUID of the newly available masterkey
@@ -51,18 +59,22 @@ async def retry_decrypt_chromium_data(
 
     try:
         # Retry cookies
-        cookies_result = await _retry_decrypt_cookies(masterkey_guid, dpapi_manager, asyncpg_pool, project=project)
+        cookies_result = await _retry_decrypt_cookies(
+            masterkey_guid, dpapi_manager, asyncpg_pool, project=project, dpapi_only=not include_state_key_rows
+        )
         result["cookies_attempted"] = cookies_result["attempted"]
         result["cookies_decrypted"] = cookies_result["decrypted"]
         result["errors"].extend(cookies_result["errors"])
 
         # Retry logins
-        logins_result = await _retry_decrypt_logins(masterkey_guid, dpapi_manager, asyncpg_pool, project=project)
+        logins_result = await _retry_decrypt_logins(
+            masterkey_guid, dpapi_manager, asyncpg_pool, project=project, dpapi_only=not include_state_key_rows
+        )
         result["logins_attempted"] = logins_result["attempted"]
         result["logins_decrypted"] = logins_result["decrypted"]
         result["errors"].extend(logins_result["errors"])
 
-        logger.warning(
+        logger.info(
             "Completed retroactive chromium data decryption for masterkey",
             masterkey_guid=masterkey_guid,
             cookies_attempted=result["cookies_attempted"],
@@ -96,8 +108,9 @@ async def retry_decrypt_chromium_data_for_state_key(
         "logins_decrypted": 0,
         "errors": [],
     }
-    if not username or not browser:
+    if not browser:
         return result
+    # username is None when the profile could not be read from the path: retry that source's unattributed rows
     scope = (source, username, browser)
     try:
         cookies_result = await _retry_decrypt_cookies(None, None, asyncpg_pool, project=project, state_key_scope=scope)
@@ -124,19 +137,76 @@ async def retry_decrypt_chromium_data_for_state_key(
     return result
 
 
-def _pending_rows_query(table: str, value_column: str, state_key_scope: tuple | None) -> str:
-    """Undecrypted rows of one project to retry: DPAPI rows for a masterkey plus all key/abe rows, or only one
-    profile's key/abe rows. Parameters: ``(masterkey_guid, project)`` or ``(source, username, browser, project)``."""
+async def retry_rows_stored_undecrypted(
+    pending: list[tuple[str, str | None]],
+    source: str,
+    username: str | None,
+    browser: str,
+    dpapi_manager: DpapiManager | None,
+    asyncpg_pool: asyncpg.Pool,
+    *,
+    project: str,
+) -> None:
+    """Decrypt a file's just-stored cookies/logins whose key became available while the file was being processed.
+
+    Cookies and Login Data decide each row's decryption before storing all rows at the end. A state key (Local State)
+    or masterkey that becomes available in between runs its sweep over the stored rows before these rows exist, and
+    nothing would retry them later. ``pending`` holds ``(encryption_type, masterkey_guid)`` of the rows stored
+    undecrypted. A sweep only runs when a usable key now exists, so files whose keys are still missing cost one query.
+    """
+    state_key_types = {encryption_type for encryption_type, _ in pending if encryption_type in ("key", "abe")}
+    if state_key_types:
+        state_keys = await get_all_state_keys_from_source(source, asyncpg_pool, project=project)
+        usable = any(
+            (k["key_bytes_dec"] and "key" in state_key_types) or (k["app_bound_key_dec"] and "abe" in state_key_types)
+            for k in state_keys
+        )
+        if usable:
+            await retry_decrypt_chromium_data_for_state_key(source, username, browser, asyncpg_pool, project=project)
+
+    if dpapi_manager is None:
+        return
+    for masterkey_guid in sorted({guid for encryption_type, guid in pending if encryption_type == "dpapi" and guid}):
+        decrypted = await dpapi_manager.get_masterkeys(
+            guid=UUID(masterkey_guid), project=project, encryption_filter=EncryptionFilter.DECRYPTED_ONLY
+        )
+        if decrypted:
+            await retry_decrypt_chromium_data(
+                UUID(masterkey_guid), dpapi_manager, asyncpg_pool, project=project, include_state_key_rows=False
+            )
+
+
+def _same_guid(row_guid: UUID | str | None, masterkey_guid: UUID | str | None) -> bool:
+    """Compare a row's masterkey GUID (a UUID column, so asyncpg returns a UUID) with the event's GUID."""
+    if row_guid is None or masterkey_guid is None:
+        return False
+    return str(row_guid).lower() == str(masterkey_guid).lower()
+
+
+def _pending_rows_query(
+    table: str,
+    value_column: str,
+    state_key_scope: tuple | None,
+    extra_columns: tuple[str, ...] = (),
+    dpapi_only: bool = False,
+) -> str:
+    """Undecrypted rows of one project to retry: DPAPI rows for a masterkey plus all key/abe rows (only the DPAPI
+    rows with ``dpapi_only``), or only one profile's key/abe rows. Parameters: ``(masterkey_guid, project)`` or
+    ``(source, username, browser, project)``."""
+    extra = "".join(f", {column}" for column in extra_columns)
     select = f"""
             SELECT id, encryption_type, masterkey_guid, state_key_id,
-                   {value_column}, project, source, username, browser
+                   {value_column}, project, source, username, browser{extra}
             FROM chromium.{table}
             WHERE is_decrypted = FALSE
     """
     if state_key_scope is not None:
         return select + (
-            "AND encryption_type IN ('key', 'abe') AND source = $1 AND source <> 'unknown://unknown' AND username = $2 AND browser = $3 AND project = $4"
+            "AND encryption_type IN ('key', 'abe') AND source = $1 AND source <> 'unknown://unknown' "
+            "AND username IS NOT DISTINCT FROM $2 AND browser = $3 AND project = $4"
         )
+    if dpapi_only:
+        return select + "AND project = $2 AND encryption_type = 'dpapi' AND masterkey_guid = $1"
     return (
         select
         + """AND project = $2
@@ -154,6 +224,7 @@ async def _retry_decrypt_cookies(
     *,
     project: str,
     state_key_scope: tuple[str, str, str] | None = None,
+    dpapi_only: bool = False,
 ) -> dict:
     """Retry decrypting cookies that previously failed.
 
@@ -172,7 +243,13 @@ async def _retry_decrypt_cookies(
     # For key/abe: all undecrypted (state keys may now be available)
     params = (*state_key_scope, project) if state_key_scope is not None else (str(masterkey_guid), project)
     async with asyncpg_pool.acquire() as conn:
-        cookies = await conn.fetch(_pending_rows_query("cookies", "value_enc", state_key_scope), *params)
+        # host_key and db_meta_version decide whether the plaintext starts with Chromium's domain hash
+        cookies = await conn.fetch(
+            _pending_rows_query(
+                "cookies", "value_enc", state_key_scope, ("host_key", "db_meta_version"), dpapi_only=dpapi_only
+            ),
+            *params,
+        )
 
     logger.debug(
         "Found undecrypted cookies to retry",
@@ -191,6 +268,8 @@ async def _retry_decrypt_cookies(
         row_project = cookie["project"]
         username = cookie["username"]
         browser = cookie["browser"]
+        host_key = cookie.get("host_key")
+        db_meta_version = cookie.get("db_meta_version")
 
         try:
             value_dec = None
@@ -201,11 +280,11 @@ async def _retry_decrypt_cookies(
                 encryption_type == "dpapi"
                 and dpapi_manager is not None
                 and project
-                and cookie_masterkey_guid == str(masterkey_guid)
+                and _same_guid(cookie_masterkey_guid, masterkey_guid)
             ):
                 try:
                     value_dec_bytes = await dpapi_manager.decrypt_blob(Blob.from_bytes(value_enc), project=project)
-                    if value_dec_bytes:
+                    if value_dec_bytes is not None:  # an empty value decrypts to b""
                         value_dec = value_dec_bytes.decode("utf-8", errors="replace")
                         decrypted = True
                         logger.debug("Successfully decrypted cookie with DPAPI", cookie_id=cookie_id)
@@ -223,15 +302,10 @@ async def _retry_decrypt_cookies(
                     if state_key_bytes:
                         try:
                             value_dec_bytes = decrypt_chrome_string(value_enc, state_key_bytes, encryption_type)
-                            if value_dec_bytes:
-                                # Apply offset handling for cookies
-                                if encryption_type == "abe" and len(value_dec_bytes) > 32:
-                                    value_dec_bytes = value_dec_bytes[32:]
-                                elif encryption_type == "key" and len(value_dec_bytes) > 48:
-                                    value_dec_bytes = value_dec_bytes[32:-16]
-                                elif encryption_type == "key" and len(value_dec_bytes) > 16:
-                                    value_dec_bytes = value_dec_bytes[:-16]
-
+                            if value_dec_bytes is not None:
+                                value_dec_bytes = cookie_value_from_plaintext(
+                                    value_dec_bytes, db_meta_version, host_key
+                                )
                                 value_dec = value_dec_bytes.decode("utf-8", errors="replace")
                                 decrypted = True
                                 logger.debug(
@@ -278,15 +352,10 @@ async def _retry_decrypt_cookies(
                                         value_dec_bytes = decrypt_chrome_string(
                                             value_enc, state_key_bytes, encryption_type
                                         )
-                                        if value_dec_bytes:
-                                            # Apply offset handling
-                                            if encryption_type == "abe" and len(value_dec_bytes) > 32:
-                                                value_dec_bytes = value_dec_bytes[32:]
-                                            elif encryption_type == "key" and len(value_dec_bytes) > 48:
-                                                value_dec_bytes = value_dec_bytes[32:-16]
-                                            elif encryption_type == "key" and len(value_dec_bytes) > 16:
-                                                value_dec_bytes = value_dec_bytes[:-16]
-
+                                        if value_dec_bytes is not None:
+                                            value_dec_bytes = cookie_value_from_plaintext(
+                                                value_dec_bytes, db_meta_version, host_key
+                                            )
                                             value_dec = value_dec_bytes.decode("utf-8", errors="replace")
                                             decrypted = True
                                             state_key_id = new_state_key_id
@@ -304,8 +373,20 @@ async def _retry_decrypt_cookies(
                     except Exception as e:
                         logger.debug("Error looking up state key for cookie", cookie_id=cookie_id, error=str(e))
 
+                # Last resort, as at insert time: every decrypted state key of the source (the GCM tag only
+                # accepts the right one). Covers rows whose profile could not be read from the path.
+                if not decrypted and source:
+                    value_dec_bytes, found_state_key_id = await try_decrypt_with_all_keys(
+                        value_enc, source, encryption_type, asyncpg_pool, project=row_project
+                    )
+                    if value_dec_bytes is not None and found_state_key_id:
+                        value_dec_bytes = cookie_value_from_plaintext(value_dec_bytes, db_meta_version, host_key)
+                        value_dec = value_dec_bytes.decode("utf-8", errors="replace")
+                        decrypted = True
+                        state_key_id = found_state_key_id
+
             # Update database if decrypted
-            if decrypted and value_dec:
+            if decrypted and value_dec is not None:
                 async with asyncpg_pool.acquire() as conn:
                     await conn.execute(
                         """
@@ -334,6 +415,7 @@ async def _retry_decrypt_logins(
     *,
     project: str,
     state_key_scope: tuple[str, str, str] | None = None,
+    dpapi_only: bool = False,
 ) -> dict:
     """Retry decrypting logins that previously failed.
 
@@ -350,7 +432,9 @@ async def _retry_decrypt_logins(
     # Find all undecrypted logins
     params = (*state_key_scope, project) if state_key_scope is not None else (str(masterkey_guid), project)
     async with asyncpg_pool.acquire() as conn:
-        logins = await conn.fetch(_pending_rows_query("logins", "password_value_enc", state_key_scope), *params)
+        logins = await conn.fetch(
+            _pending_rows_query("logins", "password_value_enc", state_key_scope, dpapi_only=dpapi_only), *params
+        )
 
     logger.debug(
         "Found undecrypted logins to retry",
@@ -379,13 +463,13 @@ async def _retry_decrypt_logins(
                 encryption_type == "dpapi"
                 and dpapi_manager is not None
                 and project
-                and login_masterkey_guid == str(masterkey_guid)
+                and _same_guid(login_masterkey_guid, masterkey_guid)
             ):
                 try:
                     password_dec_bytes = await dpapi_manager.decrypt_blob(
                         Blob.from_bytes(password_value_enc), project=project
                     )
-                    if password_dec_bytes:
+                    if password_dec_bytes is not None:  # an empty password decrypts to b""
                         password_dec = password_dec_bytes.decode("utf-8", errors="replace")
                         decrypted = True
                         logger.debug("Successfully decrypted login with DPAPI", login_id=login_id)
@@ -405,14 +489,8 @@ async def _retry_decrypt_logins(
                             password_dec_bytes = decrypt_chrome_string(
                                 password_value_enc, state_key_bytes, encryption_type
                             )
-                            if password_dec_bytes:
-                                # Apply offset handling for passwords
-                                if encryption_type == "key" and len(password_dec_bytes) > 32:
-                                    password_dec_bytes = password_dec_bytes[32:-16]
-                                elif encryption_type == "key" and len(password_dec_bytes) > 16:
-                                    password_dec_bytes = password_dec_bytes[:-16]
-                                # v20 passwords typically don't have offset like cookies
-
+                            # The plaintext is the password itself (no prefix for logins, tag already removed)
+                            if password_dec_bytes is not None:
                                 password_dec = password_dec_bytes.decode("utf-8", errors="replace")
                                 decrypted = True
                                 logger.debug(
@@ -476,13 +554,7 @@ async def _retry_decrypt_logins(
                                         password_dec_bytes = decrypt_chrome_string(
                                             password_value_enc, state_key_bytes, encryption_type
                                         )
-                                        if password_dec_bytes:
-                                            # Apply offset handling
-                                            if encryption_type == "key" and len(password_dec_bytes) > 32:
-                                                password_dec_bytes = password_dec_bytes[32:-16]
-                                            elif encryption_type == "key" and len(password_dec_bytes) > 16:
-                                                password_dec_bytes = password_dec_bytes[:-16]
-
+                                        if password_dec_bytes is not None:
                                             password_dec = password_dec_bytes.decode("utf-8", errors="replace")
                                             decrypted = True
                                             state_key_id = new_state_key_id
@@ -500,8 +572,19 @@ async def _retry_decrypt_logins(
                     except Exception as e:
                         logger.debug("Error looking up state key for login", login_id=login_id, error=str(e))
 
+                # Last resort, as at insert time: every decrypted state key of the source (the GCM tag only
+                # accepts the right one). Covers rows whose profile could not be read from the path.
+                if not decrypted and source:
+                    password_dec_bytes, found_state_key_id = await try_decrypt_with_all_keys(
+                        password_value_enc, source, encryption_type, asyncpg_pool, project=row_project
+                    )
+                    if password_dec_bytes is not None and found_state_key_id:
+                        password_dec = password_dec_bytes.decode("utf-8", errors="replace")
+                        decrypted = True
+                        state_key_id = found_state_key_id
+
             # Update database if decrypted
-            if decrypted and password_dec:
+            if decrypted and password_dec is not None:
                 async with asyncpg_pool.acquire() as conn:
                     await conn.execute(
                         """

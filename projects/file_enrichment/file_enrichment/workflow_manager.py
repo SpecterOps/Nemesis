@@ -1,17 +1,15 @@
 # src/workflow/workflow_manager.py
 import asyncio
 import os
-from datetime import datetime
 
 import asyncpg
 from common.logger import get_logger
 from common.models import File, SingleEnrichmentWorkflowInput
+from common.tracing import get_tracer, set_object_id_attribute
 from common.workflows.tracking_service import WorkflowStatus
 from dapr.ext.workflow.workflow_state import WorkflowStatus as DaprWorkflowStatus
 
 from . import global_vars
-from .tracing import get_tracer, set_object_id_attribute
-from .workflow_completion import publish_workflow_completion
 
 logger = get_logger(__name__)
 
@@ -31,13 +29,7 @@ class WorkflowManager:
         self.pool = pool
 
     async def __aenter__(self):
-        """Async context manager entry - start background tasks"""
-
-        # Start background cleanup task
-        cleanup_task = asyncio.create_task(self._cleanup_loop())
-        self.background_tasks.add(cleanup_task)
-        cleanup_task.add_done_callback(self.background_tasks.discard)
-
+        """Async context manager entry. Timed-out workflows are handled by common's WorkflowPurger (see controller)."""
         logger.info("WorkflowManager fully initialized")
 
         return self
@@ -60,15 +52,6 @@ class WorkflowManager:
 
         return False  # Don't suppress exceptions
 
-    async def _cleanup_loop(self):
-        """Run cleanup_stale_workflows every 60 seconds"""
-        while True:
-            await asyncio.sleep(60)
-            try:
-                await self.cleanup_stale_workflows()
-            except Exception as e:
-                logger.error(f"Background cleanup error: {e}")
-
     def _get_status_string(self, state_obj):
         """Convert workflow state to string"""
         if state_obj.runtime_status == DaprWorkflowStatus.FAILED:
@@ -79,64 +62,6 @@ class WorkflowManager:
             )
 
         return state_obj.runtime_status.name
-
-    async def cleanup_stale_workflows(self):
-        """Clean up workflows that were left running from previous service instances"""
-        try:
-            async with self.pool.acquire() as conn:
-                # Find workflows that have been running for longer than max execution time
-                stale_workflows = await conn.fetch(
-                    """
-                    SELECT wf_id, object_id,
-                        EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - start_time)) as runtime_seconds
-                    FROM workflows
-                    WHERE status = 'RUNNING'
-                    AND EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - start_time)) > $1
-                """,
-                    self.max_execution_time,
-                )
-
-            if stale_workflows:
-                logger.warning(f"Found {len(stale_workflows)} stale workflows, cleaning up...")
-
-                for wf_id, _object_id, runtime_seconds in stale_workflows:
-                    logger.info(f"Cleaning up stale workflow {wf_id}, runtime: {runtime_seconds:.2f}s")
-
-                    # Try to terminate the workflow in Dapr
-                    try:
-                        await asyncio.to_thread(global_vars.workflow_client.terminate_workflow, wf_id)
-                    except Exception as e:
-                        logger.warning(f"Could not terminate workflow {wf_id}: {e}")
-
-                    # Update database status using tracking service
-                    assert global_vars.tracking_service is not None
-                    await global_vars.tracking_service.update_status(
-                        wf_id,
-                        WorkflowStatus.TIMEOUT,
-                        error_message="cleaned up by cleanup_stale_workflows",
-                    )
-
-                    # Publish completion event for large container processing
-                    await publish_workflow_completion(wf_id, completed=False)
-
-        except Exception as e:
-            logger.error(f"Error during stale workflow cleanup: {e}")
-
-    async def reset(self):
-        """Reset the workflow manager's state."""
-        try:
-            async with self.pool.acquire() as conn:
-                await conn.execute("DELETE FROM workflows")
-        except Exception:
-            logger.exception(message="Error resetting workflows in database")
-
-        logger.info("WorkflowManager reset")
-
-        return {
-            "status": "success",
-            "message": "Workflow manager reset successfully",
-            "timestamp": datetime.now().isoformat(),
-        }
 
     async def run_workflow(self, file: File):
         """Start a workflow"""

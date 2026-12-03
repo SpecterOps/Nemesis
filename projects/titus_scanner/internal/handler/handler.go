@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,8 +14,9 @@ import (
 	"time"
 
 	"github.com/specterops/nemesis/titus-scanner/internal/config"
-	s3client "github.com/specterops/nemesis/titus-scanner/internal/s3client"
+	"github.com/specterops/nemesis/titus-scanner/internal/findings"
 	"github.com/specterops/nemesis/titus-scanner/internal/models"
+	s3client "github.com/specterops/nemesis/titus-scanner/internal/s3client"
 	"github.com/specterops/nemesis/titus-scanner/internal/scanner"
 )
 
@@ -185,11 +187,22 @@ func (h *Handler) processEvent(ctx context.Context, input models.TitusInput) err
 	// Download the file from S3 storage to a temporary location
 	tmpPath, fileSize, err := h.storage.Download(ctx, input.ObjectID, int64(h.cfg.MaxFileSizeMB)*1024*1024)
 	if err != nil {
+		if errors.Is(err, s3client.ErrTooLarge) || errors.Is(err, s3client.ErrNotFound) {
+			// Retrying can't help: report the failed scan once and finish the message
+			slog.Warn("File cannot be scanned; reporting it and not retrying",
+				"object_id", input.ObjectID,
+				"error", err,
+			)
+			if pubErr := h.publishEmptyResult(input, startTime, err.Error()); pubErr != nil {
+				return fmt.Errorf("publish failed: %w", pubErr)
+			}
+			return nil
+		}
+		// Transient (storage unavailable): retried by the pubsub policy, so no result is published for this attempt
 		slog.Error("Failed to download file from storage",
 			"object_id", input.ObjectID,
 			"error", err,
 		)
-		h.publishEmptyResult(input, startTime, err.Error())
 		return fmt.Errorf("s3 download failed: %w", err)
 	}
 	defer cleanupTempFile(tmpPath)
@@ -208,31 +221,24 @@ func (h *Handler) processEvent(ctx context.Context, input models.TitusInput) err
 			"object_id", input.ObjectID,
 			"error", err,
 		)
-		h.publishEmptyResult(input, startTime, err.Error())
 		// Scan errors are typically permanent (corrupt file, unsupported format).
-		// Publish empty result so the workflow can proceed; don't retry.
+		// Publish empty result so the workflow can proceed; don't retry unless that publish fails.
+		if pubErr := h.publishEmptyResult(input, startTime, err.Error()); pubErr != nil {
+			return fmt.Errorf("publish failed: %w", pubErr)
+		}
 		return nil
 	}
 
 	duration := time.Since(startTime)
 
-	// Build the output
-	output := models.TitusOutput{
-		ObjectID:   input.ObjectID,
-		WorkflowID: input.WorkflowID,
-		ScanResult: models.ScanResults{
-			ScanDurationMs: duration.Milliseconds(),
-			BytesScanned:   result.BytesScanned,
-			Matches:        result.Matches,
-			Stats:          result.Stats,
-			ScanType:       result.ScanType,
-		},
-	}
+	// Findings, summaries and severities are built here; file-enrichment stores the result as is
+	output := findings.Build(input.ObjectID, input.WorkflowID, result.Matches, result.Stats, time.Now())
 
 	slog.Info("Scan complete",
 		"object_id", input.ObjectID,
 		"duration_ms", duration.Milliseconds(),
 		"matches_found", result.Stats.MatchesFound,
+		"findings", len(output.Findings),
 		"bytes_scanned", result.BytesScanned,
 		"scan_type", result.ScanType,
 	)
@@ -254,7 +260,7 @@ func (h *Handler) processEvent(ctx context.Context, input models.TitusInput) err
 }
 
 // publishResult sends the scan output to the Dapr pub/sub output topic.
-func (h *Handler) publishResult(ctx context.Context, output models.TitusOutput) error {
+func (h *Handler) publishResult(ctx context.Context, output models.TitusEnrichmentResult) error {
 	data, err := json.Marshal(output)
 	if err != nil {
 		return fmt.Errorf("failed to marshal output: %w", err)
@@ -263,7 +269,7 @@ func (h *Handler) publishResult(ctx context.Context, output models.TitusOutput) 
 	slog.Info("Publishing scan result",
 		"object_id", output.ObjectID,
 		"payload_bytes", len(data),
-		"match_count", len(output.ScanResult.Matches),
+		"match_count", len(output.Results.Matches),
 	)
 
 	url := fmt.Sprintf("http://localhost:%s/v1.0/publish/%s/%s",
@@ -277,6 +283,9 @@ func (h *Handler) publishResult(ctx context.Context, output models.TitusOutput) 
 		return fmt.Errorf("failed to create publish request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if h.cfg.DaprAPIToken != "" {
+		req.Header.Set("dapr-api-token", h.cfg.DaprAPIToken)
+	}
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
@@ -295,25 +304,10 @@ func (h *Handler) publishResult(ctx context.Context, output models.TitusOutput) 
 
 // publishEmptyResult sends an empty scan result when processing fails,
 // so that downstream consumers know the scan was attempted but failed.
-func (h *Handler) publishEmptyResult(input models.TitusInput, startTime time.Time, errMsg string) {
-	duration := time.Since(startTime)
-	output := models.TitusOutput{
-		ObjectID:   input.ObjectID,
-		WorkflowID: input.WorkflowID,
-		ScanResult: models.ScanResults{
-			ScanDurationMs: duration.Milliseconds(),
-			BytesScanned:   0,
-			Matches:        []models.MatchInfo{},
-			Stats: models.ScanStats{
-				BlobsSeen:    0,
-				BlobsScanned: 0,
-				BytesSeen:    0,
-				BytesScanned: 0,
-				MatchesFound: 0,
-			},
-			ScanType: "error",
-		},
-	}
+func (h *Handler) publishEmptyResult(input models.TitusInput, startTime time.Time, errMsg string) error {
+	// No matches: file-enrichment records the scan as done without storing anything
+	output := findings.Build(input.ObjectID, input.WorkflowID, nil, models.ScanStats{}, time.Now())
+	slog.Debug("Scan attempt failed", "object_id", input.ObjectID, "elapsed_ms", time.Since(startTime).Milliseconds())
 
 	slog.Warn("Publishing empty result due to error",
 		"object_id", input.ObjectID,
@@ -325,7 +319,9 @@ func (h *Handler) publishEmptyResult(input models.TitusInput, startTime time.Tim
 			"object_id", input.ObjectID,
 			"error", err,
 		)
+		return err
 	}
+	return nil
 }
 
 // cleanupTempFile removes a temporary file or directory, logging any error.

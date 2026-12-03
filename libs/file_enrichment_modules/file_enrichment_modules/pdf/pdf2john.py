@@ -134,7 +134,7 @@ class PdfParser:
             if len(pas) > 0:
                 pas = pr.findall(encryption_dictionary)[0]
                 # because regexs in python suck <=== LOL
-                while pas[-2] == b"\\":
+                while pas[-2:-1] == b"\\":  # a slice: pas[-2] is an int, so this never matched an escaped ")"
                     pr_str += rb"[^)]+\)"
                     pr = re.compile(pr_str)
                     # print >> sys.stderr, "pr_str:", pr_str
@@ -192,19 +192,17 @@ class PdfParser:
         values.append(self.get_dc_value("description", xml_metadata))
         values.append(self.get_dc_value("subject", xml_metadata))
         created_year = xml_metadata.getElementsByTagName("xmp:CreateDate")
-        if len(created_year) > 0:
-            created_year = created_year[0].firstChild.data[0:4]
+        if len(created_year) > 0 and created_year[0].firstChild is not None:
+            created_year = getattr(created_year[0].firstChild, "data", "")[0:4]
             values.append(str(created_year))
         return " ".join(values).replace(":", "")
 
     def get_dc_value(self, value, xml_metadata):
         output = xml_metadata.getElementsByTagName("dc:" + value)
         if len(output) > 0:
-            output = output[0]
-            output = output.getElementsByTagName("rdf:li")[0]
-            if output.firstChild:
-                output = output.firstChild.data
-                return output
+            items = output[0].getElementsByTagName("rdf:li")
+            if items and items[0].firstChild is not None:
+                return getattr(items[0].firstChild, "data", "")
         return ""
 
     def get_encryption_dictionary(self, object_id):
@@ -245,20 +243,21 @@ class PdfParser:
         return trailer
 
     def get_data_between(self, s1, s2, tag):
-        output = b""
+        # Collect the lines in a list: concatenating bytes line by line is quadratic on crafted files
+        parts = []
         inside_first = False
         lines = re.split(b"\n|\r", self.encrypted)
         for line in lines:
             inside_first = inside_first or line.find(s1) != -1
             if inside_first:
-                output += line
+                parts.append(line)
                 if line.find(s2) != -1:
+                    output = b"".join(parts)
                     if tag == b"" or output.find(tag) != -1:
-                        break
-                    else:
-                        output = b""
-                        inside_first = False
-        return output
+                        return output
+                    parts = []
+                    inside_first = False
+        return b"".join(parts)
 
     def get_hex_byte(self, o_or_u, i):
         if PY3:

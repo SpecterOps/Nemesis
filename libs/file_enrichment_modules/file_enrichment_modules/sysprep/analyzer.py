@@ -41,34 +41,19 @@ rule Windows_Unattended_Answer_File {
         filetype = "INF"
 
     strings:
-        // Required section headers
+        // Section headers that hold credentials (or that only appear in answer files)
         $section_unattended = "[Unattended]" nocase
         $section_gui = "[GuiUnattended]" nocase
         $section_userdata = "[UserData]" nocase
+        $section_identification = "[Identification]" nocase
         $section_setup = "[SetupMgr]" nocase
 
-        // Common configuration keys
-        $key1 = "OemSkipEula=" nocase
-        $key2 = "InstallFilesPath=" nocase
-        $key3 = "AdminPassword=" nocase
-        $key4 = "EncryptedAdminPassword=" nocase
-        $key5 = "ProductKey=" nocase
-        $key6 = "ComputerName=" nocase
-
-        // Network and domain related keys
-        $net1 = "JoinDomain=" nocase
-        $net2 = "DomainAdmin=" nocase
-        $net3 = "DomainAdminPassword=" nocase
-
-        // Common paths and shares
-        $path1 = "C:\\\\sysprep" nocase
-        $path2 = "i386" nocase
-        $share = "DistShare=" nocase
+        // Password keys (EncryptedAdminPassword= also contains AdminPassword=)
+        $password_admin = "AdminPassword=" nocase
+        $password_domain = "DomainAdminPassword=" nocase
 
     condition:
-        2 of ($section_*) and
-        4 of ($key*) and
-        (2 of ($net*) or (2 of ($path*) and $share))
+        1 of ($section_*) and 1 of ($password_*)
 }
         """)
 
@@ -108,7 +93,7 @@ rule Windows_Unattended_Answer_File {
             # Check for section headers
             if line.startswith("[") and line.endswith("]"):
                 current_section = line[1:-1]
-                config[current_section] = {}
+                config.setdefault(current_section, {})
                 continue
 
             # Parse key-value pairs
@@ -118,25 +103,67 @@ rule Windows_Unattended_Answer_File {
 
         return config
 
+    @staticmethod
+    def _section(config: dict, name: str) -> dict[str, str]:
+        """A section's keys, matched case-insensitively (keys lowercased, values unquoted)."""
+        merged: dict[str, str] = {}
+        for section, values in config.items():
+            if section.lower() == name.lower():
+                for key, value in values.items():
+                    value = value.strip()
+                    if len(value) >= 2 and value[0] == value[-1] == '"':
+                        value = value[1:-1]
+                    merged[key.lower()] = value
+        return merged
+
+    def _credentials(self, config: dict) -> dict:
+        """The credentials in a sysprep.inf, with the admin password marked as a hash when it is one.
+
+        With EncryptedAdminPassword=Yes, [GuiUnattended] AdminPassword holds the LM and NT hashes of the password
+        (32 hex digits each) instead of the password.
+        """
+        gui_unattended = self._section(config, "GuiUnattended")
+        identification = self._section(config, "Identification")
+
+        creds: dict = {}
+        admin_password = gui_unattended.get("adminpassword", "")
+        if admin_password:
+            if gui_unattended.get("encryptedadminpassword", "").lower() == "yes":
+                creds["admin_password_hash"] = admin_password
+                if len(admin_password) == 64 and all(c in "0123456789abcdefABCDEF" for c in admin_password):
+                    creds["admin_lm_hash"] = admin_password[:32]
+                    creds["admin_nt_hash"] = admin_password[32:]
+            else:
+                creds["admin_password"] = admin_password
+        for field, key in (
+            ("join_domain", "joindomain"),
+            ("domain_admin", "domainadmin"),
+            ("domain_admin_password", "domainadminpassword"),
+        ):
+            if identification.get(key):
+                creds[field] = identification[key]
+        return creds
+
     def _create_finding_summary(self, config: dict) -> str:
         """Creates a markdown summary for the sysprep credentials finding."""
         summary = "# Sysprep Credentials Detected\n\n"
+        creds = self._credentials(config)
 
-        # Extract relevant sections
-        gui_unattended = config.get("GuiUnattended", {})
-        identification = config.get("Identification", {})
-
-        # Add credentials if present
-        if gui_unattended.get("AdminPassword"):
-            summary += f"* **Local Admin Password**: `{gui_unattended['AdminPassword']}`\n"
-
-        if identification:
-            if identification.get("JoinDomain"):
-                summary += f"* **Domain**: `{identification['JoinDomain']}`\n"
-            if identification.get("DomainAdmin"):
-                summary += f"* **Domain Admin**: `{identification['DomainAdmin']}`\n"
-            if identification.get("DomainAdminPassword"):
-                summary += f"* **Domain Admin Password**: `{identification['DomainAdminPassword']}`\n"
+        if creds.get("admin_password"):
+            summary += f"* **Local Admin Password**: `{creds['admin_password']}`\n"
+        if creds.get("admin_password_hash"):
+            summary += (
+                f"* **Local Admin Password Hash** (EncryptedAdminPassword=Yes): `{creds['admin_password_hash']}`\n"
+            )
+            if creds.get("admin_nt_hash"):
+                summary += f"  * **LM hash**: `{creds['admin_lm_hash']}`\n"
+                summary += f"  * **NT hash**: `{creds['admin_nt_hash']}`\n"
+        if creds.get("join_domain"):
+            summary += f"* **Domain**: `{creds['join_domain']}`\n"
+        if creds.get("domain_admin"):
+            summary += f"* **Domain Admin**: `{creds['domain_admin']}`\n"
+        if creds.get("domain_admin_password"):
+            summary += f"* **Domain Admin Password**: `{creds['domain_admin_password']}`\n"
 
         return summary
 
@@ -146,14 +173,12 @@ rule Windows_Unattended_Answer_File {
         def is_placeholder(value: str) -> bool:
             return value.strip("*") == "" or value.lower() in ["yourpassword", "password"]
 
-        gui_unattended = config.get("GuiUnattended", {})
-        identification = config.get("Identification", {})
-
-        # Check each credential field
+        creds = self._credentials(config)
         credentials = [
-            gui_unattended.get("AdminPassword"),
-            identification.get("DomainAdmin"),
-            identification.get("DomainAdminPassword"),
+            creds.get("admin_password"),
+            creds.get("admin_password_hash"),
+            creds.get("domain_admin"),
+            creds.get("domain_admin_password"),
         ]
 
         # Return True if any credential is present and not a placeholder
@@ -193,7 +218,7 @@ rule Windows_Unattended_Answer_File {
                     origin_name=self.name,
                     object_id=file_enriched.object_id,
                     severity=8,
-                    raw_data={"config": config},
+                    raw_data={"config": config, "credentials": self._credentials(config)},
                     data=[display_data],
                 )
 
@@ -213,7 +238,7 @@ rule Windows_Unattended_Answer_File {
                     yaml_output.append(f"{section}:")
                     for key, value in values.items():
                         # Highlight sensitive fields
-                        if key in ["AdminPassword", "DomainAdmin", "DomainAdminPassword"]:
+                        if key.lower() in ("adminpassword", "domainadmin", "domainadminpassword"):
                             yaml_output.append(f"   {key}: !!! {value} !!!")
                         else:
                             yaml_output.append(f"   {key}: {value}")

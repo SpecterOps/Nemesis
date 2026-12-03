@@ -1,17 +1,23 @@
 # enrichment_modules/lsass_dump/analyzer.py
+import os
 import tempfile
 import textwrap
-from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
 from common.logger import get_logger
 from common.models import EnrichmentResult, FileObject, Finding, FindingCategory, FindingOrigin, Transform
+from common.settings import cached_settings
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
+from file_enrichment_modules.dpapi_masterkey.conflicts import masterkey_conflict_details, masterkey_conflict_finding
+from file_enrichment_modules.isolation import IsolatedCallError, run_isolated
+from file_enrichment_modules.lsass_dump import parsing
 from file_enrichment_modules.module_loader import EnrichmentModule
+from file_enrichment_modules.settings import LsassSettings
 from nemesis_dpapi import DpapiManager, MasterKey, MasterKeyType
-from pypykatz.pypykatz import pypykatz
+from nemesis_dpapi.core import PlaintextSource
+from nemesis_dpapi.exceptions import WriteOnceViolationError
 
 if TYPE_CHECKING:
     import asyncio
@@ -20,33 +26,39 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
+# Dumps larger than this are not parsed
+_settings = cached_settings(LsassSettings)
+LSASS_DUMP_MAX_FILE_SIZE = _settings.lsass_dump_max_file_size
+# pypykatz runs in a child process that is killed after this many seconds (keep below ENRICHMENT_MODULE_TIMEOUT_SECONDS)
+LSASS_PARSE_TIMEOUT_SECONDS = _settings.lsass_parse_timeout_seconds
+# Address-space limit of that child process
+LSASS_PARSE_MEMORY_LIMIT_BYTES = _settings.lsass_parse_memory_limit_bytes
 
-class Credential:
-    """Simple credential class to match the original structure"""
 
-    def __init__(
-        self,
-        hostname=None,
-        ssp=None,
-        domain=None,
-        username=None,
-        password=None,
-        lmhash=None,
-        nthash=None,
-        sha1=None,
-        masterkey=None,
-        ticket=None,
-    ):
-        self.hostname = hostname
-        self.ssp = ssp
-        self.domain = domain
-        self.username = username
-        self.password = password
-        self.lmhash = lmhash
-        self.nthash = nthash
-        self.sha1 = sha1
-        self.masterkey = masterkey
-        self.ticket = ticket
+# Severity of the LSASS finding by what was extracted
+SEVERITY_SECRETS = 9  # plaintext passwords, NT/LM hashes, Kerberos AES keys or valid TGTs
+SEVERITY_KEYS_OR_TICKETS = 7  # only DPAPI masterkeys or Kerberos service/expired tickets
+
+
+def _session_has_kerberos_keys(session: dict) -> bool:
+    return any(
+        cred.get("aes128") or cred.get("aes256")
+        for cred in session.get("credentials_by_ssp", {}).get("kerberos_creds", [])
+    )
+
+
+def credential_severity(logon_sessions: list, credentials: list, ticket_count: int, masterkeys: list) -> int | None:
+    """Severity for what a dump yielded, or None when nothing sensitive was extracted.
+
+    `credentials` (from parsing.parse_lsass_dump) holds password/hash entries, DPAPI masterkey entries and valid TGTs.
+    """
+    if any(c.get("password") or c.get("nthash") or c.get("lmhash") or c.get("ticket") for c in credentials):
+        return SEVERITY_SECRETS
+    if any(_session_has_kerberos_keys(s) for s in logon_sessions):
+        return SEVERITY_SECRETS
+    if masterkeys or ticket_count or any(c.get("masterkey") for c in credentials):
+        return SEVERITY_KEYS_OR_TICKETS
+    return None
 
 
 # adapted from/inspired by https://github.com/login-securite/lsassy/blob/9682127364f6f64ce190e8b7f03cdfa1dd457066/lsassy/parser.py (MIT License)
@@ -62,301 +74,86 @@ class LsassDumpParser(EnrichmentModule):
         self.workflows = ["default"]
         self.dpapi_manager: DpapiManager = None  # type: ignore
         self.loop: asyncio.AbstractEventLoop = None  # type: ignore
-        self.size_limit = 1024 * 1024 * 100  # 100 MB size limit for LSASS dumps
+        self.size_limit = LSASS_DUMP_MAX_FILE_SIZE
 
     async def should_process(self, object_id: UUID, file_path: str | None = None) -> bool:
         """Determine if this module should run based on file type."""
         file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
+        if file_enriched.size > self.size_limit:
+            return False
         return "mini dump crash report" in file_enriched.magic_type.lower()
-
-    def _convert_bytes_to_string(self, value):
-        """Convert bytes objects and datetime objects to strings for JSON serialization"""
-        if isinstance(value, bytes):
-            return value.decode("utf-8", errors="replace")
-        elif isinstance(value, datetime):
-            return str(value)
-        elif hasattr(value, "strftime"):  # Handle other datetime-like objects
-            return str(value)
-        elif isinstance(value, dict):
-            return {k: self._convert_bytes_to_string(v) for k, v in value.items()}
-        elif isinstance(value, list):
-            return [self._convert_bytes_to_string(item) for item in value]
-        else:
-            return value
 
     async def _parse_lsass_dump(
         self, dump_file_path: str, target_hostname: str = "unknown", *, project: str
-    ) -> tuple[list, list, list, list]:
+    ) -> dict | None:
+        """Parse an LSASS dump with pypykatz in a resource-limited child process.
+
+        Extracted DPAPI masterkeys are added to the DPAPI store, for `project` only; conflicts with stored masterkeys
+        are returned in the result's "masterkey_conflicts".
+        Returns the result of parsing.parse_lsass_dump, or None if the dump is too large or cannot be parsed in time.
         """
-        Parse LSASS dump file using pypykatz
-        :param dump_file_path: Path to the dump file
-        :param target_hostname: Target hostname for credential tracking
-        :param project: Project of the dump; extracted masterkeys are stored for this project only
-        :return: Tuple of (logon_sessions, credentials, tickets, masterkeys)
-        """
-        logon_sessions = []
-        credentials = []
-        tickets = []
-        masterkeys = []
+        file_size = os.path.getsize(dump_file_path)
+        if file_size > self.size_limit:
+            logger.warning(
+                "Skipping oversized LSASS dump", file_name=target_hostname, size=file_size, max_size=self.size_limit
+            )
+            return None
 
         try:
-            pypy_parse = pypykatz.parse_minidump_file(dump_file_path)
-        except Exception as e:
-            logger.error(f"An error occurred while parsing lsass dump: {e}", exc_info=True)
-            return [], [], [], []
+            parsed = await run_isolated(
+                parsing.__name__,
+                parsing.parse_lsass_dump.__name__,
+                dump_file_path,
+                target_hostname,
+                timeout=LSASS_PARSE_TIMEOUT_SECONDS,
+                memory_limit=LSASS_PARSE_MEMORY_LIMIT_BYTES,
+            )
+        except (TimeoutError, IsolatedCallError) as e:
+            logger.warning("LSASS dump parsing failed or timed out", file_name=target_hostname, error=str(e)[:300])
+            return None
 
-        ssps = [
-            "msv_creds",
-            "wdigest_creds",
-            "ssp_creds",
-            "livessp_creds",
-            "kerberos_creds",
-            "credman_creds",
-            "tspkg_creds",
-            "dpapi_creds",
-        ]
+        parsed["masterkey_conflicts"] = await self._store_masterkeys(parsed.get("dpapi_masterkeys", []), project)
+        return parsed
 
-        for luid in pypy_parse.logon_sessions:
-            session = pypy_parse.logon_sessions[luid]
+    async def _store_masterkeys(self, dpapi_masterkeys: list[dict], project: str) -> list[dict]:
+        """Add the masterkeys extracted from a dump to the DPAPI store.
 
-            # Extract session metadata
-            session_data = {
-                "authentication_id": getattr(session, "authentication_id", luid),
-                "session_id": getattr(session, "session_id", None),
-                "username": getattr(session, "username", None),
-                "domainname": getattr(session, "domainname", None),
-                "logon_server": getattr(session, "logon_server", None),
-                "logon_time": getattr(session, "logon_time", None),
-                "sid": getattr(session, "sid", None),
-                "luid": luid,
-                "credentials_by_ssp": {},
-            }
+        A plaintext from a dump cannot be checked against the masterkey file without the user's credential, so it is
+        stored unverified (source 'lsass'); a credential or DPAPI_SYSTEM decryption later verifies or replaces it.
 
-            # Convert logon_time to string if it exists
-            if session_data["logon_time"]:
-                session_data["logon_time"] = str(session_data["logon_time"])
-            if session_data["sid"]:
-                session_data["sid"] = str(session_data["sid"])
-
-            # Process each SSP type for session data AND create original credentials
-            for ssp in ssps:
-                ssp_creds = []
-                creds = getattr(session, ssp, [])
-
-                for cred in creds:
-                    cred_data = {}
-
-                    # Common fields
-                    if hasattr(cred, "username"):
-                        cred_data["username"] = cred.username
-                    if hasattr(cred, "domainname"):
-                        cred_data["domainname"] = cred.domainname
-                    if hasattr(cred, "password"):
-                        cred_data["password"] = cred.password
-                    if hasattr(cred, "credtype"):
-                        cred_data["credtype"] = cred.credtype
-                    if hasattr(cred, "luid"):
-                        cred_data["luid"] = cred.luid
-
-                    # Extract credential info for original credential objects (for ALL SSP types)
-                    domain = getattr(cred, "domainname", None)
-                    username = getattr(cred, "username", None)
-                    password = getattr(cred, "password", None)
-                    LMHash = getattr(cred, "LMHash", None)
-                    NThash = getattr(cred, "NThash", None)
-                    SHA1 = getattr(cred, "SHAHash", None)
-
-                    if LMHash is not None:
-                        LMHash = LMHash.hex() if hasattr(LMHash, "hex") else str(LMHash)
-                    if NThash is not None:
-                        NThash = NThash.hex() if hasattr(NThash, "hex") else str(NThash)
-                    if SHA1 is not None:
-                        SHA1 = SHA1.hex() if hasattr(SHA1, "hex") else str(SHA1)
-
-                    # Create credential object for all SSP types that have valid credentials
-                    if username and (
-                        password
-                        or (NThash and NThash != "00000000000000000000000000000000")
-                        or (LMHash and LMHash != "00000000000000000000000000000000")
-                    ):
-                        credentials.append(
-                            Credential(
-                                hostname=target_hostname,
-                                ssp=ssp,
-                                domain=domain,
-                                username=username,
-                                password=password,
-                                lmhash=LMHash,
-                                nthash=NThash,
-                                sha1=SHA1,
-                            )
-                        )
-
-                    # MSV specific fields for session data
-                    if ssp == "msv_creds":
-                        if hasattr(cred, "LMHash") and cred.LMHash:
-                            cred_data["LMHash"] = cred.LMHash.hex() if hasattr(cred.LMHash, "hex") else str(cred.LMHash)
-                        if hasattr(cred, "NThash") and cred.NThash:
-                            cred_data["NThash"] = cred.NThash.hex() if hasattr(cred.NThash, "hex") else str(cred.NThash)
-                        if hasattr(cred, "SHAHash") and cred.SHAHash:
-                            cred_data["SHAHash"] = (
-                                cred.SHAHash.hex() if hasattr(cred.SHAHash, "hex") else str(cred.SHAHash)
-                            )
-                        if hasattr(cred, "DPAPI") and cred.DPAPI:
-                            cred_data["DPAPI"] = cred.DPAPI.hex() if hasattr(cred.DPAPI, "hex") else str(cred.DPAPI)
-
-                    # Kerberos specific fields
-                    elif ssp == "kerberos_creds":
-                        ticket_list = []
-                        if hasattr(cred, "tickets"):
-                            for ticket in cred.tickets:
-                                tickets.append(ticket)
-                                # Add ticket info to the session data
-                                ticket_info = {
-                                    "service_name": getattr(ticket, "ServiceName", [None])[0]
-                                    if hasattr(ticket, "ServiceName") and ticket.ServiceName
-                                    else None,
-                                    "client_name": getattr(ticket, "EClientName", [None])[0]
-                                    if hasattr(ticket, "EClientName") and ticket.EClientName
-                                    else None,
-                                    "domain_name": getattr(ticket, "DomainName", None),
-                                    "end_time": str(getattr(ticket, "EndTime", None))
-                                    if hasattr(ticket, "EndTime")
-                                    else None,
-                                }
-                                ticket_list.append(ticket_info)
-                            cred_data["tickets"] = ticket_list
-                        else:
-                            cred_data["tickets"] = []
-                        if hasattr(cred, "aes128") and cred.aes128:
-                            cred_data["aes128"] = cred.aes128.hex() if hasattr(cred.aes128, "hex") else str(cred.aes128)
-                        if hasattr(cred, "aes256") and cred.aes256:
-                            cred_data["aes256"] = cred.aes256.hex() if hasattr(cred.aes256, "hex") else str(cred.aes256)
-
-                    # DPAPI specific fields
-                    elif ssp == "dpapi_creds":
-                        if hasattr(cred, "key_guid"):
-                            cred_data["key_guid"] = str(cred.key_guid)
-                            masterkey_bytes = None
-                            sha1_masterkey_bytes = None
-                            if hasattr(cred, "masterkey") and cred.masterkey:
-                                masterkey_bytes = bytes.fromhex(cred.masterkey)
-                            if hasattr(cred, "sha1_masterkey") and cred.sha1_masterkey:
-                                sha1_masterkey_bytes = bytes.fromhex(cred.sha1_masterkey)
-
-                            mk = MasterKey(
-                                guid=UUID(str(cred.key_guid)),
-                                masterkey_type=MasterKeyType.UNKNOWN,
-                                plaintext_key=masterkey_bytes,
-                                plaintext_key_sha1=sha1_masterkey_bytes,
-                            )
-                            # add this masterkey to the DPAPI cache
-                            if self.dpapi_manager:
-                                try:
-                                    await self.dpapi_manager.upsert_masterkey(mk, project=project)
-                                    logger.info(
-                                        "Inserted masterkey from lsass dump into DPAPI manager",
-                                        masterkey_guid=cred.key_guid,
-                                    )
-                                except Exception as e:
-                                    # Database operation failed - skip to avoid event loop conflicts
-                                    logger.warning(
-                                        f"Inserting master key failed, skipping masterkey database update. Error: {e}"
-                                    )
-                            else:
-                                logger.warning("self.dpapi_manager not initialized!")
-
-                        if hasattr(cred, "masterkey") and cred.masterkey:
-                            cred_data["masterkey"] = (
-                                cred.masterkey.hex() if hasattr(cred.masterkey, "hex") else str(cred.masterkey)
-                            )
-                        if hasattr(cred, "sha1_masterkey") and cred.sha1_masterkey:
-                            sha1_hex = (
-                                cred.sha1_masterkey.hex()
-                                if hasattr(cred.sha1_masterkey, "hex")
-                                else str(cred.sha1_masterkey)
-                            )
-                            cred_data["sha1_masterkey"] = sha1_hex
-
-                            # Add to masterkeys list
-                            m = f"{{{cred.key_guid}}}:{sha1_hex}"
-                            if m not in masterkeys:
-                                masterkeys.append(m)
-                                credentials.append(
-                                    Credential(
-                                        hostname=target_hostname,
-                                        ssp="dpapi",
-                                        domain="",
-                                        username="",
-                                        masterkey=m,
-                                    )
-                                )
-
-                    # WDIGEST specific fields
-                    elif ssp == "wdigest_creds":
-                        if hasattr(cred, "password_raw"):
-                            # Convert bytes to string for JSON serialization
-                            if isinstance(cred.password_raw, bytes):
-                                cred_data["password_raw"] = cred.password_raw.decode("utf-8", errors="replace")
-                            else:
-                                cred_data["password_raw"] = (
-                                    str(cred.password_raw) if cred.password_raw is not None else ""
-                                )
-
-                    if cred_data:  # Only add if we have some data
-                        # Convert any bytes objects to strings for JSON serialization
-                        cred_data = self._convert_bytes_to_string(cred_data)
-                        ssp_creds.append(cred_data)
-
-                if ssp_creds:  # Only add SSP if it has credentials
-                    session_data["credentials_by_ssp"][ssp] = ssp_creds
-
-            # Clean session data of any remaining bytes objects
-            session_data = self._convert_bytes_to_string(session_data)
-            logon_sessions.append(session_data)
-
-        # Process orphaned credentials
-        for cred in pypy_parse.orphaned_creds:
-            if cred.credtype == "kerberos":
-                for ticket in cred.tickets:
-                    tickets.append(ticket)
-
-        # Process tickets for TGT detection
-        for ticket in tickets:
-            if ticket.ServiceName is not None and ticket.ServiceName[0] == "krbtgt":
-                if ticket.EClientName is not None and ticket.DomainName is not None:
-                    if ticket.TargetDomainName is not None and ticket.TargetDomainName != ticket.DomainName:
-                        target_domain = ticket.TargetDomainName
-                    else:
-                        target_domain = ticket.DomainName
-                    # Keep only valid tickets
-                    if ticket.EndTime > datetime.now(ticket.EndTime.tzinfo):
-                        credentials.append(
-                            Credential(
-                                hostname=target_hostname,
-                                ssp="kerberos",
-                                domain=ticket.DomainName,
-                                username=ticket.EClientName[0],
-                                ticket={
-                                    "file": list(ticket.kirbi_data)[0].split(".kirbi")[0]
-                                    + "_"
-                                    + ticket.EndTime.strftime("%Y%m%d%H%M%S")
-                                    + ".kirbi",
-                                    "domain": target_domain,
-                                    "endtime": str(ticket.EndTime),  # Convert datetime to string
-                                },
-                            )
-                        )
-
-        # # for debugging
-        # mks = await self.dpapi_manager.get_all_masterkeys()
-        # import pprint
-        # pprint.pprint(mks)
-
-        return logon_sessions, credentials, tickets, masterkeys
+        Returns:
+            One masterkey_conflict_details() entry per masterkey that disagrees with the stored record.
+        """
+        conflicts: list[dict] = []
+        for entry in dpapi_masterkeys:
+            if not self.dpapi_manager:
+                logger.warning("self.dpapi_manager not initialized!")
+                return conflicts
+            try:
+                plaintext_key = bytes.fromhex(entry["masterkey"]) if entry.get("masterkey") else None
+                plaintext_key_sha1 = bytes.fromhex(entry["sha1_masterkey"]) if entry.get("sha1_masterkey") else None
+                mk = MasterKey(
+                    guid=UUID(entry["guid"]),
+                    masterkey_type=MasterKeyType.UNKNOWN,
+                    plaintext_key=plaintext_key,
+                    plaintext_key_sha1=plaintext_key_sha1,
+                    plaintext_source=PlaintextSource.LSASS if plaintext_key or plaintext_key_sha1 else None,
+                )
+                await self.dpapi_manager.upsert_masterkey(mk, project=project)
+                logger.info("Inserted masterkey from lsass dump into DPAPI manager", masterkey_guid=entry["guid"])
+            except WriteOnceViolationError as e:
+                # The store already holds a different key for this GUID (merging fills NULL fields, so only a
+                # genuine disagreement lands here)
+                logger.error(
+                    "LSASS masterkey conflicts with the stored masterkey", masterkey_guid=entry["guid"], fields=e.fields
+                )
+                conflicts.append(masterkey_conflict_details(e))
+            except Exception as e:
+                logger.warning(f"Inserting master key failed, skipping masterkey database update. Error: {e}")
+        return conflicts
 
     async def _create_finding_summary(
-        self, logon_sessions: list, credentials: list, tickets: list, masterkeys: list
+        self, logon_sessions: list, credentials: list, ticket_count: int, masterkeys: list
     ) -> str:
         """Creates a markdown summary for the LSASS dump findings."""
         summary = "# LSASS Dump Analysis Results\n\n"
@@ -364,7 +161,7 @@ class LsassDumpParser(EnrichmentModule):
         # Summary statistics
         summary += f"**Total Logon Sessions**: {len(logon_sessions)}\n\n"
         summary += f"**Total Credentials Found**: {len(credentials)}\n\n"
-        summary += f"**Total Tickets Found**: {len(tickets)}\n\n"
+        summary += f"**Total Tickets Found**: {ticket_count}\n\n"
         summary += f"**Total DPAPI Masterkeys**: {len(masterkeys)}\n\n\n"
 
         # Process each logon session
@@ -430,62 +227,53 @@ class LsassDumpParser(EnrichmentModule):
         """
         enrichment_result = EnrichmentResult(module_name=self.name, dependencies=self.dependencies)
 
-        # Parse the LSASS dump
-        logon_sessions, credentials, tickets, masterkeys = await self._parse_lsass_dump(
-            file_path, file_enriched.file_name, project=file_enriched.project
-        )
+        parsed = await self._parse_lsass_dump(file_path, file_enriched.file_name, project=file_enriched.project)
+        if parsed is None:
+            return None
+
+        logon_sessions = parsed["logon_sessions"]
+        credentials_data = parsed["credentials"]
+        ticket_count = parsed["ticket_count"]
+        masterkeys = parsed["masterkeys"]
 
         if not len(logon_sessions):
             logger.error("Failed to parse LSASS dump file")
             return None
 
-        if logon_sessions or credentials or tickets or masterkeys:
-            # Create finding summary
-            summary_markdown = await self._create_finding_summary(logon_sessions, credentials, tickets, masterkeys)
+        severity = credential_severity(logon_sessions, credentials_data, ticket_count, masterkeys)
 
-            # Prepare credentials data for serialization (convert objects to dicts)
-            credentials_data = []
-            for cred in credentials:
-                cred_dict = {
-                    "hostname": cred.hostname,
-                    "ssp": cred.ssp,
-                    "domain": cred.domain,
-                    "username": cred.username,
-                    "password": cred.password,
-                    "lmhash": cred.lmhash,
-                    "nthash": cred.nthash,
-                    "sha1": cred.sha1,
-                    "masterkey": cred.masterkey,
-                    "ticket": cred.ticket,
-                }
-                credentials_data.append(cred_dict)
+        masterkey_conflicts = parsed.get("masterkey_conflicts") or []
+        if masterkey_conflicts:
+            enrichment_result.findings = [
+                masterkey_conflict_finding(self.name, file_enriched.object_id, masterkey_conflicts)
+            ]
 
-            # Create display data
-            display_data = FileObject(type="finding_summary", metadata={"summary": summary_markdown})
-
-            # Create finding
-            finding = Finding(
-                category=FindingCategory.CREDENTIAL,
-                finding_name="lsass_credentials_detected",
-                origin_type=FindingOrigin.ENRICHMENT_MODULE,
-                origin_name=self.name,
-                object_id=file_enriched.object_id,
-                severity=9,  # High severity for credential extraction
-                raw_data={
-                    "logon_sessions": logon_sessions,
-                    "credentials": credentials_data,
-                    "ticket_count": len(tickets),
-                    "masterkey_count": len(masterkeys),
-                },
-                data=[display_data],
-            )
-
-            # Add finding to enrichment result
-            enrichment_result.findings = [finding]
+        if logon_sessions:
+            if severity is not None:
+                summary_markdown = await self._create_finding_summary(
+                    logon_sessions, credentials_data, ticket_count, masterkeys
+                )
+                display_data = FileObject(type="finding_summary", metadata={"summary": summary_markdown})
+                finding = Finding(
+                    category=FindingCategory.CREDENTIAL,
+                    finding_name="lsass_credentials_detected",
+                    origin_type=FindingOrigin.ENRICHMENT_MODULE,
+                    origin_name=self.name,
+                    object_id=file_enriched.object_id,
+                    severity=severity,
+                    raw_data={
+                        "logon_sessions": logon_sessions,
+                        "credentials": credentials_data,
+                        "ticket_count": ticket_count,
+                        "masterkey_count": len(masterkeys),
+                    },
+                    data=[display_data],
+                )
+                enrichment_result.findings = [finding, *(enrichment_result.findings or [])]
             enrichment_result.results = {
                 "logon_sessions": logon_sessions,
                 "credentials": credentials_data,
-                "ticket_count": len(tickets),
+                "ticket_count": ticket_count,
                 "masterkey_count": len(masterkeys),
             }
 
@@ -496,8 +284,8 @@ class LsassDumpParser(EnrichmentModule):
                 yaml_output.append("===========================\n")
 
                 yaml_output.append(f"Total Logon Sessions: {len(logon_sessions)}")
-                yaml_output.append(f"Total Credentials: {len(credentials)}")
-                yaml_output.append(f"Total Tickets: {len(tickets)}")
+                yaml_output.append(f"Total Credentials: {len(credentials_data)}")
+                yaml_output.append(f"Total Tickets: {ticket_count}")
                 yaml_output.append(f"Total Masterkeys: {len(masterkeys)}\n")
 
                 for i, session in enumerate(logon_sessions, 1):

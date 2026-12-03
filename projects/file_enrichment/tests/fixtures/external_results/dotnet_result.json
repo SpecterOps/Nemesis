@@ -1,0 +1,95 @@
+{
+  "object_id": "8c4ad9b5-3c1a-4c55-9f5e-1f8f2a6e0c11",
+  "module_name": "dotnet_service",
+  "results": {
+    "inspect_assembly": {
+      "AssemblyName": "GadgetLib",
+      "Error": null,
+      "RemotingChannels": null,
+      "IsWCFServer": false,
+      "IsWCFClient": false,
+      "SerializationGadgetCalls": {
+        "BinaryFormatter": [
+          {
+            "MethodName": "GadgetLib.Loader::Load",
+            "FilterLevel": "Full"
+          }
+        ],
+        "Empty": []
+      },
+      "WcfServerCalls": null,
+      "ClientCalls": null,
+      "RemotingCalls": null,
+      "ExecutionCalls": {
+        "Process.Start": [
+          {
+            "MethodName": "GadgetLib.Loader::Run",
+            "FilterLevel": null
+          }
+        ]
+      }
+    }
+  },
+  "findings": [
+    {
+      "category": "vulnerability",
+      "finding_name": "dotnet_vulns",
+      "origin_type": "enrichment_module",
+      "origin_name": "dotnet_service",
+      "object_id": "8c4ad9b5-3c1a-4c55-9f5e-1f8f2a6e0c11",
+      "severity": 8,
+      "raw_data": {
+        "AssemblyName": "GadgetLib",
+        "Error": null,
+        "RemotingChannels": null,
+        "IsWCFServer": false,
+        "IsWCFClient": false,
+        "SerializationGadgetCalls": {
+          "BinaryFormatter": [
+            {
+              "MethodName": "GadgetLib.Loader::Load",
+              "FilterLevel": "Full"
+            }
+          ],
+          "Empty": []
+        },
+        "WcfServerCalls": null,
+        "ClientCalls": null,
+        "RemotingCalls": null,
+        "ExecutionCalls": {
+          "Process.Start": [
+            {
+              "MethodName": "GadgetLib.Loader::Run",
+              "FilterLevel": null
+            }
+          ]
+        }
+      },
+      "data": [
+        {
+          "type": "finding_summary",
+          "metadata": {
+            "summary": "# .NET Assembly Analysis: GadgetLib\n\n### Metadata\n* **Finding ID**: 00000000-0000-4000-8000-000000000000\n* **Assembly Name**: GadgetLib\n* **WCF Server**: False\n* **WCF Client**: False\n\n### Serialization Gadget Calls\n\n#### BinaryFormatter\n* \u0060GadgetLib.Loader::Load\u0060 (Level: Full)\n\n### Execution Calls\n\n#### Process.Start\n* \u0060GadgetLib.Loader::Run\u0060 (Level: None)\n\n"
+          }
+        }
+      ]
+    }
+  ],
+  "transforms": [
+    {
+      "type": "decompilation",
+      "object_id": "4f7a2b9c-0d1e-5f60-8a7b-9c0d1e2f3a4b",
+      "metadata": {
+        "file_name": "GadgetLib.dll.zip",
+        "offer_as_download": true,
+        "display_title": "Decompiled Source Code"
+      }
+    }
+  ],
+  "derived_files": [
+    {
+      "object_id": "4f7a2b9c-0d1e-5f60-8a7b-9c0d1e2f3a4b",
+      "path_suffix": "decompiled.zip"
+    }
+  ]
+}

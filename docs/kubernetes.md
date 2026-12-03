@@ -37,7 +37,8 @@ Dapr and KEDA are installed automatically via Helm by the setup script.
 # 3. Verify everything is running
 ./k8s/scripts/verify.sh
 
-# Access Nemesis at https://localhost:7443 (default user: n / password: n)
+# Access Nemesis at https://localhost:7443 as user nemesis with the password deploy.sh prints on first install
+# (also in the nemesis-login secret: kubectl get secret nemesis-login -n nemesis -o jsonpath='{.data.password}' | base64 -d)
 ```
 
 ### Teardown
@@ -78,7 +79,8 @@ Dapr and KEDA are installed automatically via Helm by the setup script.
 # 3. Verify everything is running
 ./k8s/scripts/verify.sh
 
-# Access Nemesis at https://localhost:7443 (default user: n / password: n)
+# Access Nemesis at https://localhost:7443 as user nemesis with the password deploy.sh prints on first install
+# (also in the nemesis-login secret: kubectl get secret nemesis-login -n nemesis -o jsonpath='{.data.password}' | base64 -d)
 ```
 
 ### Teardown
@@ -143,7 +145,7 @@ Options:
 # Deploy with locally built images (k3d or k3s)
 ./k8s/scripts/deploy.sh install --build
 
-# Override credentials
+# Passwords are generated on install and kept on upgrades; to set your own instead:
 ./k8s/scripts/deploy.sh install \
   --set credentials.postgres.password=StrongPass \
   --set credentials.rabbitmq.password=StrongPass \
@@ -167,8 +169,8 @@ Options:
 |--------|---------------|------------|
 | Dapr sidecars | Manual `-dapr` containers | Operator-injected via pod annotations |
 | Dapr control plane | Standalone scheduler (also serves actor placement) | Helm-installed Dapr (scheduler serves placement) |
-| Secrets | `.env` file + `secretstores.local.env` | K8s Secrets + `secretstores.kubernetes` |
-| Reverse proxy | Traefik container with Docker provider | Traefik with IngressRoute CRDs |
+| Secrets | `.env` file + `secretstores.local.env` | K8s Secrets (env and a mounted `secrets.json`) + `secretstores.local.file`; no pod reads the Kubernetes API for secrets |
+| Reverse proxy | Traefik container with file-provider routes (infra/traefik/config/routes.yml) | Traefik with IngressRoute CRDs |
 | Autoscaling | Manual `docker compose up --scale` | KEDA ScaledObjects on RabbitMQ queue depth |
 | Connection pooling | Per-service pools only | PgBouncer (transaction mode) between services and PostgreSQL |
 | Service discovery | Docker DNS | K8s Service DNS |
@@ -177,7 +179,7 @@ Options:
 
 Both `setup-cluster-k3d.sh` and `setup-cluster-k3s.sh` install the same Helm components:
 
-- **Traefik** (Helm chart v42.4.2, Traefik v3.7.20) — reverse proxy with TLS termination
+- **Traefik** (Helm chart v43.0.0, Traefik v3.8.0) — reverse proxy with TLS termination
 - **Dapr** (Helm chart v1.19.2) — sidecar injection, pub/sub, workflows, secrets
 - **KEDA** (Helm chart v2.21.1) — event-driven autoscaling from RabbitMQ queue depth
 
@@ -221,6 +223,95 @@ PgBouncer sits between all services (including Dapr sidecars) and PostgreSQL, mu
 
 All services connect to `pgbouncer:5432` instead of `postgres:5432`. The `postgres` service remains unchanged and is only accessed by PgBouncer directly.
 
+### Network Policies and Service Accounts
+
+`templates/security/networkpolicies.yaml` denies all ingress in the namespace and then allows only the
+connections Nemesis makes: Traefik (kube-system) to the routed services, each app to the data stores it uses
+(PgBouncer, RabbitMQ, SeaweedFS S3, Hasura), Dapr sidecar to sidecar on the internal gRPC port 50002 for
+service invocation, KEDA to RabbitMQ, and Prometheus/Alloy/Grafana/OpenTelemetry inside the monitoring stack.
+The Dapr sidecar API ports (3500, 50001) and the SeaweedFS master/volume/filer ports are reachable from no
+other pod. The parser pods (file-enrichment, document-conversion, titus-scanner, dotnet-service) may only
+open connections inside the namespace, to the Dapr control plane and to DNS; Gotenberg only to DNS, its sidecar's
+Dapr control plane ports (sentry 50001, operator 6500, scheduler 50006: `networkPolicies.daprControlPlane.ports`)
+and the trace collector. The matrix is in the template; settings are under `networkPolicies`
+in `values.yaml` (`enabled`, the Traefik namespace, `extraIngressFrom`, `egress.extraCidrs`,
+`egress.extraRules` per app).
+
+Nothing but the **egress proxy** (`egressProxy` in `values.yaml`, see [Network Isolation and the Egress
+Proxy](network.md)) reaches the internet. LiteLLM (model providers), alerting (Apprise), Jupyter (`pip`) and
+Titus secret validation use it, each as its own user that may only reach the hosts listed under
+`egressProxy.allow` (nothing for LiteLLM and alerting by default, PyPI for Jupyter, nothing for Titus, whose user exists
+only while `titusScanner.env.enableValidation` is `"true"`); the proxy refuses private, loopback, link-local and CGNAT
+destinations whatever the list says. Its users' passwords are generated into the `nemesis-egress-proxy` Secret. The
+pods that used to reach the internet directly (alerting, Jupyter, LiteLLM, Phoenix, agents) get the parsers' egress
+rules, and only the proxy's policy allows `0.0.0.0/0` (minus `egressProxy.blockedCidrs`) on `egressProxy.allowedPorts`.
+For example, for OpenAI models and Slack notifications:
+
+```bash
+helm upgrade nemesis ./k8s/helm/nemesis --namespace nemesis --reuse-values \
+  --set-string 'egressProxy.allow.llm=api.openai.com' \
+  --set-string 'egressProxy.allow.alerting=hooks.slack.com'
+```
+
+The policies need a CNI that enforces them: k3s/k3d (built-in kube-router) does by default; on EKS enable
+network policy in the VPC CNI add-on (`enableNetworkPolicy: "true"`), otherwise they are silently ignored.
+
+Every pod except Prometheus (which discovers pods through a namespaced Role) and the internal DNS resolver (below)
+runs with `automountServiceAccountToken: false`, and each Dapr app has its own ServiceAccount with no RBAC. Dapr
+components read their credentials from the `secretstores.local.file` store mounted into the sidecar, and the
+sidecars' built-in Kubernetes secret store is disabled (`dapr.io/disable-builtin-k8s-secret-store`), so no
+workload can read Kubernetes Secrets through the API.
+
+### Internal DNS Resolver
+
+The cluster DNS (CoreDNS in `kube-system`) forwards names it doesn't serve to upstream resolvers, so any pod that can
+query it can send data out in DNS queries for names under a domain someone controls (DNS tunneling), whatever its
+NetworkPolicies say about direct connections. The chart therefore runs its own resolver, `nemesis-dns`
+(`templates/infra/internal-dns.yaml`, `internalDns` in `values.yaml`, on by default):
+
+- A CoreDNS (`coredns/coredns`, pinned) whose Corefile answers only cluster names, with the `kubernetes` plugin:
+  Services of the release namespace and of `internalDns.namespaces` (default `dapr-system`, whose sentry, operator
+  and scheduler the Dapr sidecars dial) and reverse lookups. There is no `forward`: every other name gets `REFUSED`
+  at once (and is logged by the resolver, so a pod trying to resolve the internet shows up in its log).
+- Every Nemesis pod except the egress proxy uses it: `dnsPolicy: None` with a `dnsConfig` naming its Service
+  address, the search domains `<namespace>.svc.cluster.local svc.cluster.local cluster.local` and `ndots:5` (the
+  Dapr sidecars share their pod's DNS, so they resolve `dapr-sentry.dapr-system.svc.cluster.local` and the others
+  through it). The egress proxy keeps the cluster DNS: it resolves the allowed internet destinations.
+- With `networkPolicies.enabled`, the restricted pods may send DNS only to the resolver pods, and every other pod may
+  reach anything except port 53 and DNS only through the resolver; so only the egress proxy (and the cluster's own
+  components) query kube-dns. The resolver itself reaches only the Kubernetes API server
+  (`internalDns.apiServer.cidrs`/`ports`, default any address on 443 and 6443; narrow it to your API server).
+- RBAC: the `kubernetes` plugin lists and watches Services, EndpointSlices and Namespaces cluster-wide even when
+  `namespaces` limits the names it answers (it builds its caches with `NamespaceAll`), so a namespaced Role can't
+  serve it. Its ServiceAccount gets a ClusterRole with `list`/`watch` on exactly those three resources (no Secrets,
+  no Pods, no writes), and it is the only Nemesis pod besides Prometheus with an API token.
+- It runs as non-root (65532) with a read-only root filesystem, RuntimeDefault seccomp and only the
+  `NET_BIND_SERVICE` capability (the image's binary carries it as a file capability and can't be executed without
+  it), listening on the unprivileged port 1053 behind its Service's port 53.
+
+The pods' `dnsConfig` needs the resolver's address when the chart renders, so its Service has a fixed ClusterIP,
+which must be a free address in the cluster's service CIDR. With `internalDns.clusterIP` empty (the default) the
+chart uses the address the installed Service already has (a ClusterIP can't change), else the kube-dns Service's
+address with the last octet replaced by 53, which is in the same CIDR: `10.43.0.53` on k3s/k3d (service CIDR
+`10.43.0.0/16`), `172.20.0.53` or `10.100.0.53` on EKS. Without access to the cluster (`helm template`,
+client-side `--dry-run`) it falls back to `internalDns.fallbackClusterIP` (`10.43.0.53`). Set `internalDns.clusterIP`
+if that address is taken or kube-dns has an unusual address (IPv6 needs it set).
+
+`internalDns.enabled: false` puts every pod back on the cluster DNS (no `dnsPolicy`/`dnsConfig`) and the restricted
+pods' DNS policies back on kube-dns.
+
+### Gotenberg Hardening
+
+Gotenberg converts attacker-supplied Office documents (LibreOffice) and Nemesis-generated HTML (Chromium). Besides its
+NetworkPolicy, it runs as the image's non-root user (1001, without the root supplementary group the image gives it)
+with a read-only root filesystem, no capabilities, no privilege escalation and RuntimeDefault seccomp. It writes only
+to two in-memory `emptyDir` volumes: `/tmp` (uploads, output, the LibreOffice profile and Chromium's user data;
+`gotenberg.tmpSizeLimit`, 512Mi) and its home directory (Chromium's crash reports dir and the fontconfig cache;
+`gotenberg.homeSizeLimit`, 64Mi). Both count against its 2Gi memory limit. Only the two routes Nemesis calls are
+useful (`/forms/libreoffice/convert`, `/forms/chromium/convert/html`): the PDF engine routes and the PDF stages are
+disabled (`--pdf-disable-routes`, `--pdf-disable-stages`), as are `downloadFrom` and webhooks; the renderers may not
+load anything over the network. Docker Compose runs it the same way (`compose.yaml`).
+
 ### Helm Chart Structure
 
 ```
@@ -236,10 +327,11 @@ k8s/helm/nemesis/
     ├── secrets.yaml
     ├── configmap-*.yaml
     ├── dapr/                # Dapr CRDs (secretstore, statestore, pubsub, configs)
-    ├── infra/               # PostgreSQL, RabbitMQ, SeaweedFS, Hasura
+    ├── infra/               # PostgreSQL, RabbitMQ, SeaweedFS, Hasura, egress proxy, internal DNS resolver
     ├── apps/                # Application deployments + services
     ├── ingress/             # Traefik IngressRoute + middleware
     ├── keda/                # KEDA ScaledObjects + TriggerAuthentication
+    ├── security/            # NetworkPolicies, per-app ServiceAccounts
     └── tests/               # Helm test pod
 ```
 
@@ -277,14 +369,15 @@ All configuration is in `k8s/helm/nemesis/values.yaml`. Key sections:
 
 | Section | Description |
 |---------|-------------|
-| `credentials.*` | PostgreSQL, RabbitMQ, S3 (SeaweedFS), Hasura passwords |
+| `credentials.*` | PostgreSQL, RabbitMQ, S3 (SeaweedFS), Hasura, chatbot DB passwords and the Dapr API token; generated on install when empty (no defaults) and kept on upgrades |
 | `nemesis.*` | URL, log level, expiration defaults |
 | `autoscaling.*` | KEDA scaling thresholds and limits |
 | `fileEnrichment.*` | File enrichment replicas, resources, env vars |
 | `postgres.*` | Database image, storage, max connections |
 | `pgbouncer.*` | Connection pooling image, pool size, max client connections |
 | `rabbitmq.*` | Message queue image, storage |
-| `seaweedfs.*` | Object storage (SeaweedFS) image, buckets, storage |
+| `storage.*` | Object store: `backend` (`seaweedfs` bundled, or `s3` external), `s3.endpoint`, `s3.region`, `s3.bucket` |
+| `seaweedfs.*` | The bundled object store (SeaweedFS): image, volume size, resources |
 
 ### PostgreSQL Connection Tuning
 
@@ -349,7 +442,7 @@ Update queue names in the `autoscaling.*` section of `values.yaml` if names diff
 
 If you see `FATAL: sorry, too many clients already` in PostgreSQL logs:
 
-1. Check PgBouncer stats: `kubectl exec deployment/pgbouncer -n nemesis -- env PGPASSWORD=Qwerty12345 psql -U nemesis -h 127.0.0.1 -p 5432 pgbouncer -c "SHOW POOLS;"`
+1. Check PgBouncer stats: `kubectl exec deployment/pgbouncer -n nemesis -- env PGPASSWORD="$(kubectl get secret nemesis-secrets -n nemesis -o jsonpath='{.data.POSTGRES_PASSWORD}' | base64 -d)" psql -U nemesis -h 127.0.0.1 -p 5432 pgbouncer -c "SHOW POOLS;"`
 2. Check PostgreSQL connections: `kubectl exec deployment/postgres -n nemesis -- psql -U nemesis -d enrichment -c "SELECT count(*) FROM pg_stat_activity;"`
 3. Check per-service pool stats: port-forward to file-enrichment and hit `/system/pool-stats`
 4. Tune PgBouncer: increase `pgbouncer.defaultPoolSize` in `values.yaml` (adds more real PostgreSQL connections)

@@ -5,10 +5,13 @@ metadata:
   namespace: {{ include "nemesis.namespace" . }}
   labels:
     {{- include "nemesis.labels" . | nindent 4 }}
+    {{- include "nemesis.selectorLabels" (dict "name" "test-connection" "context" .) | nindent 4 }}
   annotations:
     "helm.sh/hook": test
     dapr.io/enabled: "false"
 spec:
+  {{- include "nemesis.podDns" $ | nindent 2 }}
+  automountServiceAccountToken: false
   restartPolicy: Never
   containers:
     - name: test
@@ -32,7 +35,9 @@ spec:
           check "PostgreSQL"          postgres            5432
           check "RabbitMQ AMQP"       rabbitmq            5672
           check "RabbitMQ Management" rabbitmq            15672
+          {{- if eq .Values.storage.backend "seaweedfs" }}
           check "SeaweedFS S3"        seaweedfs           8333
+          {{- end }}
           check "Hasura"              hasura              8080
           check "Web API"             web-api             {{ .Values.webApi.port }}
           check "File Enrichment"     file-enrichment     {{ .Values.fileEnrichment.port }}

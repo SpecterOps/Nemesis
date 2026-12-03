@@ -26,9 +26,9 @@ def create_rate_limit_client(headers: dict[str, str] | None = None):
                 if response.status_code >= 400:
                     response.raise_for_status()
             else:
-                print(f"WARNING: Response object doesn't have status_code: {type(response)}")
+                logger.warning("Response object has no status_code", response_type=type(response).__name__)
         except Exception as e:
-            print(f"Validator exception: {type(e).__name__}: {e}")
+            logger.warning("Response validator raised", error_type=type(e).__name__, error=str(e))
             # Only re-raise HTTP errors, not other exceptions
             if isinstance(e, HTTPStatusError):
                 raise

@@ -1,0 +1,65 @@
+name: CLI Tests
+
+# The nemesis CLI (projects/cli) on the platforms it supports: Linux and macOS. On macOS this includes the
+# tools/nemesis-ctl.sh parity tests under the system bash (3.2), and the certificate and settings code without
+# GNU or OpenSSL tools. Integration tests (live Mythic, surrogate servers) are not run here.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'projects/cli/**'
+      - 'libs/common/**'
+      - 'tools/nemesis-ctl.sh'
+      - 'tools/lib/**'
+      - 'nemesis.toml.example'
+      - '.github/workflows/cli-tests.yml'
+  pull_request:
+    paths:
+      - 'projects/cli/**'
+      - 'libs/common/**'
+      - 'tools/nemesis-ctl.sh'
+      - 'tools/lib/**'
+      - 'nemesis.toml.example'
+      - '.github/workflows/cli-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: projects/cli
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+
+      - name: Install Python and dependencies
+        run: |
+          uv python install 3.13
+          uv sync --frozen
+
+      - name: Lint
+        if: runner.os == 'Linux'
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+
+      # macOS's openssl (LibreSSL) can't make the SHA-512 crypt hashes the egress proxy's entrypoint uses (openssl
+      # passwd -6); the render tests use Homebrew's OpenSSL 3 instead
+      - name: Install OpenSSL 3 (macOS)
+        if: runner.os == 'macOS'
+        run: brew list openssl@3 > /dev/null 2>&1 || brew install openssl@3
+
+      - name: Unit tests
+        run: uv run pytest tests -q --ignore=tests/integration

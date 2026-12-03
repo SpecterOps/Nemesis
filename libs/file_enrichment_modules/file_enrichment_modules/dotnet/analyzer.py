@@ -32,27 +32,40 @@ def get_typerefs(assembly):
     return typerefs
 
 
+def _hashes(data: bytes) -> dict:
+    return {
+        "md5": hashlib.md5(data).hexdigest(),
+        "sha1": hashlib.sha1(data).hexdigest(),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+
+
 def process_resources(assembly):
-    """Process and hash .NET assembly resources."""
+    """Process and hash .NET assembly resources.
+
+    Plain resources are keyed by their manifest name. Each entry of a .resources ResourceSet gets its own key,
+    "<resource name>/<entry name>", so one set's entries no longer overwrite each other.
+    """
     resources = {}
+
+    def add(key: str, data: bytes) -> None:
+        unique_key = key
+        n = 2
+        while unique_key in resources:  # duplicate names in crafted metadata: keep every entry
+            unique_key = f"{key}#{n}"
+            n += 1
+        resources[unique_key] = _hashes(data)
 
     for r in assembly.net.resources:
         if isinstance(r.data, bytes):
-            resources[str(r.name)] = {
-                "md5": hashlib.md5(r.data).hexdigest(),
-                "sha1": hashlib.sha1(r.data).hexdigest(),
-                "sha256": hashlib.sha256(r.data).hexdigest(),
-            }
+            add(str(r.name), r.data)
         elif isinstance(r.data, dnfile.resource.ResourceSet):
             if not r.data.entries:
                 continue
-            for entry in r.data.entries:
-                if entry.data:
-                    resources[str(r.name)] = {
-                        "md5": hashlib.md5(entry.data).hexdigest(),
-                        "sha1": hashlib.sha1(entry.data).hexdigest(),
-                        "sha256": hashlib.sha256(entry.data).hexdigest(),
-                    }
+            for index, entry in enumerate(r.data.entries):
+                if isinstance(entry.data, bytes) and entry.data:
+                    entry_name = entry.name if entry.name is not None else f"<entry {index}>"
+                    add(f"{r.name}/{entry_name}", entry.data)
 
     return resources
 
@@ -133,7 +146,7 @@ class DotNetAnalyzer(EnrichmentModule):
             file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
 
             # publish a `dotnet-input` message for the process-heavy decompilation and InspectAssembly analysis in `dotnet_service`
-            dotnet_input = DotNetInput(object_id=object_id)
+            dotnet_input = DotNetInput(object_id=object_id, file_name=file_enriched.file_name)
             async with DaprClient() as client:
                 await client.publish_event(
                     pubsub_name=DOTNET_PUBSUB,

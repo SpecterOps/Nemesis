@@ -87,14 +87,14 @@ postgresql:// URL with encoded credentials. dict: context, host, database, param
 */}}
 {{- define "nemesis.postgresUrl" -}}
 {{- $v := .context.Values -}}
-postgresql://{{ include "nemesis.urlEncode" $v.credentials.postgres.user }}:{{ include "nemesis.urlEncode" $v.credentials.postgres.password }}@{{ .host }}:{{ $v.postgres.port }}/{{ .database }}{{ if .parameters }}?{{ $v.postgres.parameters }}{{ end }}
+postgresql://{{ include "nemesis.urlEncode" $v.credentials.postgres.user }}:{{ include "nemesis.urlEncode" (include "nemesis.postgresPassword" .context) }}@{{ .host }}:{{ $v.postgres.port }}/{{ .database }}{{ if .parameters }}?{{ $v.postgres.parameters }}{{ end }}
 {{- end }}
 
 {{/*
 RabbitMQ connection string
 */}}
 {{- define "nemesis.rabbitmqConnectionString" -}}
-amqp://{{ include "nemesis.urlEncode" .Values.credentials.rabbitmq.user }}:{{ include "nemesis.urlEncode" .Values.credentials.rabbitmq.password }}@rabbitmq:5672
+amqp://{{ include "nemesis.urlEncode" .Values.credentials.rabbitmq.user }}:{{ include "nemesis.urlEncode" (include "nemesis.rabbitmqPassword" .) }}@rabbitmq:5672
 {{- end }}
 
 {{/*
@@ -113,6 +113,12 @@ dapr.io/enable-metrics: "true"
 dapr.io/metrics-port: {{ .metricsPort | default "9090" | quote }}
 dapr.io/graceful-shutdown-seconds: "5"
 dapr.io/log-level: {{ .logLevel | default "info" | quote }}
+# Every call to the sidecar's API needs the token (apps get it as DAPR_API_TOKEN, see nemesis.daprApiTokenEnv),
+# and the API listens on loopback only
+dapr.io/api-token-secret: "nemesis-dapr-api-token"
+dapr.io/sidecar-listen-addresses: "[::1],127.0.0.1"
+# Secrets come from the local-file store; the built-in Kubernetes store would need an API token and RBAC
+dapr.io/disable-builtin-k8s-secret-store: "true"
 {{- if ne (toString .mountSecrets) "false" }}
 dapr.io/volume-mounts: "dapr-secrets:/dapr/secrets"
 {{- end }}
@@ -163,10 +169,74 @@ Common environment variables for services that need S3-compatible storage access
     secretKeyRef:
       name: nemesis-secrets
       key: S3_SECRET_KEY
+- name: STORAGE_BACKEND
+  value: {{ .Values.storage.backend | quote }}
 - name: S3_ENDPOINT
-  value: "seaweedfs:8333"
+  value: {{ include "nemesis.storageEndpoint" . | quote }}
+- name: S3_REGION
+  value: {{ .Values.storage.s3.region | quote }}
 - name: S3_BUCKET
-  value: "files"
+  value: {{ .Values.storage.s3.bucket | quote }}
+{{- if eq .Values.storage.backend "s3" }}
+# The egress proxy's storage listener, as the storage user
+- name: S3_PROXY_URL
+  valueFrom:
+    secretKeyRef:
+      name: nemesis-egress-proxy
+      key: storage-url
+{{- end }}
+{{- end }}
+
+{{/*
+The object store's S3 endpoint URL (S3_ENDPOINT): storage.s3.endpoint for an external store (storage.backend "s3"),
+else the bundled SeaweedFS. Fails on a bad backend or endpoint (an http:// or https:// URL with a host and optional
+port), or on "s3" without an external endpoint or the store's secret key.
+*/}}
+{{- define "nemesis.storageEndpoint" -}}
+{{- $backend := .Values.storage.backend -}}
+{{- if eq $backend "seaweedfs" -}}
+http://seaweedfs:8333
+{{- else if eq $backend "s3" -}}
+{{- $endpoint := required "storage.s3.endpoint is required for storage.backend=s3 (the store's URL, e.g. https://s3.us-east-1.amazonaws.com)" .Values.storage.s3.endpoint -}}
+{{- if not (regexMatch "^https?://[A-Za-z0-9._-]+(:[0-9]{1,5})?/?$" $endpoint) -}}
+{{- fail (printf "storage.s3.endpoint must be an http:// or https:// URL with a host and optional port, got %q" $endpoint) -}}
+{{- end -}}
+{{- if eq (include "nemesis.storageHost" (dict "endpoint" $endpoint)) "seaweedfs" -}}
+{{- fail "storage.backend=s3 is an external store: set storage.s3.endpoint to its URL" -}}
+{{- end -}}
+{{- if not .Values.credentials.s3.secretKey -}}
+{{- fail "credentials.s3.secretKey (the external store's secret key) is required for storage.backend=s3" -}}
+{{- end -}}
+{{- trimSuffix "/" $endpoint -}}
+{{- else -}}
+{{- fail (printf "storage.backend must be seaweedfs or s3, got %q" $backend) -}}
+{{- end -}}
+{{- end }}
+
+{{/* The host (lower case) of an S3 endpoint URL. dict: endpoint */}}
+{{- define "nemesis.storageHost" -}}
+{{- regexReplaceAll "^https?://([A-Za-z0-9._-]+)(:[0-9]+)?/?$" .endpoint "${1}" | lower -}}
+{{- end }}
+
+{{/* The port of an S3 endpoint URL (its own, else 443 for https and 80 for http). dict: endpoint */}}
+{{- define "nemesis.storagePort" -}}
+{{- $port := regexReplaceAll "^https?://[A-Za-z0-9._-]+(:([0-9]+))?/?$" .endpoint "${2}" -}}
+{{- if $port }}{{ $port }}{{ else if hasPrefix "https://" .endpoint }}443{{ else }}80{{ end -}}
+{{- end }}
+
+{{/* The storage role's destinations (egressProxy.allow.storage, else the endpoint's host); empty for the bundled store */}}
+{{- define "nemesis.storageAllow" -}}
+{{- if eq .Values.storage.backend "s3" -}}
+{{- .Values.egressProxy.allow.storage | default (include "nemesis.storageHost" (dict "endpoint" (include "nemesis.storageEndpoint" .))) -}}
+{{- end -}}
+{{- end }}
+
+{{/* The storage role's destination ports (egressProxy.storagePorts, else the endpoint's port), comma-separated */}}
+{{- define "nemesis.storagePorts" -}}
+{{- $ports := list -}}
+{{- range .Values.egressProxy.storagePorts }}{{ $ports = append $ports (toString (int .)) }}{{ end -}}
+{{- if not $ports }}{{ $ports = list (include "nemesis.storagePort" (dict "endpoint" (include "nemesis.storageEndpoint" .))) }}{{ end -}}
+{{- join "," $ports -}}
 {{- end }}
 
 {{/*
@@ -350,7 +420,266 @@ Every Dapr app except gotenberg, which renders attacker-influenced HTML and must
 - {{ .Values.documentConversion.dapr.appId }}
 - {{ .Values.titusScanner.dapr.appId }}
 - {{ .Values.dotnetService.dapr.appId }}
+- {{ .Values.decompilerService.dapr.appId }}
 - {{ .Values.alerting.dapr.appId }}
 - {{ .Values.housekeeping.dapr.appId }}
 - {{ .Values.llm.agents.dapr.appId }}
+{{- end }}
+
+
+{{/*
+Value of the cookie that admits the RabbitMQ UI's two pre-login calls (/api/version, /api/auth) and, together with
+the RabbitMQ account, the UI after its login. Derived from the Nemesis login and the RabbitMQ password, so it can't
+be computed from the RabbitMQ password alone (like infra/traefik/config/rabbitmq.yml for Docker Compose).
+*/}}
+{{- define "nemesis.rabbitmqUiGate" -}}
+{{ sha256sum (printf "nemesis-rabbitmq-ui:%s:%s" (include "nemesis.basicAuthUsers" .) (include "nemesis.rabbitmqPassword" .)) }}
+{{- end }}
+
+
+{{/*
+The Nemesis login (comma-separated user:hash entries): credentials.basicAuthUsers, else the users already in
+nemesis-basic-auth-secret (an upgrade keeps the installed login). There is no default login: fail otherwise.
+*/}}
+{{- define "nemesis.basicAuthUsers" -}}
+{{- $users := .Values.credentials.basicAuthUsers | default "" | trim -}}
+{{- if eq $users "" -}}
+{{- $existing := lookup "v1" "Secret" (include "nemesis.namespace" .) "nemesis-basic-auth-secret" -}}
+{{- if and $existing $existing.data (hasKey $existing.data "users") -}}
+{{- $users = index $existing.data "users" | b64dec | trim | splitList "\n" | join "," -}}
+{{- end -}}
+{{- end -}}
+{{- if eq $users "" -}}
+{{- fail "credentials.basicAuthUsers is required (the Nemesis login, user:apr1-hash; there is no default). k8s/scripts/deploy.sh generates one on first install, or set it to: printf 'n:%s' \"$(openssl passwd -apr1 'your-password')\"" -}}
+{{- end -}}
+{{- $users -}}
+{{- end }}
+
+
+{{/*
+A generated credential. dict: context, name (the key in the "secret" Secret, default nemesis-secrets), value (the
+value from values.yaml), length (default 48), publicDefaults (refused values).
+A set value is used as-is (a public default fails the render); otherwise the value already stored in the Secret is
+kept (so upgrades don't rotate it), or a random one is generated on first install. Resolved once per render so
+every template gets the same value.
+*/}}
+{{- define "nemesis.generatedSecret" -}}
+{{- $ctx := .context -}}
+{{- if not (hasKey $ctx.Values.credentials "_generated") -}}
+{{- $_ := set $ctx.Values.credentials "_generated" dict -}}
+{{- end -}}
+{{- $cache := index $ctx.Values.credentials "_generated" -}}
+{{- $secretName := .secret | default "nemesis-secrets" -}}
+{{- $cacheKey := printf "%s/%s" $secretName .name -}}
+{{- if not (hasKey $cache $cacheKey) -}}
+{{- $value := .value | default "" | toString -}}
+{{- if has $value (.publicDefaults | default list) -}}
+{{- fail (printf "%s is set to a public default value; leave it empty to generate a random one" .path) -}}
+{{- end -}}
+{{- if eq $value "" -}}
+{{- $existing := lookup "v1" "Secret" (include "nemesis.namespace" $ctx) $secretName -}}
+{{- if and $existing $existing.data (hasKey $existing.data .name) -}}
+{{- $value = index $existing.data .name | b64dec -}}
+{{- end -}}
+{{- end -}}
+{{- if eq $value "" -}}
+{{- $value = randAlphaNum (int (.length | default 48)) -}}
+{{- end -}}
+{{- $_ := set $cache $cacheKey $value -}}
+{{- end -}}
+{{- index $cache $cacheKey -}}
+{{- end }}
+
+{{/* PostgreSQL password (credentials.postgres.password; generated when empty) */}}
+{{- define "nemesis.postgresPassword" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "name" "POSTGRES_PASSWORD" "value" .Values.credentials.postgres.password "path" "credentials.postgres.password" "publicDefaults" (list "Qwerty12345")) -}}
+{{- end }}
+
+{{/* RabbitMQ password (credentials.rabbitmq.password; generated when empty) */}}
+{{- define "nemesis.rabbitmqPassword" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "name" "RABBITMQ_PASSWORD" "value" .Values.credentials.rabbitmq.password "path" "credentials.rabbitmq.password" "publicDefaults" (list "Qwerty12345")) -}}
+{{- end }}
+
+{{/* SeaweedFS (S3) secret key (credentials.s3.secretKey; generated when empty) */}}
+{{- define "nemesis.s3SecretKey" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "name" "S3_SECRET_KEY" "value" .Values.credentials.s3.secretKey "path" "credentials.s3.secretKey" "publicDefaults" (list "Qwerty12345")) -}}
+{{- end }}
+
+{{/* Password of chatbot_readonly, the chatbot's read-only Postgres role (credentials.chatbotDbPassword) */}}
+{{- define "nemesis.chatbotDbPassword" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "name" "CHATBOT_DB_PASSWORD" "value" .Values.credentials.chatbotDbPassword "path" "credentials.chatbotDbPassword" "publicDefaults" (list "chatbot_pass_change_me")) -}}
+{{- end }}
+
+{{/* Token the apps send to their Dapr sidecars (credentials.daprApiToken), in the nemesis-dapr-api-token Secret */}}
+{{- define "nemesis.daprApiToken" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-dapr-api-token" "name" "token" "value" .Values.credentials.daprApiToken "path" "credentials.daprApiToken") -}}
+{{- end }}
+
+{{/*
+DAPR_API_TOKEN for an app container: the Dapr SDKs send it to the sidecar, which refuses calls without it
+(dapr.io/api-token-secret in nemesis.daprAnnotations). Usage: under a container's env
+*/}}
+{{- define "nemesis.daprApiTokenEnv" -}}
+- name: DAPR_API_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: nemesis-dapr-api-token
+      key: token
+{{- end }}
+
+{{/*
+Dapr Configuration secret scopes: the secrets API (what the app reads through its sidecar) refuses every secret
+but the listed ones. Components still resolve their own secretKeyRefs. Usage: under a Configuration's spec,
+  {{- include "nemesis.daprSecretsApiScopes" (list "POSTGRES_USER" ...) | nindent 2 }}   (an empty list allows none)
+*/}}
+{{- define "nemesis.daprSecretsApiScopes" -}}
+secrets:
+  scopes:
+    - storeName: nemesis-secret-store
+      defaultAccess: deny
+      {{- if . }}
+      allowedSecrets:
+        {{- range . }}
+        - {{ . }}
+        {{- end }}
+      {{- end }}
+    - storeName: kubernetes
+      defaultAccess: deny
+{{- end }}
+
+{{/* Secrets the shared libraries read through Dapr: Postgres (common.db) and S3 (common.storage) */}}
+{{- define "nemesis.daprDbAndStorageSecrets" -}}
+{{- list "POSTGRES_USER" "POSTGRES_PASSWORD" "POSTGRES_HOST" "POSTGRES_PORT" "POSTGRES_DB" "POSTGRES_PARAMETERS" "S3_ACCESS_KEY" "S3_SECRET_KEY" | toJson -}}
+{{- end }}
+
+{{/*
+Password of an egress proxy role (credentials.egressProxy.<role>Password; generated when empty), in the
+nemesis-egress-proxy Secret. dict: context, role (llm, alerting, titus, jupyter, symbols)
+*/}}
+{{- define "nemesis.egressProxyPassword" -}}
+{{- $creds := .context.Values.credentials.egressProxy | default dict -}}
+{{- $key := printf "%sPassword" .role -}}
+{{- include "nemesis.generatedSecret" (dict "context" .context "secret" "nemesis-egress-proxy" "name" (printf "EGRESS_PROXY_%s_PASSWORD" (upper .role)) "value" (index $creds $key | default "") "path" (printf "credentials.egressProxy.%s" $key)) -}}
+{{- end }}
+
+{{/* The proxy URL of an egress proxy role, with its credentials. dict: context, role */}}
+{{- define "nemesis.egressProxyUrl" -}}
+{{- $port := ternary .context.Values.egressProxy.storagePort .context.Values.egressProxy.port (eq .role "storage") -}}
+http://{{ .role }}:{{ include "nemesis.urlEncode" (include "nemesis.egressProxyPassword" .) }}@egress-proxy:{{ $port }}
+{{- end }}
+
+{{/*
+Hosts never sent through the egress proxy: loopback (each app's Dapr sidecar, gRPC included), cluster DNS names and
+every Nemesis service
+*/}}
+{{- define "nemesis.noProxy" -}}
+{{- $names := list "localhost" "127.0.0.1" "::1" ".svc" ".cluster.local" "egress-proxy" "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" "gotenberg" "frontend" "jupyter" "agents" "litellm" "phoenix" "hasura" "postgres" "pgbouncer" "rabbitmq" "seaweedfs" "otel-collector" "jaeger" "loki" "alloy" "grafana" "prometheus" "node-exporter" "postgres-exporter" -}}
+{{- join "," $names -}}
+{{- end }}
+
+{{/*
+HTTP(S)_PROXY and NO_PROXY for a container that reaches the internet through the egress proxy (nothing when
+egressProxy.enabled is false). dict: context, role. Usage: under a container's env
+*/}}
+{{- define "nemesis.egressProxyEnv" -}}
+{{- if .context.Values.egressProxy.enabled }}
+{{- range list "HTTPS_PROXY" "HTTP_PROXY" "https_proxy" "http_proxy" }}
+- name: {{ . }}
+  valueFrom:
+    secretKeyRef:
+      name: nemesis-egress-proxy
+      key: {{ $.role }}-url
+{{- end }}
+- name: NO_PROXY
+  value: {{ include "nemesis.noProxy" .context | quote }}
+- name: no_proxy
+  value: {{ include "nemesis.noProxy" .context | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
+Address of the internal DNS resolver (templates/infra/internal-dns.yaml), its Service's fixed ClusterIP:
+internalDns.clusterIP when set; else the address the installed Service already has (a ClusterIP can't change);
+else the kube-dns Service's address with its last octet replaced by 53 (same service CIDR: k3s/k3d 10.43.0.10 ->
+10.43.0.53, EKS 172.20.0.10 -> 172.20.0.53 or 10.100.0.10 -> 10.100.0.53); else, without access to the cluster
+(helm template), internalDns.fallbackClusterIP. Resolved once per render.
+*/}}
+{{- define "nemesis.internalDnsIP" -}}
+{{- $dns := .Values.internalDns -}}
+{{- if not (hasKey $dns "_resolvedClusterIP") -}}
+{{- $ip := $dns.clusterIP | default "" -}}
+{{- if eq $ip "" -}}
+{{- $own := lookup "v1" "Service" (include "nemesis.namespace" .) "nemesis-dns" -}}
+{{- if and $own $own.spec $own.spec.clusterIP (ne $own.spec.clusterIP "None") -}}
+{{- $ip = $own.spec.clusterIP -}}
+{{- end -}}
+{{- end -}}
+{{- if eq $ip "" -}}
+{{- $kubeDns := lookup "v1" "Service" "kube-system" "kube-dns" -}}
+{{- if and $kubeDns $kubeDns.spec $kubeDns.spec.clusterIP -}}
+{{- $octets := splitList "." $kubeDns.spec.clusterIP -}}
+{{- if ne (len $octets) 4 -}}
+{{- fail (printf "internalDns: kube-dns has the address %s; set internalDns.clusterIP to a free address in the cluster's service CIDR" $kubeDns.spec.clusterIP) -}}
+{{- end -}}
+{{- $ip = printf "%s.53" (join "." (initial $octets)) -}}
+{{- end -}}
+{{- end -}}
+{{- if eq $ip "" -}}
+{{- $ip = $dns.fallbackClusterIP -}}
+{{- end -}}
+{{- $_ := set $dns "_resolvedClusterIP" $ip -}}
+{{- end -}}
+{{- index $dns "_resolvedClusterIP" -}}
+{{- end }}
+
+{{/*
+Pod DNS: with internalDns.enabled, the pod resolves through the internal resolver, which answers only cluster names
+(no external names, so no DNS tunneling out). Every pod but the egress proxy's and the resolver's own.
+Usage, under a pod spec: {{- include "nemesis.podDns" $ | nindent 6 }}
+*/}}
+{{- define "nemesis.podDns" -}}
+{{- if .Values.internalDns.enabled }}
+dnsPolicy: None
+dnsConfig:
+  nameservers:
+    - {{ include "nemesis.internalDnsIP" . }}
+  searches:
+    - {{ include "nemesis.namespace" . }}.svc.{{ .Values.internalDns.clusterDomain }}
+    - svc.{{ .Values.internalDns.clusterDomain }}
+    - {{ .Values.internalDns.clusterDomain }}
+  options:
+    - name: ndots
+      value: "5"
+{{- end }}
+{{- end }}
+
+{{/*
+NetworkPolicy egress rule for DNS: to the internal resolver's pods (on their port, 1053) with internalDns.enabled,
+else to the cluster DNS (networkPolicies.dns). Usage, under a NetworkPolicy's egress: {{- include "nemesis.dnsEgressRule" $ | nindent 4 }}
+*/}}
+{{- define "nemesis.dnsEgressRule" -}}
+{{- if .Values.internalDns.enabled -}}
+# DNS: the internal resolver only (cluster names; nothing is forwarded upstream)
+- to:
+    - podSelector:
+        matchLabels:
+          {{- include "nemesis.selectorLabels" (dict "name" "nemesis-dns" "context" .) | nindent 10 }}
+  ports:
+    - protocol: UDP
+      port: 1053
+    - protocol: TCP
+      port: 1053
+{{- else -}}
+# DNS
+- to:
+    - namespaceSelector:
+        {{- toYaml .Values.networkPolicies.dns.namespaceSelector | nindent 8 }}
+      podSelector:
+        {{- toYaml .Values.networkPolicies.dns.podSelector | nindent 8 }}
+  ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+{{- end -}}
 {{- end }}

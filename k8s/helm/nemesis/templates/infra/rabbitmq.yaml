@@ -33,6 +33,8 @@ spec:
       annotations:
         dapr.io/enabled: "false"
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
+      automountServiceAccountToken: false
       hostname: {{ .Values.rabbitmq.hostname }}
       containers:
         - name: rabbitmq

@@ -9,7 +9,7 @@ import asyncpg
 from common.logger import get_logger
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
-from common.untrusted_sqlite import read_untrusted_sqlite_async, require_tables
+from common.untrusted_sqlite import UnexpectedSqliteSchema, read_untrusted_sqlite_async, require_tables
 
 from .helpers import convert_chromium_timestamp, parse_chromium_file_path
 
@@ -112,22 +112,42 @@ async def _insert_history_urls(
         raise
 
 
+DOWNLOADS_QUERY = "SELECT tab_url, target_path, start_time, end_time, total_bytes, NULL FROM downloads"
+# The URL that was actually downloaded is the last link of the download's redirect chain; tab_url is only the page the
+# download started from.
+DOWNLOADS_WITH_CHAIN_QUERY = """
+    SELECT d.tab_url, d.target_path, d.start_time, d.end_time, d.total_bytes,
+           (SELECT c.url FROM downloads_url_chains c WHERE c.id = d.id ORDER BY c.chain_index DESC LIMIT 1)
+    FROM downloads d
+"""
+
+
+def _read_download_rows(conn: sqlite3.Connection) -> list[tuple]:
+    """Read downloads as (tab_url, target_path, start_time, end_time, total_bytes, download_url) rows."""
+    conn.text_factory = lambda x: x.decode("utf-8", errors="replace")
+    require_tables(conn, "downloads")
+    try:
+        require_tables(conn, "downloads_url_chains")
+    except UnexpectedSqliteSchema as e:
+        # Missing (very old profile) or not a plain table: fall back to the tab URL
+        logger.debug("Not using downloads_url_chains", reason=str(e))
+        return conn.execute(DOWNLOADS_QUERY).fetchall()
+    return conn.execute(DOWNLOADS_WITH_CHAIN_QUERY).fetchall()
+
+
 async def _insert_history_downloads(
     object_id: UUID, file_enriched, username: str | None, browser: str, db_path: str, asyncpg_pool: asyncpg.Pool
 ) -> None:
     """Extract downloads from History and insert into chromium_downloads table."""
     try:
-        rows = await read_untrusted_sqlite_async(
-            db_path,
-            _table_reader("downloads", "SELECT tab_url, target_path, start_time, end_time, total_bytes FROM downloads"),
-        )
+        rows = await read_untrusted_sqlite_async(db_path, _read_download_rows)
 
         if not rows:
             return
 
         # Prepare data for PostgreSQL
         downloads_data = []
-        for tab_url, target_path, start_time, end_time, total_bytes in rows:
+        for tab_url, target_path, start_time, end_time, total_bytes, download_url in rows:
             downloads_data.append(
                 (
                     file_enriched.object_id,
@@ -136,7 +156,7 @@ async def _insert_history_downloads(
                     file_enriched.project,
                     username,
                     browser,
-                    tab_url,
+                    download_url or tab_url,
                     target_path,
                     convert_chromium_timestamp(start_time),
                     convert_chromium_timestamp(end_time),

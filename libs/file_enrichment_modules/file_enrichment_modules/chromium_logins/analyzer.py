@@ -8,13 +8,12 @@ from uuid import UUID
 if TYPE_CHECKING:
     import asyncio
 
-import yara_x
 from chromium import convert_chromium_timestamp, process_chromium_logins
 from common.logger import get_logger
 from common.models import EnrichmentResult, Transform
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
-from common.untrusted_sqlite import read_untrusted_sqlite_async, require_tables
+from common.untrusted_sqlite import read_schema_objects_async, read_untrusted_sqlite_async, require_tables
 from file_enrichment_modules.module_loader import EnrichmentModule
 
 if TYPE_CHECKING:
@@ -58,21 +57,8 @@ class ChromeLoginsParser(EnrichmentModule):
         self.loop: asyncio.AbstractEventLoop = None  # type: ignore
         self.asyncpg_pool = None  # type: ignore
 
-        # Yara rule to check for Chrome Login Data tables
-        self.yara_rule = yara_x.compile("""
-rule Chrome_Logins_Tables
-{
-    meta:
-        description = "Detects Chrome/Chromium logins database tables"
-
-    strings:
-        $logins_table = "CREATE TABLE logins "
-        $logins_table2 = "CREATE TABLE insecure_credentials"
-
-    condition:
-        all of them
-}
-        """)
+        # Tables Chromium creates in every Login Data database
+        self.required_schema = {"logins": "table", "insecure_credentials": "table"}
 
     async def should_process(self, object_id: UUID, file_path: str | None = None) -> bool:
         """Determine if this module should run.
@@ -90,18 +76,15 @@ rule Chrome_Logins_Tables
         if file_enriched.is_plaintext:
             return False
 
+        # Recognize the database by its schema: SQLite can keep the schema anywhere in the file, and
+        # reading only the schema keeps memory flat however large the collected file is
         if file_path:
-            # Use provided file path
-            with open(file_path, "rb") as f:
-                file_bytes = f.read()
+            schema = await read_schema_objects_async(file_path)
         else:
-            # Fallback to downloading the file itself
-            file_bytes = self.storage.download_bytes(file_enriched.object_id)
+            with self.storage.download(file_enriched.object_id) as temp_file:
+                schema = await read_schema_objects_async(temp_file.name)
 
-        # Verify Chrome Login Data tables using Yara
-        should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
-
-        return should_run
+        return all(schema.get(name) == kind for name, kind in self.required_schema.items())
 
     async def process(self, object_id: UUID, file_path: str | None = None) -> EnrichmentResult | None:
         """Process Chrome Login Data database.

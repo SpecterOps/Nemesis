@@ -5,9 +5,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from cli.mythic_connector import handlers
-from cli.mythic_connector.db import Database, DatabaseError
-from cli.mythic_connector.handlers import FileHandler
+from nemesis_cli.mythic_connector import handlers
+from nemesis_cli.mythic_connector.db import Database, DatabaseError
+from nemesis_cli.mythic_connector.handlers import FileHandler
 
 
 def make_handler(db: Database, *, url: str = "http://mythic", operation_id: str = "operation-1") -> FileHandler:
@@ -346,3 +346,24 @@ async def test_live_snapshot_rejects_unrequested_row(db, monkeypatch):
     with pytest.raises(ValueError, match="Invalid Mythic pending-file"):
         await handler._pending_stream((1,))
     assert not handler._pending_metadata
+
+
+def test_database_strict_iteration_propagates_storage_errors(db):
+    db.close()
+    with pytest.raises(DatabaseError):
+        db.items_strict("anything")
+
+
+def test_pending_entries_reads_only_this_handlers_queue(db):
+    handler = make_handler(db)
+    other = make_handler(db, operation_id="operation-2")
+    handler._enqueue_discovered([{"id": 1, "agent_file_id": "mine"}], 1)
+    other._enqueue_discovered([{"id": 2, "agent_file_id": "theirs"}], 2)
+    assert [key for key, _ in handler._pending_entries()] == [handler.state_prefix + "pending:mine"]
+
+
+def test_corrupt_pending_entry_raises_database_error(db):
+    handler = make_handler(db)
+    db.write_batch({handler.state_prefix + "pending:broken": "not json"})
+    with pytest.raises(DatabaseError, match="not valid JSON"):
+        handler._pending_entries()

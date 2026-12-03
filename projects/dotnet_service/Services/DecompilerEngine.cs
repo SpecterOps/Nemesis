@@ -87,10 +87,15 @@ namespace ILSpyDecompilerService
             }
         }
 
-        public void CleanupTemporaryFiles(params string[] paths)
+        /// <summary>Deletes the given temporary files or directories; null entries (never created) are skipped.</summary>
+        public void CleanupTemporaryFiles(params string?[] paths)
         {
             foreach (var path in paths)
             {
+                if (string.IsNullOrEmpty(path))
+                {
+                    continue;
+                }
                 try
                 {
                     if (File.Exists(path))

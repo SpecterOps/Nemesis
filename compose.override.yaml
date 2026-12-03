@@ -3,7 +3,19 @@
 # - It mounts local source code for live-reloading.
 # - It adjusts commands and environment for a better dev experience.
 
+networks:
+  # Development only: Docker publishes ports only from a non-internal network, so the services that publish a port to
+  # the host here also join this one (which also routes them to the internet; production has no such network)
+  dev-host: {}
+
 services:
+  traefik:
+    environment:
+      # The Vite dev server (frontend below) serves each source module and dependency chunk as its own request,
+      # several hundred on the first page load, far over the production per-client limit (infra/traefik/config/auth.yml)
+      - TRAEFIK_RATE_LIMIT_AVERAGE=2000
+      - TRAEFIK_RATE_LIMIT_BURST=5000
+
   web-api:
     image: !reset null
     build:
@@ -31,6 +43,20 @@ services:
       target: dev
     environment:
       - LOG_LEVEL=debug
+
+  decompiler-service:
+    image: !reset null
+    build:
+      context: .
+      dockerfile: ./projects/decompiler_service/Dockerfile
+      target: dev
+    volumes:
+      - ./libs/:/src/libs/
+      - ./projects/decompiler_service/decompiler_service:/src/projects/decompiler_service/decompiler_service
+      - /src/projects/decompiler_service/.venv
+      - /src/libs/common/.venv
+    environment:
+      - LOG_LEVEL=${LOG_LEVEL:-DEBUG}
 
   dotnet-service:
     image: !reset null
@@ -80,8 +106,6 @@ services:
       - ./projects/frontend/src:/app/src:ro
       - ./projects/frontend/vite.config.js:/app/vite.config.js:ro
       - ./version.json:/version.json:ro
-    labels:
-      - "traefik.http.services.frontend.loadbalancer.server.port=3000"
 
   jupyter:
     image: !reset null
@@ -163,5 +187,6 @@ services:
 
   postgres:
     # expose the port locally
+    networks: [internal, dev-host]
     ports:
       - "127.0.0.1:5432:5432"

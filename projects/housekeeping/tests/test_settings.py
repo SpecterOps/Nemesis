@@ -1,0 +1,41 @@
+"""housekeeping's settings (housekeeping/settings.py)."""
+
+import re
+
+import pytest
+from common.env_hints import service_env_hints
+from common.settings import SettingsError, load_settings
+from housekeeping.settings import Settings
+
+
+@pytest.fixture(autouse=True)
+def clean(monkeypatch):
+    for name in ("DEFAULT_EXPIRATION_DAYS", "CLEANUP_SCHEDULE"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_defaults():
+    s = load_settings(Settings)
+    assert (s.default_expiration_days, s.cleanup_schedule) == (100, "*/5 * * * *")  # as compose and Helm set it
+
+
+@pytest.mark.parametrize("schedule", ["0 0 * * *", "*/3 * * * *", "15 2 * * mon"])
+def test_valid_schedules(monkeypatch, schedule):
+    monkeypatch.setenv("CLEANUP_SCHEDULE", schedule)
+    assert load_settings(Settings).cleanup_schedule == schedule
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("CLEANUP_SCHEDULE", "every night"), ("CLEANUP_SCHEDULE", "61 * * * *"), ("DEFAULT_EXPIRATION_DAYS", "0")],
+)
+def test_a_bad_value_stops_the_service_naming_it(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    with pytest.raises(SettingsError, match=re.escape(f"{name}='{value}'")):
+        load_settings(Settings)
+
+
+def test_mistyped_names():
+    assert service_env_hints(Settings, {"CLEANUP_SCHEDULES": "x"}) == [
+        "CLEANUP_SCHEDULES is not read: did you mean CLEANUP_SCHEDULE?"
+    ]

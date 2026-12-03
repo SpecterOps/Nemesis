@@ -1,11 +1,11 @@
-"""Tests for cli.config module - StrictHttpUrl, credential models, and config validation."""
+"""Tests for nemesis_cli.config module - StrictHttpUrl, credential models, and config validation."""
 
 import tempfile
 from pathlib import Path
 
 import pytest
 import yaml
-from cli.config import (
+from nemesis_cli.config import (
     CobaltStrikeConfig,
     Config,
     MythicConfig,
@@ -296,20 +296,20 @@ class TestLoadConfig:
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
             yaml.dump(config_data, f)
             f.flush()
-            cfg = load_config(f.name)
+            cfg = load_config(f.name, "outflank")
 
         assert isinstance(cfg, Config)
         assert str(cfg.nemesis.url) == "https://nemesis.local:8080"
 
     def test_load_nonexistent_file_raises(self):
         with pytest.raises(FileNotFoundError):
-            load_config("/nonexistent/path/config.yaml")
+            load_config("/nonexistent/path/config.yaml", "outflank")
 
 
 # --- Settings file integration tests ---
 # Validate that the example settings YAML files parse correctly through the Config model.
 
-SETTINGS_DIR = Path(__file__).resolve().parent.parent
+SETTINGS_DIR = Path(__file__).resolve().parent.parent / "nemesis_cli" / "examples"
 
 
 class TestSettingsCobaltstrike:
@@ -317,7 +317,7 @@ class TestSettingsCobaltstrike:
 
     @pytest.fixture()
     def cfg(self):
-        return load_config(str(SETTINGS_DIR / "settings_cobaltstrike.yaml"))
+        return load_config(str(SETTINGS_DIR / "settings_cobaltstrike.yaml"), "cobaltstrike")
 
     def test_loads_as_config(self, cfg):
         assert isinstance(cfg, Config)
@@ -355,7 +355,7 @@ class TestSettingsOutflank:
 
     @pytest.fixture()
     def cfg(self):
-        return load_config(str(SETTINGS_DIR / "settings_outflank.yaml"))
+        return load_config(str(SETTINGS_DIR / "settings_outflank.yaml"), "outflank")
 
     def test_loads_as_config(self, cfg):
         assert isinstance(cfg, Config)

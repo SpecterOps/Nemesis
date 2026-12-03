@@ -3,26 +3,28 @@ import json
 import os
 import pathlib
 import shutil
-import struct
 import tarfile
 import uuid
 import zipfile
-import zlib
-from io import SEEK_END
-from typing import Any
+from typing import IO, Any
 
 import py7zr
 from common.data_issues import DataIssueKind, log_data_issue
 from common.file_details import sevenzip_member_details, tar_member_details, zip_member_details
+from common.helpers import calculate_file_hash, nesting_limit_reached
 from common.logger import get_logger
 from common.models import File, FileEnriched
 from common.queues import FILES_NEW_FILE_TOPIC, FILES_PUBSUB
 from dapr.aio.clients import DaprClient
+from py7zr.compressor import SupportedMethods
 
 logger = get_logger(__name__)
 
 MAX_ARCHIVE_FILES = 10_000
 MAX_EXTRACTED_ARCHIVE_SIZE = 2_147_483_648
+COPY_CHUNK_SIZE = 1024 * 1024
+# General-purpose flag bit 0: the member is encrypted (ZipCrypto, WinZip AES and strong encryption all set it).
+ZIP_FLAG_ENCRYPTED = 0x1
 
 
 class FileNotSupportedException(Exception):
@@ -33,6 +35,12 @@ class FileNotSupportedException(Exception):
 
 class ArchiveExtractionError(Exception):
     """Raised when there's an error during archive extraction"""
+
+    pass
+
+
+class ExtractionLimitExceeded(Exception):
+    """Raised when an archive decompresses to more bytes than the extraction budget allows"""
 
     pass
 
@@ -72,12 +80,29 @@ def is_safe_archive_member_name(filename: str) -> bool:
     return ".." not in posix_path.parts and all(len(part) <= 255 for part in posix_path.parts)
 
 
-def estimate_container_size(path: str) -> int:
-    """
-    Tries to estimate a container's size.
+def _tar_regular_file_total(path: str, stop_after: int) -> int:
+    """Sum the sizes recorded in a tar's member headers, stopping once the sum exceeds ``stop_after``.
 
-    NOTE: not 100% reliable against malicious inputs! (i.e., we can still get zip-bombed)
+    The tar is read as a stream, so a huge first member is noticed from its header alone
+    instead of after decompressing it.
     """
+    total = 0
+    with tarfile.open(path, "r|*") as tf:
+        for member in tf:
+            if member.isreg():
+                total += member.size
+                if total > stop_after:
+                    break
+    return total
+
+
+def estimate_container_size(path: str, limit: int | None = None) -> int:
+    """Estimate a container's uncompressed size from its listing, or -1 when it can't be read.
+
+    Archive listings are attacker-controlled, so this is only a pre-check:
+    safe_extract_archive counts the bytes actually written and aborts on overflow.
+    """
+    limit = MAX_EXTRACTED_ARCHIVE_SIZE if limit is None else limit
     try:
         if zipfile.is_zipfile(path):
             with zipfile.ZipFile(path) as f:
@@ -91,7 +116,7 @@ def estimate_container_size(path: str) -> int:
             with py7zr.SevenZipFile(path) as f:
                 return f.archiveinfo().uncompressed  # pyright: ignore[reportReturnType]
         elif tarfile.is_tarfile(path):
-            return estimate_uncompressed_gz_size(path)
+            return _tar_regular_file_total(path, stop_after=limit)
         else:
             # File is not a supported archive format
             return -1
@@ -100,204 +125,210 @@ def estimate_container_size(path: str) -> int:
         return -1
 
 
-def estimate_uncompressed_gz_size(filename) -> int:
-    """Estimates a gzip uncompressed size.
+def _copy_limited(src: IO[bytes], dest_path: str, budget: int) -> int:
+    """Copy ``src`` to a new file at ``dest_path``, raising once more than ``budget`` bytes are read.
 
-    Directly from https://stackoverflow.com/a/68939759
+    Returns the number of bytes written. The member's declared size is not trusted.
     """
-    try:
-        # From the input file, get some data:
-        # - the 32 LSB from the gzip stream
-        # - 1MB sample of compressed data
-        # - compressed file size
-        with open(filename, "rb") as gz_in:
-            sample = gz_in.read(1000000)
-            gz_in.seek(-4, SEEK_END)
-            lsb = struct.unpack("I", gz_in.read(4))[0]
-            file_size = os.fstat(gz_in.fileno()).st_size
-
-        # Estimate the total size by decompressing the sample to get the
-        # compression ratio so we can extrapolate the uncompressed size
-        # using the compression ratio and the real file size
-        dobj = zlib.decompressobj(31)
-        d_sample = dobj.decompress(sample)
-
-        compressed_len = len(sample) - len(dobj.unconsumed_tail)
-        decompressed_len = len(d_sample)
-
-        # Check for unreasonable compression ratio
-        if compressed_len > 0 and decompressed_len / compressed_len > 1000:
-            logger.warning(f"Suspicious compression ratio detected: {decompressed_len / compressed_len}")
-            return -1
-
-        estimate = int(file_size * decompressed_len / compressed_len)
-
-        # 32 LSB to zero
-        mask = ~0xFFFFFFFF
-
-        # Kill the 32 LSB to be substituted by the data read from the file
-        adjusted_estimate = (estimate & mask) | lsb
-
-        return adjusted_estimate
-
-    except Exception as e:
-        logger.warning(f"Error in estimate_uncompressed_gz_size: {e}")
-        return -1
+    written = 0
+    with open(dest_path, "wb") as out:
+        while chunk := src.read(COPY_CHUNK_SIZE):
+            written += len(chunk)
+            if written > budget:
+                raise ExtractionLimitExceeded(f"archive member {dest_path} exceeds the remaining extraction budget")
+            out.write(chunk)
+    return written
 
 
-def safe_extract_archive(path: str, extract_dir: str) -> bool:
+def _extract_zip(path: str, extract_dir: str, max_size: int, skipped_encrypted: list[str]) -> bool:
+    with zipfile.ZipFile(path) as zf:
+        members = zf.infolist()
+        if len(members) > MAX_ARCHIVE_FILES:
+            logger.warning(f"Too many files in archive ({len(members)}), possible zip bomb")
+            return False
+
+        total_extracted = 0
+        for member in members:
+            extract_path = os.path.join(extract_dir, member.filename)
+            if not is_safe_archive_member_name(member.filename) or not is_safe_path(extract_dir, extract_path):
+                logger.warning(f"Unsafe path in archive: {member.filename}")
+                continue
+
+            if member.is_dir():
+                os.makedirs(extract_path, exist_ok=True)
+                continue
+
+            # Encrypted members can't be read without a password; skip them and keep the rest.
+            if member.flag_bits & ZIP_FLAG_ENCRYPTED:
+                logger.info("Skipping encrypted archive member", member=member.filename)
+                skipped_encrypted.append(member.filename)
+                continue
+
+            if total_extracted + member.file_size > max_size:
+                logger.warning("Max extraction size exceeded, possible zip bomb")
+                return False
+
+            os.makedirs(os.path.dirname(extract_path), exist_ok=True)
+            with zf.open(member) as src:
+                total_extracted += _copy_limited(src, extract_path, max_size - total_extracted)
+
+    return True
+
+
+def _encrypted_7z_members(sz: py7zr.SevenZipFile) -> set[str]:
+    """Names of the 7z members stored in a folder (solid block) whose coders include encryption."""
+    if not sz.needs_password():
+        return set()
+    return {f.filename for f in sz.files if f.folder is not None and SupportedMethods.needs_password(f.folder.coders)}
+
+
+def _extract_7z(path: str, extract_dir: str, max_size: int, skipped_encrypted: list[str]) -> bool:
+    # max_extract_size makes py7zr count decompressed bytes and raise DecompressionBombError on overflow.
+    with py7zr.SevenZipFile(path, max_extract_size=max_size) as sz:
+        members = sz.list()
+        if len(members) > MAX_ARCHIVE_FILES:
+            logger.warning(f"Too many files in archive ({len(members)}), possible archive bomb")
+            return False
+
+        encrypted = _encrypted_7z_members(sz)
+        has_files = False
+        total_uncompressed_size = 0
+        safe_members = []
+        for member in members:
+            filename = member.filename
+
+            # Reject the entire archive before extraction if it contains links
+            # or any entry type other than a regular file or directory.
+            if member.is_symlink or not (member.is_file or member.is_directory):
+                logger.warning(f"Unsafe file type in 7z archive: {filename}")
+                return False
+
+            if not is_safe_archive_member_name(filename):
+                logger.warning(f"Unsafe path in archive: {filename}")
+                return False
+
+            extract_path = os.path.join(extract_dir, filename)
+            if not is_safe_path(extract_dir, extract_path):
+                logger.warning(f"Path traversal attempt detected: {filename}")
+                return False
+
+            if member.is_file and filename in encrypted:
+                logger.info("Skipping encrypted archive member", member=filename)
+                skipped_encrypted.append(filename)
+                continue
+
+            if member.is_file:
+                if member.uncompressed < 0:
+                    logger.warning(f"Invalid uncompressed size for archive member: {filename}")
+                    return False
+
+                total_uncompressed_size += member.uncompressed
+                if total_uncompressed_size > max_size:
+                    logger.warning("Max extraction size exceeded, possible archive bomb")
+                    return False
+                has_files = True
+
+            safe_members.append(filename)
+
+        # py7zr asks for the password whenever an encrypted folder exists, even if none of its files
+        # are targeted, so with nothing readable left there is nothing to extract.
+        if has_files:
+            sz.extract(path=extract_dir, targets=safe_members)
+
+    # Verify the extracted tree as defense in depth. The checks above must
+    # prevent links from being created in the first place.
+    for root, dirs, files in os.walk(extract_dir):
+        for item in dirs + files:
+            item_path = os.path.join(root, item)
+            if os.path.islink(item_path) or not is_safe_path(extract_dir, item_path):
+                logger.warning(f"Unsafe path found after extraction: {item_path}")
+                shutil.rmtree(extract_dir, ignore_errors=True)
+                return False
+
+    return True
+
+
+def _extract_tar(path: str, extract_dir: str, max_size: int) -> bool:
+    # Stream the tar so members are written as they are decompressed, and an oversized
+    # member is refused from its header before any of it is decompressed.
+    total_extracted = 0
+    member_count = 0
+    with tarfile.open(path, "r|*") as tf:
+        for member in tf:
+            member_count += 1
+            if member_count > MAX_ARCHIVE_FILES:
+                logger.warning(f"Too many files in archive (> {MAX_ARCHIVE_FILES}), possible archive bomb")
+                return False
+
+            # Only regular files and directories; links, devices and FIFOs are skipped.
+            if not (member.isreg() or member.isdir()):
+                logger.warning(f"Unsafe file type in archive: {member.name}, type {member.type}")
+                continue
+
+            extract_path = os.path.join(extract_dir, member.name)
+            if not is_safe_archive_member_name(member.name) or not is_safe_path(extract_dir, extract_path):
+                logger.warning(f"Unsafe path in archive: {member.name}")
+                continue
+
+            # The "data" extraction filter's checks (absolute paths, traversal, special files).
+            try:
+                tarfile.data_filter(member, extract_dir)
+            except tarfile.FilterError as e:
+                logger.warning(f"Unsafe archive member: {member.name}: {e}")
+                continue
+
+            if member.isdir():
+                os.makedirs(extract_path, exist_ok=True)
+                continue
+
+            if total_extracted + member.size > max_size:
+                logger.warning("Max extraction size exceeded, possible archive bomb")
+                return False
+
+            src = tf.extractfile(member)
+            if src is None:
+                continue
+            os.makedirs(os.path.dirname(extract_path), exist_ok=True)
+            with src:
+                total_extracted += _copy_limited(src, extract_path, max_size - total_extracted)
+
+    return True
+
+
+def safe_extract_archive(
+    path: str, extract_dir: str, max_size: int | None = None, skipped_encrypted: list[str] | None = None
+) -> bool:
     """
     Safely extracts an archive file with additional security measures
 
     Args:
         path: Path to the archive file
         extract_dir: Directory to extract to
+        max_size: Most bytes to write in total (defaults to MAX_EXTRACTED_ARCHIVE_SIZE)
+        skipped_encrypted: If given, the names of encrypted members that were skipped are appended to it
 
     Returns:
         bool: True if extraction was successful, False otherwise
     """
+    max_size = MAX_EXTRACTED_ARCHIVE_SIZE if max_size is None else max_size
+    skipped_encrypted = [] if skipped_encrypted is None else skipped_encrypted
     try:
         if zipfile.is_zipfile(path):
-            with zipfile.ZipFile(path) as zf:
-                # Check number of files
-                if len(zf.namelist()) > MAX_ARCHIVE_FILES:
-                    logger.warning(f"Too many files in archive ({len(zf.namelist())}), possible zip bomb")
-                    return False
-
-                # Filter out unsafe paths
-                safe_members = []
-                for member in zf.infolist():
-                    if member.filename.startswith("/") or ".." in member.filename:
-                        logger.warning(f"Unsafe path in archive: {member.filename}")
-                        continue
-
-                    # Check for extremely long filenames
-                    if len(os.path.basename(member.filename)) > 255:
-                        logger.warning(f"Filename too long, may be malicious: {member.filename}")
-                        continue
-
-                    safe_members.append(member)
-
-                # Extract only safe members
-                total_extracted = 0
-                for member in safe_members:
-                    if total_extracted > MAX_EXTRACTED_ARCHIVE_SIZE:
-                        logger.warning("Max extraction size exceeded, possible zip bomb")
-                        return False
-
-                    extract_path = os.path.join(extract_dir, member.filename)
-                    if not is_safe_path(extract_dir, extract_path):
-                        logger.warning(f"Path traversal attempt detected: {member.filename}")
-                        continue
-
-                    zf.extract(member, extract_dir)
-                    total_extracted += member.file_size
-
-            return True
-
+            return _extract_zip(path, extract_dir, max_size, skipped_encrypted)
         elif py7zr.is_7zfile(path):
-            with py7zr.SevenZipFile(path, max_extract_size=MAX_EXTRACTED_ARCHIVE_SIZE) as sz:
-                members = sz.list()
-                # Check number of files
-                if len(members) > MAX_ARCHIVE_FILES:
-                    logger.warning(f"Too many files in archive ({len(members)}), possible archive bomb")
-                    return False
-
-                total_uncompressed_size = 0
-                safe_members = []
-                for member in members:
-                    filename = member.filename
-
-                    # Reject the entire archive before extraction if it contains links
-                    # or any entry type other than a regular file or directory.
-                    if member.is_symlink or not (member.is_file or member.is_directory):
-                        logger.warning(f"Unsafe file type in 7z archive: {filename}")
-                        return False
-
-                    if not is_safe_archive_member_name(filename):
-                        logger.warning(f"Unsafe path in archive: {filename}")
-                        return False
-
-                    extract_path = os.path.join(extract_dir, filename)
-                    if not is_safe_path(extract_dir, extract_path):
-                        logger.warning(f"Path traversal attempt detected: {filename}")
-                        return False
-
-                    if member.is_file:
-                        if member.uncompressed < 0:
-                            logger.warning(f"Invalid uncompressed size for archive member: {filename}")
-                            return False
-
-                        total_uncompressed_size += member.uncompressed
-                        if total_uncompressed_size > MAX_EXTRACTED_ARCHIVE_SIZE:
-                            logger.warning("Max extraction size exceeded, possible archive bomb")
-                            return False
-
-                    safe_members.append(filename)
-
-                sz.extract(path=extract_dir, targets=safe_members)
-
-            # Verify the extracted tree as defense in depth. The checks above must
-            # prevent links from being created in the first place.
-            for root, dirs, files in os.walk(extract_dir):
-                for item in dirs + files:
-                    item_path = os.path.join(root, item)
-                    if os.path.islink(item_path) or not is_safe_path(extract_dir, item_path):
-                        logger.warning(f"Unsafe path found after extraction: {item_path}")
-                        shutil.rmtree(extract_dir, ignore_errors=True)
-                        return False
-
-            return True
-
+            return _extract_7z(path, extract_dir, max_size, skipped_encrypted)
         elif tarfile.is_tarfile(path):
-            with tarfile.open(path) as tf:
-                # Check number of files
-                members = tf.getmembers()
-                if len(members) > MAX_ARCHIVE_FILES:
-                    logger.warning(f"Too many files in archive ({len(members)}), possible archive bomb")
-                    return False
-
-                # Filter out unsafe members
-                safe_members = []
-                for member in members:
-                    # Check for absolute paths and path traversal
-                    if member.name.startswith("/") or ".." in member.name:
-                        logger.warning(f"Unsafe path in archive: {member.name}")
-                        continue
-
-                    # Check for long filenames
-                    if len(os.path.basename(member.name)) > 255:
-                        logger.warning(f"Filename too long, may be malicious: {member.name}")
-                        continue
-
-                    # Check for dangerous file types (symlinks, devices, etc.)
-                    if member.type not in (tarfile.REGTYPE, tarfile.DIRTYPE):
-                        logger.warning(f"Unsafe file type in archive: {member.name}, type {member.type}")
-                        continue
-
-                    # Check final path after extraction
-                    extract_path = os.path.join(extract_dir, member.name)
-                    if not is_safe_path(extract_dir, extract_path):
-                        logger.warning(f"Path traversal attempt detected: {member.name}")
-                        continue
-
-                    safe_members.append(member)
-
-                # Extract only safe members
-                total_extracted = 0
-                for member in safe_members:
-                    if member.type == tarfile.REGTYPE:  # Regular file
-                        if total_extracted > MAX_EXTRACTED_ARCHIVE_SIZE:
-                            logger.warning("Max extraction size exceeded, possible archive bomb")
-                            return False
-                        total_extracted += member.size
-
-                    tf.extract(member, extract_dir)
-
-            return True
+            return _extract_tar(path, extract_dir, max_size)
         else:
             raise FileNotSupportedException("File is not a supported archive format")
 
+    except ExtractionLimitExceeded as e:
+        logger.warning("Max extraction size exceeded, possible archive bomb", error=str(e))
+        return False
+    except py7zr.exceptions.PasswordRequired:
+        # Encrypted 7z headers: not even the member list can be read without the password.
+        logger.info("Archive is encrypted, password required to list its members", path=path)
+        return False
     except Exception:
         logger.exception(message="Error in safe_extract_archive")
         return False
@@ -338,17 +369,17 @@ def archive_member_details(path: str, object_id: uuid.UUID | None = None) -> dic
     return details
 
 
-def extract_archive(path: str) -> str:
+def extract_archive(path: str, max_size: int | None = None, skipped_encrypted: list[str] | None = None) -> str:
     """
     Extracts an archive file to a temporary directory and returns the
-    temporary directory name
+    temporary directory name. Encrypted members are skipped and, if given, listed in ``skipped_encrypted``.
     """
     # Create temporary directory
     tmp_dir = f"/tmp/{uuid.uuid4()}"
     os.makedirs(tmp_dir, exist_ok=True)
 
     # Extract using safe extraction
-    if not safe_extract_archive(path, tmp_dir):
+    if not safe_extract_archive(path, tmp_dir, max_size, skipped_encrypted):
         if os.path.exists(tmp_dir):
             shutil.rmtree(tmp_dir, ignore_errors=True)
         raise ArchiveExtractionError("Failed to safely extract archive")
@@ -385,10 +416,10 @@ class ContainerExtractor:
 
         return archive_size < self.extracted_archive_size_limit
 
-    def extract_archive(self, temp_file, file_enriched):
+    def extract_archive(self, temp_file, file_enriched, skipped_encrypted: list[str] | None = None):
         """Extract the archive and handle extraction errors."""
         try:
-            return extract_archive(temp_file.name)
+            return extract_archive(temp_file.name, self.extracted_archive_size_limit, skipped_encrypted)
         except FileNotSupportedException:
             logger.warning(
                 "File is not a supported archive format",
@@ -401,15 +432,6 @@ class ContainerExtractor:
                 path=file_enriched.path,
                 file_path_on_disk=temp_file.name,
             )
-        except RuntimeError as e:
-            if "encrypted, password required for extraction" in str(e):
-                logger.info("Archive is encrypted", path=file_enriched.path, file_path_on_disk=temp_file.name)
-            else:
-                logger.exception(
-                    message="RuntimeError extracting archive",
-                    path=file_enriched.path,
-                    file_path_on_disk=temp_file.name,
-                )
         return None
 
     def get_real_path(self, extracted_path, tmp_dir, file_enriched):
@@ -500,6 +522,15 @@ class ContainerExtractor:
             if not real_path:
                 return False
 
+            # An archive that contains itself (a zip/gzip quine) would otherwise be extracted forever
+            if calculate_file_hash(extracted_file_path, "sha256") == file_enriched.hashes.sha256.lower():
+                logger.warning(
+                    "Archive contains a copy of itself, skipping it",
+                    extracted_file_path=extracted_file_path,
+                    archive_file_path=file_enriched.path,
+                )
+                return False
+
             # Process the file
             object_id = self.storage.upload_file(extracted_file_path)
             nesting_level = (file_enriched.nesting_level or 0) + 1
@@ -537,9 +568,18 @@ class ContainerExtractor:
 
     async def extract(self, file_enriched: FileEnriched):
         """Process a container file and extract its contents."""
+        if nesting_limit_reached(file_enriched.nesting_level):
+            logger.warning(
+                "Container is nested too deeply, not extracting it",
+                path=file_enriched.path,
+                object_id=file_enriched.object_id,
+                nesting_level=file_enriched.nesting_level,
+            )
+            return
+
         try:
             with self.storage.download(file_enriched.object_id) as temp_file:
-                archive_size = estimate_container_size(temp_file.name)
+                archive_size = estimate_container_size(temp_file.name, self.extracted_archive_size_limit)
 
                 if not self.should_extract_archive(archive_size):
                     logger.warning(
@@ -547,7 +587,8 @@ class ContainerExtractor:
                     )
                     return
 
-                tmp_dir = self.extract_archive(temp_file, file_enriched)
+                skipped_encrypted: list[str] = []
+                tmp_dir = self.extract_archive(temp_file, file_enriched, skipped_encrypted)
                 if not tmp_dir:
                     return
                 member_details = archive_member_details(temp_file.name, object_id=file_enriched.object_id)
@@ -574,7 +615,15 @@ class ContainerExtractor:
                         "Files processed from archive",
                         archive_file_path=file_enriched.path,
                         processed_files=processed_files,
+                        skipped_encrypted_files=len(skipped_encrypted),
                     )
+                    if skipped_encrypted:
+                        logger.info(
+                            "Encrypted archive members were not extracted",
+                            archive_file_path=file_enriched.path,
+                            skipped_encrypted_files=len(skipped_encrypted),
+                            members=skipped_encrypted[:50],
+                        )
                 finally:
                     # Clean up the extracted directory
                     if os.path.exists(tmp_dir):

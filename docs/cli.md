@@ -29,13 +29,25 @@ The helper scripts `./tools/submit.sh`, `./tools/monitor_folder.sh`, and `./tool
 
 If you want to manually build the docker images, see [the Nemesis CLI project's README](https://github.com/SpecterOps/Nemesis/blob/main/projects/cli/README.md).
 
+### pip / pipx
+
+The CLI is also a Python package (`specterops-nemesis`, Python 3.13+) that installs a `nemesis` command:
+
+```bash
+pipx install "git+https://github.com/SpecterOps/Nemesis#subdirectory=projects/cli"   # or: uv tool install ...
+```
+
+Installed this way it can also deploy Nemesis without a checkout of the repo: `nemesis init` writes the compose file
+and its configuration to `~/.local/share/nemesis`, and `nemesis start prod` then runs the images released with that CLI
+version. See [the CLI README](https://github.com/SpecterOps/Nemesis/blob/main/projects/cli/README.md#deploying-without-a-checkout).
+
 ### Local Method (Development)
-To use the Nemesis CLI locally or for development, install at least Python 3.12.8 and [install uv](https://docs.astral.sh/uv/getting-started/installation/). Then, run the following:
+To use the Nemesis CLI locally or for development, install at least Python 3.13 and [install uv](https://docs.astral.sh/uv/getting-started/installation/). Then, run the following:
 
 ```bash
 cd Nemesis/projects/cli
 uv sync
-uv run python -m cli <command>
+uv run python -m nemesis_cli <command>
 ```
 
 ## Timestamps
@@ -47,8 +59,8 @@ timezone-aware times.
 
 ## HTTPS Certificate Verification
 
-The CLI and all connectors verify HTTPS certificates by default, against the system trust store. Nemesis ships with a
-self-signed certificate (`infra/traefik/certs/server.crt`). The safest way to use it is to trust that certificate
+The CLI and all connectors verify HTTPS certificates by default, against the system trust store. Nemesis creates a
+self-signed certificate for each deployment on its first start (`infra/traefik/certs/server.crt`). The safest way to use it is to trust that certificate
 explicitly with a CA file (below). Otherwise you must either install a trusted certificate or opt out of verification
 using either:
 
@@ -66,8 +78,9 @@ export NEMESIS_IGNORE_CERT_ERRORS=1
 ```
 
 For connectors, `--ignore-cert-errors` overrides the config file's `validate_https_certs` setting, which applies to both
-the Nemesis and C2 connections. The Mythic connector also honors
-`MYTHIC_SYNC_NETWORKING__VALIDATE_HTTPS_CERTS=false`.
+the Nemesis and C2 connections. Any connector setting can also be set with an environment variable, which wins over
+the config file: `NEMESIS_MYTHIC__`, `NEMESIS_OUTFLANK__` or `NEMESIS_COBALTSTRIKE__` followed by the setting's keys
+joined by `__` (e.g. `NEMESIS_MYTHIC__NETWORKING__VALIDATE_HTTPS_CERTS=false`, `NEMESIS_OUTFLANK__CONN_TIMEOUT_SEC=60`).
 
 **Disabling verification is insecure:** anyone positioned on the network path can intercept the Basic-auth credentials
 and every uploaded file. Prefer a CA file or a trusted certificate on Nemesis.
@@ -85,7 +98,7 @@ turned off (`--ignore-cert-errors` or `validate_https_certs: false`), the CA fil
 | `connect-mythic` | `nemesis.ca_file` in the config | `networking.ca_file` in the config |
 
 ```bash
-uv run python -m cli submit /path/to/file --ca-file infra/traefik/certs/server.crt
+uv run python -m nemesis_cli submit /path/to/file --ca-file infra/traefik/certs/server.crt
 
 # Docker helpers mount the file into the container for you
 NEMESIS_CA_FILE=infra/traefik/certs/server.crt ./tools/submit.sh /path/to/file
@@ -120,7 +133,8 @@ The `./tools/submit.sh` script wraps the docker syntax automatically.
 # Submit directory recursively (-r or --recursive)
 ./tools/submit.sh -r /path/to/directory/
 
-# Submit directory, changing the Nemesis server (default is localhost) and credentials (default is n:n)
+# Submit directory, changing the Nemesis server (default is localhost) and credentials (user default n; the password
+# is NEMESIS_PASSWORD from the Nemesis .env, also read from the NEMESIS_PASSWORD environment variable)
 ./tools/submit.sh /path/to/directory/ \
   --host nemesis.example.com:7443 \
   --username your-username \
@@ -143,7 +157,7 @@ The `./tools/submit.sh` script wraps the docker syntax automatically.
 ```bash
 # Submit a single file w/ local env
 cd Nemesis/projects/cli
-uv run python -m cli submit /data/file
+uv run python -m nemesis_cli submit /data/file
 ```
 
 ### Options Reference
@@ -151,7 +165,7 @@ uv run python -m cli submit /data/file
 **See all ./tools/submit.sh options:**
 ```bash
 % ./tools/submit.sh --help
-Usage: python -m cli submit [OPTIONS] PATHS...
+Usage: python -m nemesis_cli submit [OPTIONS] PATHS...
 
   Submit files to Nemesis for processing
 
@@ -161,8 +175,8 @@ Options:
                          0.0.0.0:7443]
   -r, --recursive        Recursively process subdirectories
   -w, --workers INTEGER  Number of worker threads  [default: 10]
-  -u, --username TEXT    Basic auth username  [default: n]
-  -p, --password TEXT    Basic auth password  [default: n]
+  -u, --username TEXT    Basic auth username  [default: nemesis]
+  -p, --password TEXT    Nemesis login password (NEMESIS_PASSWORD in the Nemesis .env)  [required]
   --project TEXT         Project name for metadata  [default: assess-test]
   --source TEXT          Source name for metadata (e.g., 'host://HOST1')
   --agent-id TEXT        Agent ID for metadata  [default:
@@ -177,8 +191,8 @@ Options:
 | `--host`      | `0.0.0.0:7443`        | Nemesis host and port                                                   |
 | `--recursive` | `false`               | Process subdirectories                                                  |
 | `--workers`   | `10`                  | Number of upload threads                                                |
-| `--username`  | `n`                   | Basic auth username                                                     |
-| `--password`  | `n`                   | Basic auth password                                                     |
+| `--username`  | `nemesis`             | Basic auth username                                                     |
+| `--password`  | `$NEMESIS_PASSWORD`   | Basic auth password                                                     |
 | `--project`   | `assess-test`         | Project name for metadata                                               |
 | `--source`    | `unknown://unknown`   | Source name (e.g., 'host://HOST1' or 'https://domain.com') for metadata; see note below |
 | `--agent-id`  | `submit<user>@<host>` | Agent ID for metadata                                                   |
@@ -264,7 +278,7 @@ docker run \
 # Monitor a directory w/ local env
 cd Nemesis/projects/cli
 uv sync
-uv run python -m cli monitor /path/to/directory
+uv run python -m nemesis_cli monitor /path/to/directory
 ```
 
 ### Options Reference
@@ -272,8 +286,8 @@ uv run python -m cli monitor /path/to/directory
 | Option           | Default                | Description                                                             |
 | ---------------- | ---------------------- | ----------------------------------------------------------------------- |
 | `--host`         | `0.0.0.0:7443`         | Nemesis host and port                                                   |
-| `--username`     | `n`                    | Basic auth username                                                     |
-| `--password`     | `n`                    | Basic auth password                                                     |
+| `--username`     | `nemesis`              | Basic auth username                                                     |
+| `--password`     | `$NEMESIS_PASSWORD`    | Basic auth password                                                     |
 | `--project`      | `assess-test`          | Project name for metadata                                               |
 | `--source`       | `unknown://unknown`    | Source name (e.g., 'host://HOST1' or 'https://domain.com') for metadata; see note below |
 | `--agent-id`     | `monitor<user>@<host>` | Agent ID for metadata                                                   |
@@ -292,7 +306,9 @@ The `./tools/mythic_connect.sh` script wraps the docker syntax automatically.
 
 ### Configuration
 
-Create a configuration file (e.g., `settings_mythic.yaml`):
+Create a configuration file (e.g., `settings_mythic.yaml`; `nemesis connect-mythic --showconfig` prints a commented
+example). Without `--config`, the connector looks for `settings_mythic.yaml` in the current directory, then
+`~/.config/nemesis/` and `/etc/xdg/nemesis/`:
 
 ```yaml
 mythic:
@@ -332,7 +348,7 @@ sync:
   max_pending_subscriptions: 10  # Websockets watching unfinished downloads (100 each); the rest are polled every 30 s
 ```
 
-The connector keeps its discovery cursor and which files it has uploaded in a LevelDB database under
+The connector keeps its discovery cursor and which files it has uploaded in a SQLite file under
 `db.path`. It logs the exact path at startup. Keep this directory between runs, or every Mythic file is
 uploaded again (see [Connector state in Docker](#connector-state-in-docker)).
 
@@ -390,7 +406,8 @@ Ingest data from Cobalt Strike into Nemesis.
 
 ### Configuration
 
-Create a configuration file (e.g., `settings_cobaltstrike.yaml`):
+Create a configuration file (e.g., `settings_cobaltstrike.yaml`; `--showconfig` prints an example, and without
+`--config` the same places as for Mythic are searched):
 
 ```yaml
 cache_db_path: "~/.local/state/nemesis/connectors"
@@ -446,7 +463,8 @@ Ingest data from Outflank Stage1 C2 into Nemesis.
 
 ### Configuration
 
-Create a configuration file (e.g., `settings_outflank.yaml`):
+Create a configuration file (e.g., `settings_outflank.yaml`; `--showconfig` prints an example, and without
+`--config` the same places as for Mythic are searched):
 
 ```yaml
 cache_db_path: "~/.local/state/nemesis/connectors"

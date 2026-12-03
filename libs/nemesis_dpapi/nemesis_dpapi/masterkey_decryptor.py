@@ -4,7 +4,8 @@ from time import perf_counter
 from common.logger import get_logger
 
 from .core import MasterKeyType
-from .exceptions import MasterKeyDecryptionError
+from .decryption_pool import get_decryption_pool
+from .exceptions import WriteOnceViolationError
 from .keys import CredKey, CredKeyHashType, MasterKeyEncryptionKey, NtlmHash, Password, Pbkdf2Hash, Sha1Hash
 from .manager import DpapiManager, EncryptionFilter, require_project
 from .types import Sid
@@ -50,29 +51,33 @@ class MasterKeyDecryptorService:
 
             encrypted_masterkeys = await self.dpapi_manager.get_masterkeys(
                 project=project,
-                encryption_filter=EncryptionFilter.ENCRYPTED_ONLY,
+                # Also unverified plaintexts (domain backup key, LSASS, submitted): a credential verifies them, and
+                # replaces a forged one
+                encryption_filter=EncryptionFilter.UNVERIFIED,
                 masterkey_type=[MasterKeyType.USER, MasterKeyType.UNKNOWN],
             )
 
             decrypted_count = 0
 
-            logger.info(f"Attempting to decrypt {len(encrypted_masterkeys)} encrypted master keys")
+            logger.info(f"Attempting to decrypt {len(encrypted_masterkeys)} encrypted or unverified master keys")
+            pool = get_decryption_pool()
             for masterkey in encrypted_masterkeys:
                 if not masterkey.encrypted_key_usercred:
                     continue
 
-                for mk_key in mk_keys_to_try:
-                    try:
-                        plaintext_mk = masterkey.decrypt(mk_key)
-                        await self.dpapi_manager.upsert_masterkey(plaintext_mk, project=project)
-                        decrypted_count += 1
-                        logger.info(
-                            f"Successfully decrypted master key {masterkey.guid} with {credential_type.__name__}"
-                        )
-                        break  # We decrypted it, no need to try other keys
-                    except MasterKeyDecryptionError as e:
-                        logger.debug(f"Failed to decrypt master key: {e}")
-                        continue
+                # Runs in a worker process with a round cap and timeout; None if no key worked
+                plaintext_mk = await pool.decrypt(masterkey, mk_keys_to_try)
+                if plaintext_mk is None:
+                    continue
+
+                try:
+                    await self.dpapi_manager.upsert_masterkey(plaintext_mk, project=project)
+                except WriteOnceViolationError as e:
+                    # Logged at error by the manager; keep going with the other masterkeys
+                    logger.error(f"Could not store decrypted master key {masterkey.guid}: {e}")
+                    continue
+                decrypted_count += 1
+                logger.info(f"Successfully decrypted master key {masterkey.guid} with {credential_type.__name__}")
 
             # TODO: Notify the user that new master keys have been decrypted
             elapsed_time = perf_counter() - start_time

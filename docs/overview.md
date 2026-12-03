@@ -23,6 +23,8 @@ previous version (we may move back to k8s at some point).
 - Strict protobuf schemas were dropped in favor of a flexible schema
 - Overall project code/approaches were greatly simplified
 - Dropped Elasticsearch (the largest resource hog) in favor of consolidating with PostgreSQL
+- Containers are isolated by network and nothing reaches the internet except through an authenticating egress proxy
+with per-service destination allowlists (see [Network Isolation and the Egress Proxy](network.md))
 
 ### HTTP Endpoint
 
@@ -66,8 +68,10 @@ This reason for using this abstraction is so alternative secret management syste
 
 ![Dapr Secrets](images/dapr-secrets-overview-cloud-stores.png)
 
+Each service can read only the secrets it needs: every app's Dapr configuration (`infra/dapr/configuration/`, and the `Configuration` objects of the Helm chart) sets [secret scopes](https://docs.dapr.io/developing-applications/building-blocks/secrets/secrets-scopes/) that deny every secret except the ones that app reads (components such as the pub/sub and state store still resolve their own). The Dapr sidecars only accept calls that carry the Dapr API token (`DAPR_API_TOKEN`, generated like the other secrets), and their API listens on the loopback interface only, so other containers can't reach it. The Dapr SDKs send the token from the `DAPR_API_TOKEN` environment variable; code that calls a sidecar's HTTP API directly adds the `dapr-api-token` header with `common.dapr_auth.dapr_api_headers()`.
+
 An example of retrieving secrets is in [libs/common/common/db.py](https://github.com/SpecterOps/Nemesis/blob/main/libs/common/common/db.py) which retrieves individual PostgreSQL connection parameters (`POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_PARAMETERS`) and constructs the connection string.
 
 ## Service Invocation
 
-In a few places in Nemesis, Dapr's [Service Invocation](https://docs.dapr.io/developing-applications/building-blocks/service-invocation/service-invocation-overview/) building block is used to ease the complexity of some API invocations. This building block is specifically used when calling the Gotenberg API and when calling some of the internal file enrichment APIs by the web API.
+In a few places in Nemesis, Dapr's [Service Invocation](https://docs.dapr.io/developing-applications/building-blocks/service-invocation/service-invocation-overview/) building block is used to ease the complexity of some API invocations. This building block is specifically used when calling the Gotenberg API and when calling some of the internal file enrichment APIs by the web API. In Docker Compose, the sidecars find each other through Docker DNS (`<app-id>:50050`) rather than mDNS, which doesn't work on the internal networks (see [Network Isolation and the Egress Proxy](network.md)).

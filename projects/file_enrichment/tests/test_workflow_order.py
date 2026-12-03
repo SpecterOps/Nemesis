@@ -103,3 +103,36 @@ def test_publish_failure_does_not_skip_the_other_publish_step():
 def test_basic_analysis_failure_still_fails_the_workflow():
     with pytest.raises(TaskFailedError):
         _run(failing={"get_basic_analysis"})
+
+
+# --- single_enrichment_workflow (manual and bulk runs of one module) ---
+
+OBJECT_ID = "00000000-0000-0000-0000-000000000001"
+
+
+def _run_single(failing=()):
+    ctx = _Ctx(False)
+    awaited = []
+    gen = workflow.single_enrichment_workflow()(ctx, {"enrichment_name": "yara", "object_id": OBJECT_ID})
+    step = next(gen)
+    try:
+        while True:
+            awaited.append(step[1])
+            step = gen.throw(_failure(step[1])) if step[1] in failing else gen.send(None)
+    except StopIteration:
+        return awaited, ctx
+
+
+def test_single_run_alerts_new_findings_before_finalizing():
+    awaited, _ = _run_single()
+    assert awaited == ["run_enrichment_modules", "publish_findings_alerts", "finalize_workflow_success"]
+
+
+def test_single_run_alert_failure_still_finalizes_success():
+    awaited, _ = _run_single(failing={"publish_findings_alerts"})
+    assert awaited[-1] == "finalize_workflow_success"
+
+
+def test_single_run_module_failure_finalizes_failure_without_alerting():
+    with pytest.raises(TaskFailedError):
+        _run_single(failing={"run_enrichment_modules"})

@@ -73,7 +73,13 @@ check_keda() {
 
 check_services() {
     echo "=== Services ==="
-    local expected_services=(postgres rabbitmq seaweedfs hasura web-api file-enrichment document-conversion frontend gotenberg)
+    local expected_services=(postgres rabbitmq hasura web-api file-enrichment document-conversion frontend gotenberg)
+    # The bundled object store, unless the services use an external one (STORAGE_BACKEND=s3 on web-api)
+    if kubectl get deploy web-api -n "$NAMESPACE" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="STORAGE_BACKEND")].value}' 2>/dev/null | grep -qx s3; then
+        pass "External object store (storage.backend=s3): no SeaweedFS expected"
+    else
+        expected_services+=(seaweedfs)
+    fi
 
     for svc in "${expected_services[@]}"; do
         if kubectl get svc "$svc" -n "$NAMESPACE" &>/dev/null; then

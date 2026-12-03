@@ -12,32 +12,39 @@ DROP with a log, so they don't loop forever.
 """
 
 import asyncio
-import os
+import math
+from collections.abc import Awaitable, Callable
 from typing import Any
+from uuid import UUID
 
 import asyncpg
 import file_enrichment.global_vars as global_vars
 from common.helpers import jsonb_dumps
 from common.logger import get_logger
 from common.models import CloudEvent, File
-from dapr.ext.workflow.workflow_state import WorkflowStatus as DaprWorkflowStatus
+from common.tracing import get_tracer, set_object_id_attribute
 from fastapi import Body
+from file_enrichment.settings import get_settings
+from opentelemetry import trace
+from opentelemetry.instrumentation.utils import suppress_instrumentation
+from opentelemetry.trace import Span
 from pydantic import ValidationError
 
 logger = get_logger(__name__)
 
 
 # Configuration
-NUM_WORKERS = int(os.getenv("MAX_PARALLEL_WORKFLOWS", 5))
-SLOT_WAIT_SECONDS = float(os.getenv("WORKFLOW_SLOT_WAIT_SECONDS", 600))
-COMPLETION_POLL_SECONDS = 2.0
+NUM_WORKERS = get_settings().max_parallel_workflows
+SLOT_WAIT_SECONDS = get_settings().workflow_slot_wait_seconds
+COMPLETION_RETRY_SECONDS = 2.0  # wait between attempts when the completion wait itself fails
+# Pause before answering RETRY for an error: the files component requeues at once, so without it a failure that
+# persists (database or Dapr down) would redeliver the same message in a tight loop
+ERROR_RETRY_DELAY_SECONDS = get_settings().pubsub_error_retry_delay_seconds
 
 # Dapr pub/sub responses
 SUCCESS = {"status": "SUCCESS"}
 RETRY = {"status": "RETRY"}
 DROP = {"status": "DROP"}
-
-TERMINAL_STATES = {DaprWorkflowStatus.COMPLETED, DaprWorkflowStatus.FAILED, DaprWorkflowStatus.TERMINATED}
 
 # Errors that retrying the same message can't fix
 PERMANENT_ERRORS: tuple[type[BaseException], ...] = (
@@ -51,7 +58,7 @@ workflow_slots: asyncio.Semaphore | None = None
 slot_holders: set[asyncio.Task] = set()
 
 
-def start_workers():
+def start_workflow_slots():
     """Create the workflow slots (one per allowed parallel workflow)."""
     global workflow_slots
 
@@ -63,7 +70,7 @@ def start_workers():
     logger.info("Created workflow slots", max_parallel_workflows=NUM_WORKERS)
 
 
-async def stop_workers():
+async def stop_workflow_slots():
     """Stop waiting on running workflows and drop the slots."""
     global workflow_slots
 
@@ -84,72 +91,101 @@ def completion_timeout_seconds() -> float:
 
 
 async def hold_slot_until_done(instance_id: str) -> None:
-    """Keep a slot until the workflow finishes (or disappears, or the safety timeout passes), then release it."""
+    """Keep a slot until the workflow finishes (or disappears, or the safety timeout passes), then release it.
+
+    The sidecar answers the wait as soon as the workflow reaches a terminal state, so the slot is free again at once
+    (a fixed-interval poll left each slot idle for up to the poll interval after every workflow).
+    """
     assert workflow_slots is not None
     slots = workflow_slots
     loop = asyncio.get_running_loop()
     deadline = loop.time() + completion_timeout_seconds()
     try:
-        while True:
+        while (remaining := deadline - loop.time()) > 0:
+            client = global_vars.async_workflow_client
+            assert client is not None
             try:
-                state = await asyncio.to_thread(
-                    global_vars.workflow_client.get_workflow_state, instance_id, fetch_payloads=False
-                )
-            except Exception as e:
-                # State unknown for now; keep waiting until the deadline
-                logger.warning("Could not read workflow state", instance_id=instance_id, error=str(e))
-            else:
-                # None means the workflow no longer exists (already purged)
-                if state is None or state.runtime_status in TERMINAL_STATES:
-                    return
-            if loop.time() >= deadline:
-                logger.warning(
-                    "Workflow did not finish within the slot timeout; releasing its slot",
-                    instance_id=instance_id,
-                    timeout_seconds=completion_timeout_seconds(),
+                # Returns None when the workflow no longer exists (already purged)
+                await client.wait_for_workflow_completion(
+                    instance_id, fetch_payloads=False, timeout_in_seconds=max(1, math.ceil(remaining))
                 )
                 return
-            await asyncio.sleep(COMPLETION_POLL_SECONDS)
+            except TimeoutError:
+                break
+            except Exception as e:
+                # State unknown for now (e.g. sidecar restarting); keep waiting until the deadline
+                logger.warning("Could not wait for workflow completion", instance_id=instance_id, error=str(e))
+                await asyncio.sleep(min(COMPLETION_RETRY_SECONDS, max(0.0, deadline - loop.time())))
+        logger.warning(
+            "Workflow did not finish within the slot timeout; releasing its slot",
+            instance_id=instance_id,
+            timeout_seconds=completion_timeout_seconds(),
+        )
     finally:
         slots.release()
 
 
+async def _hold_slot_untraced(instance_id: str) -> None:
+    # The slot holder outlives the delivery; its periodic completion waits would only add noise spans
+    with suppress_instrumentation():
+        await hold_slot_until_done(instance_id)
+
+
 async def file_subscription_handler(event: dict[str, Any] = Body(...)) -> dict[str, str]:
     """Handler for incoming file events; returns a Dapr pub/sub status (SUCCESS, RETRY or DROP)."""
+    status = await _handle_file_event(event, trace.get_current_span())
+    trace.get_current_span().set_attribute("pubsub.status", status["status"])
+    return status
+
+
+async def _handle_file_event(event: dict[str, Any], span: Span) -> dict[str, str]:
     try:
         file = CloudEvent[File].model_validate(event).data
     except ValidationError as e:
         logger.error("Dropping malformed file event", event_id=event.get("id"), error=str(e))
         return DROP
+    set_object_id_attribute(span, file.object_id)
 
-    if workflow_slots is None:
-        logger.warning("File event received before workflow slots exist; retrying", object_id=file.object_id)
-        return RETRY
-
-    try:
-        await asyncio.wait_for(workflow_slots.acquire(), timeout=SLOT_WAIT_SECONDS)
-    except TimeoutError:
-        logger.info("No workflow slot free; asking the broker to redeliver", object_id=file.object_id)
-        return RETRY
-
-    try:
+    async def schedule() -> str:
         await save_file_message(file)
         assert global_vars.workflow_manager is not None
-        instance_id = await global_vars.workflow_manager.run_workflow(file)
+        return await global_vars.workflow_manager.run_workflow(file)
+
+    return await schedule_in_slot(schedule, file.object_id)
+
+
+async def schedule_in_slot(schedule: Callable[[], Awaitable[str]], object_id: UUID) -> dict[str, str]:
+    """Take a workflow slot, run `schedule` (which schedules a workflow and returns its instance ID) and keep the slot
+    until that workflow finishes; returns the Dapr pub/sub status for the message. Shared by every subscription that
+    starts enrichment workflows, so together they never run more than MAX_PARALLEL_WORKFLOWS per replica."""
+    if workflow_slots is None:
+        logger.warning("Event received before workflow slots exist; retrying", object_id=object_id)
+        return RETRY
+
+    try:
+        with get_tracer().start_as_current_span("wait_for_slot"):
+            await asyncio.wait_for(workflow_slots.acquire(), timeout=SLOT_WAIT_SECONDS)
+    except TimeoutError:
+        logger.info("No workflow slot free; asking the broker to redeliver", object_id=object_id)
+        return RETRY
+
+    try:
+        instance_id = await schedule()
     except PERMANENT_ERRORS:
         workflow_slots.release()
-        logger.exception(message="Dropping file event that cannot be processed", object_id=file.object_id)
+        logger.exception(message="Dropping event that cannot be processed", object_id=object_id)
         return DROP
     except Exception:
         workflow_slots.release()
-        logger.exception(message="Error scheduling workflow for file; asking for redelivery", object_id=file.object_id)
+        logger.exception(message="Error scheduling workflow; asking for redelivery", object_id=object_id)
+        await asyncio.sleep(ERROR_RETRY_DELAY_SECONDS)
         return RETRY
 
-    task = asyncio.create_task(hold_slot_until_done(instance_id))
+    task = asyncio.create_task(_hold_slot_untraced(instance_id))
     slot_holders.add(task)
     task.add_done_callback(slot_holders.discard)
 
-    logger.debug("Scheduled workflow for file", object_id=file.object_id, instance_id=instance_id)
+    logger.debug("Scheduled workflow", object_id=object_id, instance_id=instance_id)
     return SUCCESS
 
 

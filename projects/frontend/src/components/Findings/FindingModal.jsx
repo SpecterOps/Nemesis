@@ -1,6 +1,7 @@
 import MarkdownRenderer from '@/components/shared/MarkdownRenderer';
 import { WrapText } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { trapDialogTab } from './keyboardNavigation';
 import { useFileNavigation } from './navigation';
 
 const FindingModal = ({
@@ -16,8 +17,24 @@ const FindingModal = ({
   };
 
   const contentRef = useRef(null);
+  const dialogRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+  const closeButtonRef = useRef(/** @type {HTMLButtonElement | null} */ (null));
+  const visible = Boolean(isOpen && finding);
 
-  if (!isOpen || !finding) return null;
+  // Move focus into the dialog when it opens, keep Tab inside it, and give focus back when it closes
+  useEffect(() => {
+    if (!visible) return undefined;
+    const previous = /** @type {HTMLElement | null} */ (document.activeElement);
+    closeButtonRef.current?.focus();
+    const onKeyDown = (/** @type {KeyboardEvent} */ e) => trapDialogTab(e, dialogRef.current);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      if (previous && previous !== document.body && previous.isConnected) previous.focus();
+    };
+  }, [visible]);
+
+  if (!visible) return null;
 
   // The list doesn't download finding data; it is loaded when the modal opens (undefined until then).
   // findings.data is an array of objects (one per FileObject); the first one is shown.
@@ -55,7 +72,7 @@ const FindingModal = ({
           className="w-11/12 max-w-6xl h-screen py-2 pointer-events-auto"
           onClick={e => e.stopPropagation()}
         >
-          <div role="dialog" aria-modal="true" aria-label="Finding details" className="bg-white dark:bg-dark-secondary rounded-lg shadow-xl h-full flex flex-col relative">
+          <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Finding details" className="focus:outline-none bg-white dark:bg-dark-secondary rounded-lg shadow-xl h-full flex flex-col relative">
             {/* Modal Header with integrated close button */}
             <div className="p-2 bg-blue-50 dark:bg-blue-900/20 border-b dark:border-gray-700 flex justify-between items-center">
               <p className="text-sm text-blue-600 dark:text-blue-400">
@@ -78,6 +95,8 @@ const FindingModal = ({
 
                 {/* Close Button */}
                 <button
+                  ref={closeButtonRef}
+                  type="button"
                   onClick={onClose}
                   className="p-1 text-gray-400 hover:text-gray-500 dark:text-gray-500 dark:hover:text-gray-400 rounded-full bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors"
                   aria-label="Close modal"

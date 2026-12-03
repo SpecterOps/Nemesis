@@ -124,6 +124,6 @@ def test_chromium_uniqueness_excludes_unknown_source(table):
     assert "UNIQUE (project, source" not in table_body(table)
     pattern = (
         rf"CREATE UNIQUE INDEX IF NOT EXISTS \w+ ON {re.escape(table)} \(project, source[^)]*\)\n"
-        rf"\s+WHERE source <> '{re.escape(UNKNOWN_SOURCE)}';"
+        rf"\s+(?:NULLS NOT DISTINCT )?WHERE source <> '{re.escape(UNKNOWN_SOURCE)}';"
     )
     assert re.search(pattern, SCHEMA), table

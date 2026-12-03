@@ -8,14 +8,6 @@ type TitusInput struct {
 	OriginalPath string `json:"original_path"`
 }
 
-// TitusOutput represents the result published back to the Dapr output topic.
-// It wraps the scan results with the original object and workflow identifiers.
-type TitusOutput struct {
-	ObjectID   string      `json:"object_id"`
-	WorkflowID string      `json:"workflow_id"`
-	ScanResult ScanResults `json:"scan_result"`
-}
-
 // ScanResults contains the complete results from scanning a file or archive.
 type ScanResults struct {
 	ScanDurationMs int64       `json:"scan_duration_ms"`
@@ -64,7 +56,7 @@ type ScanStats struct {
 
 // ValidationInfo contains the result of validating a matched secret.
 type ValidationInfo struct {
-	Status      string            `json:"status"`                 // "valid", "invalid", "undetermined"
+	Status      ValidationStatus  `json:"status"`
 	Confidence  float64           `json:"confidence"`
 	Message     string            `json:"message,omitempty"`
 	ValidatedAt string            `json:"validated_at,omitempty"` // ISO 8601

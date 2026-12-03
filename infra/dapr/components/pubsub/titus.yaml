@@ -22,13 +22,13 @@ spec:
       value: 2                  # 1=transient messages(messages stay in-memory), 2=Persistent messages(use in conjunction with durable queues)
     - name: publisherConfirm
       value: true
-    - name: requeueInFailure    # Requeue after a negative acknowledgement
-      value: true
+    - name: requeueInFailure    # false: a message that still fails after the resiliency.yaml retries is dead-lettered, not requeued forever
+      value: false
     - name: enableDeadLetter    # Enable forwarding Messages that cannot be handled to a dead-letter topic
       value: true
     - name: maxPriority   # set so we can prioritize some messages if wanted
       value: "3"
-    - name: prefetchCount # should be equal or less than the max concurrent workflows
-      value: "100"
+    - name: prefetchCount # = BULK_MAX_MESSAGES: one batch at a time (a batch is acked when all of it is scanned)
+      value: "10"
 auth:
   secretStore: nemesis-secret-store

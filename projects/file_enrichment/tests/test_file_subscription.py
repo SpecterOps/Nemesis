@@ -53,36 +53,47 @@ def event(**file_overrides):
     }
 
 
+TERMINAL = {DaprWorkflowStatus.COMPLETED, DaprWorkflowStatus.FAILED, DaprWorkflowStatus.TERMINATED, None}
+
+
 class FakeWorkflowClient:
-    """get_workflow_state returns RUNNING until finish() is called."""
+    """Async client whose wait_for_workflow_completion returns once the test sets a terminal status (None = purged)."""
 
     def __init__(self):
         self.status = DaprWorkflowStatus.RUNNING
         self.error: Exception | None = None
+        self.waits = 0
 
-    def get_workflow_state(self, instance_id, fetch_payloads=True):
-        if self.error:
-            raise self.error
-        if self.status is None:
-            return None
-        return SimpleNamespace(runtime_status=self.status)
+    async def wait_for_workflow_completion(self, instance_id, *, fetch_payloads=True, timeout_in_seconds=0):
+        self.waits += 1
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_in_seconds if timeout_in_seconds else None
+        while True:
+            if self.error:
+                raise self.error
+            if self.status in TERMINAL:
+                return None if self.status is None else SimpleNamespace(runtime_status=self.status)
+            if deadline is not None and loop.time() >= deadline:
+                raise TimeoutError("Timed-out waiting for the orchestration to complete")
+            await asyncio.sleep(0.005)
 
 
 @pytest_asyncio.fixture
 async def env(monkeypatch):
     monkeypatch.setattr(sub, "NUM_WORKERS", 2)
     monkeypatch.setattr(sub, "SLOT_WAIT_SECONDS", 0.2)
-    monkeypatch.setattr(sub, "COMPLETION_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(sub, "COMPLETION_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(sub, "ERROR_RETRY_DELAY_SECONDS", 0)
     monkeypatch.setattr(sub, "save_file_message", AsyncMock())
     manager = SimpleNamespace(run_workflow=AsyncMock(side_effect=lambda f: f"wf-{f.object_id}"))
     monkeypatch.setattr(global_vars, "workflow_manager", manager)
     client = FakeWorkflowClient()
-    monkeypatch.setattr(global_vars, "workflow_client", client)
-    sub.start_workers()
+    monkeypatch.setattr(global_vars, "async_workflow_client", client)
+    sub.start_workflow_slots()
     try:
         yield SimpleNamespace(manager=manager, client=client)
     finally:
-        await sub.stop_workers()
+        await sub.stop_workflow_slots()
 
 
 async def _settle():
@@ -178,12 +189,44 @@ async def test_state_errors_keep_waiting_until_safety_timeout(env, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_slot_released_when_wait_times_out(env, monkeypatch):
+    monkeypatch.setattr(sub, "completion_timeout_seconds", lambda: 0.1)
+    await sub.file_subscription_handler(event())
+    await asyncio.sleep(1.2)  # the wait's timeout is rounded up to a whole second
+    assert free_slots() == 2
+
+
+@pytest.mark.asyncio
+async def test_wait_error_then_success_releases_slot(env):
+    env.client.error = RuntimeError("sidecar restarting")
+    await sub.file_subscription_handler(event())
+    await _settle()
+    assert free_slots() == 1  # still waiting after the failed attempts
+    env.client.error = None
+    env.client.status = DaprWorkflowStatus.COMPLETED
+    await _settle()
+    assert free_slots() == 2
+    assert env.client.waits > 1
+
+
+@pytest.mark.asyncio
+async def test_slot_freed_without_polling_delay(env, monkeypatch):
+    """The slot frees as soon as the workflow finishes, not after a poll interval."""
+    monkeypatch.setattr(sub, "COMPLETION_RETRY_SECONDS", 60)
+    await sub.file_subscription_handler(event())
+    await asyncio.sleep(0.05)
+    env.client.status = DaprWorkflowStatus.COMPLETED
+    await asyncio.sleep(0.05)
+    assert free_slots() == 2
+
+
+@pytest.mark.asyncio
 async def test_stop_releases_waiters(env):
     await sub.file_subscription_handler(event())
-    await sub.stop_workers()
+    await sub.stop_workflow_slots()
     assert sub.slot_holders == set()
     assert sub.workflow_slots is None
-    sub.start_workers()  # so the fixture's stop has something to stop
+    sub.start_workflow_slots()  # so the fixture's stop has something to stop
 
 
 # --- WorkflowManager.run_workflow ---
@@ -203,3 +246,89 @@ async def test_schedule_failure_marks_registered_workflow_failed(monkeypatch):
 
     status = tracking.update_status.await_args.args
     assert status[0] == "wf-1" and status[1] == "FAILED"
+
+
+# --- tracing: spans under the request span (FastAPI instrumentation continues the Dapr delivery trace) ---
+
+import common.tracing as tracing  # noqa: E402
+from opentelemetry.instrumentation.utils import is_instrumentation_enabled  # noqa: E402
+from opentelemetry.sdk.trace import TracerProvider  # noqa: E402
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor  # noqa: E402
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter  # noqa: E402
+
+
+@pytest.fixture
+def tracer(monkeypatch):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    t = provider.get_tracer("test")
+    monkeypatch.setattr(tracing, "_tracer", t)
+    return SimpleNamespace(tracer=t, spans=lambda: {s.name: s for s in exporter.get_finished_spans()})
+
+
+async def deliver(tracer, evt):
+    """Call the handler inside a span standing in for the instrumented request."""
+    with tracer.tracer.start_as_current_span("request"):
+        return await sub.file_subscription_handler(evt)
+
+
+@pytest.mark.asyncio
+async def test_slot_wait_is_traced_under_the_request(env, tracer):
+    assert await deliver(tracer, event()) == sub.SUCCESS
+
+    spans = tracer.spans()
+    request, wait = spans["request"], spans["wait_for_slot"]
+    assert wait.parent.span_id == request.context.span_id
+    assert request.attributes["object_id"] == label_id("obj-1")
+    assert request.attributes["pubsub.status"] == "SUCCESS"
+
+
+@pytest.mark.asyncio
+async def test_request_span_records_drop_for_malformed_event(env, tracer):
+    bad = event()
+    del bad["data"]["object_id"]
+    assert await deliver(tracer, bad) == sub.DROP
+
+    spans = tracer.spans()
+    assert spans["request"].attributes["pubsub.status"] == "DROP"
+    assert "wait_for_slot" not in spans
+
+
+@pytest.mark.asyncio
+async def test_request_span_records_retry_when_no_slot_frees(env, tracer):
+    await sub.file_subscription_handler(event(object_id="a"))
+    await sub.file_subscription_handler(event(object_id="b"))
+    assert await deliver(tracer, event(object_id="c")) == sub.RETRY
+    assert tracer.spans()["request"].attributes["pubsub.status"] == "RETRY"
+
+
+@pytest.mark.asyncio
+async def test_slot_holder_creates_no_spans(env, tracer, monkeypatch):
+    seen = {}
+
+    async def holder(instance_id):
+        seen["instrumented"] = is_instrumentation_enabled()
+
+    monkeypatch.setattr(sub, "hold_slot_until_done", holder)
+    await deliver(tracer, event())
+    await _settle()
+    assert seen["instrumented"] is False
+    assert is_instrumentation_enabled()  # only the holder task is suppressed
+
+
+@pytest.mark.asyncio
+async def test_transient_error_pauses_before_retry(env, monkeypatch):
+    # The files component requeues at once; the pause keeps a persistent failure from spinning
+    monkeypatch.setattr(sub, "ERROR_RETRY_DELAY_SECONDS", 7)
+    slept = []
+    real_sleep = asyncio.sleep
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+        await real_sleep(0)
+
+    monkeypatch.setattr(sub.asyncio, "sleep", fake_sleep)
+    env.manager.run_workflow.side_effect = RuntimeError("db down")
+    assert await sub.file_subscription_handler(event()) == sub.RETRY
+    assert 7 in slept

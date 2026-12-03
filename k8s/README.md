@@ -31,7 +31,8 @@ k3d runs k3s inside Docker containers — ideal for local development and testin
 # 3. Verify everything is running
 ./k8s/scripts/verify.sh
 
-# Access Nemesis at https://localhost:7443 (default user: n / password: n)
+# Access Nemesis at https://localhost:7443 as user nemesis with the password deploy.sh prints on first install
+# (also in the nemesis-login secret: kubectl get secret nemesis-login -n nemesis -o jsonpath='{.data.password}' | base64 -d)
 ```
 
 ### Teardown
@@ -70,7 +71,8 @@ k3s runs natively on the host — suited for VMs, bare-metal servers, and produc
 # 3. Verify everything is running
 ./k8s/scripts/verify.sh
 
-# Access Nemesis at https://localhost:7443 (default user: n / password: n)
+# Access Nemesis at https://localhost:7443 as user nemesis with the password deploy.sh prints on first install
+# (also in the nemesis-login secret: kubectl get secret nemesis-login -n nemesis -o jsonpath='{.data.password}' | base64 -d)
 ```
 
 ### Teardown
@@ -146,6 +148,11 @@ Both require Docker to build images.
 ./k8s/scripts/build-and-load-k3s.sh web-api frontend
 ```
 
+## Settings
+
+The chart's values (`helm/nemesis/values.yaml`) are separate from the `nemesis` CLI's `nemesis.toml` and Docker
+Compose's `.env`. [Settings in Three Places](../docs/configuration.md) shows where each setting lives in all three.
+
 ## Deploy Script Usage
 
 ```bash
@@ -182,8 +189,8 @@ Both require Docker to build images.
 |--------|---------------|------------|
 | Dapr sidecars | Manual `-dapr` containers | Operator-injected via pod annotations |
 | Dapr control plane | Standalone placement + scheduler | K8s Dapr installation manages these |
-| Secrets | `.env` file + `secretstores.local.env` | K8s Secrets + `secretstores.kubernetes` |
-| Reverse proxy | Traefik container with Docker provider | Traefik with IngressRoute CRDs |
+| Secrets | `.env` file + `secretstores.local.env` | K8s Secrets (env and a mounted `secrets.json`) + `secretstores.local.file`; no pod reads the Kubernetes API for secrets |
+| Reverse proxy | Traefik container with file-provider routes (infra/traefik/config/routes.yml) | Traefik with IngressRoute CRDs |
 | Autoscaling | Manual `docker compose up --scale` | KEDA ScaledObjects on RabbitMQ queue depth |
 | Connection pooling | Per-service pools only | PgBouncer (transaction mode) between services and PostgreSQL |
 | Service discovery | Docker DNS | K8s Service DNS |
@@ -278,7 +285,7 @@ helm test nemesis -n nemesis
 ### Override Values
 
 ```bash
-# Change credentials
+# Passwords are generated on install and kept on upgrades; to set your own instead:
 ./k8s/scripts/deploy.sh install \
   --set credentials.postgres.password=StrongPass \
   --set credentials.rabbitmq.password=StrongPass \

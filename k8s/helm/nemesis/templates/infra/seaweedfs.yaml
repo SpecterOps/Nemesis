@@ -1,3 +1,5 @@
+{{- /* The bundled object store (storage.backend "seaweedfs"); an external store is reached through the egress proxy */ -}}
+{{- if eq .Values.storage.backend "seaweedfs" }}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -65,6 +67,8 @@ spec:
       annotations:
         dapr.io/enabled: "false"
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
+      automountServiceAccountToken: false
       containers:
         - name: seaweedfs
           image: "{{ .Values.seaweedfs.image.repository }}:{{ .Values.seaweedfs.image.tag }}"
@@ -146,6 +150,10 @@ spec:
     - port: 9333
       targetPort: master
       name: master
+    # Prometheus metrics (incl. disk free space): scraped by Prometheus, read by web-api for the low storage warning
+    - port: 9324
+      targetPort: metrics
+      name: metrics
 ---
 apiVersion: batch/v1
 kind: Job
@@ -167,10 +175,12 @@ spec:
       annotations:
         dapr.io/enabled: "false"
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
+      automountServiceAccountToken: false
       restartPolicy: OnFailure
       containers:
         - name: seaweedfs-init
-          image: amazon/aws-cli:2.42.2
+          image: amazon/aws-cli:2.42.5
           command:
             - /bin/sh
             - -c
@@ -181,10 +191,8 @@ spec:
                 sleep 3
               done
               echo "SeaweedFS is ready."
-              {{- range .Values.seaweedfs.buckets }}
-              aws --endpoint-url http://seaweedfs:8333 s3 mb s3://{{ . }} --region us-east-1 2>/dev/null || true
-              echo "Bucket '{{ . }}' ensured."
-              {{- end }}
+              aws --endpoint-url http://seaweedfs:8333 s3 mb s3://{{ .Values.storage.s3.bucket }} --region us-east-1 2>/dev/null || true
+              echo "Bucket '{{ .Values.storage.s3.bucket }}' ensured."
               echo "SeaweedFS initialization complete."
           env:
             - name: AWS_ACCESS_KEY_ID
@@ -199,3 +207,4 @@ spec:
                   key: S3_SECRET_KEY
             - name: AWS_DEFAULT_REGION
               value: "us-east-1"
+{{- end }}

@@ -4,6 +4,8 @@ from importlib.metadata import version
 
 import colorlog
 import structlog
+from agents.settings import PhoenixSettings
+from common.settings import LoggingSettings, TracingSettings, cached_settings, load_settings
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter as HTTPOTLPSpanExporter
@@ -12,8 +14,8 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
 from opentelemetry.semconv._incubating.attributes import service_attributes
 
-WORKFLOW_RUNTIME_LOG_LEVEL = os.getenv("WORKFLOW_RUNTIME_LOG_LEVEL", "WARNING")
-WORKFLOW_CLIENT_LOG_LEVEL = os.getenv("WORKFLOW_CLIENT_LOG_LEVEL", "WARNING")
+WORKFLOW_RUNTIME_LOG_LEVEL = cached_settings(LoggingSettings).workflow_runtime_log_level
+WORKFLOW_CLIENT_LOG_LEVEL = cached_settings(LoggingSettings).workflow_client_log_level
 
 
 # Create a processor to add worker ID
@@ -28,12 +30,8 @@ def add_worker_id(logger, method_name, event_dict):
 
 
 def configure_logging():
-    log_level = os.getenv("LOG_LEVEL", "INFO").upper()
-
-    # Validate the log level
-    numeric_level = getattr(logging, log_level, None)
-    if not isinstance(numeric_level, int):
-        raise ValueError(f"Invalid log level: {log_level}")
+    logging_settings = load_settings(LoggingSettings)  # LOG_LEVEL, validated
+    numeric_level = logging_settings.numeric_log_level
 
     # Set up colorlog handler
     handler = colorlog.StreamHandler()
@@ -95,7 +93,7 @@ def configure_logging():
 
 
 def get_instance_id():
-    hostname = os.getenv("HOSTNAME", "unknown-host")  # Docker: container ID, K8s: pod name
+    hostname = load_settings(TracingSettings).hostname  # Docker: container ID, K8s: pod name
     pid = os.getpid()  # Uvicorn/Gunicorn worker PID
     return f"{hostname}-{pid}"
 
@@ -135,9 +133,10 @@ def get_tracer(tracer_name: str, otel_exporter_enabled: bool = True):
     )
 
     # Only setup OTLP exporter if monitoring is enabled
-    if os.getenv("NEMESIS_MONITORING", "").lower() == "enabled":
+    tracing = load_settings(TracingSettings)
+    if tracing.monitoring_enabled:
         otlp_exporter = OTLPSpanExporter(
-            insecure=os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT_INSECURE", "true").lower() == "true",
+            insecure=tracing.otel_exporter_otlp_traces_endpoint_insecure,
         )
 
         trace_provider = TracerProvider(resource=resource)
@@ -166,7 +165,7 @@ def setup_phoenix_llm_tracing():
     Setup Phoenix tracing ONLY for LLM calls - adds Phoenix exporter to existing tracer.
     """
     logger = structlog.get_logger(__name__)
-    if os.getenv("PHOENIX_ENABLED", "false").lower() == "true":
+    if load_settings(PhoenixSettings).phoenix_enabled:
         logger.info("Phoenix enabled, setting up LLM tracing")
 
         try:
@@ -216,7 +215,7 @@ def setup_phoenix_llm_tracing():
                 return False
 
             # Phoenix exporter using HTTP OTLP
-            phoenix_endpoint = os.getenv("PHOENIX_ENDPOINT", "http://phoenix:6006/v1/traces")
+            phoenix_endpoint = load_settings(PhoenixSettings).phoenix_endpoint
             phoenix_exporter = HTTPOTLPSpanExporter(endpoint=phoenix_endpoint)
 
             # Add our custom processor to enhance spans

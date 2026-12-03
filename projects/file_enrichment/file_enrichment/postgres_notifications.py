@@ -1,4 +1,3 @@
-# src/workflow/controller.py
 import asyncio
 import os
 
@@ -6,15 +5,13 @@ import asyncpg
 from common.logger import get_logger
 
 from .workflow import reload_yara_rules
-from .workflow_manager import WorkflowManager
 
 logger = get_logger(__name__)
 
 
-async def postgres_notify_listener(asyncpg_pool: asyncpg.Pool, workflow_manager: WorkflowManager) -> None:
+async def postgres_notify_listener(asyncpg_pool: asyncpg.Pool) -> None:
     """
-    Listen for PostgreSQL NOTIFY events for yara reload and workflow reset.
-    Runs in background task to handle notifications across all workers/replicas.
+    Listen for PostgreSQL NOTIFY events for yara reload (sent by web_api, received by every worker/replica).
     """
 
     logger.info("Starting PostgreSQL NOTIFY listener...")
@@ -42,9 +39,8 @@ async def postgres_notify_listener(asyncpg_pool: asyncpg.Pool, workflow_manager:
 
             # Add listeners for our notification channels
             await conn.add_listener("nemesis_yara_reload", notification_handler)
-            await conn.add_listener("nemesis_workflow_reset", notification_handler)
 
-            logger.info("Listening for PostgreSQL notifications on nemesis_yara_reload and nemesis_workflow_reset")
+            logger.info("Listening for PostgreSQL notifications on nemesis_yara_reload")
 
             # Process notifications
             try:
@@ -61,14 +57,6 @@ async def postgres_notify_listener(asyncpg_pool: asyncpg.Pool, workflow_manager:
                             logger.info("Processing yara reload notification")
                             await reload_yara_rules()
 
-                        elif channel == "nemesis_workflow_reset":
-                            logger.info("Processing workflow reset notification")
-                            if workflow_manager is not None:
-                                result = await workflow_manager.reset()
-                                logger.info("Workflow manager reset completed", result=result)
-                            else:
-                                logger.warning("Workflow manager not initialized, skipping reset")
-
                     except TimeoutError:
                         # No notification received, continue listening
                         continue
@@ -82,7 +70,6 @@ async def postgres_notify_listener(asyncpg_pool: asyncpg.Pool, workflow_manager:
                 # Remove listeners before breaking
                 try:
                     await conn.remove_listener("nemesis_yara_reload", notification_handler)
-                    await conn.remove_listener("nemesis_workflow_reset", notification_handler)
                 except Exception:
                     pass
                 break
@@ -99,8 +86,13 @@ async def postgres_notify_listener(asyncpg_pool: asyncpg.Pool, workflow_manager:
 
             logger.info(f"Retrying PostgreSQL NOTIFY listener in {retry_delay} seconds...")
         finally:
-            # Always release the connection back to the pool
+            # Always release the connection back to the pool, without its LISTENs: released connections are not
+            # reset with UNLISTEN * (common.db.skip_session_reset), so another user would keep receiving them
             if conn is not None:
+                try:
+                    await conn.execute("UNLISTEN *")
+                except Exception:
+                    pass  # a broken connection is discarded by the pool anyway
                 try:
                     await asyncpg_pool.release(conn)
                     logger.debug("Released PostgreSQL connection back to pool")

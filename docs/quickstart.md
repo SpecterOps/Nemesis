@@ -33,17 +33,23 @@ Create a `.env` file using the provided [env.example](https://github.com/Specter
 ```bash
 cp env.example .env
 ```
-Then configure the values in the `.env` file with a text editor.
+Then review the values in the `.env` file with a text editor.
 
-This file contains passwords and configuration that Nemesis uses. You should randomize these password values for your deployment! (`HASURA_ADMIN_SECRET` is left empty in `env.example`; `./tools/nemesis-ctl.sh` fills it with a random value on first run.)
+`.env` holds every setting Nemesis uses, each explained in the file. There are no hidden defaults: every setting that isn't commented out must be set (the start script refuses to start without one, naming it), and its value is the one Nemesis uses. The Nemesis login is the user in `NEMESIS_USER` (`nemesis`) with the password in `NEMESIS_PASSWORD`.
+
+There are no default passwords either: the passwords and secrets in `env.example` (PostgreSQL, RabbitMQ, SeaweedFS, Hasura, the Nemesis login, the Dapr API token, ...) are `<32_CHAR_RANDOM_STRING>` placeholders, which `./tools/nemesis-ctl.sh` replaces with random values on the first start and saves in `.env`. Read them back from `.env` when you need one (e.g. `NEMESIS_PASSWORD` to log in, `RABBITMQ_PASSWORD` for the RabbitMQ UI).
 
 Some Nemesis enrichments allow for (or require) configuration. See the [enrichment configuration](./enrichment_configuration.md) guide for details, for example to enable PII detection (which can be a performance hit).
+
+**NOTE:** Nemesis keeps files in its bundled SeaweedFS by default. To use an external S3-compatible store instead (AWS S3, MinIO, Ceph, R2, ...), set `STORAGE_BACKEND="s3"`, its `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET` (which must already exist) and its keys (`S3_ACCESS_KEY`, `S3_SECRET_KEY`) in `.env`, on a fresh deployment. See the "Object storage" section of `env.example`.
 
 **NOTE:** `NEMESIS_URL` is used to construct the appropriate absolute hyperlinks for findings and Apprise alerts. It does not affect the hosting of Nemesis itself. If using a hostname, a FQDN is preferred.
 
 **NOTE:** for `APPRISE_URLs` to route user feedback to a specific channel use `?tag=feedback` as shown in the example .env file. Otherwise stock alerts will go to the first URL listed. See the [Alerting](./usage_guide.md#alerting) section of the Usage Guide for more information.
 
-**NOTE:** To use your own SSL certificates, simply replace the `server.crt` and `server.key` files at `./infra/traefik/certs/` before launching Nemesis.
+**NOTE:** Nemesis reaches the internet only through its [egress proxy](network.md#the-egress-proxy), which allows nothing for alerts or LLM providers by default. When you set `APPRISE_URLS`, add each notification service's host to `EGRESS_PROXY_ALERTING_ALLOW` (e.g. `hooks.slack.com`); with `--llm`, add your model provider's host to `EGRESS_PROXY_LLM_ALLOW` (the default Bedrock model needs `bedrock-runtime.us-east-1.amazonaws.com`). See [what to update when you change something that reaches the internet](network.md#when-you-change-something-that-reaches-the-internet).
+
+**NOTE:** On the first start, `nemesis-ctl.sh` creates a self-signed TLS certificate for this deployment in `./infra/traefik/certs/` (no certificate ships with Nemesis). To use your own, put it there as `server.crt` and `server.key` before launching Nemesis; it is never replaced.
 
 ### Step 3: Start Nemesis
 To start Nemesis's core services, run the `./tools/nemesis-ctl.sh` script:
@@ -61,7 +67,7 @@ If you'd like to install the monitoring services, jupyter notebooks, and/or LLM 
 
 ### Step 4: Access the Web Dashboard
 
-In a web browser, open `https://localhost:7443/` (or the URL Nemesis is hosted on) to access the main Nemesis web interface. Use `n:n` for basic auth unless you specified users. Upon logging in, you will enter your username and project (this is saved in your browser cache and only needed once):
+In a web browser, open `https://localhost:7443/` (or the URL Nemesis is hosted on) to access the main Nemesis web interface. Log in as `n` with the `NEMESIS_PASSWORD` from your `.env` file, which `nemesis-ctl.sh` generates on the first start (or your own `NEMESIS_USER`/`NEMESIS_PASSWORD`, or a user from `BASIC_AUTH_USERS`). Upon logging in, you will enter your username and project (this is saved in your browser cache and only needed once):
 
 ![Nemesis Username and Project](images/nemesis-dashboard-username-and-project.png)
 

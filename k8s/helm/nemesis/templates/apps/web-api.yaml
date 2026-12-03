@@ -18,6 +18,9 @@ spec:
       annotations:
         {{- include "nemesis.daprAnnotations" (dict "appId" .Values.webApi.dapr.appId "appPort" (toString .Values.webApi.port) "config" .Values.webApi.dapr.config "sidecarImage" .Values.dapr.sidecarImage "maxRequestSizeMB" "1024") | nindent 8 }}
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
+      serviceAccountName: web-api
+      automountServiceAccountToken: false
       initContainers:
         {{- include "nemesis.waitForInfra" . | nindent 8 }}
       containers:
@@ -32,14 +35,21 @@ spec:
               value: {{ .Values.webApi.dapr.appId | quote }}
             - name: DAPR_GRPC_PORT
               value: "50001"
+            {{- include "nemesis.daprApiTokenEnv" . | nindent 12 }}
             - name: DAPR_HTTP_PORT
               value: "3500"
+            - name: NEMESIS_MONITORING
+              value: {{ ternary "enabled" "disabled" .Values.monitoring.enabled | quote }}
             - name: LOG_LEVEL
               value: {{ .Values.nemesis.logLevel | quote }}
             - name: DEFAULT_EXPIRATION_DAYS
-              value: {{ .Values.webApi.env.defaultExpirationDays | quote }}
-            - name: NEMESIS_URL
-              value: {{ .Values.nemesis.url | quote }}
+              value: {{ .Values.nemesis.defaultExpirationDays | quote }}
+            - name: DISK_SPACE_ALERTS_ENABLED
+              value: {{ .Values.webApi.env.diskSpaceAlertsEnabled | quote }}
+            - name: DISK_SPACE_ALERT_THRESHOLD_PERCENT
+              value: {{ .Values.webApi.env.diskSpaceAlertThresholdPercent | quote }}
+            - name: SEAWEEDFS_METRICS_URL
+              value: {{ .Values.webApi.env.seaweedfsMetricsUrl | quote }}
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
             {{- include "nemesis.s3Env" . | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}

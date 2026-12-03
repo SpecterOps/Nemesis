@@ -98,6 +98,8 @@ spec:
       annotations:
         dapr.io/enabled: "false"
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
+      automountServiceAccountToken: false
       securityContext:
         fsGroup: 472
         runAsUser: 472

@@ -6,6 +6,9 @@ metadata:
   labels:
     {{- include "nemesis.labels" . | nindent 4 }}
 spec:
+  # For apps that read no secrets (titus-scanner, dotnet-service): the secrets API refuses every secret.
+  # Components still resolve their own secretKeyRefs.
+  {{- include "nemesis.daprSecretsApiScopes" (list) | nindent 2 }}
   metric:
     enabled: true
     http:

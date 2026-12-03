@@ -168,17 +168,21 @@ def test_runtime_uses_the_configured_limits():
     assert options.maximum_thread_pool_workers == setup.WORKFLOW_THREAD_POOL_WORKERS
 
 
-@pytest.mark.parametrize(("raw", "expected"), [(None, 7), ("", 7), (" 12 ", 12)])
-def test_env_int_reads_positive_values(monkeypatch, raw, expected):
+@pytest.mark.parametrize(("raw", "expected"), [(None, 16), ("", 16), (" 12 ", 12)])
+def test_worker_limits_read_positive_values(monkeypatch, raw, expected):
+    from common.settings import WorkflowRuntimeSettings, load_settings
+
     if raw is None:
-        monkeypatch.delenv("NEMESIS_TEST_LIMIT", raising=False)
+        monkeypatch.delenv("WORKFLOW_THREAD_POOL_WORKERS", raising=False)
     else:
-        monkeypatch.setenv("NEMESIS_TEST_LIMIT", raw)
-    assert setup._env_int("NEMESIS_TEST_LIMIT", 7) == expected
+        monkeypatch.setenv("WORKFLOW_THREAD_POOL_WORKERS", raw)
+    assert load_settings(WorkflowRuntimeSettings).workflow_thread_pool_workers == expected
 
 
 @pytest.mark.parametrize("raw", ["0", "-3", "lots"])
-def test_env_int_rejects_bad_values(monkeypatch, raw):
-    monkeypatch.setenv("NEMESIS_TEST_LIMIT", raw)
-    with pytest.raises(ValueError, match="NEMESIS_TEST_LIMIT must be a positive integer"):
-        setup._env_int("NEMESIS_TEST_LIMIT", 7)
+def test_worker_limits_reject_bad_values(monkeypatch, raw):
+    from common.settings import SettingsError, WorkflowRuntimeSettings, load_settings
+
+    monkeypatch.setenv("WORKFLOW_THREAD_POOL_WORKERS", raw)
+    with pytest.raises(SettingsError, match="WORKFLOW_THREAD_POOL_WORKERS="):
+        load_settings(WorkflowRuntimeSettings)

@@ -7,12 +7,14 @@ from pathlib import Path
 
 import nh3
 import requests
+from common.dapr_auth import dapr_api_headers
 from common.log_safety import mask
 from jinja2 import Environment, FileSystemLoader
 from markdown_it import MarkdownIt
 from markupsafe import Markup
+from web_api.settings import get_settings
 
-DAPR_PORT = os.getenv("DAPR_HTTP_PORT", 3500)
+DAPR_PORT = get_settings().dapr_http_port
 GOTENBERG_URL = f"http://localhost:{DAPR_PORT}/v1.0/invoke/gotenberg/method/forms/chromium/convert/html"
 
 # Initialize Jinja2 environment. Autoescape is mandatory: report fields (source names,
@@ -189,7 +191,7 @@ def convert_html_to_pdf(html_content: str) -> bytes:
             files = {"index.html": ("index.html", f, "text/html")}
 
             # Call Gotenberg via Dapr
-            response = requests.post(GOTENBERG_URL, files=files, data=data, timeout=60)
+            response = requests.post(GOTENBERG_URL, files=files, data=data, headers=dapr_api_headers(), timeout=60)
 
             if response.status_code == 200:
                 return response.content

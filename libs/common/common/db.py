@@ -1,11 +1,11 @@
 import asyncio
-import os
 import time
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from urllib.parse import quote
 
 import asyncpg
+from common.settings import DbPoolSettings, load_settings
 from dapr.aio.clients import DaprClient as AsyncDaprClient
 from dapr.clients import DaprClient
 from prometheus_client import Gauge, Histogram
@@ -74,6 +74,19 @@ def get_postgres_connection_str(dapr_client: DaprClient | None = None) -> str:
     return output
 
 
+async def skip_session_reset(conn: asyncpg.Connection) -> None:
+    """asyncpg pool `reset` hook: hand released connections back without the default reset query.
+
+    By default every release runs `SELECT pg_advisory_unlock_all(); CLOSE ALL; UNLISTEN *; RESET ALL`: one more round
+    trip per acquire, about 40% of file enrichment's queries. With this hook the pool still rolls back a transaction
+    left open and drops the connection's Python-side listeners; only that query is skipped.
+
+    So pooled connections must not keep session state: no `SET` (use `SET LOCAL` inside a transaction), no session
+    advisory locks, no cursors outside a transaction, and `UNLISTEN` before releasing a connection that ran `LISTEN`
+    (as file_enrichment.postgres_notifications does).
+    """
+
+
 async def create_connection_pool(dapr_client: AsyncDaprClient):
     _DAPR_SECRET_STORE_NAME = "nemesis-secret-store"
     postgres_user = (await dapr_client.get_secret(store_name=_DAPR_SECRET_STORE_NAME, key="POSTGRES_USER")).secret[
@@ -92,8 +105,8 @@ async def create_connection_pool(dapr_client: AsyncDaprClient):
         "POSTGRES_DB"
     ]
 
-    max_size = int(os.environ.get("DB_POOL_MAX_SIZE", "20"))
-    min_size = int(os.environ.get("DB_POOL_MIN_SIZE", "2"))
+    pool_settings = load_settings(DbPoolSettings)  # DB_POOL_MIN_SIZE, DB_POOL_MAX_SIZE
+    max_size, min_size = pool_settings.db_pool_max_size, pool_settings.db_pool_min_size
 
     return await asyncpg.create_pool(
         host=postgres_host,
@@ -103,6 +116,7 @@ async def create_connection_pool(dapr_client: AsyncDaprClient):
         database=postgres_db,
         min_size=min_size,
         max_size=max_size,
+        reset=skip_session_reset,
     )
 
 

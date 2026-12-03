@@ -9,33 +9,34 @@ from common.logger import get_logger
 from common.models import EnrichmentResult, Transform
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
-from common.untrusted_sqlite import read_untrusted_sqlite_async
+from common.untrusted_sqlite import generated_columns, read_untrusted_sqlite_async
 from file_enrichment_modules.module_loader import EnrichmentModule
 
 logger = get_logger(__name__)
 
+# Longest sample value kept in the results; collected values can be megabytes long
+MAX_VALUE_CHARS = 1024
+
 
 def safe_str_conversion(value: Any) -> str:
-    """Safely convert any value to a string representation."""
+    """Convert any value to a string representation of at most about MAX_VALUE_CHARS characters."""
     if value is None:
         return "NULL"
-
-    # If it's already a string, try to return it directly
-    if isinstance(value, str):
-        try:
-            return value
-        except UnicodeDecodeError:
-            pass
 
     # For bytes, try to decode as UTF-8, fallback to base64
     if isinstance(value, bytes):
         try:
-            return value.decode("utf-8")
+            value = value.decode("utf-8")
         except UnicodeDecodeError:
-            return f"<binary:{base64.b64encode(value).decode('ascii')}>"
+            # Base64 of 3n bytes is 4n characters
+            head = value[: MAX_VALUE_CHARS * 3 // 4]
+            encoded = f"<binary:{base64.b64encode(head).decode('ascii')}>"
+            return encoded if len(head) == len(value) else f"{encoded}...[{len(value) - len(head)} more bytes]"
 
-    # For other types, use default string conversion
-    return str(value)
+    text = value if isinstance(value, str) else str(value)
+    if len(text) <= MAX_VALUE_CHARS:
+        return text
+    return f"{text[:MAX_VALUE_CHARS]}...[{len(text) - MAX_VALUE_CHARS} more]"
 
 
 def quote_identifier(name: str) -> str:
@@ -46,6 +47,11 @@ def quote_identifier(name: str) -> str:
 def get_table_data(cursor: sqlite3.Cursor, table: str, sample_size: int = 3) -> dict:
     """Get schema and sample data for a single table."""
     try:
+        # A generated column's expression runs on every read and can build a huge value per row
+        generated = generated_columns(cursor.connection, table)
+        if generated:
+            return {"schema": [], "column_types": [], "data": [], "error": f"generated columns: {', '.join(generated)}"}
+
         # Get columns
         col_data = cursor.execute(f"PRAGMA table_info({quote_identifier(table)});").fetchall()
         columns = [c[1] for c in col_data]
@@ -62,7 +68,8 @@ def get_table_data(cursor: sqlite3.Cursor, table: str, sample_size: int = 3) -> 
             rows.append(safe_row)
 
         return {"schema": columns, "column_types": column_types, "data": rows}
-    except sqlite3.OperationalError as e:
+    except (sqlite3.OperationalError, sqlite3.DataError) as e:
+        # DataError: a value is longer than the untrusted-database size limit ("string or blob too big")
         if str(e) == "interrupted":
             raise  # the time budget ran out; stop reading the rest of the database
         logger.warning(f"Error getting data for table {table}: {str(e)}")

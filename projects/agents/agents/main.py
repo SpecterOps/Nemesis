@@ -1,6 +1,5 @@
 # projects/agents/agents/main.py
 import asyncio
-import os
 from contextlib import asynccontextmanager
 from datetime import datetime
 from uuid import UUID
@@ -14,14 +13,17 @@ from agents.model_manager import ModelManager
 from agents.phoenix_cost_sync import sync_pricing_to_phoenix
 from agents.prompt_manager import PromptManager
 from agents.schemas import TriageCategory, TriageRequest, TriageResult
+from agents.settings import PhoenixSettings, Settings, TaskSettings, get_settings
 from agents.tasks.credential_analyzer import analyze_credentials
 from agents.tasks.dotnet_analyzer import analyze_dotnet_assembly
 from agents.tasks.summarizer import summarize_text
 from agents.tasks.translate import translate_text
 from agents.triage_text import fit_triage_text
 from common.db import get_postgres_connection_str
+from common.env_hints import warn_unknown_env
 from common.helpers import as_uuid, jsonable
 from common.log_safety import mask
+from common.settings import load_settings
 from dapr.clients import DaprClient
 
 # from dapr.ext.fastapi import DaprApp # needed if we're doing pub/sub
@@ -52,7 +54,7 @@ with DaprClient() as client:
 
 
 # Configuration
-dapr_port = os.getenv("DAPR_HTTP_PORT", 3500)
+dapr_port = get_settings().dapr_http_port
 gotenberg_url = f"http://localhost:{dapr_port}/v1.0/invoke/gotenberg/method/forms/libreoffice/convert"
 
 
@@ -60,6 +62,8 @@ gotenberg_url = f"http://localhost:{dapr_port}/v1.0/invoke/gotenberg/method/form
 async def lifespan(app: FastAPI):
     """Lifespan manager for FastAPI - handles startup and shutdown events"""
     global workflow_runtime, workflow_client, litellm_model
+    get_settings()  # a bad value stops the service here, naming the variable
+    warn_unknown_env(Settings, logger)
     try:
         # setup the LiteLLM connection/token (if available)
         litellm_token = await get_litellm_token()
@@ -77,7 +81,7 @@ async def lifespan(app: FastAPI):
             logger.info("ModelManager initialized", litellm_model=litellm_model, litellm_token=mask(litellm_token))
 
             # Sync model pricing to Phoenix if we can reach LiteLLM and have Phoenix DB configured
-            phoenix_db_url = os.getenv("PHOENIX_SQL_DATABASE_URL")
+            phoenix_db_url = load_settings(PhoenixSettings).phoenix_sql_database_url
             if phoenix_db_url:
                 try:
                     pricing_synced = await sync_pricing_to_phoenix(litellm_model)
@@ -288,7 +292,7 @@ def finding_triage_workflow(ctx: DaprWorkflowContext, workflow_input: dict):
 
         # Step 2: Check for finding consensus:
         #         If we hit this number of the same triage values for the same file, all future findings get that value
-        consensus_threshold = int(os.getenv("TRIAGE_CONSENSUS_THRESHOLD", 3))
+        consensus_threshold = load_settings(TaskSettings).triage_consensus_threshold
         consensus = yield ctx.call_activity(
             check_consensus_activity,  # pyright: ignore[reportArgumentType]
             input=jsonable({"object_id": object_id, "threshold": consensus_threshold}),

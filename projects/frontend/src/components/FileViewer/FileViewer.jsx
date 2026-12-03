@@ -8,24 +8,33 @@ import {
 import Dialog from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useUser } from '@/contexts/UserContext';
-import { isEditableTarget } from '@/hooks/pagedList';
 import { cachedFetch } from '@/utils/fileCache';
 import { createClient } from 'graphql-ws';
-import { Archive, ArrowLeft, ChevronDown, Database, Download, Eye, File, FileText, Image } from 'lucide-react';
+import { Archive, ArrowLeft, Database, Download, Eye, File, FileText, Image } from 'lucide-react';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { BlobFrame, BlobImage } from './blobUrl';
+import { BlobFrame } from './blobUrl';
+import PreviewImage from './PreviewImage';
+import { parseLossless, prettyJson, stringifyLossless } from '@/utils/losslessJson';
 import CsvViewer from './CsvViewer';
 import { useLazyFileContent } from './useLazyFileContent';
 import EnrichmentStatusSection from './EnrichmentStatusSection';
 import FileDetailsSection from './FileDetailsSection';
 import { getMonacoLanguage } from './languageMap';
+import DecompilePanel from './DecompilePanel';
+import { mergeTransformMetadata } from './transformUpdates.js';
 import LinkedFilesSection from './LinkedFilesSection';
 import MonacoContentViewer from './MonacoViewer';
 import SCCMLogViewer from './SCCMLogViewer';
 import SQLiteViewer from './SQLiteViewer';
 import ZipFileViewer from './ZipFileViewer';
+import { createEnrichmentTabs, enrichmentIdFromTab } from './enrichmentTabs';
+import { initialFileTab } from './initialFileTab';
+import { EncodingSelect } from './StatusBar';
+import { searchReturnPath } from '@/utils/searchState';
+import { keyboardFocusedElement } from '@/utils/inputModality';
+import { clickedTabBack, fileViewerKeyAction, isDialogOpen } from './keyboardNavigation';
 
 
 const MAX_VIEW_SIZE = 10 * 1024 * 1024; // 10MB preview/display limit
@@ -182,6 +191,9 @@ const detectEncodingFromBOM = (buffer) => {
 
 
 // Helper to determine if a transform should be shown as a tab
+// Height of every tab's content area (see the TabsContent below)
+const VIEWER_FRAME = 'h-[75vh] min-h-[480px] overflow-auto';
+
 const isDisplayableTransform = (transform) => {
   return transform.metadata?.display_type_in_dashboard === 'monaco' ||
     transform.metadata?.display_type_in_dashboard === 'pdf' ||
@@ -214,65 +226,6 @@ const isDisplayableImage = (fileName, mimeType) => {
     displayableImageTypes.mimeTypes.has(mimeType);
 };
 
-const EncodingSelector = ({ onEncodingChange, initialEncoding }) => {
-  const [isOpen, setIsOpen] = useState(false);
-  const [selectedEncoding, setSelectedEncoding] = useState(initialEncoding || 'utf-8');
-
-  const encodings = [
-    { value: 'utf-8', label: 'UTF-8' },
-    { value: 'utf-16le', label: 'UTF-16LE' },
-    { value: 'utf-16be', label: 'UTF-16BE' },
-    { value: 'iso-8859-1', label: 'ISO-8859-1' },
-    { value: 'ascii', label: 'ASCII' }
-  ];
-
-  const handleEncodingChange = (encoding) => {
-    setSelectedEncoding(encoding);
-    onEncodingChange(encoding);
-    setIsOpen(false);
-  };
-
-  return (
-    <div className="relative">
-      <button
-        onClick={() => setIsOpen(!isOpen)}
-        className="flex items-center gap-1 px-3 h-9 bg-gray-800 dark:bg-gray-800 text-gray-300 text-sm rounded hover:bg-gray-700 dark:hover:bg-gray-700 border border-gray-700 dark:border-gray-700"
-      >
-        {encodings.find(e => e.value === selectedEncoding)?.label}
-        <ChevronDown className="w-4 h-4 opacity-50" />
-      </button>
-
-      {isOpen && (
-        <>
-          {/* Click-outside catcher (mouse only; the toggle button and options stay keyboard accessible) */}
-          <div
-            role="presentation"
-            className="fixed inset-0"
-            onClick={() => setIsOpen(false)}
-          />
-          <div className="absolute z-50 mt-1 w-40 rounded-md shadow-lg bg-gray-800 border border-gray-700">
-            <div className="py-1">
-              {encodings.map((encoding) => (
-                <button
-                  key={encoding.value}
-                  onClick={() => handleEncodingChange(encoding.value)}
-                  className={`w-full text-left px-4 py-2 text-sm ${selectedEncoding === encoding.value
-                    ? 'bg-gray-700 text-white'
-                    : 'text-gray-300 hover:bg-gray-700'
-                    }`}
-                >
-                  {encoding.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        </>
-      )}
-    </div>
-  );
-};
-
-
 const FileViewer = () => {
   // main File viewing functionality
   const { objectId } = useParams();
@@ -288,7 +241,10 @@ const FileViewer = () => {
   const fileContentRef = useRef(null);
   const [transformData, setTransformData] = useState({});
   const { username } = useUser();
-  const [containerAnalysisStarted, setContainerAnalysisStarted] = useState(false);
+  // Container extraction request: idle → running → started, or error (the button comes back to retry)
+  const [containerAnalysis, setContainerAnalysis] = useState(/** @type {{state: 'idle' | 'running' | 'started' | 'error', message?: string}} */ ({ state: 'idle' }));
+  const containerAbortRef = useRef(/** @type {AbortController | null} */ (null));
+  useEffect(() => () => containerAbortRef.current?.abort(), []);
   const [summarizationStarted, setSummarizationStarted] = useState(false);
   const [credentialAnalysisStarted, setCredentialAnalysisStarted] = useState(false);
   const [dotnetAnalysisStarted, setDotnetAnalysisStarted] = useState(false);
@@ -305,6 +261,9 @@ const FileViewer = () => {
   const isFromFindings = location.state?.from === 'findings';
 
   const [detectedEncoding, setDetectedEncoding] = useState('utf-8');
+  // Encoding picked in the Text view's status bar (null: the detected one)
+  const [chosenEncoding, setChosenEncoding] = useState(/** @type {string | null} */ (null));
+  const textEncoding = chosenEncoding ?? detectedEncoding;
 
   const {
     previewContent, fullFileContent, previewError, fullFileError,
@@ -441,7 +400,15 @@ const FileViewer = () => {
               // query already includes these transforms).
               if (lastTransformsSignatureRef.current === null) return;
               const signature = transformsSignature(updatedFile.updated_at, updatedFile.transforms);
-              if (signature === lastTransformsSignatureRef.current) return;
+              if (signature === lastTransformsSignatureRef.current) {
+                // Same transforms: only metadata may have changed (a decompilation's progress)
+                setFileData(prev => {
+                  if (!prev) return prev;
+                  const merged = mergeTransformMetadata(prev.transforms, updatedFile.transforms);
+                  return merged === prev.transforms ? prev : { ...prev, transforms: merged };
+                });
+                return;
+              }
               lastTransformsSignatureRef.current = signature;
 
               // When main file updates, re-fetch everything including derived transforms
@@ -525,7 +492,7 @@ const FileViewer = () => {
       // Opened from another file's linked-files list: return to that file
       navigate(-1);
     } else if (isFromSearch) {
-      navigate('/search');
+      navigate(searchReturnPath(location.state?.returnTo));
     } else if (isFromFindings) {
       // Go back to the previous page
       window.history.back();
@@ -596,16 +563,9 @@ const FileViewer = () => {
     }
 
     // Add enrichment tabs
-    if (fileData?.enrichments) {
-      fileData.enrichments.forEach(enrichment => {
-        tabs.push({
-          id: `enrichment-${enrichment.module_name}`,
-          type: 'enrichment',
-          label: `Enrichment - ${enrichment.module_name}`,
-          icon: FileText
-        });
-      });
-    }
+    createEnrichmentTabs(fileData?.enrichments).forEach(tab => {
+      tabs.push({ ...tab, icon: FileText });
+    });
 
     // Always add hex view
     tabs.push({ id: 'hex', type: 'hex', label: 'Hex', icon: File });
@@ -619,7 +579,7 @@ const FileViewer = () => {
   };
 
   const shouldShowContainerAnalysisButton = () => {
-    if (!fileData?.is_container || containerAnalysisStarted) return false;
+    if (!fileData?.is_container || containerAnalysis.state === 'started') return false;
 
     // Check if container_contents enrichment already exists
     return !fileData.enrichments?.some(enrichment =>
@@ -703,7 +663,7 @@ const FileViewer = () => {
   const transformFullFetchedRef = useRef({});
   const [enrichmentExpanded, setEnrichmentExpanded] = useState({});
   // Enrichment result_data is loaded per tab on demand (can be many MB for containers);
-  // cached as { [module_name]: { json: string } | { error } | { loading: true } }
+  // cached as { [enrichment_id]: { json: string } | { error } | { loading: true } }
   const [enrichmentResults, setEnrichmentResults] = useState({});
   const enrichmentFetchedRef = useRef({});
   useEffect(() => {
@@ -770,10 +730,10 @@ const FileViewer = () => {
     }
   }, []);
 
-  const fetchEnrichmentResult = useCallback(async (moduleName) => {
-    if (!objectId || enrichmentFetchedRef.current[moduleName]) return;
-    enrichmentFetchedRef.current[moduleName] = true;
-    setEnrichmentResults(prev => ({ ...prev, [moduleName]: { loading: true } }));
+  const fetchEnrichmentResult = useCallback(async (enrichmentId) => {
+    if (!objectId || !enrichmentId || enrichmentFetchedRef.current[enrichmentId]) return;
+    enrichmentFetchedRef.current[enrichmentId] = true;
+    setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { loading: true } }));
     try {
       const response = await fetch('/hasura/v1/graphql', {
         method: 'POST',
@@ -782,38 +742,34 @@ const FileViewer = () => {
         },
         body: JSON.stringify({
           query: `
-            query GetEnrichmentResult($objectId: uuid!, $moduleName: String!) {
-              enrichments(where: {object_id: {_eq: $objectId}, module_name: {_eq: $moduleName}}, limit: 1) {
+            query GetEnrichmentResult($objectId: uuid!, $enrichmentId: bigint!) {
+              enrichments(where: {object_id: {_eq: $objectId}, enrichment_id: {_eq: $enrichmentId}}, limit: 1) {
                 result_data
               }
             }
           `,
-          variables: { objectId, moduleName }
+          variables: { objectId, enrichmentId }
         })
       });
       if (!response.ok) throw new Error(`Network response error: ${response.status}`);
-      const result = await response.json();
+      // Parsed losslessly: response.json() would round integers above 2^53 (FILETIMEs, LUIDs, inode numbers)
+      const result = parseLossless(await response.text());
       if (result.errors) throw new Error(result.errors[0].message);
       const resultData = result.data.enrichments[0]?.result_data ?? null;
       // Stringify once here instead of on every render
-      setEnrichmentResults(prev => ({ ...prev, [moduleName]: { json: JSON.stringify(resultData, null, 2) } }));
+      setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { json: stringifyLossless(resultData, 2) } }));
     } catch (err) {
       console.error('Error fetching enrichment result:', err);
-      enrichmentFetchedRef.current[moduleName] = false;
-      setEnrichmentResults(prev => ({ ...prev, [moduleName]: { error: err.message } }));
+      enrichmentFetchedRef.current[enrichmentId] = false;
+      setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { error: err.message } }));
     }
   }, [objectId]);
 
   const handleTabChange = useCallback((tabId) => {
     setActiveTab(tabId);
-    if (tabId.startsWith('enrichment-')) {
-      fetchEnrichmentResult(tabId.replace('enrichment-', ''));
-    }
+    const enrichmentId = enrichmentIdFromTab(tabId);
+    if (enrichmentId) fetchEnrichmentResult(enrichmentId);
     if (['zip-explorer', 'sqlite-explorer'].includes(tabId) && !fullFileContent && !isFullFileLoading) {
-      fetchFullFile();
-    }
-    if (tabId === 'preview' && !fullFileContent && !isFullFileLoading &&
-      fileData && isDisplayableImage(fileData.file_name, fileData.mime_type)) {
       fetchFullFile();
     }
     // Hex tab — fetch preview content (first 10MB) on activation
@@ -824,30 +780,37 @@ const FileViewer = () => {
     if (transformData[tabId] && !transformData[tabId].content && !transformsLoading[tabId]) {
       fetchTransformContent(tabId);
     }
-  }, [fullFileContent, isFullFileLoading, fileData, fetchFullFile, previewContent, isPreviewLoading, fetchPreviewContent, transformData, transformsLoading, fetchTransformContent, fetchEnrichmentResult]);
+  }, [fullFileContent, isFullFileLoading, fetchFullFile, previewContent, isPreviewLoading, fetchPreviewContent, transformData, transformsLoading, fetchTransformContent, fetchEnrichmentResult]);
 
   // Handler to disable truncation and show full file content in the text view
   const handleShowFullContent = useCallback(async () => {
     if (fullFileContent) {
       // Already have full content, just re-decode
-      const decoder = new TextDecoder(detectedEncoding);
+      const decoder = new TextDecoder(textEncoding);
       setTextContent(decoder.decode(fullFileContent));
       setIsContentTruncated(false);
       return;
     }
     // Need to fetch full file first
     await fetchFullFile();
-  }, [fullFileContent, detectedEncoding, fetchFullFile]);
+  }, [fullFileContent, textEncoding, fetchFullFile]);
 
   // When fullFileContent becomes available after handleShowFullContent triggered a fetch,
   // update textContent if it was truncated
   useEffect(() => {
     if (fullFileContent && isContentTruncated && fileData?.is_plaintext) {
-      const decoder = new TextDecoder(detectedEncoding);
+      const decoder = new TextDecoder(textEncoding);
       setTextContent(decoder.decode(fullFileContent));
       setIsContentTruncated(false);
     }
-  }, [fullFileContent, isContentTruncated, detectedEncoding, fileData]);
+  }, [fullFileContent, isContentTruncated, textEncoding, fileData]);
+
+  // Re-decode the text (full file if loaded, else the 10 MB preview) with the encoding picked in the status bar
+  const changeTextEncoding = useCallback((encoding) => {
+    setChosenEncoding(encoding);
+    const source = !isContentTruncated && fullFileContent ? fullFileContent : previewContent?.slice(0, MAX_VIEW_SIZE);
+    if (source) setTextContent(new TextDecoder(encoding).decode(source));
+  }, [isContentTruncated, fullFileContent, previewContent]);
 
   // Set the initial tab based on transform metadata and fallback order
   useEffect(() => {
@@ -855,64 +818,11 @@ const FileViewer = () => {
     if (fileData || pdfContent) {
       const tabs = getAvailableTabs();
 
-      // First check if the file is a ZIP file
-      if (fileData && isZipFile(fileData.file_name, fileData.mime_type)) {
-        initialTabSet.current = true;
-        setTabInitialized(true);
-        setActiveTab('zip-explorer');
-        return;
-      }
-
-      // Then check for .zip transforms
-      if (fileData?.transforms) {
-        const zipTransform = fileData.transforms.find(transform =>
-          transform.metadata?.file_name && transform.metadata.file_name.endsWith('.zip')
-        );
-        if (zipTransform) {
-          initialTabSet.current = true;
-          setTabInitialized(true);
-          setActiveTab(zipTransform.transform_object_id);
-          return;
-        }
-      }
-
-      // Then check for PDF transforms
-      if (fileData?.transforms) {
-        const pdfTransform = fileData.transforms.find(transform =>
-          isDisplayableTransform(transform) && transform.type === 'converted_pdf'
-        );
-        if (pdfTransform) {
-          initialTabSet.current = true;
-          setTabInitialized(true);
-          setActiveTab(pdfTransform.transform_object_id);
-          return;
-        }
-
-        // Then check for transforms with default_display=true
-        const defaultTransform = fileData.transforms.find(transform =>
-          isDisplayableTransform(transform) && transform.metadata?.default_display === true
-        );
-        if (defaultTransform) {
-          initialTabSet.current = true;
-          setTabInitialized(true);
-          setActiveTab(defaultTransform.transform_object_id);
-          return;
-        }
-      }
-
-      // Then follow fallback order: Preview -> Text -> Hex
-      if (hasPreviewableContent) {
-        initialTabSet.current = true;
-        setTabInitialized(true);
-        setActiveTab('preview');
-      } else if (tabs.find(tab => tab.id === 'text')) {
-        initialTabSet.current = true;
-        setTabInitialized(true);
-        setActiveTab('text');
-      }
+      // Only a tab that is actually rendered can be picked (a download-only .zip transform has none)
+      const initialTab = initialFileTab(tabs, fileData);
+      if (initialTab) setActiveTab(initialTab);
       initialTabSet.current = true;
       setTabInitialized(true);
-      // If no other conditions met, it will stay as 'hex'
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot (guarded by initialTabSet); getAvailableTabs is derived from these same values
   }, [fileData, pdfContent, hasPreviewableContent]);
@@ -927,10 +837,6 @@ const FileViewer = () => {
     if (['zip-explorer', 'sqlite-explorer'].includes(activeTab) && !fullFileContent && !isFullFileLoading) {
       fetchFullFile();
     }
-    if (activeTab === 'preview' && !fullFileContent && !isFullFileLoading &&
-      isDisplayableImage(fileData.file_name, fileData.mime_type)) {
-      fetchFullFile();
-    }
     // Hex tab — fetch preview content (first 10MB) on activation
     if (activeTab === 'hex' && !previewContent && !isPreviewLoading) {
       fetchPreviewContent();
@@ -939,9 +845,8 @@ const FileViewer = () => {
     if (transformData[activeTab] && !transformData[activeTab].content && !transformsLoading[activeTab]) {
       fetchTransformContent(activeTab);
     }
-    if (activeTab.startsWith('enrichment-')) {
-      fetchEnrichmentResult(activeTab.replace('enrichment-', ''));
-    }
+    const enrichmentId = enrichmentIdFromTab(activeTab);
+    if (enrichmentId) fetchEnrichmentResult(enrichmentId);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on tab/data changes only; keying on the loading flags would retry a failed fetch in a loop
   }, [activeTab, fileData, transformData, tabInitialized]);
 
@@ -978,6 +883,7 @@ const FileViewer = () => {
                 created_at
                 updated_at
                 enrichments {
+                  enrichment_id
                   module_name
                   created_at
                   updated_at
@@ -1121,7 +1027,7 @@ const FileViewer = () => {
 
     if (transform.type === 'pdf') {
       return (
-        <div className="h-[80vh] min-h-[480px] w-full bg-gray-100 dark:bg-gray-800 rounded-lg">
+        <div className="h-full w-full bg-gray-100 dark:bg-gray-800 rounded-lg">
           <BlobFrame
             title={`${transform.fileName || 'Transform'} (PDF)`}
             data={transform.content}
@@ -1160,11 +1066,12 @@ const FileViewer = () => {
 
     if (transform.type === 'image') {
       return (
-        <div className="flex justify-center items-center bg-gray-100 dark:bg-gray-800 rounded-lg p-4">
-          <BlobImage
-            data={transform.content}
+        <div className="h-full flex justify-center items-center bg-gray-100 dark:bg-gray-800 rounded-lg p-4">
+          <PreviewImage
+            key={tabId}
+            objectId={tabId}
             alt={transform.fileName}
-            className="max-w-full max-h-[80vh] object-contain"
+            className="max-w-full max-h-full object-contain"
           />
         </div>
       );
@@ -1173,8 +1080,7 @@ const FileViewer = () => {
     if (transform.type === 'json') {
       const content = new TextDecoder().decode(transform.content);
       const isTruncated = transform.content.byteLength >= MAX_VIEW_SIZE && !transformFullFetchedRef.current[tabId];
-      let parsed;
-      try { parsed = JSON.stringify(JSON.parse(content), null, 2); } catch { parsed = content; }
+      const parsed = prettyJson(content); // keeps every digit of big integers
       return (
         <MonacoContentViewer
           content={parsed}
@@ -1191,7 +1097,7 @@ const FileViewer = () => {
     if (transform.type === 'csv') {
       const content = new TextDecoder().decode(transform.content);
       return (
-        <div className="bg-gray-50 dark:bg-gray-900 rounded-lg">
+        <div className="h-full bg-gray-50 dark:bg-gray-900 rounded-lg">
           <CsvViewer content={content} fileName={transform.fileName} />
         </div>
       );
@@ -1202,8 +1108,8 @@ const FileViewer = () => {
 
   // Render enrichment content as JSON
   const renderEnrichmentContent = (tabId) => {
-    const enrichmentKey = tabId.replace('enrichment-', '');
-    const enrichment = fileData?.enrichments?.find(e => e.module_name === enrichmentKey);
+    const enrichmentKey = enrichmentIdFromTab(tabId);
+    const enrichment = fileData?.enrichments?.find(e => String(e.enrichment_id) === enrichmentKey);
     if (!enrichment) return null;
 
     const loaded = enrichmentResults[enrichmentKey];
@@ -1265,19 +1171,19 @@ const FileViewer = () => {
   // Per-tab-type render functions — keeps the main render clean
   const renderPreviewTab = () => {
     if (hasPreviewableImage) {
-      return renderFullFileContent('Loading image...', () => (
-        <div className="w-full flex justify-center bg-gray-100 dark:bg-gray-800 rounded-lg p-4">
-          <BlobImage
-            data={fullFileContent}
-            type={fileData.mime_type}
+      return (
+        <div className="h-full w-full flex justify-center items-center bg-gray-100 dark:bg-gray-800 rounded-lg p-4">
+          <PreviewImage
+            key={fileData.object_id}
+            objectId={fileData.object_id}
             alt={fileData.file_name}
-            className="max-w-full max-h-[800px] object-contain"
+            className="max-w-full max-h-full object-contain"
           />
         </div>
-      ));
+      );
     }
     return (
-      <div className="h-[80vh] min-h-[480px] w-full bg-gray-100 dark:bg-gray-800 rounded-lg">
+      <div className="h-full w-full bg-gray-100 dark:bg-gray-800 rounded-lg">
         <BlobFrame
           title={`${fileData.file_name} (PDF preview)`}
           data={pdfContent}
@@ -1289,25 +1195,23 @@ const FileViewer = () => {
   };
 
   const renderZipTab = () => renderFullFileContent('Loading ZIP file...', () => (
-    <div className="h-[600px]">
+    <div className="h-full">
       <ZipFileViewer fileBuffer={fullFileContent} fileName={fileData.file_name} />
     </div>
   ));
 
   const renderSqliteTab = () => renderFullFileContent('Loading SQLite database...', () => (
-    <div className="h-[600px]">
+    <div className="h-full">
       <SQLiteViewer fileBuffer={fullFileContent} fileName={fileData.file_name} />
     </div>
   ));
 
+  const encodingSelect = <EncodingSelect value={textEncoding} onChange={changeTextEncoding} />;
+
   const renderTextTab = () => {
     if (fileData?.mime_type === 'application/json') {
-      let content;
-      try {
-        content = JSON.stringify(JSON.parse(getTextContent('{}') || '{}'), null, 2);
-      } catch {
-        content = getTextContent('Invalid JSON');
-      }
+      // Pretty-printed without changing any number; text that isn't valid JSON is shown as it is
+      const content = prettyJson(getTextContent('{}') || '{}');
       return (
         <MonacoContentViewer
           content={content}
@@ -1317,11 +1221,12 @@ const FileViewer = () => {
           isTruncated={isContentTruncated}
           onShowFullContent={handleShowFullContent}
           isLoadingFullContent={isFullFileLoading}
+          statusItems={encodingSelect}
         />
       );
     }
     if (fileData?.mime_type === 'text/csv' || fileData?.file_name.endsWith('.csv')) {
-      return <CsvViewer content={getTextContent('No CSV content available')} />;
+      return <CsvViewer content={getTextContent('No CSV content available')} toolbarExtra={encodingSelect} />;
     }
     return (
       <MonacoContentViewer
@@ -1331,6 +1236,7 @@ const FileViewer = () => {
         isTruncated={isContentTruncated}
         onShowFullContent={handleShowFullContent}
         isLoadingFullContent={isFullFileLoading}
+        statusItems={encodingSelect}
       />
     );
   };
@@ -1376,48 +1282,39 @@ const FileViewer = () => {
     }
   };
 
-  // <- to go back, tab to scroll to file data area or cycle tabs if already in view, f to jump to findings
+  // ← to go back, ] / [ for the next / previous viewer tab, f to jump to findings
   const handleGlobalKeyDown = (e) => {
-    // Only handle keyboard shortcuts when not in an input/textarea/monaco-editor
-    const isEditingText = isEditableTarget(e.target) || isEditableTarget(document.activeElement);
-
-    if (!isEditingText) {
-      if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-
-        // Check if the file content section is already in view
-        if (fileContentRef.current) {
-          const rect = fileContentRef.current.getBoundingClientRect();
-          // Element is considered in view if its top is within the viewport
-          // Using a more lenient check: if the top is less than 100px from the top of viewport
-          const isInView = rect.top >= -50 && rect.top <= 100;
-
-          if (isInView) {
-            // If already in view, cycle through tabs
-            const tabs = getAvailableTabs();
-            const currentIndex = tabs.findIndex(tab => tab.id === activeTab);
-            const nextIndex = (currentIndex + 1) % tabs.length;
-            handleTabChange(tabs[nextIndex].id);
-          } else {
-            // If not in view, scroll to it
-            fileContentRef.current.scrollIntoView({
-              behavior: 'smooth',
-              block: 'start',
-              inline: 'nearest'
-            });
-          }
-        }
-      } else if (e.key === 'ArrowLeft' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
+    const findingsCount = fileData?.findingsByObjectId_aggregate?.aggregate?.count || 0;
+    let contentInView = false;
+    if (fileContentRef.current) {
+      // In view when its top is near the top of the viewport
+      const rect = fileContentRef.current.getBoundingClientRect();
+      contentInView = rect.top >= -50 && rect.top <= 100;
+    }
+    const action = fileViewerKeyAction(e, {
+      activeElement: document.activeElement,
+      keyboardFocused: keyboardFocusedElement(),
+      dialogOpen: isDialogOpen(),
+      contentInView,
+      tabIds: getAvailableTabs().map(tab => tab.id),
+      activeTab,
+      hasFindings: findingsCount > 0,
+    });
+    if (!action) return;
+    e.preventDefault();
+    switch (action.type) {
+      case 'back':
         handleBackClick();
-      } else if (e.key === 'f' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-        // Navigate to findings if count > 0
-        const findingsCount = fileData?.findingsByObjectId_aggregate?.aggregate?.count || 0;
-        if (findingsCount > 0) {
-          navigate(`/findings?object_id=${fileData.object_id}`, { state: { fromFile: fileData.object_id } });
-        }
-      }
+        break;
+      case 'findings':
+        navigate(`/findings?object_id=${fileData.object_id}`, { state: { fromFile: fileData.object_id } });
+        break;
+      case 'tab':
+        handleTabChange(action.id);
+        if (action.scroll) fileContentRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start', inline: 'nearest' });
+        break;
+      default:
+        break;
     }
   };
 
@@ -1426,10 +1323,26 @@ const FileViewer = () => {
   useEffect(() => {
     globalKeyDownRef.current = handleGlobalKeyDown;
   });
+  const handleBackRef = useRef(handleBackClick);
+  useEffect(() => {
+    handleBackRef.current = handleBackClick;
+  });
   useEffect(() => {
     const listener = (e) => globalKeyDownRef.current(e);
     window.addEventListener('keydown', listener);
     return () => window.removeEventListener('keydown', listener);
+  }, []);
+
+  // ← on a clicked viewer tab goes back to the list; it has to run before Radix's own ← handling (capture phase)
+  useEffect(() => {
+    const onKeyDownCapture = (e) => {
+      if (!clickedTabBack(e, { activeElement: document.activeElement, keyboardFocused: keyboardFocusedElement(), dialogOpen: isDialogOpen() })) return;
+      e.preventDefault();
+      e.stopPropagation();
+      handleBackRef.current();
+    };
+    window.addEventListener('keydown', onKeyDownCapture, true);
+    return () => window.removeEventListener('keydown', onKeyDownCapture, true);
   }, []);
 
   const handleDownload = async () => {
@@ -1447,27 +1360,32 @@ const FileViewer = () => {
   };
 
   const handleContainerAnalysis = async () => {
+    if (containerAnalysis.state === 'running') return;
+    const controller = new AbortController();
+    containerAbortRef.current = controller;
+    setContainerAnalysis({ state: 'running' });
     try {
-      setContainerAnalysisStarted(true); // Hide the button immediately
-
       const response = await fetch(`/api/enrichments/container_contents`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          object_id: fileData.object_id
-        })
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ object_id: fileData.object_id }),
+        signal: controller.signal,
       });
-
       if (!response.ok) {
-        throw new Error('Analysis request failed');
+        let detail = `HTTP ${response.status}`;
+        try {
+          const body = await response.json();
+          if (typeof body?.detail === 'string') detail = body.detail;
+        } catch {
+          // Not JSON: keep the status
+        }
+        throw new Error(detail);
       }
-      // Even if there's an error, we keep the button hidden since the analysis was triggered
+      setContainerAnalysis({ state: 'started' });
     } catch (error) {
+      if (controller.signal.aborted) return;
       console.error('Error triggering container analysis:', error);
-      // We don't set containerAnalysisStarted back to false on error
-      // because the request was still made
+      setContainerAnalysis({ state: 'error', message: error.message || 'Request failed' });
     }
   };
 
@@ -1681,21 +1599,23 @@ const FileViewer = () => {
     <div className="space-y-1">
       <div className="rounded-lg bg-blue-50 dark:bg-blue-900/20 border dark:border-gray-700 p-1">
         <p className="text-sm text-blue-600 dark:text-blue-400">
-          Use ← to return to file list, [tab] to jump to preview (or cycle tabs if already there), and &apos;f&apos; to jump to findings (if present)
+          Use ← to return to file list, ] and [ to switch to the next or previous view, and &apos;f&apos; to jump to findings (if present)
         </p>
       </div>
-      <div className="flex justify-between items-center">
-        <div className="flex items-center space-x-4">
+      <div className="flex justify-between items-center min-w-0">
+        <div className="flex items-center gap-4 min-w-0">
           <button
+            type="button"
             onClick={handleBackClick}
-            className="flex items-center space-x-2 px-4 py-2 text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+            className="shrink-0 flex items-center space-x-2 px-4 py-2 text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{getBackButtonText()}</span>
           </button>
-          <div>
-            <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">{fileData?.file_name}</h1>
-            <p className="text-gray-500 dark:text-gray-400">{fileData?.path}</p>
+          {/* Long names and paths (no spaces to break at) wrap instead of widening the page */}
+          <div className="min-w-0">
+            <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100 break-all">{fileData?.file_name}</h1>
+            <p className="text-gray-500 dark:text-gray-400 break-all">{fileData?.path}</p>
           </div>
         </div>
       </div>
@@ -1719,17 +1639,6 @@ const FileViewer = () => {
                 <Download className="w-4 h-4" />
                 <span>Download</span>
               </button>
-              {activeTab === 'text' && (
-                <EncodingSelector
-                  initialEncoding={detectedEncoding}
-                  onEncodingChange={(encoding) => {
-                    if (previewContent) {
-                      const decoder = new TextDecoder(encoding);
-                      setTextContent(decoder.decode(previewContent.slice(0, MAX_VIEW_SIZE)));
-                    }
-                  }}
-                />
-              )}
               <button
                 onClick={() => navigate(`/findings?object_id=${fileData.object_id}`, { state: { fromFile: fileData.object_id } })}
                 className={`${(fileData.findingsByObjectId_aggregate?.aggregate?.count || 0) > 0
@@ -1739,13 +1648,25 @@ const FileViewer = () => {
               >
                 Findings: {fileData.findingsByObjectId_aggregate?.aggregate?.count || 0}
               </button>
+              <DecompilePanel fileData={fileData} />
               {shouldShowContainerAnalysisButton() && (
                 <button
+                  type="button"
                   onClick={handleContainerAnalysis}
-                  className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
+                  disabled={containerAnalysis.state === 'running'}
+                  aria-busy={containerAnalysis.state === 'running'}
+                  className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
                 >
-                  Extract/Process Container Contents
+                  {containerAnalysis.state === 'running' ? 'Starting container extraction…' : 'Extract/Process Container Contents'}
                 </button>
+              )}
+              {containerAnalysis.state === 'started' && (
+                <span role="status" className="text-sm text-green-700 dark:text-green-400">Container extraction started</span>
+              )}
+              {containerAnalysis.state === 'error' && (
+                <span role="alert" className="text-sm text-red-600 dark:text-red-400">
+                  Container extraction failed: {containerAnalysis.message}
+                </span>
               )}
               {shouldShowSummarizationButton() && (
                 <button
@@ -1843,7 +1764,11 @@ const FileViewer = () => {
               {/* Render tab content */}
               {getAvailableTabs().map(tab => (
                 <TabsContent key={tab.id} value={tab.id} className="mt-2">
-                  {renderTabContent(tab)}
+                  {/* Same height for every viewer so switching tabs doesn't make the page jump; each viewer
+                      fills it (h-full) and scrolls inside, longer content (markdown) scrolls the frame */}
+                  <div className={VIEWER_FRAME}>
+                    {renderTabContent(tab)}
+                  </div>
                 </TabsContent>
               ))}
             </Tabs>

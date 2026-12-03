@@ -15,9 +15,9 @@ import (
 	"github.com/praetorian-inc/titus"
 	"github.com/specterops/nemesis/titus-scanner/internal/config"
 	"github.com/specterops/nemesis/titus-scanner/internal/handler"
-	s3client "github.com/specterops/nemesis/titus-scanner/internal/s3client"
 	"github.com/specterops/nemesis/titus-scanner/internal/models"
 	"github.com/specterops/nemesis/titus-scanner/internal/rules"
+	s3client "github.com/specterops/nemesis/titus-scanner/internal/s3client"
 	"github.com/specterops/nemesis/titus-scanner/internal/scanner"
 )
 
@@ -27,6 +27,18 @@ func main() {
 
 	// Configure structured logging
 	initLogging(cfg.LogLevel)
+
+	// Secret validation reaches the internet only through the egress proxy; set it up before any HTTP client runs
+	proxied, err := config.ApplyValidationProxy(cfg, os.Setenv)
+	if err != nil {
+		slog.Error("Invalid validation proxy configuration", "error", err)
+		os.Exit(1)
+	}
+	if proxied {
+		slog.Info("Secret validation uses the egress proxy")
+	} else if cfg.EnableValidation {
+		slog.Warn("Secret validation is enabled but VALIDATION_PROXY_URL is not set; validation requests go direct")
+	}
 
 	slog.Info("Starting titus-scanner service",
 		"port", cfg.AppPort,
@@ -84,12 +96,15 @@ func main() {
 		AccessKey: cfg.S3AccessKey,
 		SecretKey: cfg.S3SecretKey,
 		Bucket:    cfg.S3Bucket,
+		Region:    cfg.S3Region,
+		ProxyURL:  cfg.S3ProxyURL,
 	})
 	if err != nil {
 		slog.Error("Failed to initialize S3 client", "error", err)
 		os.Exit(1)
 	}
-	slog.Info("S3 client initialized", "endpoint", cfg.S3Endpoint, "bucket", cfg.S3Bucket)
+	slog.Info("S3 client initialized", "endpoint", cfg.S3Endpoint, "bucket", cfg.S3Bucket,
+		"via_proxy", cfg.S3ProxyURL != "")
 
 	// Create the HTTP handler
 	h := handler.New(cfg, scannerPool, mc)

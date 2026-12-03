@@ -6,7 +6,7 @@ with Dapr's workflow_client, and purges them to free up resources.
 """
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -17,6 +17,18 @@ from common.logger import get_logger
 from dapr.ext.workflow.workflow_state import WorkflowStatus as DaprWorkflowStatus
 
 logger = get_logger(__name__)
+
+# Called with the instance ID of each workflow the purger marked TIMEOUT (once per workflow, across replicas)
+OnTimeout = Callable[[str], Awaitable[None]]
+
+
+def _is_missing_instance_error(error: grpc.RpcError) -> bool:
+    """True when Dapr reports that the workflow instance does not exist."""
+    code = error.code() if callable(getattr(error, "code", None)) else None
+    if code == grpc.StatusCode.NOT_FOUND:
+        return True
+    details = error.details() if callable(getattr(error, "details", None)) else None
+    return bool(details and "no such instance exists" in details)
 
 
 class WorkflowPurger:
@@ -32,6 +44,7 @@ class WorkflowPurger:
         batch_size=50,
         interval_seconds=5,
         purge_grace_seconds=60,
+        on_timeout: OnTimeout | None = None,
     ):
         """Initialize the workflow purger.
 
@@ -40,6 +53,8 @@ class WorkflowPurger:
             db_pool: asyncpg connection pool for database operations
             workflow_client: Dapr workflow client for querying and purging workflows
             max_execution_time: Maximum time (in seconds) until a workflow is considered timed out (default: 300)
+            on_timeout: Awaited after this purger marks a workflow TIMEOUT (not when another replica or the workflow
+                itself got there first); errors are logged and do not stop the purge
         """
         self._workflow_name = workflow_name
         self._db_pool = db_pool
@@ -49,6 +64,7 @@ class WorkflowPurger:
         self._batch_size = batch_size
         self._interval_seconds = interval_seconds
         self._purge_grace_seconds = purge_grace_seconds
+        self._on_timeout = on_timeout
 
     def _is_ready_for_purge(self, record: Mapping[str, Any], now: datetime | None = None) -> bool:
         """Return true when a workflow is old enough to purge from Dapr state."""
@@ -123,23 +139,32 @@ class WorkflowPurger:
                     wf_id=wf_id,
                 )
 
-            # Update database status to TIMEOUT
+            # Update database status to TIMEOUT, unless the row has meanwhile left RUNNING: the workflow finished just
+            # now, or another replica's purger (every replica scans all workflows) already marked it
             async with self._db_pool.acquire() as conn:
-                await conn.execute(
+                result = await conn.execute(
                     """
                     UPDATE workflows
                     SET status = 'TIMEOUT',
                         enrichments_failure = array_append(enrichments_failure, $2)
-                    WHERE wf_id = $1
+                    WHERE wf_id = $1 AND status = 'RUNNING'
                     """,
                     wf_id,
                     f"Workflow exceeded max execution time ({runtime_seconds:.2f}s > {self._max_execution_time}s)",
                 )
 
-            logger.info(
-                "Marked timed-out workflow as TIMEOUT in database",
-                wf_id=wf_id,
-            )
+            if result == "UPDATE 0":
+                logger.info("Timed-out workflow was already finished or marked, left as is", wf_id=wf_id)
+            else:
+                logger.info(
+                    "Marked timed-out workflow as TIMEOUT in database",
+                    wf_id=wf_id,
+                )
+                if self._on_timeout is not None:
+                    try:
+                        await self._on_timeout(wf_id)
+                    except Exception:
+                        logger.exception(message="Error in workflow timeout callback", wf_id=wf_id)
 
             # Return success to mark as purged (workflow is terminated)
             return (True, wf_id)
@@ -269,12 +294,14 @@ class WorkflowPurger:
                 return (False, None)
 
         except grpc.RpcError as e:
-            details = e.details()
-            if details and "no such instance exists" in details:
-                # Workflow doesn't exist anymore: another instance may have already purged it
+            if _is_missing_instance_error(e):
+                # Workflow doesn't exist anymore: Dapr's retention policy or another replica already purged it
                 return (True, wf_id)
 
-            return (True, wf_id)
+            # Anything else (sidecar unavailable, deadline, ...) may be transient: leave the row unpurged so the
+            # next cycle tries again, instead of marking it purged and leaking its Dapr state
+            logger.warning("Could not verify or purge workflow; will retry", wf_id=wf_id, error=str(e))
+            return (False, None)
 
         except Exception:
             logger.exception(

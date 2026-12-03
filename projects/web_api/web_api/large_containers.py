@@ -34,14 +34,15 @@ from common.queues import FILES_NEW_FILE_TOPIC, FILES_PUBSUB
 from common.storage import StorageS3
 from dapr.clients import DaprClient
 from fastapi import HTTPException
+from web_api.settings import get_settings
 
 logger = get_logger(__name__)
 
 # Dapr state store name for container processing
 DAPR_STORE_NAME = "container_processing"
 
-MOUNTED_CONTAINER_PATH = os.getenv("MOUNTED_CONTAINER_PATH", "/mounted-containers/")
-DEFAULT_EXPIRATION_DAYS = int(os.getenv("DEFAULT_EXPIRATION_DAYS", 100))
+MOUNTED_CONTAINER_PATH = get_settings().mounted_container_path
+DEFAULT_EXPIRATION_DAYS = get_settings().default_expiration_days
 
 # Column limits for container_processing (infra/postgres/01-schema.sql)
 CONTAINER_METADATA_MAX_LENGTHS = {
@@ -299,7 +300,8 @@ class BaseContainerExtractor:
             raise RuntimeError("file_metadata must be set via set_container_info before building paths")
         base_dir = posixpath.dirname(str(self.file_metadata.get("path", "")))
         member_path = member_path.replace("\\", "/")
-        return posixpath.join(base_dir, member_path).removeprefix(MOUNTED_CONTAINER_PATH)
+        # Relative to the mounted folder (no leading "/")
+        return posixpath.join(base_dir, member_path).removeprefix(f"{MOUNTED_CONTAINER_PATH}/")
 
     def publish_file_message(
         self, temp_file_path: str, object_id: UUID, real_path: str, details: dict[str, Any] | None = None

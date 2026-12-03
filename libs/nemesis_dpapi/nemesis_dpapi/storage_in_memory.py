@@ -9,7 +9,7 @@ from .core import MasterKey, MasterKeyType
 from .exceptions import StorageError, WriteOnceViolationError
 from .keys import DomainBackupKey, DpapiSystemCredential
 from .repositories import EncryptionFilter
-from .validation import check_write_once_conflicts
+from .validation import merge_backup_key, merge_masterkey
 
 
 class InMemoryMasterKeyRepository:
@@ -19,36 +19,21 @@ class InMemoryMasterKeyRepository:
         self._masterkeys: dict[tuple[str, UUID], MasterKey] = {}
 
     async def upsert_masterkey(self, masterkey: MasterKey, *, project: str) -> None:
-        """Add or update a project's masterkey with write-once semantics.
+        """Add or merge a project's masterkey with write-once semantics.
 
-        Write-once enforcement: Fields can only be set once. Once a field has a non-NULL value,
-        it cannot be changed to a different value (including NULL).
+        The new record is merged into any stored record for the GUID (see ``merge_masterkey``): NULL fields are
+        filled, an UNKNOWN masterkey_type is replaced by a known one, a verified plaintext replaces a different
+        unverified one, and any other different non-NULL value is rejected.
 
         Raises:
-            WriteOnceViolationError: If attempting to modify fields that already have values
+            WriteOnceViolationError: If a field already holds a different non-NULL value
         """
         key = (project, masterkey.guid)
         if key in self._masterkeys:
-            existing = self._masterkeys[key]
-
-            # Check write-once constraints - ensure consistency with PostgreSQL implementation
-            conflicts = check_write_once_conflicts(
-                existing,
-                masterkey,
-                fields=[
-                    "encrypted_key_usercred",
-                    "encrypted_key_backup",
-                    "plaintext_key",
-                    "plaintext_key_sha1",
-                    "backup_key_guid",
-                    "masterkey_type",
-                ],
-            )
-
+            masterkey, conflicts, plaintext_conflict = merge_masterkey(self._masterkeys[key], masterkey)
             if conflicts:
-                raise WriteOnceViolationError("masterkey", str(masterkey.guid), conflicts)
+                raise WriteOnceViolationError("masterkey", str(masterkey.guid), conflicts, plaintext_conflict)
 
-        # Insert or update (only reached if no conflicts)
         self._masterkeys[key] = masterkey
 
     async def get_masterkeys(
@@ -85,6 +70,8 @@ class InMemoryMasterKeyRepository:
             masterkeys = [mk for mk in masterkeys if not mk.is_decrypted]
         elif encryption_filter == EncryptionFilter.DECRYPTED_ONLY:
             masterkeys = [mk for mk in masterkeys if mk.is_decrypted]
+        elif encryption_filter == EncryptionFilter.UNVERIFIED:
+            masterkeys = [mk for mk in masterkeys if not mk.plaintext_verified]
 
         # Filter by backup key GUID
         if backup_key_guid is not None:
@@ -114,8 +101,8 @@ class InMemoryDomainBackupKeyRepository:
     async def upsert_backup_key(self, key: DomainBackupKey, *, project: str) -> int:
         """Add or update a project's domain backup key with write-once semantics.
 
-        Write-once enforcement: Fields can only be set once. Once a field has a non-NULL value,
-        it cannot be changed to a different value (including NULL).
+        Re-submitting a stored key merges into it: the key data must match, and a NULL domain controller on
+        either side never conflicts.
 
         Returns:
             The ID of the inserted or updated backup key
@@ -127,18 +114,13 @@ class InMemoryDomainBackupKeyRepository:
         if store_key in self._backup_keys:
             existing = self._backup_keys[store_key]
 
-            # Check write-once constraints - ensure consistency with PostgreSQL implementation
-            conflicts = check_write_once_conflicts(
-                existing,
-                key,
-                fields=["key_data", "domain_controller"],
-            )
-
+            # Same merge as the PostgreSQL implementation: identical key data, a NULL domain controller never
+            # conflicts and is filled from the other side
+            merged, conflicts = merge_backup_key(existing, key)
             if conflicts:
                 raise WriteOnceViolationError("backup_key", str(key.guid), conflicts)
 
-            # Update existing key, return existing ID
-            self._backup_keys[store_key] = key
+            self._backup_keys[store_key] = merged
             return self._backup_key_ids[store_key]
 
         # Insert new key with new ID

@@ -6,19 +6,25 @@ https://cfreds-archive.nist.gov/winreg/cfreds-2017-winreg/cfreds-2017-winreg.htm
 Dataset: cfreds-2017-winreg_sgrd-10
 """
 
+import json
 import os
 import struct
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from file_enrichment_modules.registry_hive.analyzer import (
+from file_enrichment_modules import isolation
+from file_enrichment_modules.isolation import IsolatedCallError
+from file_enrichment_modules.registry_hive import parsing
+from file_enrichment_modules.registry_hive.analyzer import HEX_BLOB_TRUNCATE_CHARS, RegistryHiveAnalyzer, dcc_hashes
+from file_enrichment_modules.registry_hive.parsing import (
     EMPTY_LM_HASH,
     EMPTY_NT_HASH,
-    HEX_BLOB_TRUNCATE_CHARS,
-    RegistryHiveAnalyzer,
     _filetime_to_str,
     _regipy_value_to_bytes,
 )
+
+from tests.harness import FileEnrichedFactory, ModuleTestHarness
 
 # Path to NIST CFReDS registry hive fixtures
 FIXTURES_DIR = os.path.join(os.path.dirname(__file__), "fixtures", "registry_hives")
@@ -107,7 +113,7 @@ class TestGetSamUserMetadata:
     """Test _get_sam_user_metadata using real NIST CFReDS SAM hive."""
 
     def test_returns_metadata_for_known_rids(self, analyzer):
-        metadata = analyzer._get_sam_user_metadata(SAM_HIVE)
+        metadata = parsing.get_sam_user_metadata(SAM_HIVE)
         # CFReDS SAM has at least these RIDs
         assert 500 in metadata  # Administrator
         assert 501 in metadata  # Guest
@@ -115,36 +121,36 @@ class TestGetSamUserMetadata:
         assert 1003 in metadata  # CFTT
 
     def test_administrator_is_disabled(self, analyzer):
-        metadata = analyzer._get_sam_user_metadata(SAM_HIVE)
+        metadata = parsing.get_sam_user_metadata(SAM_HIVE)
         admin = metadata[500]
         assert admin["account_disabled"] is True
 
     def test_guest_is_disabled(self, analyzer):
-        metadata = analyzer._get_sam_user_metadata(SAM_HIVE)
+        metadata = parsing.get_sam_user_metadata(SAM_HIVE)
         guest = metadata[501]
         assert guest["account_disabled"] is True
 
     def test_ieuser_is_enabled(self, analyzer):
-        metadata = analyzer._get_sam_user_metadata(SAM_HIVE)
+        metadata = parsing.get_sam_user_metadata(SAM_HIVE)
         ieuser = metadata[1000]
         assert ieuser["account_disabled"] is False
 
     def test_password_doesnt_expire_flag(self, analyzer):
-        metadata = analyzer._get_sam_user_metadata(SAM_HIVE)
+        metadata = parsing.get_sam_user_metadata(SAM_HIVE)
         # Administrator has pw_doesnt_expire set
         assert metadata[500]["pw_doesnt_expire"] is True
         # CFTT (RID 1003) does NOT have pw_doesnt_expire
         assert metadata[1003]["pw_doesnt_expire"] is False
 
     def test_password_last_set_is_populated(self, analyzer):
-        metadata = analyzer._get_sam_user_metadata(SAM_HIVE)
+        metadata = parsing.get_sam_user_metadata(SAM_HIVE)
         admin = metadata[500]
         assert admin["password_last_set"] is not None
         assert "2016" in admin["password_last_set"]
         assert "UTC" in admin["password_last_set"]
 
     def test_password_expires_computed_for_expiring_accounts(self, analyzer):
-        metadata = analyzer._get_sam_user_metadata(SAM_HIVE)
+        metadata = parsing.get_sam_user_metadata(SAM_HIVE)
         # CFTT (RID 1003) has expiring password (42-day policy)
         cftt = metadata[1003]
         assert cftt["pw_doesnt_expire"] is False
@@ -152,27 +158,43 @@ class TestGetSamUserMetadata:
         assert "UTC" in cftt["password_expires"]
 
     def test_password_expires_none_for_non_expiring_accounts(self, analyzer):
-        metadata = analyzer._get_sam_user_metadata(SAM_HIVE)
+        metadata = parsing.get_sam_user_metadata(SAM_HIVE)
         # Administrator has pw_doesnt_expire set
         admin = metadata[500]
         assert admin["pw_doesnt_expire"] is True
         assert admin["password_expires"] is None
 
     def test_account_expires_none_when_never(self, analyzer):
-        metadata = analyzer._get_sam_user_metadata(SAM_HIVE)
+        metadata = parsing.get_sam_user_metadata(SAM_HIVE)
         # Most test accounts have no expiration
         admin = metadata[500]
         assert admin["account_expires"] is None
 
     def test_v_value_extracts_full_name_and_comment(self, analyzer):
-        metadata = analyzer._get_sam_user_metadata(SAM_HIVE)
-        # Check that full_name and comment keys exist (may be empty strings)
-        admin = metadata[500]
-        assert "full_name" in admin
-        assert "comment" in admin
+        # The V value is longer than regipy's 128-byte trim, so it must be read untrimmed (#124)
+        metadata = parsing.get_sam_user_metadata(SAM_HIVE)
+        assert metadata[500]["comment"] == "Built-in account for administering the computer/domain"
+        assert metadata[1000]["full_name"] == "IEUser"
+        assert metadata[1007]["full_name"] == "John Doe"
+        assert metadata[1001]["full_name"] == "sshd privsep"
+
+    def test_truncated_v_value_leaves_names_unset(self, analyzer):
+        value = SimpleNamespace(name="V", value=b"\xff" * 64)
+        user_key = MagicMock()
+        user_key.name = "000003E8"
+        user_key.iter_values.return_value = [value]
+        users = MagicMock()
+        users.iter_subkeys.return_value = [user_key]
+        hive = MagicMock()
+        hive.get_key.side_effect = lambda path: users if path.endswith("Users") else MagicMock()
+        with patch.object(parsing, "RegistryHive", return_value=hive):
+            metadata = parsing.get_sam_user_metadata("unused")
+        assert not metadata[1000].get("full_name")
+        assert not metadata[1000].get("comment")
+        user_key.iter_values.assert_called_once_with(trim_values=False)
 
     def test_handles_nonexistent_file_gracefully(self, analyzer):
-        metadata = analyzer._get_sam_user_metadata("/nonexistent/path/SAM")
+        metadata = parsing.get_sam_user_metadata("/nonexistent/path/SAM")
         assert metadata == {}
 
 
@@ -185,17 +207,17 @@ class TestProcessSamHive:
     """Test _process_sam_hive with real NIST CFReDS SAM + SYSTEM hives."""
 
     def test_returns_accounts_with_system_hive(self, analyzer):
-        results = analyzer._process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
+        results = parsing.process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
         assert results["bootkey_available"] is True
         assert len(results["accounts"]) > 0
 
     def test_returns_empty_without_system_hive(self, analyzer):
-        results = analyzer._process_sam_hive(SAM_HIVE, None)
+        results = parsing.process_sam_hive(SAM_HIVE, None)
         assert results["bootkey_available"] is False
         assert results["accounts"] == []
 
     def test_account_has_all_expected_fields(self, analyzer):
-        results = analyzer._process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
+        results = parsing.process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
         account = results["accounts"][0]
         expected_fields = [
             "rid",
@@ -217,7 +239,7 @@ class TestProcessSamHive:
             assert field in account, f"Missing field: {field}"
 
     def test_administrator_account(self, analyzer):
-        results = analyzer._process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
+        results = parsing.process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
         admin = next(a for a in results["accounts"] if a["rid"] == 500)
         assert admin["username"] == "Administrator"
         assert admin["account_disabled"] is True
@@ -226,7 +248,7 @@ class TestProcessSamHive:
         assert admin["lm_hash_empty"] is True
 
     def test_guest_has_empty_nt_hash(self, analyzer):
-        results = analyzer._process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
+        results = parsing.process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
         guest = next(a for a in results["accounts"] if a["rid"] == 501)
         assert guest["username"] == "Guest"
         assert guest["nt_hash"] == EMPTY_NT_HASH
@@ -234,13 +256,13 @@ class TestProcessSamHive:
 
     def test_all_accounts_have_empty_lm_hash(self, analyzer):
         """In modern Windows, LM hashes are typically empty."""
-        results = analyzer._process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
+        results = parsing.process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
         for account in results["accounts"]:
             assert account["lm_hash"] == EMPTY_LM_HASH
             assert account["lm_hash_empty"] is True
 
     def test_known_users_present(self, analyzer):
-        results = analyzer._process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
+        results = parsing.process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
         usernames = {a["username"] for a in results["accounts"]}
         assert "Administrator" in usernames
         assert "Guest" in usernames
@@ -250,26 +272,26 @@ class TestProcessSamHive:
         assert "CFReDS" in usernames
 
     def test_password_timestamps_populated(self, analyzer):
-        results = analyzer._process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
+        results = parsing.process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
         admin = next(a for a in results["accounts"] if a["rid"] == 500)
         assert admin["password_last_set"] is not None
         assert "2016" in admin["password_last_set"]
 
     def test_cftt_password_expires(self, analyzer):
         """CFTT account has an expiring password (42-day domain policy)."""
-        results = analyzer._process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
+        results = parsing.process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
         cftt = next(a for a in results["accounts"] if a["username"] == "CFTT")
         assert cftt["pw_doesnt_expire"] is False
         assert cftt["password_expires"] is not None
 
     def test_ieuser_password_doesnt_expire(self, analyzer):
-        results = analyzer._process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
+        results = parsing.process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
         ieuser = next(a for a in results["accounts"] if a["username"] == "IEUser")
         assert ieuser["pw_doesnt_expire"] is True
         assert ieuser["password_expires"] is None
 
     def test_bootkey_extracted(self, analyzer):
-        results = analyzer._process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
+        results = parsing.process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
         assert results.get("bootkey") is not None
         assert len(results["bootkey"]) > 0
 
@@ -438,16 +460,16 @@ class TestFormatSamAccountsText:
 
 class TestIdentifyHiveType:
     def test_identifies_sam_hive(self, analyzer):
-        assert analyzer._identify_hive_type(SAM_HIVE) == "SAM"
+        assert parsing.identify_hive_type(SAM_HIVE) == "SAM"
 
     def test_identifies_system_hive(self, analyzer):
-        assert analyzer._identify_hive_type(SYSTEM_HIVE) == "SYSTEM"
+        assert parsing.identify_hive_type(SYSTEM_HIVE) == "SYSTEM"
 
     def test_identifies_security_hive(self, analyzer):
-        assert analyzer._identify_hive_type(SECURITY_HIVE) == "SECURITY"
+        assert parsing.identify_hive_type(SECURITY_HIVE) == "SECURITY"
 
     def test_nonexistent_file_returns_none(self, analyzer):
-        assert analyzer._identify_hive_type("/nonexistent/path") is None
+        assert parsing.identify_hive_type("/nonexistent/path") is None
 
 
 # ---------------------------------------------------------------------------
@@ -457,55 +479,55 @@ class TestIdentifyHiveType:
 
 class TestExtractMachineSid:
     def test_extracts_sid_from_sam_hive(self, analyzer):
-        sid = analyzer._extract_machine_sid(SAM_HIVE)
+        sid = parsing.extract_machine_sid(SAM_HIVE)
         assert sid is not None
         assert sid.startswith("S-1-5-21-")
 
     def test_sid_has_four_sub_authorities(self, analyzer):
-        sid = analyzer._extract_machine_sid(SAM_HIVE)
+        sid = parsing.extract_machine_sid(SAM_HIVE)
         assert sid is not None
         parts = sid.split("-")
         # S-1-5-21-X-Y-Z => 7 parts
         assert len(parts) == 7
 
     def test_sid_sub_authorities_are_numeric(self, analyzer):
-        sid = analyzer._extract_machine_sid(SAM_HIVE)
+        sid = parsing.extract_machine_sid(SAM_HIVE)
         assert sid is not None
         parts = sid.split("-")
         for part in parts[3:]:  # sub-authorities after S-1-5
             assert part.isdigit()
 
     def test_nonexistent_file_returns_none(self, analyzer):
-        sid = analyzer._extract_machine_sid("/nonexistent/path")
+        sid = parsing.extract_machine_sid("/nonexistent/path")
         assert sid is None
 
     def test_process_sam_hive_includes_sid(self, analyzer):
-        results = analyzer._process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
+        results = parsing.process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
         assert "machine_sid" in results
         assert results["machine_sid"].startswith("S-1-5-21-")
 
     def test_exact_sid_value_from_nist_hive(self, analyzer):
         """Pin the exact SID extracted from the NIST CFReDS SAM hive."""
-        sid = analyzer._extract_machine_sid(SAM_HIVE)
+        sid = parsing.extract_machine_sid(SAM_HIVE)
         assert sid == "S-1-5-21-4144202625-3024446806-325092953"
 
     def test_v_value_too_short_returns_none(self, analyzer):
         """V value shorter than 48 bytes (4 descriptors × 12 bytes) should return None."""
         short_v = b"\x00" * 44
-        with patch("file_enrichment_modules.registry_hive.analyzer.RegistryHive") as mock_hive_cls:
+        with patch("file_enrichment_modules.registry_hive.parsing.RegistryHive") as mock_hive_cls:
             mock_key = MagicMock()
             mock_key.get_value.return_value = short_v
             mock_hive_cls.return_value.get_key.return_value = mock_key
-            sid = analyzer._extract_machine_sid("/fake/sam")
+            sid = parsing.extract_machine_sid("/fake/sam")
             assert sid is None
 
     def test_v_value_not_bytes_returns_none(self, analyzer):
         """V value that isn't bytes should return None."""
-        with patch("file_enrichment_modules.registry_hive.analyzer.RegistryHive") as mock_hive_cls:
+        with patch("file_enrichment_modules.registry_hive.parsing.RegistryHive") as mock_hive_cls:
             mock_key = MagicMock()
             mock_key.get_value.return_value = 12345  # not bytes
             mock_hive_cls.return_value.get_key.return_value = mock_key
-            sid = analyzer._extract_machine_sid("/fake/sam")
+            sid = parsing.extract_machine_sid("/fake/sam")
             assert sid is None
 
     def test_negative_sid_offset_returns_none(self, analyzer):
@@ -518,11 +540,11 @@ class TestExtractMachineSid:
         ]
         data_region = b"\x00" * 30
         v_data = b"".join(entries) + data_region
-        with patch("file_enrichment_modules.registry_hive.analyzer.RegistryHive") as mock_hive_cls:
+        with patch("file_enrichment_modules.registry_hive.parsing.RegistryHive") as mock_hive_cls:
             mock_key = MagicMock()
             mock_key.get_value.return_value = v_data
             mock_hive_cls.return_value.get_key.return_value = mock_key
-            sid = analyzer._extract_machine_sid("/fake/sam")
+            sid = parsing.extract_machine_sid("/fake/sam")
             assert sid is None
 
     def test_zero_sub_authority_count_returns_none(self, analyzer):
@@ -552,11 +574,11 @@ class TestExtractMachineSid:
         ]
         data_region = b"\x00" * 10 + sid_binary + b"\x00" * 10
         v_data = b"".join(entries) + data_region
-        with patch("file_enrichment_modules.registry_hive.analyzer.RegistryHive") as mock_hive_cls:
+        with patch("file_enrichment_modules.registry_hive.parsing.RegistryHive") as mock_hive_cls:
             mock_key = MagicMock()
             mock_key.get_value.return_value = v_data
             mock_hive_cls.return_value.get_key.return_value = mock_key
-            sid = analyzer._extract_machine_sid("/fake/sam")
+            sid = parsing.extract_machine_sid("/fake/sam")
             assert sid is None
 
     def test_sid_descriptor_length_too_short_returns_none(self, analyzer):
@@ -570,11 +592,11 @@ class TestExtractMachineSid:
         ]
         data_region = b"\x00" * 30
         v_data = b"".join(entries) + data_region
-        with patch("file_enrichment_modules.registry_hive.analyzer.RegistryHive") as mock_hive_cls:
+        with patch("file_enrichment_modules.registry_hive.parsing.RegistryHive") as mock_hive_cls:
             mock_key = MagicMock()
             mock_key.get_value.return_value = v_data
             mock_hive_cls.return_value.get_key.return_value = mock_key
-            sid = analyzer._extract_machine_sid("/fake/sam")
+            sid = parsing.extract_machine_sid("/fake/sam")
             assert sid is None
 
     def test_sid_descriptor_points_past_end_returns_none(self, analyzer):
@@ -588,11 +610,11 @@ class TestExtractMachineSid:
         # Data region is only 20 bytes — too small for entry 1's offset+length
         data_region = b"\x00" * 20
         v_data = b"".join(entries) + data_region
-        with patch("file_enrichment_modules.registry_hive.analyzer.RegistryHive") as mock_hive_cls:
+        with patch("file_enrichment_modules.registry_hive.parsing.RegistryHive") as mock_hive_cls:
             mock_key = MagicMock()
             mock_key.get_value.return_value = v_data
             mock_hive_cls.return_value.get_key.return_value = mock_key
-            sid = analyzer._extract_machine_sid("/fake/sam")
+            sid = parsing.extract_machine_sid("/fake/sam")
             assert sid is None
 
     def test_sid_binary_bad_sub_authority_count_returns_none(self, analyzer):
@@ -621,11 +643,11 @@ class TestExtractMachineSid:
         ]
         data_region = b"\x00" * 10 + sid_binary + b"\x00" * 10
         v_data = b"".join(entries) + data_region
-        with patch("file_enrichment_modules.registry_hive.analyzer.RegistryHive") as mock_hive_cls:
+        with patch("file_enrichment_modules.registry_hive.parsing.RegistryHive") as mock_hive_cls:
             mock_key = MagicMock()
             mock_key.get_value.return_value = v_data
             mock_hive_cls.return_value.get_key.return_value = mock_key
-            sid = analyzer._extract_machine_sid("/fake/sam")
+            sid = parsing.extract_machine_sid("/fake/sam")
             assert sid is None
 
     def test_synthetic_valid_sid_round_trips(self, analyzer):
@@ -662,11 +684,11 @@ class TestExtractMachineSid:
         data_region = sd_data + sid_binary + oem_data + replica_data
         v_data = b"".join(entries) + data_region
 
-        with patch("file_enrichment_modules.registry_hive.analyzer.RegistryHive") as mock_hive_cls:
+        with patch("file_enrichment_modules.registry_hive.parsing.RegistryHive") as mock_hive_cls:
             mock_key = MagicMock()
             mock_key.get_value.return_value = v_data
             mock_hive_cls.return_value.get_key.return_value = mock_key
-            sid = analyzer._extract_machine_sid("/fake/sam")
+            sid = parsing.extract_machine_sid("/fake/sam")
             assert sid == "S-1-5-21-1000-2000-3000"
 
 
@@ -704,7 +726,7 @@ class TestFormatLsaSecretsText:
         ]
         lines = analyzer._format_lsa_secrets_text(secrets)
         text = "\n".join(lines)
-        assert "Cached Domain Credentials (DCC2): 2 account(s)" in text
+        assert "Cached Domain Credentials: 2 account(s)" in text
         assert "CORP.LOCAL\\admin" in text
         assert "$DCC2$10240#admin#aabbccdd" in text
         assert "Last Write: 2025-01-01 12:00:00" in text
@@ -859,7 +881,7 @@ class TestFormatLsaSecretsMarkdown:
             }
         ]
         md = analyzer._format_lsa_secrets_markdown(secrets)
-        assert "### Cached Domain Credentials (DCC2)" in md
+        assert "### Cached Domain Credentials" in md
         assert "**1** cached account(s)" in md
         assert "CORP.LOCAL" in md
         assert "`$DCC2$10240#admin#aabbccdd`" in md
@@ -955,3 +977,357 @@ class TestFormatLsaSecretsMarkdown:
         assert "secret_4" in md
         assert "secret_5" not in md
         assert "10 more secrets" in md
+
+
+# ---------------------------------------------------------------------------
+# pypykatz/regipy run in a killable, memory-limited child process
+# ---------------------------------------------------------------------------
+
+
+def _json_round_trip(value):
+    return json.loads(json.dumps(value))
+
+
+@pytest.fixture
+def isolated_analyzer(analyzer):
+    analyzer.dpapi_manager = MagicMock()
+    analyzer.dpapi_manager.upsert_system_credential = AsyncMock()
+    return analyzer
+
+
+class TestIsolatedParsing:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("path", "expected"), [(SAM_HIVE, "SAM"), (SYSTEM_HIVE, "SYSTEM"), (SECURITY_HIVE, "SECURITY")]
+    )
+    async def test_identify_hive_type(self, isolated_analyzer, path, expected):
+        assert await isolated_analyzer._identify_hive_type(path) == expected
+
+    @pytest.mark.asyncio
+    async def test_identify_garbage_returns_none(self, isolated_analyzer, tmp_path):
+        path = tmp_path / "garbage"
+        path.write_bytes(b"regf" + b"\xff" * 4096)
+        assert await isolated_analyzer._identify_hive_type(str(path)) is None
+
+    @pytest.mark.asyncio
+    async def test_system_hive_matches_in_process_parse(self, isolated_analyzer):
+        results = await isolated_analyzer._process_system_hive(SYSTEM_HIVE)
+        assert results["bootkey"]
+        assert results == _json_round_trip(parsing.process_system_hive(SYSTEM_HIVE))
+
+    @pytest.mark.asyncio
+    async def test_sam_hive_matches_in_process_parse(self, isolated_analyzer):
+        results = await isolated_analyzer._process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
+        assert len(results["accounts"]) > 0
+        assert results == _json_round_trip(parsing.process_sam_hive(SAM_HIVE, SYSTEM_HIVE))
+
+    @pytest.mark.asyncio
+    async def test_sam_hive_without_system_is_not_parsed(self, isolated_analyzer):
+        with patch("file_enrichment_modules.registry_hive.analyzer.run_isolated") as run:
+            results = await isolated_analyzer._process_sam_hive(SAM_HIVE, None)
+        run.assert_not_called()
+        assert results == {"accounts": [], "bootkey_available": False}
+
+    @pytest.mark.asyncio
+    async def test_security_hive_registers_dpapi_system_keys_in_the_parent(self, isolated_analyzer):
+        results = await isolated_analyzer._process_security_hive(SECURITY_HIVE, SYSTEM_HIVE, project="proj-a")
+        assert results == _json_round_trip(parsing.process_security_hive(SECURITY_HIVE, SYSTEM_HIVE))
+
+        dpapi_secrets = [s for s in results["lsa_secrets"] if s["secret_type"] == "dpapi_system"]
+        assert dpapi_secrets
+        upsert = isolated_analyzer.dpapi_manager.upsert_system_credential
+        assert [(c.args[0].machine_key.hex(), c.args[0].user_key.hex()) for c in upsert.await_args_list] == [
+            (s["machine_key"], s["user_key"]) for s in dpapi_secrets
+        ]
+        assert all(c.kwargs == {"project": "proj-a"} for c in upsert.await_args_list)
+
+    @pytest.mark.asyncio
+    async def test_security_hive_skips_malformed_dpapi_keys(self, isolated_analyzer):
+        parsed = {
+            "lsa_secrets": [
+                {"name": "DPAPI_SYSTEM", "secret_type": "dpapi_system", "machine_key": "zz", "user_key": "00"},
+                {"name": "DPAPI_SYSTEM", "secret_type": "dpapi_system", "machine_key": "01", "user_key": "02"},
+            ],
+            "cached_credentials": [],
+            "bootkey_available": True,
+        }
+        with patch("file_enrichment_modules.registry_hive.analyzer.run_isolated", AsyncMock(return_value=parsed)):
+            await isolated_analyzer._process_security_hive(SECURITY_HIVE, SYSTEM_HIVE, project="p")
+        upsert = isolated_analyzer.dpapi_manager.upsert_system_credential
+        assert [c.args[0].machine_key for c in upsert.await_args_list] == [b"\x01"]
+
+    @pytest.mark.asyncio
+    async def test_timeouts_give_error_results(self, isolated_analyzer):
+        isolation.shutdown()  # a fresh worker cannot even start within the timeout; each timeout kills it again
+        with patch("file_enrichment_modules.registry_hive.analyzer.REGISTRY_PARSE_TIMEOUT_SECONDS", 0.001):
+            assert await isolated_analyzer._identify_hive_type(SAM_HIVE) is None
+            system = await isolated_analyzer._process_system_hive(SYSTEM_HIVE)
+            sam = await isolated_analyzer._process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
+            security = await isolated_analyzer._process_security_hive(SECURITY_HIVE, SYSTEM_HIVE, project="p")
+        assert system["error"] == "Could not parse SYSTEM hive" and system["bootkey"] is None
+        assert sam["error"] == "Could not parse SAM hive" and sam["accounts"] == []
+        assert security["error"] == "Could not parse SECURITY hive" and security["lsa_secrets"] == []
+        isolated_analyzer.dpapi_manager.upsert_system_credential.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_child_failure_gives_error_result(self, isolated_analyzer):
+        failing = AsyncMock(side_effect=IsolatedCallError("MemoryError"))
+        with patch("file_enrichment_modules.registry_hive.analyzer.run_isolated", failing):
+            sam = await isolated_analyzer._process_sam_hive(SAM_HIVE, SYSTEM_HIVE)
+        assert sam["error"] == "Could not parse SAM hive"
+
+    @pytest.mark.asyncio
+    async def test_unidentifiable_hive_returns_none(self, tmp_path):
+        path = tmp_path / "garbage"
+        path.write_bytes(b"\0" * 1024)
+        harness = ModuleTestHarness()
+        harness.register_file(
+            "hive", str(path), FileEnrichedFactory.create(file_name="SAM", magic_type="MS Windows registry file")
+        )
+        async with harness.create_module(RegistryHiveAnalyzer) as module:
+            assert await module.process("hive") is None
+
+    def test_parsing_needs_no_storage(self):
+        with patch("common.storage.StorageMinio", side_effect=AssertionError("storage constructed")):
+            assert parsing.process_sam_hive(SAM_HIVE, SYSTEM_HIVE)["accounts"]
+            assert parsing.process_security_hive(SECURITY_HIVE, SYSTEM_HIVE)["lsa_secrets"]
+
+
+# ---------------------------------------------------------------------------
+# SYSTEM hive services (#126): only services installed in the current control set are reported
+# ---------------------------------------------------------------------------
+
+
+class FakeHive:
+    """A regipy RegistryHive stand-in: maps key paths to {value name: value}."""
+
+    def __init__(self, keys: dict[str, dict]):
+        self.keys = keys
+
+    def get_key(self, path):
+        if path not in self.keys:
+            raise KeyError(path)
+        values = self.keys[path]
+        return MagicMock(
+            get_value=lambda name: values.get(name),
+            iter_values=lambda: [SimpleNamespace(name=n, value=v) for n, v in values.items()],
+        )
+
+
+def services_from(keys: dict[str, dict]) -> dict[str, dict]:
+    with patch.object(parsing, "RegistryHive", return_value=FakeHive(keys)):
+        return {s["name"]: s for s in parsing.get_installed_services("/unused/SYSTEM", parsing.INTERESTING_SERVICES)}
+
+
+NTDS_VALUES = {"Type": 32, "Start": 2, "ImagePath": "%SystemRoot%\\System32\\lsass.exe", "DisplayName": "AD DS"}
+
+
+class TestSystemHiveServices:
+    def test_workstation_fixture_does_not_look_like_a_domain_controller(self):
+        names = [s["name"] for s in parsing.process_system_hive(SYSTEM_HIVE)["services"]]
+        assert "NTDS" not in names  # the fixture has a Services\NTDS key with no service values
+        assert "DNS" not in names
+        assert names == ["W32Time", "LanmanServer", "Spooler"]
+
+    def test_fixture_services_have_real_details(self):
+        services = {s["name"]: s for s in parsing.process_system_hive(SYSTEM_HIVE)["services"]}
+        assert services["Spooler"]["start_type"] == "automatic"
+        assert services["Spooler"]["image_path"].lower().endswith("spoolsv.exe")
+        assert services["W32Time"]["start_type"] == "manual"
+
+    def test_ntds_installed_in_current_control_set_is_reported(self):
+        services = services_from({"\\Select": {"Current": 2}, "\\ControlSet002\\Services\\NTDS": NTDS_VALUES})
+        assert list(services) == ["NTDS"]
+        assert services["NTDS"]["start_type"] == "automatic"
+        assert services["NTDS"]["display_name"] == "AD DS"
+        assert services["NTDS"]["status"] == "installed"
+
+    def test_ntds_only_in_a_non_current_control_set_is_not_reported(self):
+        services = services_from({"\\Select": {"Current": 2}, "\\ControlSet001\\Services\\NTDS": NTDS_VALUES})
+        assert services == {}
+
+    def test_missing_select_falls_back_to_controlset001(self):
+        services = services_from({"\\ControlSet001\\Services\\DNS": {"Start": 2, "Type": 16}})
+        assert list(services) == ["DNS"]
+
+    def test_bogus_select_value_falls_back_to_controlset001(self):
+        services = services_from({"\\Select": {"Current": "x"}, "\\ControlSet001\\Services\\DNS": {"Start": 4}})
+        assert services["DNS"]["start_type"] == "disabled"
+
+    def test_key_without_service_values_is_not_reported(self):
+        services = services_from({"\\Select": {"Current": 1}, "\\ControlSet001\\Services\\NTDS": {}})
+        assert services == {}
+
+    def test_unreadable_hive_reports_no_services(self):
+        assert parsing.get_installed_services("/nonexistent/SYSTEM", parsing.INTERESTING_SERVICES) == []
+
+
+def test_security_hive_secrets_are_read_once(tmp_path):
+    """OfflineRegistry.from_files() already decrypts the secrets and closes the hives; a second get_secrets()
+    re-read closed files and replaced registry.system with a broken object."""
+    security, system = tmp_path / "SECURITY", tmp_path / "SYSTEM"
+    security.write_bytes(b"regf")
+    system.write_bytes(b"regf")
+    secret = {"key_name": "DPAPI_SYSTEM", "machine_key": b"\x01" * 20, "user_key": b"\x02" * 20}
+    registry = MagicMock()
+    registry.system.bootkey = b"\x03" * 16
+    registry.security.to_dict.return_value = {"cached_secrets": [secret]}
+    registry.get_secrets.side_effect = ValueError("seek of closed file")
+
+    with patch.object(parsing.OfflineRegistry, "from_files", return_value=registry):
+        results = parsing.process_security_hive(str(security), str(system))
+
+    registry.get_secrets.assert_not_called()
+    dpapi = [s for s in results["lsa_secrets"] if s.get("secret_type") == "dpapi_system"]
+    assert len(dpapi) == 1
+    assert dpapi[0]["machine_key"] == ("01" * 20) and dpapi[0]["user_key"] == ("02" * 20)
+    assert results["bootkey"] == "03" * 16
+
+
+# ---------------------------------------------------------------------------
+# LSA secret naming and value rendering (#125)
+# ---------------------------------------------------------------------------
+
+
+class TestLsaSecretInfo:
+    def test_service_secret_keeps_key_name_username_and_service(self):
+        info = parsing.lsa_secret_info(
+            3,
+            {
+                "type": "LSASecretService",
+                "key_name": "_SC_BackupSvc",
+                "history": False,
+                "username": "CORP\\svc_backup",
+                "secret": "Svc-Pass-1",
+                "service": "BackupSvc",
+            },
+        )
+        assert info["name"] == "_SC_BackupSvc"
+        assert info["value"] == "Svc-Pass-1"
+        assert info["username"] == "CORP\\svc_backup"
+        assert info["service"] == "BackupSvc"
+        assert info["lsa_type"] == "LSASecretService"
+        assert "history" not in info
+
+    def test_default_password_keeps_username(self):
+        info = parsing.lsa_secret_info(
+            0, {"type": "LSASecretDefaultPassword", "key_name": "DefaultPassword", "username": "kiosk", "secret": "pw"}
+        )
+        assert (info["name"], info["username"], info["value"]) == ("DefaultPassword", "kiosk", "pw")
+
+    def test_machine_account_bytes_secret_is_hex(self):
+        nt_hash = bytes(range(16))
+        info = parsing.lsa_secret_info(
+            1,
+            {
+                "type": "LSASecretMachineAccount",
+                "key_name": "$MACHINE.ACC",
+                "history": True,
+                "username": "HOST$",
+                "secret": nt_hash,
+                "kerberos_password": b"x",
+            },
+        )
+        assert info["name"] == "$MACHINE.ACC"
+        assert info["value"] == nt_hash.hex()
+        assert info["username"] == "HOST$"
+        assert info["history"] is True
+
+    def test_raw_secret_is_hex_blob(self):
+        info = parsing.lsa_secret_info(2, {"type": "LSASecret", "key_name": "NL$KM", "raw_secret": b"\x01\x02"})
+        assert (info["name"], info["secret_type"], info["value"]) == ("NL$KM", "hex_blob", "0102")
+
+    def test_missing_key_name_falls_back_to_index(self):
+        info = parsing.lsa_secret_info(7, {"secret": "x"})
+        assert info["name"] == "cached_secret_7"
+
+    def test_non_dict_and_empty_entries(self):
+        assert parsing.lsa_secret_info(0, b"\xff")["value"] == "ff"
+        assert parsing.lsa_secret_info(1, None)["value"] is None
+
+    def test_dpapi_system_with_bad_lengths_is_generic_hex(self):
+        info = parsing.lsa_secret_info(0, {"key_name": "DPAPI_SYSTEM", "machine_key": b"\x01", "user_key": b"\x02"})
+        assert info["secret_type"] == "generic"
+        assert "b'" not in info["value"] and "01" in info["value"]
+
+    def test_fixture_service_secret_named_after_key(self):
+        results = parsing.process_security_hive(SECURITY_HIVE, SYSTEM_HIVE)
+        names = [s["name"] for s in results["lsa_secrets"]]
+        assert "_SC_OPENSSHD" in names
+        assert not any(n.startswith("cached_secret_") for n in names)
+
+    def test_generic_secret_display_shows_account_and_service(self, analyzer):
+        secret = {
+            "name": "_SC_BackupSvc",
+            "secret_type": "generic",
+            "decrypted": True,
+            "value": "Svc-Pass-1",
+            "username": "CORP\\svc_backup",
+            "service": "BackupSvc",
+        }
+        text = "\n".join(analyzer._format_lsa_secrets_text([secret]))
+        assert "_SC_BackupSvc (username: CORP\\svc_backup, service: BackupSvc): Svc-Pass-1" in text
+        md = analyzer._format_lsa_secrets_markdown([secret])
+        assert "**_SC_BackupSvc (username: CORP\\svc_backup, service: BackupSvc)**: `Svc-Pass-1`" in md
+
+
+# ---------------------------------------------------------------------------
+# DCC1 vs DCC2 hash formats (#127)
+# ---------------------------------------------------------------------------
+
+
+class TestDccHashFormats:
+    def test_dcc1_uses_mscash_formats(self):
+        entry = {"username": "tom", "hash_value": "aabb", "version": 1, "iteration": 10240}
+        assert dcc_hashes(entry) == [
+            ("Hash (DCC1, hashcat -m 1100)", "aabb:tom"),
+            ("Hash (DCC1, john mscash)", "M$tom#aabb"),
+        ]
+
+    def test_dcc2_uses_pbkdf2_format(self):
+        entry = {"username": "tom", "hash_value": "aabb", "version": 2, "iteration": 10240}
+        assert dcc_hashes(entry) == [("Hash (DCC2, hashcat -m 2100)", "$DCC2$10240#tom#aabb")]
+
+    def test_missing_hash_or_iteration(self):
+        assert dcc_hashes({"username": "tom", "hash_value": "", "version": 1}) == []
+        assert dcc_hashes({"username": "tom", "hash_value": "aabb", "version": 2, "iteration": 0}) == [("Hash", "aabb")]
+
+    def test_dcc1_display_is_not_labelled_dcc2(self, analyzer):
+        secrets = [
+            {
+                "name": "dcc",
+                "secret_type": "dcc",
+                "decrypted": True,
+                "entries": [
+                    {"domain": "OLD", "username": "xpuser", "hash_value": "aabb", "version": 1, "iteration": 10240}
+                ],
+            }
+        ]
+        text = "\n".join(analyzer._format_lsa_secrets_text(secrets))
+        md = analyzer._format_lsa_secrets_markdown(secrets)
+        for out in (text, md):
+            assert "$DCC2$" not in out
+            assert "aabb:xpuser" in out
+            assert "M$xpuser#aabb" in out
+
+    def test_parsing_keeps_dcc_version(self):
+        security = MagicMock()
+        security.to_dict.return_value = {
+            "cached_secrets": [],
+            "dcc": [
+                {"version": 1, "domain": "OLD", "username": "xp", "hash_value": b"\xaa", "iteration": 10240},
+                {"version": 2, "domain": "NEW", "username": "w10", "hash_value": b"\xbb", "iteration": 10240},
+            ],
+        }
+        security.cached_creds = []
+        registry = SimpleNamespace(system=SimpleNamespace(bootkey=b"\x09" * 16), security=security)
+        with (
+            patch.object(parsing.OfflineRegistry, "from_files", return_value=registry),
+            patch.object(parsing, "verify_lsa_key", return_value=True),
+        ):
+            results = parsing.process_security_hive(SECURITY_HIVE, SYSTEM_HIVE)
+        [dcc] = [s for s in results["lsa_secrets"] if s["secret_type"] == "dcc"]
+        assert [(e["username"], e["version"], e["hash_value"]) for e in dcc["entries"]] == [
+            ("xp", 1, "aa"),
+            ("w10", 2, "bb"),
+        ]

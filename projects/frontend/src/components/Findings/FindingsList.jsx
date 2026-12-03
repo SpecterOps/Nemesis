@@ -14,6 +14,8 @@ import {
   ALL_CATEGORIES, ALL_SEVERITIES, DEFAULT_TRIAGE_STATE, FINDINGS_PAGE_SIZE, SORT_COLUMNS, TRIAGE_SOURCES,
   TRIAGE_STATES, buildFindingsOrderBy, buildFindingsWhere, matchesAfterHumanTriage,
 } from './findingsQuery';
+import { keyboardFocusedElement } from '@/utils/inputModality';
+import { ignoreFindingsKey } from './keyboardNavigation';
 import { useFileNavigation } from './navigation';
 import { TableHeaders, TableRow } from './Table';
 
@@ -377,21 +379,29 @@ const FindingsList = () => {
   }, [openModal, select, setChecked, nav]);
 
   // ----- Keyboard -----
-  const keyState = useRef({ isModalOpen, closeModal, openModal, triage, navigateToFile, bulkAction, triageAllResults });
+  const keyState = useRef({ isModalOpen, modalFinding, closeModal, openModal, triage, navigateToFile, bulkAction, triageAllResults });
   // eslint-disable-next-line react-hooks/refs -- latest-value ref read by the window key handler
-  keyState.current = { isModalOpen, closeModal, openModal, triage, navigateToFile, bulkAction, triageAllResults };
+  keyState.current = { isModalOpen, modalFinding, closeModal, openModal, triage, navigateToFile, bulkAction, triageAllResults };
 
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if (isEditableTarget(e.target)) return;
+      if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
       if (keyState.current.bulkAction.handleKey(e)) return;
-      const { isModalOpen: modalOpen, closeModal: close } = keyState.current;
+      const ctrlA = (e.ctrlKey || e.metaKey) && !e.altKey && e.key === 'a';
+      if (!ctrlA && ignoreFindingsKey(e, document.activeElement, keyboardFocusedElement())) return;
+      const { isModalOpen: modalOpen, closeModal: close, modalFinding: shownFinding } = keyState.current;
       const n = nav.current;
 
       // The details dialog takes the key first: Esc/← only close it
       if (modalOpen && (e.key === 'Escape' || e.key === 'ArrowLeft')) {
         e.preventDefault();
         close();
+        return;
+      }
+      // → opens the file of the finding in the dialog, in or out of triage mode (the dialog says so)
+      if (modalOpen && e.key === 'ArrowRight' && !n.triage) {
+        e.preventDefault();
+        if (shownFinding) keyState.current.navigateToFile(shownFinding);
         return;
       }
       // ← with no dialog open: back to the file viewer this list was opened from
@@ -422,7 +432,6 @@ const FindingsList = () => {
 
       if (!n.triage) return;
 
-      const ctrlA = (e.ctrlKey || e.metaKey) && e.key === 'a';
       if (ctrlA && modalOpen) return;
       if (!ctrlA && !['Escape', 'ArrowUp', 'ArrowDown', 'ArrowRight', '1', '2', '3', ' '].includes(e.key)) return;
       if (e.key !== 'Escape') e.preventDefault();

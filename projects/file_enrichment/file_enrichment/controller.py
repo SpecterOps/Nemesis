@@ -1,11 +1,14 @@
 import asyncio
-import os
 from contextlib import AsyncExitStack, asynccontextmanager
 
 import file_enrichment.global_vars as global_vars
+from common.dapr_auth import dapr_stream_interceptors
 from common.db import create_connection_pool, pool_stats_logger
-from common.logger import get_logger
+from common.env_hints import warn_unknown_env
+from common.logger import WORKFLOW_CLIENT_LOG_LEVEL, get_logger
 from common.queues import (
+    DECOMPILE_OUTPUT_TOPIC,
+    DECOMPILER_PUBSUB,
     DOTNET_OUTPUT_TOPIC,
     DOTNET_PUBSUB,
     FILES_BULK_ENRICHMENT_TASK_TOPIC,
@@ -14,41 +17,45 @@ from common.queues import (
     TITUS_OUTPUT_TOPIC,
     TITUS_PUBSUB,
 )
+from common.tracing import setup_tracing
 from common.workflows.setup import set_workflow_runtime_loop, wf_runtime
 from common.workflows.tracking_service import WorkflowTrackingService
 from common.workflows.workflow_purger import WorkflowPurger
 from dapr.aio.clients import DaprClient
 from dapr.ext.fastapi import DaprApp
+from dapr.ext.workflow.aio import DaprWorkflowClient as AsyncDaprWorkflowClient
+from dapr.ext.workflow.logger.options import LoggerOptions
 from fastapi import FastAPI
 from file_enrichment.postgres_notifications import postgres_notify_listener
+from file_enrichment.settings import Settings, get_settings
 from file_linking import FileLinkingEngine
 from grpc import RpcError
 from nemesis_dpapi import DpapiManager as NemesisDpapiManager
 from nemesis_dpapi.eventing import DaprDpapiEventPublisher
 
 from .debug_utils import setup_debug_signals
+from .module_runner import ModuleRunner
 from .routes.dpapi import dpapi_background_monitor, dpapi_router
 from .routes.enrichments import router as enrichments_router
 from .routes.health import router as health_router
 from .subscriptions.bulk_enrichment import bulk_enrichment_subscription_handler
-from .subscriptions.dotnet import dotnet_subscription_handler
-from .subscriptions.file import file_subscription_handler, start_workers, stop_workers
-from .subscriptions.titus import titus_subscription_handler
+from .subscriptions.external_results import external_result_subscription_handler
+from .subscriptions.file import file_subscription_handler, start_workflow_slots, stop_workflow_slots
 from .workflow import initialize_enrichment_modules
+from .workflow_completion import publish_workflow_completion
 from .workflow_manager import WorkflowManager
 
 logger = get_logger(__name__)
 wf_runtime.start()
 
-max_workflow_execution_time = int(
-    os.getenv("MAX_WORKFLOW_EXECUTION_TIME", 300)
-)  # maximum time (in seconds) until a workflow is killed
+max_workflow_execution_time = get_settings().max_workflow_execution_time  # seconds until a workflow is killed
 
 logger.info(f"max_workflow_execution_time: {max_workflow_execution_time}")
 
 # Workflow purge interval in seconds
-workflow_purge_interval = int(os.getenv("WORKFLOW_PURGE_INTERVAL_SECONDS", "5"))
-workflow_purge_grace_seconds = int(os.getenv("WORKFLOW_PURGE_GRACE_SECONDS", "60"))
+# Dapr purges finished workflows itself (stateRetentionPolicy); this sweep handles timeouts and the DB bookkeeping
+workflow_purge_interval = get_settings().workflow_purge_interval_seconds
+workflow_purge_grace_seconds = get_settings().workflow_purge_grace_seconds
 
 
 async def cancel_task(task: asyncio.Task | None, task_name: str) -> None:
@@ -90,10 +97,17 @@ g_loop = asyncio.get_event_loop()
 set_workflow_runtime_loop(g_loop)
 
 
+async def report_timed_out_workflow(instance_id: str) -> None:
+    """Report a workflow the purger timed out as finished-but-failed (for container progress tracking)."""
+    await publish_workflow_completion(instance_id, completed=False)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """FastAPI lifespan manager for workflow runtime setup/teardown"""
     logger.info("Initializing workflow runtime...")
+    # Variables that look meant for this service but aren't read as written (typos, wrong case or underscores)
+    warn_unknown_env(Settings, logger)
 
     setup_debug_signals()
 
@@ -101,12 +115,22 @@ async def lifespan(app: FastAPI):
     set_workflow_runtime_loop(loop)
 
     async with AsyncExitStack() as stack:
-        dapr_client = await stack.enter_async_context(DaprClient())
+        # One client for the process: each new client checks sidecar health synchronously and opens a gRPC channel
+        # Its streaming DPAPI subscription needs the API token, which the SDK only sends on unary calls
+        dapr_client = await stack.enter_async_context(DaprClient(interceptors=dapr_stream_interceptors()))
+        global_vars.dapr_client = dapr_client
+        global_vars.async_workflow_client = AsyncDaprWorkflowClient(
+            logger_options=LoggerOptions(log_level=WORKFLOW_CLIENT_LOG_LEVEL),
+        )
 
         global_vars.asyncpg_pool = await create_connection_pool(dapr_client)
         global_vars.file_linking_engine = FileLinkingEngine(global_vars.asyncpg_pool)
 
         stack.push_async_callback(global_vars.asyncpg_pool.close)
+
+        # Enrichment modules run on worker threads, off this loop (set before the modules are initialized)
+        global_vars.module_runner = ModuleRunner(global_vars.asyncpg_pool)
+        stack.push_async_callback(global_vars.module_runner.aclose)
 
         dpapi_manager = await stack.enter_async_context(
             NemesisDpapiManager(
@@ -139,9 +163,7 @@ async def lifespan(app: FastAPI):
         global_vars.workflow_manager = wf_manager
 
         try:
-            postgres_notify_listener_task = asyncio.create_task(
-                postgres_notify_listener(global_vars.asyncpg_pool, global_vars.workflow_manager)
-            )
+            postgres_notify_listener_task = asyncio.create_task(postgres_notify_listener(global_vars.asyncpg_pool))
 
             background_dpapi_task = asyncio.create_task(dpapi_background_monitor(app.state.dpapi_manager))
 
@@ -153,6 +175,8 @@ async def lifespan(app: FastAPI):
                 batch_size=50,
                 interval_seconds=workflow_purge_interval,
                 purge_grace_seconds=workflow_purge_grace_seconds,
+                # A timed-out container child still counts toward its container's progress (web_api)
+                on_timeout=report_timed_out_workflow,
             )
             cleanup_dapr_workflow_state_task = asyncio.create_task(purger.run())
 
@@ -160,9 +184,7 @@ async def lifespan(app: FastAPI):
                 pool_stats_logger(global_vars.asyncpg_pool, logger, interval=30)
             )
 
-            # Start file processing workers
-            start_workers()
-            logger.info("Started file processing workers")
+            start_workflow_slots()
 
             logger.info(
                 "Workflow runtime initialized",
@@ -177,9 +199,7 @@ async def lifespan(app: FastAPI):
         finally:
             logger.info("FastAPI lifespan is shutting down...")
 
-            # Stop file processing workers
-            logger.info("Stopping file processing workers")
-            await stop_workers()
+            await stop_workflow_slots()
 
             # Cancel background tasks
             await cancel_task(background_dpapi_task, "masterkey watcher task")
@@ -192,13 +212,16 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
+setup_tracing(app, "file_enrichment")  # before the lifespan opens gRPC channels
 dapr_app = DaprApp(app)
 
 # Register subscriptions
 dapr_app.subscribe(pubsub=FILES_PUBSUB, topic=FILES_NEW_FILE_TOPIC)(file_subscription_handler)
 dapr_app.subscribe(pubsub=FILES_PUBSUB, topic=FILES_BULK_ENRICHMENT_TASK_TOPIC)(bulk_enrichment_subscription_handler)
-dapr_app.subscribe(pubsub=TITUS_PUBSUB, topic=TITUS_OUTPUT_TOPIC)(titus_subscription_handler)
-dapr_app.subscribe(pubsub=DOTNET_PUBSUB, topic=DOTNET_OUTPUT_TOPIC)(dotnet_subscription_handler)
+# Results of the external analysis services (they build the findings; one handler stores both)
+dapr_app.subscribe(pubsub=TITUS_PUBSUB, topic=TITUS_OUTPUT_TOPIC)(external_result_subscription_handler)
+dapr_app.subscribe(pubsub=DOTNET_PUBSUB, topic=DOTNET_OUTPUT_TOPIC)(external_result_subscription_handler)
+dapr_app.subscribe(pubsub=DECOMPILER_PUBSUB, topic=DECOMPILE_OUTPUT_TOPIC)(external_result_subscription_handler)
 
 # region API Routers/Endpoints
 app.include_router(dpapi_router)

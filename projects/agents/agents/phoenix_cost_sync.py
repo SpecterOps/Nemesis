@@ -6,6 +6,8 @@ import asyncpg
 import httpx
 import structlog
 from agents.litellm_startup import litellm_auth_headers
+from agents.settings import LlmSettings, PhoenixSettings
+from common.settings import load_settings
 from dapr.clients import DaprClient
 
 logger = structlog.get_logger(__name__)
@@ -186,13 +188,13 @@ async def sync_pricing_to_phoenix(model_name: str = "default") -> bool:
     """
     try:
         # Get Phoenix database URL from environment
-        phoenix_db_url = os.getenv("PHOENIX_SQL_DATABASE_URL")
+        phoenix_db_url = load_settings(PhoenixSettings).phoenix_sql_database_url
         if not phoenix_db_url:
             logger.error("PHOENIX_SQL_DATABASE_URL not set in environment")
             return False
 
         # Get LiteLLM admin key - try environment first, then Dapr
-        admin_key = os.getenv("LITELLM_ADMIN_KEY")
+        admin_key = load_settings(LlmSettings).litellm_admin_key
         if not admin_key:
             try:
                 with DaprClient() as client:

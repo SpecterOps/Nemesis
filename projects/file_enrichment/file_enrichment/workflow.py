@@ -242,49 +242,60 @@ def enrichment_pipeline_workflow(ctx: wf.DaprWorkflowContext, file_dict: dict):
 
 @wf_runtime.workflow
 def single_enrichment_workflow(ctx: wf.DaprWorkflowContext, workflow_input: dict):
-    """Lightweight workflow that runs a single enrichment module for bulk operations."""
+    """Workflow that runs one enrichment module on a file: a manual run (POST /enrichments/{name}) or a bulk re-run.
+
+    Same as the module step of the main workflow, restricted to one module: the module decides with should_process
+    whether the file applies, and its results are stored and tracked the same way. New findings are alerted; ones
+    already alerted are not again (findings.alerted_at).
+    """
+    enrichment_name = workflow_input["enrichment_name"]
+    object_id = as_uuid(workflow_input["object_id"])
+    start_time = ctx.current_utc_datetime
+
+    if not ctx.is_replaying:
+        logger.debug(
+            "Starting single enrichment workflow",
+            enrichment_name=enrichment_name,
+            object_id=object_id,
+            instance_id=ctx.instance_id,
+        )
 
     try:
-        enrichment_name = workflow_input["enrichment_name"]
-        object_id = as_uuid(workflow_input["object_id"])
-
-        if not ctx.is_replaying:
-            logger.debug(
-                "Starting single enrichment workflow",
-                enrichment_name=enrichment_name,
-                object_id=object_id,
-                instance_id=ctx.instance_id,
-            )
-
-        # Get the activity name for this enrichment
-        activity_name = f"enrich_{enrichment_name}"
-        if activity_name not in global_vars.activity_functions:
-            raise KeyError(f"Activity {activity_name} not registered")
-
-        # Run the single enrichment activity
-        result = yield ctx.call_activity(
-            global_vars.activity_functions[activity_name], input=jsonable({"object_id": object_id})
+        results = yield ctx.call_activity(
+            run_enrichment_modules, input=jsonable({"object_id": object_id, "modules": [enrichment_name]})
         )
-
+    except TaskFailedError as e:
         if not ctx.is_replaying:
-            logger.debug(
-                "Single enrichment workflow completed",
+            logger.error(
+                "Single enrichment workflow failed",
                 enrichment_name=enrichment_name,
                 object_id=object_id,
-                result=result,
-                instance_id=ctx.instance_id,
+                error_message=e.details.message,
             )
-
-        return result
-
-    except Exception as e:
-        logger.exception(
-            "Error in single enrichment workflow",
-            enrichment_name=enrichment_name if "enrichment_name" in locals() else "unknown",
-            object_id=object_id if "object_id" in locals() else "unknown",
-            error=str(e),
+        yield ctx.call_activity(
+            finalize_workflow_failure,
+            input={"error_message": str(e.details.message)[:200], "start_time": start_time.isoformat()},
         )
         raise
+
+    try:
+        yield ctx.call_activity(publish_findings_alerts, input=jsonable(object_id))
+    except TaskFailedError as e:
+        # The results are stored; a failed alert doesn't fail the run (as in the main workflow)
+        if not ctx.is_replaying:
+            logger.error("Publishing alerts failed", object_id=object_id, error_message=e.details.message)
+
+    yield ctx.call_activity(finalize_workflow_success, input={"start_time": start_time.isoformat()})
+
+    if not ctx.is_replaying:
+        logger.debug(
+            "Single enrichment workflow completed",
+            enrichment_name=enrichment_name,
+            object_id=object_id,
+            result=results,
+            instance_id=ctx.instance_id,
+        )
+    return results
 
 
 # endregion
@@ -314,14 +325,20 @@ async def initialize_enrichment_modules(dpapi_manager: DpapiManager) -> list[str
         if workflow_name in getattr(module, "workflows", [])
     }
 
+    # Module calls run on worker event loops (see module_runner), so modules get loop-safe stand-ins: a pool that
+    # resolves to the running loop's pool, and a DPAPI manager whose coroutines run on the service loop.
+    runner = global_vars.module_runner
+    module_pool = runner.pool_proxy if runner else global_vars.asyncpg_pool
+    module_dpapi_manager = runner.main_loop_proxy(dpapi_manager) if runner else dpapi_manager
+
     # janky pass-through for any modules that have a 'dpapi_manager' property
     for module in module_loader.modules.values():
         if hasattr(module, "dpapi_manager"):
-            module.dpapi_manager = dpapi_manager  # type: ignore
+            module.dpapi_manager = module_dpapi_manager  # type: ignore
 
         if hasattr(module, "asyncpg_pool"):
             logger.debug(f"Setting 'asyncpg_pool' for '{module}'")
-            module.asyncpg_pool = global_vars.asyncpg_pool  # type: ignore
+            module.asyncpg_pool = module_pool  # type: ignore
 
     # Initialize YaraRuleManager if present
     if "yara" in module_loader.modules:
@@ -329,7 +346,7 @@ async def initialize_enrichment_modules(dpapi_manager: DpapiManager) -> list[str
         if hasattr(yara_module, "rule_manager"):
             # Pass asyncpg_pool to rule_manager before initializing
             if hasattr(yara_module.rule_manager, "asyncpg_pool"):  # pyright: ignore[reportAttributeAccessIssue]
-                yara_module.rule_manager.asyncpg_pool = global_vars.asyncpg_pool  # pyright: ignore[reportAttributeAccessIssue]
+                yara_module.rule_manager.asyncpg_pool = module_pool  # pyright: ignore[reportAttributeAccessIssue]
             if hasattr(yara_module.rule_manager, "initialize"):  # pyright: ignore[reportAttributeAccessIssue]
                 await yara_module.rule_manager.initialize()  # pyright: ignore[reportAttributeAccessIssue]
 

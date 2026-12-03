@@ -25,7 +25,7 @@ def pool_with(conn):
 
 @pytest.mark.asyncio
 async def test_large_download_is_passed_through(monkeypatch):
-    rows = [("https://x/big.iso", "C:/big.iso", 13300000000000000, 13300000000000001, THREE_GIB)]
+    rows = [("https://x/page", "C:/big.iso", 13300000000000000, 13300000000000001, THREE_GIB, "https://x/big.iso")]
     monkeypatch.setattr(history, "read_untrusted_sqlite_async", AsyncMock(return_value=rows))
     conn = MagicMock(executemany=AsyncMock())
     await history._insert_history_downloads(FILE.object_id, FILE, "bob", "chrome", "/tmp/h", pool_with(conn))

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { containsLike } from '@/utils/likePattern';
 import {
   AlertTriangle,
   CheckCircle,
@@ -516,13 +517,13 @@ const Containers = () => {
       const whereConditions = [];
 
       if (filters.original_filename) {
-        whereConditions.push({ original_filename: { _ilike: `%${filters.original_filename}%` } });
+        whereConditions.push({ original_filename: { _ilike: containsLike(filters.original_filename) } });
       }
       if (filters.agent_id) {
-        whereConditions.push({ agent_id: { _ilike: `%${filters.agent_id}%` } });
+        whereConditions.push({ agent_id: { _ilike: containsLike(filters.agent_id) } });
       }
       if (filters.source) {
-        whereConditions.push({ source: { _ilike: `%${filters.source}%` } });
+        whereConditions.push({ source: { _ilike: containsLike(filters.source) } });
       }
       if (filters.status) {
         whereConditions.push({ status: { _eq: filters.status } });

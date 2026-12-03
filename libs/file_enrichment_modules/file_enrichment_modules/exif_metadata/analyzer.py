@@ -37,6 +37,24 @@ def convert_gps_to_degrees(value):
         return None
 
 
+def _altitude_ref_is_below_sea_level(ref) -> bool:
+    """GPSAltitudeRef is a BYTE where 1 means below sea level.
+
+    Pillow returns it as a one-byte bytes object (or an int); extract_exif_data
+    normalises it to an int, but accept the raw and string forms too.
+    """
+    if isinstance(ref, (bytes, bytearray)):
+        return len(ref) > 0 and ref[0] == 1
+    if isinstance(ref, str):
+        return ref in ("\x01", "1")
+    if isinstance(ref, (list, tuple)):
+        return len(ref) > 0 and _altitude_ref_is_below_sea_level(ref[0])
+    try:
+        return int(ref) == 1
+    except (TypeError, ValueError):
+        return False
+
+
 def extract_gps_info(exif_data):
     """Extract and convert GPS information from EXIF data."""
     gps_info = {}
@@ -72,10 +90,14 @@ def extract_gps_info(exif_data):
     gps_altitude = gps_data.get("GPSAltitude")
     gps_altitude_ref = gps_data.get("GPSAltitudeRef", 0)
     if gps_altitude is not None:
-        altitude = float(gps_altitude)
-        if gps_altitude_ref == 1:
-            altitude = -altitude
-        gps_info["Altitude"] = f"{altitude}m"
+        try:
+            altitude = float(gps_altitude)
+        except (TypeError, ValueError):
+            altitude = None
+        if altitude is not None:
+            if _altitude_ref_is_below_sea_level(gps_altitude_ref):
+                altitude = -altitude
+            gps_info["Altitude"] = f"{altitude}m"
 
     # Extract timestamp
     gps_datestamp = gps_data.get("GPSDateStamp")
@@ -115,6 +137,41 @@ def convert_exif_value(value):
     return value
 
 
+# Exif character-code prefixes for UserComment (Exif 2.3, section 4.6.5)
+_USER_COMMENT_CODES = {
+    b"ASCII\x00\x00\x00": "ascii",
+    b"UNICODE\x00": "utf-16",
+    b"JIS\x00\x00\x00\x00\x00": "shift_jis",
+    b"\x00" * 8: "utf-8",
+}
+
+EXIF_IFD_POINTER = 0x8769
+GPS_IFD_POINTER = 0x8825
+
+
+def decode_user_comment(value):
+    """Decode an Exif UserComment, honouring its 8-byte character-code prefix."""
+    if not isinstance(value, (bytes, bytearray)) or len(value) < 8:
+        return convert_exif_value(value)
+    codec = _USER_COMMENT_CODES.get(bytes(value[:8]))
+    if codec is None:
+        return convert_exif_value(value)
+    body = bytes(value[8:])
+    if codec == "utf-16":
+        # Byte order follows the TIFF header; try a BOM, then both orders.
+        codec = "utf-16" if body[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-16-le"
+    return body.decode(codec, errors="replace").rstrip("\x00 ")
+
+
+def _merge_ifd(exif_dict, ifd):
+    for tag_id, value in ifd.items():
+        tag_name = TAGS.get(tag_id, tag_id)
+        if tag_name == "UserComment":
+            exif_dict[tag_name] = decode_user_comment(value)
+        else:
+            exif_dict[tag_name] = convert_exif_value(value)
+
+
 def extract_exif_data(image):
     """Extract EXIF data from PIL Image object."""
     exif_dict = {}
@@ -125,19 +182,29 @@ def extract_exif_data(image):
         if not exif_data:
             return exif_dict
 
-        # Extract basic EXIF tags
-        for tag_id, value in exif_data.items():
-            tag_name = TAGS.get(tag_id, tag_id)
-            exif_dict[tag_name] = convert_exif_value(value)
+        # IFD0 tags. getexif() only returns IFD0; the Exif and GPS sub-IFDs are
+        # only present as pointer tags and must be read with get_ifd().
+        _merge_ifd(exif_dict, exif_data)
+
+        # Exif sub-IFD: DateTimeOriginal, ExposureTime, FNumber, ISO, LensModel, ...
+        if EXIF_IFD_POINTER in exif_data:
+            exif_ifd = exif_data.get_ifd(EXIF_IFD_POINTER)
+            _merge_ifd(exif_dict, exif_ifd)
+            exif_dict.pop("ExifOffset", None)
+            exif_dict.pop("ExifInteroperabilityOffset", None)
 
         # Extract GPS info if present
-        if "GPSInfo" in exif_dict:
+        if GPS_IFD_POINTER in exif_data:
             gps_data = {}
-            gps_raw = exif_data.get_ifd(0x8825)  # GPS IFD
+            gps_raw = exif_data.get_ifd(GPS_IFD_POINTER)
 
             for tag_id, value in gps_raw.items():
                 tag_name = GPSTAGS.get(tag_id, tag_id)
-                gps_data[tag_name] = convert_exif_value(value)
+                if tag_name == "GPSAltitudeRef" and isinstance(value, (bytes, bytearray)) and len(value) == 1:
+                    # BYTE tag: keep it numeric (0 = above, 1 = below sea level)
+                    gps_data[tag_name] = value[0]
+                else:
+                    gps_data[tag_name] = convert_exif_value(value)
 
             exif_dict["GPSInfo"] = gps_data
 

@@ -8,7 +8,7 @@
             "name": "CLI: Mythic Connector",
             "type": "debugpy",
             "request": "launch",
-            "module": "cli",
+            "module": "nemesis_cli",
             "console": "integratedTerminal",
             "justMyCode": false,
             "args": [

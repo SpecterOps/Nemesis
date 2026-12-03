@@ -9,22 +9,21 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
-import plyvel
 import pytest
 import yaml
-from cli.cobaltstrike_connector import cobaltstrike_connector as cs
-from cli.collector_state import collector_state_path
-from cli.config import CobaltStrikeConfig, MythicConfig, OutflankConfig, load_config
-from cli.mythic_connector.config import MythicConfig as RuntimeMythicConfig
-from cli.mythic_connector.config import UsernamePasswordCredential, get_settings
-from cli.mythic_connector.handlers import FileHandler
-from cli.mythic_connector.sync import SyncService
-from cli.stage1_connector import stage1_connector as stage1
-from common.models2.api import FileWithMetadataResponse
-from dynaconf import ValidationError as SettingsValidationError
+from nemesis_cli.cobaltstrike_connector import cobaltstrike_connector as cs
+from nemesis_cli.collector_state import collector_state_path
+from nemesis_cli.config import CobaltStrikeConfig, MythicConfig, OutflankConfig, load_config
+from nemesis_cli.kvstore import KVStore
+from nemesis_cli.mythic_connector.config import MythicConfig as RuntimeMythicConfig
+from nemesis_cli.mythic_connector.config import UsernamePasswordCredential, get_settings
+from nemesis_cli.mythic_connector.handlers import FileHandler
+from nemesis_cli.mythic_connector.sync import SyncService
+from nemesis_cli.shared.api import FileWithMetadataResponse
+from nemesis_cli.stage1_connector import stage1_connector as stage1
 from pydantic import ValidationError
 
-SETTINGS_DIR = Path(__file__).resolve().parent.parent
+SETTINGS_DIR = Path(__file__).resolve().parent.parent / "nemesis_cli" / "examples"
 
 
 @pytest.mark.parametrize("model", [CobaltStrikeConfig, OutflankConfig, MythicConfig])
@@ -40,16 +39,8 @@ def test_invalid_agent_id(model, agent_id):
 def mythic_settings(tmp_path, monkeypatch, agent_id):
     # Keep tests independent of local credentials and environment overrides.
     for key in list(os.environ):
-        if key.startswith("MYTHIC_SYNC_"):
+        if key.startswith("NEMESIS_MYTHIC__"):
             monkeypatch.delenv(key)
-    from cli.mythic_connector import config
-
-    original_dynaconf = config.Dynaconf
-
-    def without_dotenv(**kwargs):
-        return original_dynaconf(**{**kwargs, "load_dotenv": False})
-
-    monkeypatch.setattr(config, "Dynaconf", without_dotenv)
     data = yaml.safe_load((SETTINGS_DIR / "settings_mythic.yaml").read_text())
     data["mythic"].pop("agent_id", None)
     if agent_id is not ...:
@@ -63,7 +54,7 @@ def mythic_settings(tmp_path, monkeypatch, agent_id):
 
 @pytest.mark.parametrize("agent_id", ["", " \t\n", None, 123])
 def test_mythic_loader_rejects_invalid_id(tmp_path, monkeypatch, agent_id):
-    with pytest.raises(SettingsValidationError):
+    with pytest.raises(ValidationError):
         mythic_settings(tmp_path, monkeypatch, agent_id)
 
 
@@ -127,7 +118,7 @@ async def test_configured_collectors_upload_and_isolate_state(tmp_path, monkeypa
     data[framework].append({**entry, "url": "https://second.local:7443"})
     config_path = tmp_path / "settings.yaml"
     config_path.write_text(yaml.safe_dump(data))
-    cfg = load_config(str(config_path))
+    cfg = load_config(str(config_path), framework)
     client = MagicMock()
     client.authenticate = AsyncMock(return_value=True)
     client.get_project_info = AsyncMock(return_value={"name": "assessment"})
@@ -187,9 +178,9 @@ async def test_configured_collectors_upload_and_isolate_state(tmp_path, monkeypa
     logged = {r.args[-1] for r in caplog.records if "connector state for" in r.msg}
     assert logged == {d.resolve() for d in (tmp_path / "cache").iterdir()}
     # Setup closes the databases; both reopen with their own persisted records.
-    for directory in (tmp_path / "cache").iterdir():
-        with plyvel.DB(str(directory)) as db:
-            assert db.get(b"download:1") is not None
+    for path in (tmp_path / "cache").iterdir():
+        with KVStore(path) as db:
+            assert db.get("download:1") is not None
 
 
 @pytest.mark.asyncio
@@ -230,16 +221,15 @@ def test_state_identity_and_safe_paths(tmp_path, component):
     assert original != collector_state_path(tmp_path, **{**identity, component: "different"})
 
 
-def test_legacy_database_is_retained(tmp_path):
-    root = tmp_path / "legacy"
-    with plyvel.DB(str(root), create_if_missing=True) as db:
-        db.put(b"download:1", b"legacy record")
-    state = collector_state_path(root, "cobaltstrike", "https://c2.local", "assessment", "cobaltstrike")
-    with plyvel.DB(str(state), create_if_missing=True) as db:
-        assert db.get(b"download:1") is None
-        db.put(b"download:1", b"instance record")
-    with plyvel.DB(str(root)) as db:
-        assert db.get(b"download:1") == b"legacy record"
+def test_state_files_are_separate_per_instance(tmp_path):
+    first = collector_state_path(tmp_path, "cobaltstrike", "https://c2.local", "assessment", "cobaltstrike")
+    second = collector_state_path(tmp_path, "cobaltstrike", "https://c2.local", "assessment", "other")
+    with KVStore(first) as db:
+        db.put("download:1", "first")
+    with KVStore(second) as db:
+        assert db.get("download:1") is None
+    with KVStore(first) as db:
+        assert db.get("download:1") == b"first"
 
 
 def test_new_state_root_is_private(tmp_path):

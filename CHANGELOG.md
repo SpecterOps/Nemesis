@@ -8,12 +8,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Configurable `agent_id` for the Mythic, Outflank, and Cobalt Strike connectors to distinguish C2 instances (#111, #112 by @IC3-512)
+- CLI is a pip package, `specterops-nemesis` (Python 3.13+), with one `nemesis` command
+- `nemesis start/stop/clean/status/logs` replace `tools/nemesis-ctl.sh`, with `--wait` and CPU-sized file-enrichment replicas
+- `nemesis init` deploys prod without a repo checkout ([docs](projects/cli/README.md#deploying-without-a-checkout))
+- `nemesis.toml` deploy settings and `nemesis config init/show` ([where each setting lives](docs/configuration.md))
+- Release-tagged images (`vX.Y.Z`); `NEMESIS_IMAGE_TAG` selects them
+- CLI support for macOS
+- Connectors find `settings_<connector>.yaml` without `--config`; `--showconfig` prints an example
+- Connector `agent_id` to tell C2 instances apart (#111, #112 by @IC3-512)
+- CA file option for every CLI command and connector; `-k` for `--ignore-cert-errors`
+- Decompiler service: decompile PEs with [kuna](https://github.com/noelo-Lab/kuna), PDBs from symbol stores managed in Settings
+- Egress proxy ([VEY](https://github.com/VEY-OSS/vey)) as the only route to the internet, with per-role allowlists ([docs](docs/network.md))
+- Configurable time and memory limits for modules and parsers ([docs](docs/enrichment_configuration.md#module-timeouts-and-parser-limits))
+- End-to-end tracing of file deliveries
+- Original file times and ownership are kept
+- Warnings for old or misspelled Nemesis env vars
+- Parsers: .NET, PE signatures/TLS/exports, more certificate formats and private keys, KeePass 1.x, `unattend.xml`, more GPP files, EVTX scheduled-task events, encrypted archive members
+- DPAPI masterkeys are verified; conflicting keys become findings
+- UI: server-side paging for Files, Findings, Chromium and DPAPI; shared data table; low-storage warning; queue health on the dashboard
+- `YARA_MAX_MATCHES_PER_PATTERN` (default 10000)
+- Helm: NetworkPolicies, a ServiceAccount per app, `fileEnrichment.extraEnv`
+- Opt-in smoke test suite (`tests/smoke`)
 
 ### Changed
 
-- The Cobalt Strike connector's default `agent_id` is now `cobaltstrike` (was `Cobalt Strike`)
-- Connector processing state is now kept per framework, URL, project, and `agent_id`, and defaults to `~/.local/state/nemesis/connectors`. After upgrading, previously collected downloads may be uploaded once more.
+- `tools/nemesis-ctl.sh` is deprecated
+- Connector state is in SQLite (no native deps), per framework, URL, project and `agent_id`; previously collected downloads may upload once more
+- Cobalt Strike's default `agent_id` is `cobaltstrike`
+- Modules run with per-file time limits; heavy parsers run in killable processes
+- Every file needs a `source` (default `unknown://unknown`); DPAPI data is scoped to a project
+- Manual and bulk enrichment run as single-module workflows
+- Failing pub/sub messages are retried, then dead-lettered
+- Re-running a module replaces its transforms
+- Alerting starts without waiting for Hasura or agents
+- Settings use pydantic-settings; connectors no longer use dynaconf
+- `DOCUMENTCONVERSION_WORKERS` is now `DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS`; `MCP_MAX_RESULTS` defaults to 100
+- Grafana Alloy replaces Promtail; neither Alloy nor Traefik mounts the Docker socket
+- Dapr 1.19.2, Debian 13, Java 21, Node 24, Go 1.27, .NET 11, Tika 4.2.0, Titus v1.3.0, Traefik v3.8.0, Gotenberg 9.9.0 and other upgrades
+- Workflow, database and UI performance work
+
+### Removed
+
+- Default `n:n` login, shipped TLS key and default passwords
+- `tools/tests` scripts, `/llm_enrichments` route, `file_enriched` topic, unused env vars, unrouted Agents and Titus pages
+
+### Fixed
+
+- Many parser fixes (Chromium, DPAPI, EVTX, PDF, Office, keytab, KeePass, PuTTY, SAM/LSA, certificates, .NET and more; see the linked issues in the history)
+- Findings are stored and alerted once on redelivery
+- Titus and .NET no longer retry hopeless files forever
+- Bulk enrichment failed every task
+- JSON views rounded integers above 2^53
+- SeaweedFS used up to 200% CPU while idle (#120)
+- File page tab bar overflowed with many tabs (#110)
+- Various UI bugs
+
+### Security
+
+- No default credentials: secrets are generated on first start; requests are rate-limited
+- Per-deployment self-signed TLS certificate; TLS 1.2 forward-secret AEAD ciphers only
+- Dapr sidecars need the API token; apps read only their own secrets
+- RabbitMQ and LiteLLM UIs are behind the Nemesis login; cross-site requests are blocked; HTTPS only
+- The browser no longer gets the Hasura admin secret
+- CLI and connectors verify TLS certificates
+- Compose services are on internal networks; Helm uses an internal-only DNS resolver
+- All internet egress goes through the authenticated, allowlisted egress proxy
+- Gotenberg is sandboxed; a PDF-report SSRF and a Java4Shell-vulnerable JRE are fixed
+- Crafted files can no longer hang or exhaust enrichment (archive, decompression-bomb, KDF and ReDoS limits)
+- Helm: no ServiceAccount reads Secrets; pods don't mount API tokens
+- Debug ports bind to localhost; `.env` stays out of the frontend; SVG previews open as text
+- Other audit and Dependabot fixes
 
 ## [2.2.3]
 

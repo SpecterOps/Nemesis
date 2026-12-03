@@ -107,16 +107,17 @@ Additionally, each credential type includes detailed descriptions explaining:
 DPAPI data tables support CSV export for external analysis:
 
 1. Use the table interface to filter and search desired records
-2. Click the "Download CSV" button in the top-right of each tab
-3. All currently visible/filtered records will be exported
+2. Click the "Download CSV" button in the table's toolbar
+3. Every record matching the current search and filters is exported (all pages, not only the one shown)
+
+The Master Keys and Domain Backup Keys tables have the same search, filters, sorting, column summaries and paging as
+the Chromium tables (see [Chromium: Table Features](chromium.md#table-features)). The Plaintext Key SHA1 column
+filters by its leading hex digits (`=` and all 40 digits for an exact match).
 
 ### Copy Operations
 
-Individual records or entire result sets can be copied to clipboard:
-
-- **Single Row**: Double-click any table row to copy all fields
-- **Multiple Rows**: Select rows and use Ctrl+C (or Cmd+C on Mac)
-- **Filtered Results**: Copy button will copy all currently visible records
+Click a cell, then press Ctrl+C (Cmd+C on Mac) or its copy button to copy the cell's full value. Hovering a cut-off
+cell shows its full content.
 
 ## Integration with Other Nemesis Components
 
@@ -133,7 +134,7 @@ DPAPI artifacts are automatically processed when:
 `POST /api/dpapi/credentials` takes the same credential types. Every request must include a non-empty `project`:
 
 ```bash
-curl -k -u n:n -H 'Content-Type: application/json' https://nemesis:7443/api/dpapi/credentials \
+curl -k -u "nemesis:$NEMESIS_PASSWORD" -H 'Content-Type: application/json' https://nemesis:7443/api/dpapi/credentials \
   -d '{"type": "dpapi_system", "project": "ASSESS-123", "value": "<80 hex characters>"}'
 ```
 

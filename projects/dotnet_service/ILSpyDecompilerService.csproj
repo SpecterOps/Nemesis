@@ -3,12 +3,21 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <WarningsAsErrors>nullable</WarningsAsErrors>
     <ServerGarbageCollection>true</ServerGarbageCollection>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <InvariantGlobalization>true</InvariantGlobalization>
     <NeutralLanguage>en-US</NeutralLanguage>
     <ManageCentralPackageVersionsAutomatically>false</ManageCentralPackageVersionsAutomatically>
   </PropertyGroup>
+
+  <!-- The test project lives in tests/ and builds separately -->
+  <ItemGroup>
+    <Compile Remove="tests/**" />
+    <Content Remove="tests/**" />
+    <None Remove="tests/**" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Dapr.AspNetCore" Version="1.19.1" />

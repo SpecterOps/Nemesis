@@ -5,6 +5,7 @@ import csv
 import io
 import sqlite3
 import time
+import tracemalloc
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -12,7 +13,7 @@ import pytest
 from file_enrichment_modules.chromium_cookies.analyzer import ChromeCookiesParser
 from file_enrichment_modules.chromium_history.analyzer import ChromeHistoryParser
 from file_enrichment_modules.chromium_logins.analyzer import ChromeLoginsParser
-from file_enrichment_modules.sqlite.analyzer import SqliteParser, get_table_data
+from file_enrichment_modules.sqlite.analyzer import MAX_VALUE_CHARS, SqliteParser, get_table_data, safe_str_conversion
 
 from tests.harness import FileEnrichedFactory, ModuleTestHarness
 
@@ -81,12 +82,13 @@ def capture_uploads(harness) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
-async def test_crafted_cookies_view_passes_detection(tmp_path):
+async def test_crafted_cookies_view_fails_detection(tmp_path):
+    """Detection checks the schema itself, so a view and a decoy table no longer pass for cookies."""
     harness = ModuleTestHarness()
     path = crafted_cookies(tmp_path / "Cookies")
     register(harness, "crafted", path, "Cookies")
     async with harness.create_module(ChromeCookiesParser) as module:
-        assert await module.should_process("crafted", path) is True
+        assert await module.should_process("crafted", path) is False
 
 
 @pytest.mark.asyncio
@@ -278,3 +280,170 @@ def test_get_table_data_reports_other_errors():
     finally:
         conn.close()
     assert "no such table" in data["error"]
+
+
+# --- detection reads only the schema, not the whole file ---
+
+LOGIN_COLUMNS = (
+    "origin_url, username_value, signon_realm, date_created, date_last_used, date_password_modified, "
+    "times_used, password_value"
+)
+CHROMIUM_SCHEMAS = {
+    "Cookies": (ChromeCookiesParser, real_cookies),
+    "Login Data": (
+        ChromeLoginsParser,
+        lambda path: make_db(
+            path,
+            f"CREATE TABLE logins ({LOGIN_COLUMNS})",
+            "CREATE TABLE insecure_credentials (parent_id, insecurity_type)",
+        ),
+    ),
+    "History": (
+        ChromeHistoryParser,
+        lambda path: make_db(
+            path,
+            "CREATE TABLE urls (url, title, visit_count, last_visit_time)",
+            "CREATE TABLE downloads_url_chains (id, chain_index, url)",
+            "CREATE TABLE downloads_slices (download_id, offset, received_bytes)",
+        ),
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("file_name", list(CHROMIUM_SCHEMAS))
+async def test_chromium_databases_are_detected(tmp_path, file_name):
+    module_class, build = CHROMIUM_SCHEMAS[file_name]
+    harness = ModuleTestHarness()
+    path = build(tmp_path / file_name)
+    register(harness, "real", path, file_name)
+    async with harness.create_module(module_class) as module:
+        assert await module.should_process("real", path) is True
+        # Without a local path the module downloads the file first
+        assert await module.should_process("real") is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("file_name", list(CHROMIUM_SCHEMAS))
+async def test_other_sqlite_databases_are_not_detected(tmp_path, file_name):
+    module_class, _ = CHROMIUM_SCHEMAS[file_name]
+    harness = ModuleTestHarness()
+    # The table names appear in the file, but only as data
+    path = make_db(
+        tmp_path / file_name,
+        "CREATE TABLE notes (body)",
+        "INSERT INTO notes VALUES ('CREATE TABLE cookies CREATE UNIQUE INDEX cookies_unique_index "
+        "CREATE TABLE logins CREATE TABLE insecure_credentials "
+        "CREATE TABLE downloads_url_chains CREATE TABLE downloads_slices')",
+    )
+    register(harness, "other", path, file_name)
+    async with harness.create_module(module_class) as module:
+        assert await module.should_process("other", path) is False
+
+
+@pytest.mark.asyncio
+async def test_corrupt_sqlite_file_is_not_detected(tmp_path):
+    harness = ModuleTestHarness()
+    path = tmp_path / "Cookies"
+    path.write_bytes(b"SQLite format 3\x00" + b"\xff" * 8192)
+    register(harness, "corrupt", str(path), "Cookies")
+    async with harness.create_module(ChromeCookiesParser) as module:
+        assert await module.should_process("corrupt", str(path)) is False
+
+
+@pytest.mark.asyncio
+async def test_detection_finds_a_schema_stored_deep_in_the_file(tmp_path):
+    """Schema pages added after the data sit far from the start, where a prefix scan would miss them."""
+    harness = ModuleTestHarness()
+    path = make_db(
+        tmp_path / "Cookies",
+        "CREATE TABLE filler (x)",
+        "INSERT INTO filler VALUES (zeroblob(4000000))",
+        *[f"CREATE TABLE pad_{i} ({', '.join(f'column_{i}_{j}' for j in range(40))})" for i in range(60)],
+        f"CREATE TABLE cookies ({COOKIE_COLUMNS})",
+        "CREATE UNIQUE INDEX cookies_unique_index ON cookies (host_key, name, path)",
+    )
+    with open(path, "rb") as f:
+        assert f.read().find(b"CREATE TABLE cookies") > 4_000_000
+    register(harness, "deep", path, "Cookies")
+    async with harness.create_module(ChromeCookiesParser) as module:
+        assert await module.should_process("deep", path) is True
+
+
+@pytest.mark.asyncio
+async def test_detection_does_not_load_a_large_file(tmp_path):
+    harness = ModuleTestHarness()
+    path = make_db(
+        tmp_path / "History",
+        "CREATE TABLE blobs (x)",
+        *["INSERT INTO blobs VALUES (randomblob(5000000))" for _ in range(8)],
+    )
+    register(harness, "large", path, "History")
+    async with harness.create_module(ChromeHistoryParser) as module:
+        tracemalloc.start()
+        try:
+            assert await module.should_process("large", path) is False
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+    # Reading the 40 MB file into memory would peak above 40 MB
+    assert peak < 5_000_000
+
+
+# --- generated columns and large values ---
+
+
+@pytest.mark.asyncio
+async def test_generated_column_cookies_fail_fast_with_bounded_memory(tmp_path):
+    harness = ModuleTestHarness()
+    path = make_db(
+        tmp_path / "Cookies",
+        f"CREATE TABLE cookies ({COOKIE_COLUMNS.replace('encrypted_value', 'encrypted_value BLOB AS (zeroblob(100000000)) VIRTUAL')})",
+        "CREATE UNIQUE INDEX cookies_unique_index ON cookies (host_key, name, path)",
+        *[f"INSERT INTO cookies (host_key, name, path) VALUES ('h{i}', 'n', '/')" for i in range(5)],
+    )
+    register(harness, "bomb", path, "Cookies")
+    with patch("file_enrichment_modules.chromium_cookies.analyzer.process_chromium_cookies", new=AsyncMock()):
+        async with harness.create_module(ChromeCookiesParser) as module:
+            tracemalloc.start()
+            try:
+                result = await asyncio.wait_for(module.process("bomb", path), timeout=10)
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+    assert result is None  # logged and skipped, not a crash
+    assert peak < 50_000_000
+
+
+@pytest.mark.asyncio
+async def test_sqlite_analyzer_skips_generated_columns_and_truncates_values(tmp_path):
+    harness = ModuleTestHarness()
+    path = make_db(
+        tmp_path / "data.db",
+        "CREATE TABLE bomb (a, b BLOB AS (zeroblob(100000000)) VIRTUAL)",
+        "INSERT INTO bomb (a) VALUES (1)",
+        "CREATE TABLE big (t, b)",
+        "INSERT INTO big VALUES (printf('%.*c', 100000, 'x'), randomblob(100000))",
+        "CREATE TABLE huge (x)",
+        "INSERT INTO huge VALUES (zeroblob(20000000))",
+        "CREATE TABLE small (x)",
+        "INSERT INTO small VALUES ('ok')",
+    )
+    register(harness, "db", path, "data.db")
+    async with harness.create_module(SqliteParser) as module:
+        result = await asyncio.wait_for(module.process("db", path), timeout=10)
+    assert result is not None
+    assert result.results["bomb"]["error"] == "generated columns: b"
+    assert result.results["huge"]["error"] == "string or blob too big"
+    text, blob = result.results["big"]["data"][0]
+    assert text.startswith("x" * MAX_VALUE_CHARS) and text.endswith(f"...[{100000 - MAX_VALUE_CHARS} more]")
+    assert blob.startswith("<binary:") and blob.endswith("more bytes]") and len(blob) < 2 * MAX_VALUE_CHARS
+    assert result.results["small"]["data"] == [["ok"]]
+
+
+def test_safe_str_conversion_keeps_short_values():
+    assert safe_str_conversion(None) == "NULL"
+    assert safe_str_conversion(42) == "42"
+    assert safe_str_conversion(b"text") == "text"
+    assert safe_str_conversion(b"\xff\x00") == "<binary:/wA=>"
+    assert safe_str_conversion("y" * MAX_VALUE_CHARS) == "y" * MAX_VALUE_CHARS

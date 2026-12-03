@@ -2,6 +2,7 @@
 import struct
 import tempfile
 import uuid
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -13,6 +14,35 @@ from file_enrichment_modules.kdbx.keepass2john import process_database
 from file_enrichment_modules.module_loader import EnrichmentModule
 
 logger = get_logger(__name__)
+
+# File signatures: both formats share the first; the second tells KeePass 1.x (KDB) from 2.x (KDBX).
+KEEPASS_SIGNATURE_1 = 0x9AA2D903
+KDB_SIGNATURE_2 = 0xB54BFB65
+KDBX_SIGNATURE_2 = 0xB54BFB67
+KDBX_PRERELEASE_SIGNATURE_2 = 0xB54BFB66
+
+# KeePass 1.x header flags
+KDB_FLAG_AES = 0x2
+KDB_FLAG_TWOFISH = 0x8
+
+
+def keepass_format(file_path: str) -> str | None:
+    """Return "kdb" (KeePass 1.x), "kdbx" (KeePass 2.x) or None, from the file signature."""
+    try:
+        with open(file_path, "rb") as f:
+            header = f.read(8)
+    except OSError:
+        return None
+    if len(header) < 8:
+        return None
+    sig1, sig2 = struct.unpack("<II", header)
+    if sig1 != KEEPASS_SIGNATURE_1:
+        return None
+    if sig2 == KDB_SIGNATURE_2:
+        return "kdb"
+    if sig2 in (KDBX_SIGNATURE_2, KDBX_PRERELEASE_SIGNATURE_2):
+        return "kdbx"
+    return None
 
 
 def get_encryption_algorithm_name(uuid_str: str) -> str:
@@ -46,6 +76,7 @@ def parse_kdbx_file(file_path: str) -> dict[str, Any]:
     parsed_data = {
         "is_encrypted": True,  # KDBX files are always encrypted
         "encryption_hash": None,
+        "format": None,
         "format_version": None,
         "major_version": None,
         "minor_version": None,
@@ -60,78 +91,19 @@ def parse_kdbx_file(file_path: str) -> dict[str, Any]:
     }
 
     try:
+        file_format = keepass_format(file_path)
+        if file_format is None:
+            parsed_data["error"] = "Invalid KDBX file signatures"
+            return parsed_data
+
         with open(file_path, "rb") as f:
-            # Read and verify KDBX signatures
-            sig1 = struct.unpack("<I", f.read(4))[0]
-            sig2 = struct.unpack("<I", f.read(4))[0]
-
-            if sig1 != 0x9AA2D903 or sig2 != 0xB54BFB67:
-                parsed_data["error"] = "Invalid KDBX file signatures"
-                return parsed_data
-
-            # Read format version
-            version = struct.unpack("<I", f.read(4))[0]
-            parsed_data["format_version"] = version
-            parsed_data["major_version"] = (version >> 16) & 0xFFFF
-            parsed_data["minor_version"] = version & 0xFFFF
-
-            # Parse header fields
-            header_data = {}
-            while True:
-                # Read field ID (1 byte)
-                field_id_bytes = f.read(1)
-                if not field_id_bytes:  # EOF reached
-                    break
-                field_id = struct.unpack("<B", field_id_bytes)[0]
-
-                # Read field size (4 bytes)
-                field_size_bytes = f.read(4)
-                if len(field_size_bytes) < 4:  # Not enough data
-                    break
-                field_size = struct.unpack("<I", field_size_bytes)[0]
-
-                # Read field data
-                field_data = f.read(field_size)
-                if len(field_data) < field_size:  # Not enough data
-                    break
-
-                if field_id == 0:  # End of header
-                    break
-                elif field_id == 2:  # Encryption algorithm
-                    if len(field_data) >= 16:
-                        encryption_uuid = uuid.UUID(bytes=field_data[:16])
-                        uuid_str = str(encryption_uuid)
-                        parsed_data["encryption_algorithm"] = get_encryption_algorithm_name(uuid_str)
-                elif field_id == 3:  # Compression algorithm
-                    if len(field_data) >= 4:
-                        compression = struct.unpack("<I", field_data[:4])[0]
-                        parsed_data["compression_algorithm"] = "GZip" if compression == 1 else "None"
-                elif field_id == 4:  # Master seed
-                    parsed_data["master_seed"] = field_data.hex()
-                elif field_id == 11:  # KDF parameters (KDBX 4.x)
-                    kdf_params = parse_variant_dictionary(field_data)
-                    if "$UUID" in kdf_params:
-                        kdf_uuid = kdf_params["$UUID"]
-                        if isinstance(kdf_uuid, bytes) and len(kdf_uuid) >= 16:
-                            uuid_str = str(uuid.UUID(bytes=kdf_uuid[:16]))
-                            parsed_data["kdf_algorithm"] = get_kdf_algorithm_name(uuid_str)
-                    if "R" in kdf_params:
-                        parsed_data["kdf_rounds"] = kdf_params["R"]
-                    if "M" in kdf_params:
-                        parsed_data["kdf_memory"] = kdf_params["M"]
-                    if "P" in kdf_params:
-                        parsed_data["kdf_parallelism"] = kdf_params["P"]
-                    if "S" in kdf_params:
-                        parsed_data["transform_seed"] = (
-                            kdf_params["S"].hex() if isinstance(kdf_params["S"], bytes) else kdf_params["S"]
-                        )
-                elif field_id == 5:  # Transform seed (KDBX 3.x)
-                    parsed_data["transform_seed"] = field_data.hex()
-                elif field_id == 6:  # Transform rounds (KDBX 3.x)
-                    if len(field_data) >= 8:
-                        parsed_data["kdf_rounds"] = struct.unpack("<Q", field_data[:8])[0]
-
-                header_data[field_id] = field_data
+            f.seek(8)  # past the signatures
+            if file_format == "kdb":
+                parsed_data["format"] = "KeePass 1.x (KDB)"
+                _parse_kdb_header(f, parsed_data)
+            else:
+                parsed_data["format"] = "KeePass 2.x (KDBX)"
+                _parse_kdbx_header(f, parsed_data)
 
         # Generate hash for cracking
         try:
@@ -146,6 +118,122 @@ def parse_kdbx_file(file_path: str) -> dict[str, Any]:
         parsed_data["error"] = f"Error parsing KDBX file: {str(e)}"
 
     return parsed_data
+
+
+def _parse_kdb_header(f, parsed_data: dict[str, Any]) -> None:
+    """Read the fixed 124-byte KeePass 1.x header (after the signatures) into ``parsed_data``."""
+    header = f.read(116)
+    if len(header) < 116:
+        raise ValueError("Truncated KeePass 1.x header")
+    flags, version = struct.unpack_from("<II", header, 0)
+    final_random_seed = header[8:24]
+    transform_seed = header[80:112]
+    (rounds,) = struct.unpack_from("<I", header, 112)
+
+    parsed_data["format_version"] = version
+    parsed_data["major_version"] = (version >> 16) & 0xFFFF
+    parsed_data["minor_version"] = version & 0xFFFF
+    if flags & KDB_FLAG_AES:
+        parsed_data["encryption_algorithm"] = "AES-256"
+    elif flags & KDB_FLAG_TWOFISH:
+        parsed_data["encryption_algorithm"] = "Twofish"
+    parsed_data["kdf_algorithm"] = "AES-KDF"
+    parsed_data["kdf_rounds"] = rounds
+    parsed_data["master_seed"] = final_random_seed.hex()
+    parsed_data["transform_seed"] = transform_seed.hex()
+
+
+def _parse_kdbx_header(f, parsed_data: dict[str, Any]) -> None:
+    """Read the KeePass 2.x version and TLV header fields (after the signatures) into ``parsed_data``."""
+    # Read format version
+    version = struct.unpack("<I", f.read(4))[0]
+    parsed_data["format_version"] = version
+    parsed_data["major_version"] = (version >> 16) & 0xFFFF
+    parsed_data["minor_version"] = version & 0xFFFF
+
+    # KDBX 3.x header fields carry a 2-byte size, KDBX 4.x a 4-byte size.
+    size_format, size_len = ("<H", 2) if parsed_data["major_version"] < 4 else ("<I", 4)
+
+    # Parse header fields
+    while True:
+        # Read field ID (1 byte)
+        field_id_bytes = f.read(1)
+        if not field_id_bytes:  # EOF reached
+            break
+        field_id = struct.unpack("<B", field_id_bytes)[0]
+
+        # Read field size
+        field_size_bytes = f.read(size_len)
+        if len(field_size_bytes) < size_len:  # Not enough data
+            break
+        field_size = struct.unpack(size_format, field_size_bytes)[0]
+
+        # Read field data
+        field_data = f.read(field_size)
+        if len(field_data) < field_size:  # Not enough data
+            break
+
+        if field_id == 0:  # End of header
+            break
+        elif field_id == 2:  # Encryption algorithm
+            if len(field_data) >= 16:
+                encryption_uuid = uuid.UUID(bytes=field_data[:16])
+                uuid_str = str(encryption_uuid)
+                parsed_data["encryption_algorithm"] = get_encryption_algorithm_name(uuid_str)
+        elif field_id == 3:  # Compression algorithm
+            if len(field_data) >= 4:
+                compression = struct.unpack("<I", field_data[:4])[0]
+                parsed_data["compression_algorithm"] = "GZip" if compression == 1 else "None"
+        elif field_id == 4:  # Master seed
+            parsed_data["master_seed"] = field_data.hex()
+        elif field_id == 11:  # KDF parameters (KDBX 4.x)
+            kdf_params = parse_variant_dictionary(field_data)
+            if "$UUID" in kdf_params:
+                kdf_uuid = kdf_params["$UUID"]
+                if isinstance(kdf_uuid, bytes) and len(kdf_uuid) >= 16:
+                    uuid_str = str(uuid.UUID(bytes=kdf_uuid[:16]))
+                    parsed_data["kdf_algorithm"] = get_kdf_algorithm_name(uuid_str)
+            if "R" in kdf_params:  # AES-KDF rounds
+                parsed_data["kdf_rounds"] = _kdf_value(kdf_params["R"])
+            elif "I" in kdf_params:  # Argon2 iterations
+                parsed_data["kdf_rounds"] = _kdf_value(kdf_params["I"])
+            if "M" in kdf_params:
+                parsed_data["kdf_memory"] = _kdf_value(kdf_params["M"])
+            if "P" in kdf_params:
+                parsed_data["kdf_parallelism"] = _kdf_value(kdf_params["P"])
+            if "S" in kdf_params:
+                parsed_data["transform_seed"] = (
+                    kdf_params["S"].hex() if isinstance(kdf_params["S"], bytes) else kdf_params["S"]
+                )
+        elif field_id == 5:  # Transform seed (KDBX 3.x)
+            parsed_data["transform_seed"] = field_data.hex()
+        elif field_id == 6:  # Transform rounds (KDBX 3.x)
+            if len(field_data) >= 8:
+                parsed_data["kdf_rounds"] = struct.unpack("<Q", field_data[:8])[0]
+
+
+def _kdf_value(value: Any) -> int | str | None:
+    """Normalise a KDF parameter from the (attacker-controlled) variant dictionary.
+
+    The spec stores these as UInt32/UInt64, but the dictionary is typed per entry, so a crafted file can supply a
+    String or ByteArray instead. Keep integers as they are and turn anything else into JSON-safe text.
+    """
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).hex()
+    if value is None:
+        return None
+    return str(value)
+
+
+def _format_count(value: Any) -> str:
+    """Format a KDF count with thousands separators when it is an integer, as plain text otherwise."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return f"{value:,}"
+    return str(value)
 
 
 def parse_variant_dictionary(data: bytes) -> dict[str, Any]:
@@ -242,10 +330,11 @@ class KDBXAnalyzer(EnrichmentModule):
         # Get the current file_enriched from the database backend
         file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
 
-        if file_enriched.magic_type:
-            return "keepass" in file_enriched.magic_type.lower() and "kdbx" in file_enriched.magic_type.lower()
-        else:
-            return False
+        # The file signature is authoritative (libmagic calls 1.x files "Keepass password database 1.x KDB",
+        # without "kdbx"); fall back to the magic type when the file isn't at hand.
+        if file_path:
+            return keepass_format(file_path) is not None
+        return "keepass" in (file_enriched.magic_type or "").lower()
 
     def _analyze_kdbx(self, file_path: str, file_enriched) -> EnrichmentResult | None:
         """Analyze KDBX file and generate enrichment result.
@@ -259,6 +348,8 @@ class KDBXAnalyzer(EnrichmentModule):
         """
 
         analysis = parse_kdbx_file(file_path)
+        # keepass2john's hashes are bare (no "<name>:" prefix); the database name is kept as its own field
+        analysis["database_name"] = Path(file_enriched.file_name).stem
 
         enrichment_result = EnrichmentResult(module_name=self.name)
         enrichment_result.results = analysis
@@ -272,6 +363,9 @@ class KDBXAnalyzer(EnrichmentModule):
             summary_parts.append(f"```\n{encryption_hash}\n```\n")
 
             # Add metadata if available
+            summary_parts.append(f"**Database:** {analysis['database_name']}  \n")
+            if analysis.get("format"):
+                summary_parts.append(f"**Format:** {analysis['format']}  \n")
             if analysis.get("format_version"):
                 summary_parts.append(f"**Format Version:** {analysis['major_version']}.{analysis['minor_version']}  \n")
             if analysis.get("encryption_algorithm"):
@@ -279,9 +373,9 @@ class KDBXAnalyzer(EnrichmentModule):
             if analysis.get("kdf_algorithm"):
                 summary_parts.append(f"**KDF Algorithm:** {analysis['kdf_algorithm']}  \n")
             if analysis.get("kdf_rounds"):
-                summary_parts.append(f"**KDF Rounds:** {analysis['kdf_rounds']:,}  \n")
+                summary_parts.append(f"**KDF Rounds:** {_format_count(analysis['kdf_rounds'])}  \n")
             if analysis.get("kdf_memory"):
-                summary_parts.append(f"**KDF Memory:** {analysis['kdf_memory']:,} bytes  \n")
+                summary_parts.append(f"**KDF Memory:** {_format_count(analysis['kdf_memory'])} bytes  \n")
             if analysis.get("compression_algorithm"):
                 summary_parts.append(f"**Compression:** {analysis['compression_algorithm']}  \n")
 
@@ -296,7 +390,7 @@ class KDBXAnalyzer(EnrichmentModule):
                 origin_name=self.name,
                 object_id=file_enriched.object_id,
                 severity=4,
-                raw_data={"encryption_hash": encryption_hash},
+                raw_data={"encryption_hash": encryption_hash, "database_name": analysis["database_name"]},
                 data=[display_data],
             )
 

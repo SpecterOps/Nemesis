@@ -36,6 +36,8 @@ spec:
       annotations:
         dapr.io/enabled: "false"
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
+      automountServiceAccountToken: false
       containers:
         - name: hasura
           image: "{{ .Values.hasura.image.repository }}:{{ .Values.hasura.image.tag }}"

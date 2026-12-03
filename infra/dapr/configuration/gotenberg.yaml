@@ -1,0 +1,25 @@
+apiVersion: dapr.io/v1alpha1
+kind: Configuration
+metadata:
+  name: gotenberg-config
+spec:
+  # Docker Compose: an app ID resolves to <app-id>:50050 (each sidecar's --dapr-internal-grpc-port) through Docker
+  # DNS, which answers with the address on a network the caller shares with that app. mDNS (Dapr's default) does
+  # not work on the internal networks, which have no multicast route, and advertises one arbitrary address of a
+  # container on several networks.
+  nameResolution:
+    component: "nameformat"
+    configuration:
+      format: "{appid}:50050"
+  # Gotenberg renders attacker-influenced HTML, and a page that reaches the sidecar on localhost could otherwise call
+  # its secrets API: every secret is refused.
+  secrets:
+    scopes:
+      - storeName: nemesis-secret-store
+        defaultAccess: deny
+  # No tracing: Gotenberg shares a network only with its callers and Prometheus (not the trace collector), whatever
+  # NEMESIS_MONITORING is. Prometheus scrapes the sidecar's metrics.
+  metric:
+    enabled: true
+    http:
+      increasedCardinality: false

@@ -7,6 +7,7 @@ from uuid import UUID
 
 import pytest
 from nemesis_dpapi.core import Blob, MasterKey, MasterKeyFile, MasterKeyType
+from nemesis_dpapi.exceptions import MasterKeyDecryptionError
 from nemesis_dpapi.keys import (
     CredKey,
     CredKeyHashType,
@@ -686,7 +687,7 @@ class TestDomainBackupKey:
             mock_cipher.decrypt.return_value = b"X" * 100  # 100 bytes (unexpected)
             mock_pkcs.new.return_value = mock_cipher
 
-            with pytest.raises(Exception, match="Unexpected decrypted key length"):
+            with pytest.raises(MasterKeyDecryptionError, match="not a valid MS-BKRP structure"):
                 masterkey_file.decrypt(backup_key)
 
     def test_parse_backup_key(self):

@@ -43,7 +43,7 @@ type: Opaque
 stringData:
   {{- /* userlist.txt quotes both fields; a double quote inside is written twice */}}
   userlist.txt: |
-    "{{ .Values.credentials.postgres.user | replace "\"" "\"\"" }}" "{{ .Values.credentials.postgres.password | replace "\"" "\"\"" }}"
+    "{{ .Values.credentials.postgres.user | replace "\"" "\"\"" }}" "{{ include "nemesis.postgresPassword" . | replace "\"" "\"\"" }}"
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -65,9 +65,11 @@ spec:
       annotations:
         dapr.io/enabled: "false"
         # Restart on config/credential changes (chatbot password: auth_query lookups)
-        checksum/config: {{ printf "%s-%s-%s-%s" .Values.postgres.database .Values.credentials.postgres.user .Values.credentials.postgres.password (toYaml .Values.pgbouncer) | sha256sum }}
-        checksum/chatbot: {{ default "" (ternary .Values.llm.agents.env.chatbotDbPassword "" .Values.llm.enabled) | sha256sum }}
+        checksum/config: {{ printf "%s-%s-%s-%s" .Values.postgres.database .Values.credentials.postgres.user (include "nemesis.postgresPassword" .) (toYaml .Values.pgbouncer) | sha256sum }}
+        checksum/chatbot: {{ include "nemesis.chatbotDbPassword" . | sha256sum }}
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 998

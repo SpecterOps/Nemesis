@@ -1,6 +1,18 @@
+import json
 import os
+import time
+from unittest.mock import AsyncMock, patch
 
-from file_enrichment_modules.pdf.analyzer import parse_pdf_file
+import pytest
+from file_enrichment_modules import isolation
+from file_enrichment_modules.isolation import IsolatedCallError
+from file_enrichment_modules.pdf import analyzer as pdf_analyzer
+from file_enrichment_modules.pdf import parsing
+from file_enrichment_modules.pdf.analyzer import PDFAnalyzer
+from file_enrichment_modules.pdf.parsing import parse_pdf_file
+from file_enrichment_modules.pdf.pdf2john import PdfParser
+
+from tests.harness import FileEnrichedFactory, ModuleTestHarness
 
 # Get the path to the fixtures directory
 FIXTURES_DIR = os.path.join(os.path.dirname(__file__), "fixtures", "test_files")
@@ -268,3 +280,379 @@ class TestParsePdfFile:
         assert metadata["subject"] is None, f"Empty subject should be None, got {metadata['subject']!r}"
         assert metadata["keywords"] is None, f"Empty keywords should be None, got {metadata['keywords']!r}"
         assert metadata["trapped"] is None, f"Empty trapped should be None, got {metadata['trapped']!r}"
+
+
+class TestEncryptionHashDefault:
+    """#63: an encrypted PDF whose hash cannot be extracted must report None, not a type object."""
+
+    def test_pdf2john_failure_gives_none(self):
+        with (
+            patch.object(parsing.PdfParser, "parse", side_effect=KeyError("octal escape")),
+            patch.object(parsing, "_hash_from_encrypt_dict", side_effect=ValueError("bad")),
+        ):
+            result = parse_pdf_file(os.path.join(FIXTURES_DIR, "enc_pdf_test.pdf"))
+        assert result["is_encrypted"] is True
+        assert result["encryption_hash"] is None
+        json.dumps(result)
+
+    def test_pdf2john_no_hash_gives_none(self):
+        with (
+            patch.object(parsing.PdfParser, "parse", return_value=None),
+            patch.object(parsing, "_hash_from_encrypt_dict", return_value=None),
+        ):
+            result = parse_pdf_file(os.path.join(FIXTURES_DIR, "enc_pdf_test.pdf"))
+        assert result["encryption_hash"] is None
+
+
+class TestPdf2JohnDataBetween:
+    """#31: get_data_between must not concatenate bytes line by line."""
+
+    def _parser(self, tmp_path, data: bytes) -> PdfParser:
+        path = tmp_path / "x.pdf"
+        path.write_bytes(b"%PDF-1.4\n" + data)
+        return PdfParser(str(path))
+
+    def test_finds_trailer_with_tag(self, tmp_path):
+        parser = self._parser(tmp_path, b"trailer\n<< /Size 3 >>\ntrailer\n<< /Encrypt 9 0 R\n/ID [<ab>] >>\n")
+        assert parser.get_data_between(b"trailer", b">>", b"/ID") == b"trailer<< /Encrypt 9 0 R/ID [<ab>] >>"
+
+    def test_unterminated_section_returned(self, tmp_path):
+        parser = self._parser(tmp_path, b"trailer\n<< /Encrypt 9 0 R\n")
+        assert parser.get_data_between(b"trailer", b">>", b"") == b"trailer<< /Encrypt 9 0 R"
+
+    def test_not_found(self, tmp_path):
+        assert self._parser(tmp_path, b"nothing here\n").get_data_between(b"trailer", b">>", b"") == b""
+
+    def test_many_lines_are_linear(self, tmp_path):
+        parser = self._parser(tmp_path, b"%trailer\n" + b"%\n" * 1_000_000 + b">> /ID\n")
+        start = time.monotonic()
+        output = parser.get_data_between(b"trailer", b">>", b"/ID")
+        assert time.monotonic() - start < 5
+        assert output.endswith(b">> /ID")
+
+
+def make_harness(file_name: str) -> ModuleTestHarness:
+    path = os.path.join(FIXTURES_DIR, file_name)
+    harness = ModuleTestHarness()
+    harness.register_file(
+        "pdf", path, FileEnrichedFactory.create_pdf_file(file_name=file_name, size=os.path.getsize(path))
+    )
+    return harness
+
+
+async def process(harness: ModuleTestHarness):
+    async with harness.create_module(PDFAnalyzer) as module:
+        return await module.process("pdf")
+
+
+class TestPdfAnalyzerIsolated:
+    """PDF parsing runs in a killable, memory-limited child process (#31)."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("file_name", ["pdf_test.pdf", "enc_pdf_test.pdf", "enc_pdf_uncrackable.pdf"])
+    async def test_child_result_matches_in_process_parse(self, file_name):
+        result = await process(make_harness(file_name))
+        assert result is not None
+        assert result.results == json.loads(json.dumps(parse_pdf_file(os.path.join(FIXTURES_DIR, file_name))))
+
+    @pytest.mark.asyncio
+    async def test_encrypted_pdf_finding(self):
+        result = await process(make_harness("enc_pdf_test.pdf"))
+        assert [f.finding_name for f in result.findings] == ["encrypted_pdf"]
+        assert result.findings[0].raw_data["encryption_hash"].startswith("$pdf$")
+
+    @pytest.mark.asyncio
+    async def test_unencrypted_pdf_has_no_finding(self):
+        result = await process(make_harness("pdf_test.pdf"))
+        assert not result.findings
+
+    @pytest.mark.asyncio
+    async def test_invalid_pdf_reports_open_failure(self, tmp_path):
+        path = tmp_path / "bad.pdf"
+        path.write_bytes(b"not a pdf at all")
+        harness = ModuleTestHarness()
+        harness.register_file("pdf", str(path), FileEnrichedFactory.create_pdf_file(file_name="bad.pdf"))
+        result = await process(harness)
+        assert result is not None
+        assert result.results["parse_status"] == "failed_to_open"
+
+    @pytest.mark.asyncio
+    async def test_timeout_kills_the_child_and_returns_none(self):
+        isolation.shutdown()  # a fresh worker cannot even start within the timeout
+        with patch.object(pdf_analyzer, "PDF_PARSE_TIMEOUT_SECONDS", 0.001):
+            assert await process(make_harness("enc_pdf_test.pdf")) is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [TimeoutError(), IsolatedCallError("MemoryError")])
+    async def test_child_failure_returns_none(self, error):
+        with patch.object(pdf_analyzer, "run_isolated", AsyncMock(side_effect=error)):
+            assert await process(make_harness("pdf_test.pdf")) is None
+
+    def test_parse_needs_no_storage(self):
+        with patch("common.storage.StorageMinio", side_effect=AssertionError("storage constructed")):
+            assert parse_pdf_file(os.path.join(FIXTURES_DIR, "pdf_test.pdf"))["parse_status"] == "success"
+
+
+def _form_pdf(sigflags: str | None = None) -> bytes:
+    """Build a one-page PDF with a text field and an optional /AcroForm /SigFlags value."""
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page()
+    widget = fitz.Widget()
+    widget.field_type = fitz.PDF_WIDGET_TYPE_TEXT
+    widget.field_name = "name"
+    widget.rect = fitz.Rect(10, 10, 100, 30)
+    page.add_widget(widget)
+    if sigflags is not None:
+        doc.xref_set_key(doc.pdf_catalog(), "AcroForm/SigFlags", sigflags)
+    return doc.tobytes()
+
+
+class TestSignatureDetection:
+    """#69: only SigFlags bit 1 (SignaturesExist) means the PDF is signed."""
+
+    @pytest.mark.parametrize(
+        ("sigflags", "expected"),
+        [(None, False), ("0", False), ("2", False), ("1", True), ("3", True)],
+    )
+    def test_sigflags(self, tmp_path, sigflags, expected):
+        path = tmp_path / "form.pdf"
+        path.write_bytes(_form_pdf(sigflags))
+        result = parse_pdf_file(str(path))
+        assert result["has_forms"] is True
+        assert result["has_signatures"] is expected
+
+    def test_plain_pdf_is_not_signed(self):
+        assert parse_pdf_file(os.path.join(FIXTURES_DIR, "pdf_test.pdf"))["has_signatures"] is False
+
+
+def _owner_only_pdf(path, encryption: int) -> str:
+    """Encrypted with an owner password and an empty user password: opens without prompting."""
+    import fitz
+
+    doc = fitz.open()
+    doc.new_page()
+    doc.set_metadata({"title": "Owner only"})
+    doc.save(str(path), encryption=encryption, owner_pw="owner-secret", user_pw="")
+    doc.close()
+    return str(path)
+
+
+class TestOwnerPasswordOnlyPdf:
+    """#141: a PDF with only an owner password is still encrypted."""
+
+    @pytest.mark.parametrize(
+        ("encryption", "method", "prefix"),
+        [
+            ("PDF_ENCRYPT_RC4_40", "Standard V1 R2 40-bit RC4", "$pdf$1*2*40*-4*1*16*"),
+            ("PDF_ENCRYPT_RC4_128", "Standard V2 R3 128-bit RC4", "$pdf$2*3*128*-4*1*16*"),
+            ("PDF_ENCRYPT_AES_128", "Standard V4 R4 128-bit AES", "$pdf$4*4*128*-4*1*16*"),
+            ("PDF_ENCRYPT_AES_256", "Standard V5 R6 256-bit AES", "$pdf$5*6*256*-4*1*16*"),
+        ],
+    )
+    def test_reported_encrypted_with_method_and_hash(self, tmp_path, encryption, method, prefix):
+        import fitz
+
+        result = parse_pdf_file(_owner_only_pdf(tmp_path / "owner.pdf", getattr(fitz, encryption)))
+        assert result["is_encrypted"] is True
+        assert result["user_password_required"] is False
+        assert result["metadata"]["encryption_method"] == method
+        # Readable without a password, so the regular metadata is still extracted
+        assert result["metadata"]["title"] == "Owner only"
+        assert result["encryption_hash"].startswith(prefix)
+        if "AES_256" in encryption:
+            # R6 hashes carry the 48-byte U/O plus 32-byte UE/OE values
+            assert result["encryption_hash"].count("*") == 14
+
+    def test_rc4_40_hash_verifies_empty_user_password(self, tmp_path):
+        """The generated hash fields are the real ones: the empty user password reproduces /U (Algorithm 4)."""
+        import hashlib
+        import struct
+
+        import fitz
+        from Crypto.Cipher import ARC4
+
+        result = parse_pdf_file(_owner_only_pdf(tmp_path / "owner.pdf", fitz.PDF_ENCRYPT_RC4_40))
+        fields = result["encryption_hash"][len("$pdf$") :].split("*")
+        file_id, u, o = bytes.fromhex(fields[6]), bytes.fromhex(fields[8]), bytes.fromhex(fields[10])
+        pad = bytes.fromhex("28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A")
+        key = hashlib.md5(pad + o + struct.pack("<i", int(fields[3])) + file_id).digest()[:5]
+        assert ARC4.new(key).encrypt(pad) == u
+
+    def test_unencrypted_pdf_stays_unencrypted(self):
+        result = parse_pdf_file(os.path.join(FIXTURES_DIR, "pdf_test.pdf"))
+        assert result["is_encrypted"] is False
+        assert result["encryption_hash"] is None
+        assert result["metadata"]["encryption_method"] is None
+
+    def test_locked_pdf_requires_user_password(self):
+        result = parse_pdf_file(os.path.join(FIXTURES_DIR, "enc_pdf_test.pdf"))
+        assert result["is_encrypted"] is True
+        assert result["user_password_required"] is True
+
+    def test_fallback_hash_matches_pdf2john(self):
+        """When pdf2john cannot parse the file, the /Encrypt-dictionary hash is the same string it would produce."""
+        path = os.path.join(FIXTURES_DIR, "enc_pdf_test.pdf")
+        expected = PdfParser(path).parse()
+        with patch.object(parsing.PdfParser, "parse", side_effect=RuntimeError("Could not find object id")):
+            assert parse_pdf_file(path)["encryption_hash"] == expected
+
+    def test_non_standard_security_handler_has_no_hash(self):
+        assert parsing._hash_from_encrypt_dict(None, "<</Filter/Adobe.PubSec/V 4/R 4/P -4>>") is None
+
+    def test_incomplete_encrypt_dict_has_no_hash(self):
+        assert parsing._hash_from_encrypt_dict(None, "<</Filter/Standard/V 2/R 3/P -4>>") is None
+
+    def test_literal_strings_are_decoded(self):
+        encrypt_dict = r"<</Filter/Standard/V 1/R 2/P -4/U(a\)b\\c\101(x))/O<0A0B>>>"
+        assert parsing._get_string_value(encrypt_dict, "U") == b"a)b\\cA(x)"
+        assert parsing._get_string_value(encrypt_dict, "O") == b"\n\x0b"
+        assert parsing._get_string_value(encrypt_dict, "UE") is None
+
+    @pytest.mark.asyncio
+    async def test_owner_only_pdf_has_no_crack_finding(self, tmp_path):
+        import fitz
+
+        path = _owner_only_pdf(tmp_path / "owner.pdf", fitz.PDF_ENCRYPT_AES_128)
+        harness = ModuleTestHarness()
+        harness.register_file("pdf", path, FileEnrichedFactory.create_pdf_file(file_name="owner.pdf"))
+        result = await process(harness)
+        assert result.results["is_encrypted"] is True
+        assert result.results["encryption_hash"].startswith("$pdf$")
+        assert not result.findings
+
+
+PDFA_XMP_ATTRIBUTE = """<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" pdfaid:part="2" pdfaid:conformance="B"/>
+</rdf:RDF></x:xmpmeta><?xpacket end="w"?>"""
+
+PDFA_XMP_ELEMENT_OTHER_PREFIX = """<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:id="http://www.aiim.org/pdfa/ns/id/"><id:part>1</id:part></rdf:Description>
+</rdf:RDF></x:xmpmeta>"""
+
+NON_PDFA_XMP = """<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:format>PDF/A mention</dc:format>
+</rdf:Description></rdf:RDF></x:xmpmeta>"""
+
+
+def _pdf_with_xmp(path, xmp: str | None, padding_objects: int = 0) -> str:
+    import fitz
+
+    doc = fitz.open()
+    doc.new_page()
+    for _ in range(padding_objects):  # push the metadata stream away from object 1
+        doc.update_object(doc.get_new_xref(), "<<>>")
+    if xmp is not None:
+        doc.set_xml_metadata(xmp)
+    doc.save(str(path))
+    doc.close()
+    return str(path)
+
+
+class TestPdfMetadataFixes:
+    """#140: embedded file description, PDF/A detection, and date offsets."""
+
+    @pytest.mark.parametrize(
+        ("xmp", "expected"),
+        [(PDFA_XMP_ATTRIBUTE, True), (PDFA_XMP_ELEMENT_OTHER_PREFIX, True), (NON_PDFA_XMP, False), (None, False)],
+        ids=["attribute", "element-other-prefix", "not-pdfa", "no-xmp"],
+    )
+    def test_pdf_a_detected_from_catalog_metadata(self, tmp_path, xmp, expected):
+        result = parse_pdf_file(_pdf_with_xmp(tmp_path / "a.pdf", xmp, padding_objects=5))
+        assert result["is_pdf_a"] is expected
+
+    def test_malformed_xmp_falls_back_to_text_match(self):
+        assert parsing._xmp_declares_pdf_a('<broken pdfaid:part="3"') is True
+        assert parsing._xmp_declares_pdf_a("<broken PDF/A") is False
+
+    def test_embedded_file_description(self, tmp_path):
+        import fitz
+
+        doc = fitz.open()
+        doc.new_page()
+        doc.embfile_add("notes", b"hello", filename="notes.txt", desc="meeting notes")
+        path = tmp_path / "emb.pdf"
+        doc.save(str(path))
+        doc.close()
+
+        result = parse_pdf_file(str(path))
+        assert result["has_embedded_files"] is True
+        assert result["embedded_files"][0]["description"] == "meeting notes"
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("D:20230324203902+02'00'", "2023-03-24T20:39:02+02:00"),
+            ("D:20230324203902-05'30'", "2023-03-24T20:39:02-05:30"),
+            ("D:20230324203902-0800", "2023-03-24T20:39:02-08:00"),
+            ("D:20230324203902Z00'00'", "2023-03-24T20:39:02+00:00"),
+            ("D:20230324203902Z", "2023-03-24T20:39:02+00:00"),
+            ("D:20230324203902", "2023-03-24T20:39:02"),
+            ("20230324203902+01'00'", "2023-03-24T20:39:02+01:00"),
+            ("D:2023", "2023-01-01T00:00:00"),
+            ("D:20231399000000", "D:20231399000000"),  # invalid month kept verbatim
+            ("garbage", "garbage"),
+            ("", None),
+            (None, None),
+        ],
+    )
+    def test_pdf_date_keeps_offset(self, raw, expected):
+        assert parsing._parse_pdf_date(raw) == expected
+
+    def test_document_dates_keep_offset(self, tmp_path):
+        import fitz
+
+        doc = fitz.open()
+        doc.new_page()
+        doc.set_metadata({"creationDate": "D:20240102030405+02'00'", "modDate": "D:20240102040506-07'00'"})
+        path = tmp_path / "dates.pdf"
+        doc.save(str(path))
+        doc.close()
+
+        metadata = parse_pdf_file(str(path))["metadata"]
+        assert metadata["created"] == "2024-01-02T03:04:05+02:00"
+        assert metadata["modified"] == "2024-01-02T04:05:06-07:00"
+
+
+def _xmp_object(body: str) -> bytes:
+    return (
+        b"9 0 obj<</Type/Metadata/Subtype/XML>>stream\n"
+        + (
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"'
+            ' xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/">'
+            f'<rdf:Description rdf:about="">{body}</rdf:Description></rdf:RDF></x:xmpmeta>'
+        ).encode()
+        + b"\nendstream\nendobj"
+    )
+
+
+class TestPdf2JohnXmpValues:
+    """#71: empty XMP elements must not crash pdf2john's metadata reader."""
+
+    @pytest.fixture
+    def parser(self):
+        return PdfParser(os.path.join(FIXTURES_DIR, "enc_pdf_test.pdf"))
+
+    def test_values_extracted(self, parser):
+        body = (
+            "<dc:title><rdf:Alt><rdf:li>Report</rdf:li></rdf:Alt></dc:title>"
+            "<xmp:CreateDate>2021-05-06T07:08:09Z</xmp:CreateDate>"
+        )
+        assert parser.get_xmp_values(_xmp_object(body)) == "Report    2021"
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "<xmp:CreateDate/>",
+            "<xmp:CreateDate><rdf:Seq/></xmp:CreateDate>",
+            "<dc:title/>",
+            "<dc:title><rdf:Alt><rdf:li/></rdf:Alt></dc:title>",
+        ],
+    )
+    def test_empty_elements_do_not_raise(self, parser, body):
+        assert parser.get_xmp_values(_xmp_object(body)).strip() == ""
+
+    def test_unparseable_xmp(self, parser):
+        assert parser.get_xmp_values(b"9 0 obj stream\n<not xml\nendstream endobj") == ""

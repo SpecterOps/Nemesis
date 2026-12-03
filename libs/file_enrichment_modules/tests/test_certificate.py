@@ -1,16 +1,9 @@
 import os
-from unittest.mock import patch
 
-from file_enrichment_modules.certificate.analyzer import CertificateAnalyzer
+from file_enrichment_modules.certificate import parsing
 
 # Get the path to the fixtures directory
 FIXTURES_DIR = os.path.join(os.path.dirname(__file__), "fixtures", "test_files")
-
-
-def get_analyzer():
-    """Helper to create a CertificateAnalyzer instance without Dapr dependency."""
-    with patch("file_enrichment_modules.certificate.analyzer.StorageMinio"):
-        return CertificateAnalyzer()
 
 
 class TestCertificateAnalyzer:
@@ -24,10 +17,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -89,10 +80,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -122,10 +111,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -162,10 +149,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -197,10 +182,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -229,10 +212,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -253,10 +234,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -276,10 +255,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -332,10 +309,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -365,10 +340,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -425,10 +398,8 @@ class TestCertificateAnalyzer:
         # Verify the test file exists
         assert os.path.exists(test_file), f"Test file not found: {test_file}"
 
-        analyzer = get_analyzer()
-
         # Act
-        result = analyzer.analyze_certificate_file(test_file)
+        result = parsing.analyze_certificate_file(test_file)
 
         # Assert
         assert result is not None, "Result should not be None"
@@ -478,3 +449,66 @@ class TestCertificateAnalyzer:
         # Check for expected EKUs
         eku_names = [eku["name"] for eku in ekus]
         assert "serverAuth" in eku_names or "clientAuth" in eku_names, "Should have serverAuth or clientAuth"
+
+
+def _strip_der_header(der: bytes) -> tuple[int, bytes]:
+    """Return (header length, content) of a DER TLV with a short or long-form length."""
+    first = der[1]
+    if first < 0x80:
+        return 2, der[2 : 2 + first]
+    n = first & 0x7F
+    length = int.from_bytes(der[2 : 2 + n], "big")
+    return 2 + n, der[2 + n : 2 + n + length]
+
+
+def _make_v3_cert():
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "version-test")])
+    now = datetime.datetime.now(datetime.UTC)
+    return (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(7)
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+
+
+class TestCertificateVersion:
+    """#98: the version is the X.509 version number, not the 0-based DER value."""
+
+    def test_v3_certificate_reports_3(self):
+        cert = _make_v3_cert()
+        assert parsing.extract_certificate_info(cert)["version"] == 3
+
+    def test_v1_certificate_reports_1(self):
+        from cryptography import x509
+        from cryptography.hazmat.primitives.serialization import Encoding
+
+        from tests.test_certificate_kdf_limits import seq
+
+        der = _make_v3_cert().public_bytes(Encoding.DER)
+        _, cert_body = _strip_der_header(der)
+        tbs_header, tbs_body = _strip_der_header(cert_body)
+        tbs_len = tbs_header + len(tbs_body)
+        assert tbs_body.startswith(bytes.fromhex("a003020102"))  # [0] EXPLICIT INTEGER 2 (v3)
+        v1_tbs = seq(tbs_body[5:])  # drop the version: DEFAULT v1
+        v1_der = seq(v1_tbs + cert_body[tbs_len:])  # signature no longer verifies; parsing does not check it
+
+        cert = x509.load_der_x509_certificate(v1_der)
+        assert cert.version == x509.Version.v1
+        assert parsing.extract_certificate_info(cert)["version"] == 1
+
+    def test_fixture_certificate_is_v3(self):
+        result = parsing.analyze_certificate_file(os.path.join(FIXTURES_DIR, "cert_with_san.pem"))
+        assert result["certificates"][0]["version"] == 3

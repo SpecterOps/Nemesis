@@ -1,0 +1,443 @@
+"""nemesis_cli.ctl.envfile must read and write .env exactly like tools/lib/env_secrets.sh."""
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from nemesis_cli.ctl import envfile
+
+REPO = Path(__file__).resolve().parents[3]
+ENV_SECRETS_SH = REPO / "tools" / "lib" / "env_secrets.sh"
+
+needs_bash = pytest.mark.skipif(
+    shutil.which("bash") is None or not ENV_SECRETS_SH.is_file(), reason="bash or env_secrets.sh unavailable"
+)
+
+
+def bash(script: str, *args: str, env: dict[str, str] | None = None) -> str:
+    result = subprocess.run(
+        ["bash", "-c", f'set -euo pipefail; source "{ENV_SECRETS_SH}"; {script}', "bash", *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"PATH": "/usr/bin:/bin", **(env or {})},
+    )
+    return result.stdout
+
+
+VALUE_LINES = [
+    "plain",
+    '"quoted"',
+    "'single'",
+    '"with # hash" # comment',
+    "unquoted # comment",
+    "unquoted#nocomment",
+    "  padded  ",
+    " # only a comment",
+    "",
+    '"a"b"',
+    '"x" trailing',
+    "p@ss:w/rd%",
+    "tab\t# comment",
+    "'it''s'",
+    "sk-abc=def",
+]
+
+
+@needs_bash
+@pytest.mark.parametrize("raw", VALUE_LINES)
+def test_env_file_value_matches_bash(tmp_path, raw):
+    env = tmp_path / ".env"
+    env.write_text(f"OTHER=1\nNAME={raw}\n")
+    expected = bash('env_file_value "$1" NAME', str(env)).removesuffix("\n")
+    assert envfile.env_file_value(env, "NAME") == expected
+
+
+@needs_bash
+def test_last_assignment_wins_and_indented_lines_count(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text('NAME="first"\n  NAME=second\n# NAME=commented\nNAMEX=other\n')
+    assert envfile.env_file_value(env, "NAME") == "second"
+    assert bash('env_file_value "$1" NAME', str(env)) == "second\n"
+
+
+def test_missing_name_or_file_is_empty(tmp_path):
+    env = tmp_path / ".env"
+    assert envfile.env_file_value(env, "NAME") == ""
+    env.write_text("OTHER=1\n")
+    assert envfile.env_file_value(env, "NAME") == ""
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "content",
+    ["A=1\nNAME=old\nB=2\n", "A=1\n  NAME=old\nNAME=again\n", "A=1\n", "A=1", ""],
+    ids=["rewrite", "rewrite-all", "append", "append-no-newline", "empty"],
+)
+def test_set_env_file_value_matches_bash(tmp_path, content):
+    py, sh = tmp_path / "py.env", tmp_path / "sh.env"
+    py.write_text(content)
+    sh.write_text(content)
+    envfile.set_env_file_value(py, "NAME", "new value")
+    bash('set_env_file_value "$1" NAME "new value"', str(sh))
+    assert py.read_text() == sh.read_text()
+    assert py.stat().st_mode & 0o777 == 0o600
+
+
+@needs_bash
+@pytest.mark.parametrize("value", ["simple", "p@ss:w/rd #1", "ünïcode", "a b+c~d.e_f-g"])
+def test_url_encode_matches_bash(value):
+    assert envfile.url_encode(value) == bash('url_encode "$1"', value)
+
+
+def test_url_encoded_credentials_prefers_environment(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text('POSTGRES_USER="nemesis"\nPOSTGRES_PASSWORD="p@ss word"\n')
+    result = envfile.url_encoded_credentials(
+        env, ["POSTGRES_USER", "POSTGRES_PASSWORD", "RABBITMQ_USER"], {"POSTGRES_USER": "from:env"}
+    )
+    assert result == {"POSTGRES_USER_URLENC": "from%3Aenv", "POSTGRES_PASSWORD_URLENC": "p%40ss%20word"}
+
+
+def test_url_encoded_credentials_rejects_dollar(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text('POSTGRES_PASSWORD="a$b"\nRABBITMQ_PASSWORD="c$d"\n')
+    with pytest.raises(envfile.EnvFileError, match="POSTGRES_PASSWORD RABBITMQ_PASSWORD"):
+        envfile.url_encoded_credentials(env, ["POSTGRES_PASSWORD", "RABBITMQ_PASSWORD"], {})
+
+
+ENV_WITH_PLACEHOLDERS = """\
+# A comment keeps its <16_CHAR_RANDOM_STRING>
+KEEP="mine"
+SECRET="<32_CHAR_RANDOM_STRING>"
+  INDENTED=<12_CHAR_RANDOM_STRING>
+SALT="sk-<20_CHAR_RANDOM_STRING>"
+TWO="<10_CHAR_RANDOM_STRING>-<10_CHAR_RANDOM_STRING>"
+"""
+
+
+def _check_filled(text: str) -> dict[str, str]:
+    lines = text.splitlines()
+    assert lines[0] == "# A comment keeps its <16_CHAR_RANDOM_STRING>" and lines[1] == 'KEEP="mine"'
+    assert "RANDOM_STRING" not in "\n".join(lines[1:])
+    values = {
+        "SECRET": re.fullmatch(r'SECRET="([A-Za-z0-9]{32})"', lines[2]),
+        "INDENTED": re.fullmatch(r"  INDENTED=([A-Za-z0-9]{12})", lines[3]),
+        "SALT": re.fullmatch(r'SALT="sk-([A-Za-z0-9]{20})"', lines[4]),
+        "TWO": re.fullmatch(r'TWO="([A-Za-z0-9]{10})-([A-Za-z0-9]{10})"', lines[5]),
+    }
+    assert all(values.values()), lines
+    assert values["TWO"].group(1) != values["TWO"].group(2)
+    return {name: m.group(1) for name, m in values.items()}
+
+
+def test_fill_random_placeholders(tmp_path, capsys):
+    env = tmp_path / ".env"
+    env.write_text(ENV_WITH_PLACEHOLDERS)
+    env.chmod(0o644)
+    assert envfile.fill_random_placeholders(env) == ["SECRET", "INDENTED", "SALT", "TWO"]
+    values = _check_filled(env.read_text())
+    out = capsys.readouterr().out
+    assert "Generated a random SECRET in .env." in out
+    assert not any(value in out for value in values.values())  # never printed
+    assert env.stat().st_mode & 0o777 == 0o600
+    # Filled once: a second start keeps the values
+    before = env.read_text()
+    assert envfile.fill_random_placeholders(env) == [] and env.read_text() == before
+
+
+@pytest.mark.parametrize("n", [4, 300])
+def test_fill_random_placeholders_refuses_odd_lengths(tmp_path, n):
+    env = tmp_path / ".env"
+    env.write_text(f'SECRET="<{n}_CHAR_RANDOM_STRING>"\n')
+    with pytest.raises(envfile.EnvFileError, match="8 to 256"):
+        envfile.fill_random_placeholders(env)
+    assert f"<{n}_CHAR_RANDOM_STRING>" in env.read_text()
+
+
+def test_fill_random_placeholders_without_a_file(tmp_path):
+    assert envfile.fill_random_placeholders(tmp_path / "missing") == []
+
+
+@needs_bash
+def test_bash_fills_placeholders_the_same_way(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text(ENV_WITH_PLACEHOLDERS)
+    out = bash('fill_random_placeholders "$1"', str(env))
+    _check_filled(env.read_text())
+    assert out.splitlines() == [f"Generated a random {n} in .env." for n in ("SECRET", "INDENTED", "SALT", "TWO")]
+    assert env.stat().st_mode & 0o777 == 0o600
+
+
+COMPOSE_SAMPLE = """\
+services:
+  app:
+    # - IGNORED=${COMMENTED_OUT:?}
+    environment:
+      - A=${A:?A must be set}
+      - B=${B?may be empty}
+      - C=${C:-default}
+      - URL=postgresql://${USER_URLENC:-${PG_USER:?}}@${HOST:?host}:5432
+      - BOTH=${B:?}
+      - LOGIN=${NEMESIS_LOGIN_HTPASSWD:?}
+      - S3=${S3_KEY?}
+"""
+
+
+def test_required_compose_settings(tmp_path):
+    compose = tmp_path / "compose.yaml"
+    compose.write_text(COMPOSE_SAMPLE)
+    assert envfile.required_compose_settings(compose) == {
+        "A": True, "B": True, "PG_USER": True, "HOST": True, "NEMESIS_LOGIN_HTPASSWD": True, "S3_KEY": False,
+    }  # fmt: skip
+    assert envfile.required_compose_settings(tmp_path / "none.yaml") == {}
+
+
+@needs_bash
+def test_bash_reads_the_same_required_settings(tmp_path):
+    compose = tmp_path / "compose.yaml"
+    compose.write_text(COMPOSE_SAMPLE)
+    lines = bash('required_compose_settings "$1"', str(compose)).split()
+    from_bash = {}
+    for entry in lines:  # "NAME:" must not be empty; "NAME" may be
+        name = entry.rstrip(":")
+        from_bash[name] = from_bash.get(name, False) or entry.endswith(":")
+    assert from_bash == envfile.required_compose_settings(compose)
+
+
+@pytest.mark.parametrize(
+    ("content", "environ", "missing"),
+    [
+        ('A="a"\nB="b"\nPG_USER="u"\nHOST="h"\nS3_KEY=""\nNEMESIS_USER="n"\nNEMESIS_PASSWORD="p"\n', {}, []),
+        # Empty where a value is required; S3_KEY may be empty but must be listed
+        ('A=""\nB="b"\nPG_USER="u"\nHOST="h"\nNEMESIS_USER="n"\n', {}, ["A", "NEMESIS_PASSWORD", "S3_KEY"]),
+        # The shell environment counts too (as for compose), even an empty S3_KEY
+        ("", {"A": "a", "B": "b", "PG_USER": "u", "HOST": "h", "S3_KEY": "", "NEMESIS_USER": "n",
+              "NEMESIS_PASSWORD": "p"}, []),
+        ("", {}, ["A", "B", "HOST", "NEMESIS_PASSWORD", "NEMESIS_USER", "PG_USER", "S3_KEY"]),
+    ],
+)  # fmt: skip
+def test_missing_settings(tmp_path, content, environ, missing):
+    compose = tmp_path / "compose.yaml"
+    compose.write_text(COMPOSE_SAMPLE)
+    env = tmp_path / ".env"
+    env.write_text(content)
+    assert envfile.missing_settings(env, compose, environ) == missing
+    if missing:
+        with pytest.raises(envfile.EnvFileError, match="have no default and must be set") as info:
+            envfile.check_required_settings(env, compose, environ)
+        assert info.value.args[0].splitlines()[1:] == [f"  {name}" for name in missing]
+    else:
+        envfile.check_required_settings(env, compose, environ)
+    if shutil.which("bash") and ENV_SECRETS_SH.is_file():
+        # tools/lib/env_secrets.sh reports the same settings
+        result = subprocess.run(
+            ["bash", "-c", f'set -euo pipefail; source "{ENV_SECRETS_SH}"; check_required_settings "$1" "$2"', "bash",
+             str(env), str(compose)],
+            capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", **environ},
+        )  # fmt: skip
+        assert (result.returncode == 0) == (not missing)
+        reported = [line.strip() for line in result.stderr.splitlines()[1:]]
+        assert sorted(reported) == missing
+
+
+def test_the_repo_env_example_has_every_required_setting():
+    compose, example = REPO / "compose.yaml", REPO / "env.example"
+    if not compose.is_file():
+        pytest.skip("not in a Nemesis checkout")
+    assert envfile.missing_settings(example, compose, {}) == []
+
+
+def test_placeholders_only_for_unset(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text('A="set"\nB=""\n')
+    assert envfile.placeholders_for_compose_down(env, ["A", "B", "C"], {"C": "shell"}) == {
+        "B": "unused-by-compose-down"
+    }
+    assert envfile.placeholders_for_compose_down(tmp_path / "missing", ["A"], {}) == {"A": "unused-by-compose-down"}
+
+
+def test_warn_if_env_file_shared(tmp_path, capsys):
+    env = tmp_path / ".env"
+    env.write_text("")
+    env.chmod(0o644)
+    envfile.warn_if_env_file_shared(env)
+    assert "mode 644" in capsys.readouterr().err
+    env.chmod(0o600)
+    envfile.warn_if_env_file_shared(env)
+    assert capsys.readouterr().err == ""
+
+
+# --- the Nemesis login for Traefik ---
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl not installed")
+@pytest.mark.parametrize(
+    ("password", "salt"),
+    [("pw", "saltsalt"), ("correct horse", "9efa0ad6"), ("", "abc"), ("x" * 40, "12345678"), ("pässwörd", "zzzzzzzz")],
+)
+def test_apr1_matches_openssl(password, salt):
+    expected = subprocess.run(
+        ["openssl", "passwd", "-apr1", "-salt", salt, "-stdin"], input=password + "\n", capture_output=True, text=True
+    ).stdout.strip()
+    assert envfile.apr1(password, salt) == expected
+
+
+def test_login_is_stable(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text('NEMESIS_USER="n"\nNEMESIS_PASSWORD="s3cret"\n')
+    login = envfile.nemesis_login_htpasswd(env, {})
+    assert login.startswith("n:$apr1$") and login == envfile.nemesis_login_htpasswd(env, {})
+    other = envfile.nemesis_login_htpasswd(env, {"NEMESIS_PASSWORD": "different", "NEMESIS_USER": "bob"})
+    assert other.startswith("bob:$apr1$") and other.split("$")[2] != login.split("$")[2]  # salt follows the password
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        ("", "NEMESIS_USER and NEMESIS_PASSWORD must be set"),
+        ('NEMESIS_PASSWORD="p"\n', "NEMESIS_USER and NEMESIS_PASSWORD must be set"),  # no default user
+        ('NEMESIS_USER="a:b"\nNEMESIS_PASSWORD="p"\n', "can't contain"),
+    ],
+)
+def test_login_errors(tmp_path, content, message):
+    env = tmp_path / ".env"
+    env.write_text(content)
+    with pytest.raises(envfile.EnvFileError, match=message):
+        envfile.nemesis_login_htpasswd(env, {})
+
+
+def test_renamed_names_warn_from_env_file_or_environment(tmp_path, capsys):
+    env = tmp_path / ".env"
+    env.write_text("# DOCUMENTCONVERSION_WORKERS=3 in a comment doesn't count\n  DOCUMENTCONVERSION_WORKERS=3\n")
+    envfile.warn_renamed_names(env, {})
+    assert (
+        "DOCUMENTCONVERSION_WORKERS is no longer read: it was renamed; set DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS"
+        in (capsys.readouterr().err)
+    )
+    env.write_text("DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS=3\n# DOCUMENTCONVERSION_WORKERS=3\n")
+    assert envfile.renamed_names_in_use(env, {}) == []
+    assert envfile.renamed_names_in_use(tmp_path / "missing", {"DOCUMENTCONVERSION_WORKERS": "3"}) == [
+        ("DOCUMENTCONVERSION_WORKERS", "DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS")
+    ]
+
+
+# --- the object store (STORAGE_BACKEND) ---
+
+BUNDLED = 'STORAGE_BACKEND="seaweedfs"\nS3_ENDPOINT="http://seaweedfs:8333"\nEGRESS_PROXY_STORAGE_PASSWORD="p@ss"\n'
+
+
+def _external(endpoint: str, extra: str = "") -> str:
+    return f'STORAGE_BACKEND="s3"\nS3_ENDPOINT="{endpoint}"\nEGRESS_PROXY_STORAGE_PASSWORD="p@ss"\n{extra}'
+
+
+@pytest.mark.parametrize(
+    ("content", "environ", "backend", "env"),
+    [
+        (BUNDLED, {}, "seaweedfs", {"S3_PROXY_URL": "", "EGRESS_PROXY_STORAGE_ALLOW": ""}),
+        (
+            _external("https://s3.us-east-1.amazonaws.com"),
+            {},
+            "s3",
+            {
+                "S3_PROXY_URL": "http://storage:p%40ss@egress-proxy:3129",
+                "EGRESS_PROXY_STORAGE_ALLOW": "s3.us-east-1.amazonaws.com",
+                "EGRESS_PROXY_STORAGE_PORTS": "443",
+            },
+        ),
+        (
+            _external("http://10.0.0.5:9000/"),
+            {},
+            "s3",
+            {
+                "S3_PROXY_URL": "http://storage:p%40ss@egress-proxy:3129",
+                "EGRESS_PROXY_STORAGE_ALLOW": "10.0.0.5",
+                "EGRESS_PROXY_STORAGE_PORTS": "9000",
+            },
+        ),
+        (_external("http://MinIO.Corp:80"), {}, "s3",
+         {"S3_PROXY_URL": "http://storage:p%40ss@egress-proxy:3129", "EGRESS_PROXY_STORAGE_ALLOW": "minio.corp",
+          "EGRESS_PROXY_STORAGE_PORTS": "80"}),
+        # An allowlist or ports set in .env or the environment win
+        (
+            _external("http://10.0.0.5:9000", 'EGRESS_PROXY_STORAGE_ALLOW="10.0.0.5,10.0.0.6"\n'),
+            {"EGRESS_PROXY_STORAGE_PORTS": "9000,9001"},
+            "s3",
+            {"S3_PROXY_URL": "http://storage:p%40ss@egress-proxy:3129"},
+        ),
+        # The environment (or nemesis.toml's [storage]) wins over .env
+        (BUNDLED, {"STORAGE_BACKEND": "s3", "S3_ENDPOINT": "https://r2.example"}, "s3",
+         {"S3_PROXY_URL": "http://storage:p%40ss@egress-proxy:3129", "EGRESS_PROXY_STORAGE_ALLOW": "r2.example",
+          "EGRESS_PROXY_STORAGE_PORTS": "443"}),
+    ],
+)  # fmt: skip
+def test_storage_environment(tmp_path, content, environ, backend, env):
+    env_file = tmp_path / ".env"
+    env_file.write_text(content)
+    assert envfile.storage_environment(env_file, environ) == (backend, env)
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (BUNDLED.replace('seaweedfs"\nS3', 'minio"\nS3'), "STORAGE_BACKEND must be 'seaweedfs' (bundled) or 's3'"),
+        ('S3_ENDPOINT="http://seaweedfs:8333"\n', "STORAGE_BACKEND must be"),
+        (BUNDLED.replace("http://seaweedfs:8333", "seaweedfs:8333"), "S3_ENDPOINT must be an http:// or https:// URL"),
+        (BUNDLED.replace("http://seaweedfs:8333", "https://host/bucket"), "S3_ENDPOINT must be an http:// or https://"),
+        (BUNDLED.replace("http://seaweedfs:8333", "http://host:70000"), "S3_ENDPOINT must be an http:// or https://"),
+        (BUNDLED.replace("http://seaweedfs:8333", "http://10.0.0.5:9000"), "STORAGE_BACKEND=seaweedfs is the bundled"),
+        (_external("http://seaweedfs:8333"), "STORAGE_BACKEND=s3 is an external store"),
+    ],
+)
+def test_storage_environment_errors(tmp_path, content, message):
+    env_file = tmp_path / ".env"
+    env_file.write_text(content)
+    with pytest.raises(envfile.EnvFileError, match=re.escape(message)):
+        envfile.storage_environment(env_file, {})
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "content",
+    [
+        BUNDLED,
+        _external("https://s3.us-east-1.amazonaws.com"),
+        _external("http://10.0.0.5:9000/", 'EGRESS_PROXY_STORAGE_PORTS="9000,9001"\n'),
+        _external("http://seaweedfs:8333"),
+        BUNDLED.replace("http://seaweedfs:8333", "http://host:0"),
+    ],
+)
+def test_bash_prepares_storage_the_same_way(tmp_path, content):
+    env_file = tmp_path / ".env"
+    env_file.write_text(content)
+    script = (
+        'export_storage_environment "$1" && printf "%s|%s|%s|%s|%s" "$STORAGE_SEAWEEDFS" "${S3_PROXY_URL-unset}" '
+        '"${EGRESS_PROXY_STORAGE_ALLOW-unset}" "${EGRESS_PROXY_STORAGE_PORTS-unset}" ok'
+    )
+    result = subprocess.run(
+        ["bash", "-c", f'set -euo pipefail; source "{ENV_SECRETS_SH}"; {script}', "bash", str(env_file)],
+        capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"},
+    )  # fmt: skip
+    try:
+        backend, env = envfile.storage_environment(env_file, {})
+    except envfile.EnvFileError as e:
+        assert result.returncode != 0 and str(e) in result.stderr
+        return
+    assert result.returncode == 0, result.stderr
+    expected = [
+        "true" if backend == "seaweedfs" else "false",
+        env.get("S3_PROXY_URL", "unset"),
+        env.get("EGRESS_PROXY_STORAGE_ALLOW", "unset"),
+        env.get("EGRESS_PROXY_STORAGE_PORTS", "unset"),
+        "ok",
+    ]
+    assert result.stdout.split("|") == expected
+
+
+def test_port_placeholders_are_numbers(tmp_path):
+    assert envfile.placeholders_for_compose_down(tmp_path / "missing", ["NEMESIS_PORT", "X"], {}) == {
+        "NEMESIS_PORT": "0",
+        "X": "unused-by-compose-down",
+    }

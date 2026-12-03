@@ -20,6 +20,9 @@ spec:
       annotations:
         {{- include "nemesis.daprAnnotations" (dict "appId" .Values.titusScanner.dapr.appId "appPort" (toString .Values.titusScanner.port) "config" .Values.titusScanner.dapr.config "sidecarImage" .Values.dapr.sidecarImage "maxConcurrency" (toString .Values.titusScanner.dapr.maxConcurrency)) | nindent 8 }}
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
+      serviceAccountName: titus-scanner
+      automountServiceAccountToken: false
       containers:
         - name: titus-scanner
           image: {{ include "nemesis.image" (dict "image" .Values.titusScanner.image "context" .) }}
@@ -28,6 +31,7 @@ spec:
             - containerPort: {{ .Values.titusScanner.port }}
               name: http
           env:
+            {{- include "nemesis.daprApiTokenEnv" . | nindent 12 }}
             - name: DAPR_HTTP_PORT
               value: "3500"
             - name: LOG_LEVEL
@@ -54,6 +58,17 @@ spec:
               value: {{ .Values.titusScanner.env.enableValidation | quote }}
             - name: VALIDATION_WORKERS
               value: {{ .Values.titusScanner.env.validationWorkers | quote }}
+            {{- if .Values.egressProxy.enabled }}
+            # Validation reaches the internet only through the egress proxy (role titus); the scanner sets the proxy
+            # variables itself, only when validation is on
+            - name: VALIDATION_PROXY_URL
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-egress-proxy
+                  key: titus-url
+            - name: VALIDATION_NO_PROXY
+              value: {{ include "nemesis.noProxy" . | quote }}
+            {{- end }}
             - name: DISABLED_RULES
               value: {{ .Values.titusScanner.env.disabledRules | quote }}
             - name: PUBSUB_NAME

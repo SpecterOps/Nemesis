@@ -19,6 +19,12 @@ logger = get_logger(__name__)
 #   License: BSD 3-clause
 
 
+PUTTY_SESSION_HEADER = re.compile(
+    r"^\[(?:HKEY_CURRENT_USER|HKEY_USERS\\[^\\\]]+)\\Software\\SimonTatham\\PuTTY\\Sessions\\([^\\\]]+)\]$",
+    re.IGNORECASE,
+)
+
+
 class PuttyParser(EnrichmentModule):
     name: str = "putty_parser"
     dependencies: list[str] = []
@@ -37,9 +43,12 @@ class PuttyParser(EnrichmentModule):
 rule has_putty_reg
 {
     strings:
-        $putty_header = "HKEY_CURRENT_USER\\\\Software\\\\SimonTatham\\\\PuTTY" nocase
+        // regedit exports are UTF-16LE ("Windows Registry Editor Version 5.00"), REGEDIT4 files are ANSI.
+        // Exports of another user's hive (or from an offline hive loaded by an admin) use HKEY_USERS\\<SID>.
+        $putty_hkcu = "HKEY_CURRENT_USER\\\\Software\\\\SimonTatham\\\\PuTTY" nocase ascii wide
+        $putty_hku = /\\[HKEY_USERS\\\\[^\\\\\\]\\r\\n]{1,256}\\\\Software\\\\SimonTatham\\\\PuTTY/ nocase ascii wide
     condition:
-        $putty_header
+        $putty_hkcu or $putty_hku
 }
         """)
 
@@ -64,6 +73,25 @@ rule has_putty_reg
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
         return should_run
 
+    @staticmethod
+    def _decode_reg_file(data: bytes) -> str:
+        """Decode a .reg file: UTF-16 (regedit's default export, with a BOM) or UTF-8/ANSI (REGEDIT4)."""
+        if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+            return data.decode("utf-16", errors="replace")
+        if len(data) >= 4 and data[1] == 0 and data[3] == 0:  # UTF-16LE without a BOM
+            return data.decode("utf-16-le", errors="replace")
+        return data.decode("utf-8-sig", errors="replace")
+
+    @staticmethod
+    def _parse_reg_value(value: str) -> str | int:
+        """Parse a .reg value: dword:XXXXXXXX as an int, quoted strings unescaped, anything else as-is."""
+        value = value.strip()
+        if value.lower().startswith("dword:"):
+            return int(value[len("dword:") :], 16)
+        if len(value) >= 2 and value[0] == value[-1] == '"':
+            return re.sub(r"\\(.)", r"\1", value[1:-1])
+        return value
+
     def _parse_putty_reg(self, content: str) -> list[dict]:
         """Parse the Putty registry file content."""
         sessions = []
@@ -83,25 +111,21 @@ rule has_putty_reg
                 if current_session and current_data:
                     sessions.append({"session_name": current_session, **current_data})
 
-                # Start new session
-                match = re.search(r"Sessions\\(.+?)\]", line)
-                if match:
-                    current_session = match.group(1)
-                    current_data = {}
+                # Every header ends the previous key. Only PuTTY session keys (under HKEY_CURRENT_USER or
+                # HKEY_USERS\<SID>) start a new session; SshHostKeys, deletions ("[-...]") etc. are ignored.
+                match = PUTTY_SESSION_HEADER.match(line)
+                current_session = match.group(1) if match else None
+                current_data = {}
                 continue
 
-            # Parse key-value pairs
-            if "=" in line:
+            # Parse key-value pairs; one malformed value does not lose the rest of the file
+            if "=" in line and current_session:
                 key, value = line.split("=", 1)
-                key = key.strip('"')
-
-                # Handle different value types
-                if value.startswith("dword:"):
-                    value = int(value[7:], 16)
-                else:
-                    value = value.strip('"')
-
-                current_data[key] = value
+                key = key.strip().strip('"')
+                try:
+                    current_data[key] = self._parse_reg_value(value)
+                except ValueError as e:
+                    logger.debug("Skipping malformed .reg value", key=key, error=str(e))
 
         # Add final session
         if current_session and current_data:
@@ -140,7 +164,7 @@ rule has_putty_reg
         enrichment_result = EnrichmentResult(module_name=self.name, dependencies=self.dependencies)
 
         try:
-            content = Path(file_path).read_text(encoding="utf-8")
+            content = self._decode_reg_file(Path(file_path).read_bytes())
 
             # Parse the registry content
             sessions = self._parse_putty_reg(content)

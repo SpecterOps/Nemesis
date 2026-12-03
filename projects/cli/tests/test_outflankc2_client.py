@@ -1,11 +1,11 @@
-"""Tests for cli.stage1_connector.outflankc2_client module."""
+"""Tests for nemesis_cli.stage1_connector.outflankc2_client module."""
 
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import pytest
-from cli.stage1_connector.outflankc2_client import (
+from nemesis_cli.stage1_connector.outflankc2_client import (
     Download,
     Implant,
     OutflankC2Client,

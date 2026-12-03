@@ -27,6 +27,13 @@ class FakeConn:
                 assert parsed is not None
         self.executed.append((query, params))
 
+    async def fetch(self, query, *params):
+        self.executed.append((query, params))
+        return []  # no transforms stored by an earlier run
+
+    async def fetchval(self, query, *params):
+        return False
+
     def transaction(self):
         return self
 

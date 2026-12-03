@@ -8,13 +8,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from cli.c2_download_state import PermanentDownloadError
-from cli.c2_ids import is_safe_c2_id, safe_child_path
-from cli.cobaltstrike_connector.cobaltstrike_client import Download as CSDownload
-from cli.cobaltstrike_connector.download_processor import CobaltStrikeDownloadProcessor
-from cli.nemesis_client import PreviewUploadResult
-from cli.stage1_connector.download_processor import OutflankDownloadProcessor
-from cli.stage1_connector.outflankc2_client import Download as OutflankDownload
+from nemesis_cli.c2_download_state import PermanentDownloadError
+from nemesis_cli.c2_ids import is_safe_c2_id, safe_child_path
+from nemesis_cli.cobaltstrike_connector.cobaltstrike_client import Download as CSDownload
+from nemesis_cli.cobaltstrike_connector.download_processor import CobaltStrikeDownloadProcessor
+from nemesis_cli.nemesis_client import PreviewUploadResult
+from nemesis_cli.stage1_connector.download_processor import OutflankDownloadProcessor
+from nemesis_cli.stage1_connector.outflankc2_client import Download as OutflankDownload
 
 UNSAFE_IDS = ["..", ".", "../etc/passwd", "/etc/passwd", "a/b", "a\\b", "", "x\x00y", "evil\n", None, 5]
 
@@ -248,13 +248,15 @@ async def test_cobaltstrike_valid_id_is_downloaded_and_uploaded(cs_processor):
 
 def test_outflank_sample_commented_field_is_valid_when_uncommented(tmp_path):
     import yaml
-    from cli.config import load_config
+    from nemesis_cli.config import load_config
 
-    sample = (Path(__file__).resolve().parent.parent / "settings_outflank.yaml").read_text()
+    sample = (
+        Path(__file__).resolve().parent.parent / "nemesis_cli" / "examples" / "settings_outflank.yaml"
+    ).read_text()
     assert "outflank_upload_path" not in sample
     uncommented = sample.replace("    # downloads_dir_path:", "    downloads_dir_path:")
     assert uncommented != sample
     path = tmp_path / "settings.yaml"
     path.write_text(uncommented)
-    cfg = load_config(str(path))
+    cfg = load_config(str(path), "outflank")
     assert cfg.outflank[0].downloads_dir_path == Path(yaml.safe_load(uncommented)["outflank"][0]["downloads_dir_path"])

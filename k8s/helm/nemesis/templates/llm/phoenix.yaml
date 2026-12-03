@@ -39,6 +39,8 @@ spec:
       annotations:
         dapr.io/enabled: "false"
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
+      automountServiceAccountToken: false
       containers:
         - name: phoenix
           image: "{{ .Values.llm.phoenix.image.repository }}:{{ .Values.llm.phoenix.image.tag }}"

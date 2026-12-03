@@ -9,9 +9,9 @@ from typing import Any
 
 import httpx
 import pytest
-from cli.config import NemesisConfig, PasswordCredential, StrictHttpUrl
-from cli.nemesis_client import NemesisClient, PreviewNemesisClient, PreviewUploadResult
-from common.models2.api import ErrorResponse, FileMetadata
+from nemesis_cli.config import NemesisConfig, PasswordCredential, StrictHttpUrl
+from nemesis_cli.nemesis_client import NemesisClient, PreviewNemesisClient, PreviewUploadResult
+from nemesis_cli.shared.api import ErrorResponse, FileMetadata
 
 
 class CapturingTransport(httpx.AsyncBaseTransport):
@@ -332,7 +332,7 @@ async def test_missing_upload_file_returns_error():
 async def test_upload_permission_error_returns_error(tmp_path, monkeypatch):
     file_path = tmp_path / "unreadable.bin"
     file_path.write_bytes(b"content")
-    monkeypatch.setattr("cli.nemesis_client.os.access", lambda *_args: False)
+    monkeypatch.setattr("nemesis_cli.nemesis_client.os.access", lambda *_args: False)
     async with NemesisClient(
         make_config(), transport=httpx.MockTransport(lambda _request: httpx.Response(200))
     ) as client:
@@ -538,7 +538,7 @@ async def test_preview_upload_hashes_file_without_returning_a_remote_id(tmp_path
 
 @pytest.mark.asyncio
 async def test_preview_upload_waits_for_hash_thread_before_propagating_cancellation(tmp_path: Path, monkeypatch):
-    import cli.nemesis_client as module
+    import nemesis_cli.nemesis_client as module
 
     started = threading.Event()
     release = threading.Event()

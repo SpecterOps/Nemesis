@@ -1,17 +1,20 @@
 """Tests for HTTPS certificate verification defaults and the --ignore-cert-errors / env var opt-out."""
 
+import ssl
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
-import requests
-from cli.config import Config
-from cli.main import IGNORE_CERT_ERRORS_ENVVAR, apply_ignore_cert_errors, cli
-from cli.monitor import NewFileHandler, monitor_main
-from cli.submit import create_session_with_retries, submit_files, upload_file, validate_auth
 from click.testing import CliRunner
+from nemesis_cli.config import Config
+from nemesis_cli.main import IGNORE_CERT_ERRORS_ENVVAR, apply_ignore_cert_errors, cli
+from nemesis_cli.monitor import NewFileHandler, monitor_main
+from nemesis_cli.submit import submit_files, upload_file, validate_auth
+from nemesis_cli.tls_trust import httpx_verify
 
 CLI_DIR = Path(__file__).resolve().parent.parent
+EXAMPLES_DIR = CLI_DIR / "nemesis_cli" / "examples"
 
 
 @pytest.fixture(autouse=True)
@@ -36,75 +39,81 @@ def _connector_config(validate: bool = True) -> Config:
 # --- submit.py ---
 
 
+def _auth_client(handler) -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
 class TestValidateAuth:
-    @patch("cli.submit.requests.get")
-    def test_verifies_by_default(self, mock_get):
-        mock_get.return_value = _ok_response()
-        assert validate_auth("nemesis:7443", ("u", "p")) is True
-        assert mock_get.call_args.kwargs["verify"] is True
+    def test_ok(self):
+        with _auth_client(lambda request: httpx.Response(200)) as client:
+            assert validate_auth(client, "nemesis:7443", ("u", "p")) is True
 
-    @patch("cli.submit.requests.get")
-    def test_verification_can_be_disabled(self, mock_get):
-        mock_get.return_value = _ok_response()
-        assert validate_auth("nemesis:7443", ("u", "p"), verify_ssl=False) is True
-        assert mock_get.call_args.kwargs["verify"] is False
+    @patch("nemesis_cli.submit.logger")
+    def test_certificate_error_fails_and_suggests_opt_out(self, mock_logger):
+        def handler(request):
+            try:
+                raise ssl.SSLCertVerificationError("certificate verify failed: self-signed certificate")
+            except ssl.SSLError as exc:
+                raise httpx.ConnectError("[SSL] handshake failed") from exc
 
-    @patch("cli.submit.logger")
-    @patch("cli.submit.requests.get", side_effect=requests.exceptions.SSLError("self-signed certificate"))
-    def test_certificate_error_fails_and_suggests_opt_out(self, _mock_get, mock_logger):
-        assert validate_auth("nemesis:7443", ("u", "p")) is False
+        with _auth_client(handler) as client:
+            assert validate_auth(client, "nemesis:7443", ("u", "p")) is False
         message = mock_logger.error.call_args.args[0]
         assert "--ignore-cert-errors" in message
         assert IGNORE_CERT_ERRORS_ENVVAR in message
 
-    @patch("cli.submit.logger")
-    @patch("cli.submit.requests.get", side_effect=requests.exceptions.ConnectionError("refused"))
-    def test_connection_error_still_handled(self, _mock_get, mock_logger):
-        assert validate_auth("nemesis:7443", None) is False
+    @patch("nemesis_cli.submit.logger")
+    def test_connection_error_still_handled(self, mock_logger):
+        def handler(request):
+            raise httpx.ConnectError("refused")
+
+        with _auth_client(handler) as client:
+            assert validate_auth(client, "nemesis:7443", None) is False
         assert "Could not connect" in mock_logger.error.call_args.args[0]
 
 
-class TestSessionVerification:
-    def test_session_verifies_by_default(self):
-        assert create_session_with_retries().verify is True
+class TestClientVerification:
+    def test_submit_verifies_by_default(self):
+        assert isinstance(httpx_verify(True), ssl.SSLContext)
 
-    def test_session_verification_can_be_disabled(self):
-        assert create_session_with_retries(verify_ssl=False).verify is False
-
-    def test_upload_does_not_override_session_verification(self, tmp_path):
+    def test_upload_does_not_override_client_verification(self, tmp_path):
         target = tmp_path / "file.txt"
         target.write_text("data")
-        session = MagicMock()
-        session.post.return_value = _ok_response()
+        client = MagicMock()
+        client.post.return_value = httpx.Response(200, request=httpx.Request("POST", "https://nemesis:7443/api/files"))
 
-        success, error, size = upload_file(target, "nemesis:7443", session)
+        success, error, size = upload_file(target, "nemesis:7443", client)
 
         assert (success, error, size) == (True, None, 4)
-        assert "verify" not in session.post.call_args.kwargs
+        assert "verify" not in client.post.call_args.kwargs
 
 
 class TestSubmitFilesVerification:
     @pytest.mark.parametrize("verify_ssl", [True, False])
-    def test_setting_reaches_auth_check_and_session(self, tmp_path, verify_ssl):
+    def test_setting_reaches_client(self, tmp_path, verify_ssl):
         target = tmp_path / "file.txt"
         target.write_text("data")
         with (
-            patch("cli.submit.validate_auth", return_value=True) as mock_auth,
-            patch("cli.submit.create_session_with_retries") as mock_session,
-            patch("cli.submit.upload_file", return_value=(True, None, 4)),
+            patch("nemesis_cli.submit.validate_auth", return_value=True),
+            patch("nemesis_cli.submit.create_http_client") as mock_client,
+            patch("nemesis_cli.submit.upload_file", return_value=(True, None, 4)),
         ):
             assert submit_files([target], verify_ssl=verify_ssl) is True
 
-        assert mock_auth.call_args.kwargs["verify_ssl"] is verify_ssl
-        assert mock_session.call_args.kwargs["verify_ssl"] is verify_ssl
+        verify = mock_client.call_args.kwargs["verify"]
+        if verify_ssl:
+            assert isinstance(verify, ssl.SSLContext)
+            assert verify.verify_mode == ssl.CERT_REQUIRED
+        else:
+            assert verify is False
 
     @pytest.mark.parametrize(("verify_ssl", "warned"), [(False, True), (True, False)])
     def test_warns_only_when_verification_disabled(self, tmp_path, verify_ssl, warned):
         target = tmp_path / "file.txt"
         target.write_text("data")
         with (
-            patch("cli.submit.validate_auth", return_value=False),
-            patch("cli.submit.logger") as mock_logger,
+            patch("nemesis_cli.submit.validate_auth", return_value=False),
+            patch("nemesis_cli.submit.logger") as mock_logger,
         ):
             assert submit_files([target], verify_ssl=verify_ssl) is False
         warnings = [c.args[0] for c in mock_logger.warning.call_args_list]
@@ -114,8 +123,8 @@ class TestSubmitFilesVerification:
         target = tmp_path / "file.txt"
         target.write_text("data")
         with (
-            patch("cli.submit.validate_auth", return_value=False),
-            patch("cli.submit.upload_file") as mock_upload,
+            patch("nemesis_cli.submit.validate_auth", return_value=False),
+            patch("nemesis_cli.submit.upload_file") as mock_upload,
         ):
             assert submit_files([target]) is False
         mock_upload.assert_not_called()
@@ -129,15 +138,15 @@ class TestMonitorVerification:
         handler = NewFileHandler("h:1", "u", "p", "proj", "agent", MagicMock())
         assert handler.verify_ssl is True
 
-    @patch("cli.monitor.submit_files")
+    @patch("nemesis_cli.monitor.submit_files")
     def test_handler_passes_setting_to_submit(self, mock_submit):
         handler = NewFileHandler("h:1", "u", "p", "proj", "agent", MagicMock(), verify_ssl=False)
         handler.submit_path(Path("/tmp/new.txt"))
         assert mock_submit.call_args.kwargs["verify_ssl"] is False
 
-    @patch("cli.monitor.Observer")
-    @patch("cli.monitor.time.sleep", side_effect=KeyboardInterrupt)
-    @patch("cli.monitor.submit_files", return_value=True)
+    @patch("nemesis_cli.monitor.Observer")
+    @patch("nemesis_cli.monitor.time.sleep", side_effect=KeyboardInterrupt)
+    @patch("nemesis_cli.monitor.submit_files", return_value=True)
     def test_monitor_main_passes_setting_to_initial_submit_and_handler(
         self, mock_submit, _mock_sleep, mock_observer, tmp_path
     ):
@@ -152,45 +161,45 @@ class TestMonitorVerification:
 
 
 class TestSubmitAndMonitorOptions:
-    @patch("cli.main.submit_main")
+    @patch("nemesis_cli.main.submit_main")
     def test_submit_verifies_by_default(self, mock_submit_main, tmp_path):
         result = CliRunner().invoke(cli, ["submit", str(tmp_path)])
         assert result.exit_code == 0, result.output
         assert mock_submit_main.call_args.kwargs["verify_ssl"] is True
 
-    @patch("cli.main.submit_main")
+    @patch("nemesis_cli.main.submit_main")
     def test_submit_flag_disables_verification(self, mock_submit_main, tmp_path):
         result = CliRunner().invoke(cli, ["submit", str(tmp_path), "--ignore-cert-errors"])
         assert result.exit_code == 0, result.output
         assert mock_submit_main.call_args.kwargs["verify_ssl"] is False
 
     @pytest.mark.parametrize("value", ["1", "true", "yes"])
-    @patch("cli.main.submit_main")
+    @patch("nemesis_cli.main.submit_main")
     def test_submit_envvar_disables_verification(self, mock_submit_main, value, tmp_path):
         result = CliRunner().invoke(cli, ["submit", str(tmp_path)], env={IGNORE_CERT_ERRORS_ENVVAR: value})
         assert result.exit_code == 0, result.output
         assert mock_submit_main.call_args.kwargs["verify_ssl"] is False
 
     @pytest.mark.parametrize("value", ["0", "false", "no"])
-    @patch("cli.main.submit_main")
+    @patch("nemesis_cli.main.submit_main")
     def test_submit_falsey_envvar_keeps_verification(self, mock_submit_main, value, tmp_path):
         result = CliRunner().invoke(cli, ["submit", str(tmp_path)], env={IGNORE_CERT_ERRORS_ENVVAR: value})
         assert result.exit_code == 0, result.output
         assert mock_submit_main.call_args.kwargs["verify_ssl"] is True
 
-    @patch("cli.main.submit_main")
+    @patch("nemesis_cli.main.submit_main")
     def test_submit_invalid_envvar_is_rejected(self, mock_submit_main, tmp_path):
         result = CliRunner().invoke(cli, ["submit", str(tmp_path)], env={IGNORE_CERT_ERRORS_ENVVAR: "maybe"})
         assert result.exit_code != 0
         mock_submit_main.assert_not_called()
 
-    @patch("cli.main.submit_main")
+    @patch("nemesis_cli.main.submit_main")
     def test_submit_short_flag_disables_verification(self, mock_submit_main, tmp_path):
         result = CliRunner().invoke(cli, ["submit", str(tmp_path), "-k"])
         assert result.exit_code == 0, result.output
         assert mock_submit_main.call_args.kwargs["verify_ssl"] is False
 
-    @patch("cli.main.monitor_main")
+    @patch("nemesis_cli.main.monitor_main")
     def test_monitor_short_flag_disables_verification(self, mock_monitor_main, tmp_path):
         result = CliRunner().invoke(cli, ["monitor", str(tmp_path), "-k"])
         assert result.exit_code == 0, result.output
@@ -202,13 +211,13 @@ class TestSubmitAndMonitorOptions:
         assert result.exit_code == 0, result.output
         assert "-k, --ignore-cert-errors" in result.output
 
-    @patch("cli.main.monitor_main")
+    @patch("nemesis_cli.main.monitor_main")
     def test_monitor_verifies_by_default(self, mock_monitor_main, tmp_path):
         result = CliRunner().invoke(cli, ["monitor", str(tmp_path)])
         assert result.exit_code == 0, result.output
         assert mock_monitor_main.call_args.kwargs["verify_ssl"] is True
 
-    @patch("cli.main.monitor_main")
+    @patch("nemesis_cli.main.monitor_main")
     def test_monitor_flag_disables_verification(self, mock_monitor_main, tmp_path):
         result = CliRunner().invoke(cli, ["monitor", str(tmp_path), "--ignore-cert-errors"])
         assert result.exit_code == 0, result.output
@@ -246,9 +255,9 @@ class TestConnectorOptions:
         config_path = tmp_path / "connector.yaml"
         config_path.write_text("{}")
         with (
-            patch("cli.main.load_config", return_value=_connector_config(True)),
-            patch(f"cli.main.{runner}", new=MagicMock()) as mock_run,
-            patch("cli.main.asyncio.run"),
+            patch("nemesis_cli.main.load_config", return_value=_connector_config(True)),
+            patch(f"nemesis_cli.main.{runner}", new=MagicMock()) as mock_run,
+            patch("nemesis_cli.main.asyncio.run"),
         ):
             result = CliRunner().invoke(cli, [command, "--config", str(config_path), *args], env=env)
 
@@ -267,8 +276,8 @@ class TestConnectorOptions:
         config_path = tmp_path / "settings.yaml"
         config_path.write_text("{}")
         with (
-            patch("cli.main.start", new=MagicMock()) as mock_start,
-            patch("cli.main.asyncio.run"),
+            patch("nemesis_cli.main.start", new=MagicMock()) as mock_start,
+            patch("nemesis_cli.main.asyncio.run"),
         ):
             result = CliRunner().invoke(cli, ["connect-mythic", "--config", str(config_path), *args], env=env)
 
@@ -279,14 +288,14 @@ class TestConnectorOptions:
 class TestMythicStart:
     @pytest.mark.asyncio
     async def test_ignore_cert_errors_overrides_config_without_mutating_cache(self):
-        from cli.mythic_connector.config import get_settings
-        from cli.mythic_connector.mythic_connector import start
+        from nemesis_cli.mythic_connector.config import get_settings
+        from nemesis_cli.mythic_connector.mythic_connector import start
 
-        config_path = str(CLI_DIR / "settings_mythic.yaml")
+        config_path = str(EXAMPLES_DIR / "settings_mythic.yaml")
         get_settings.cache_clear()
         assert get_settings(config_path).networking.validate_https_certs is True
 
-        with patch("cli.mythic_connector.sync.SyncService") as mock_service:
+        with patch("nemesis_cli.mythic_connector.sync.SyncService") as mock_service:
             mock_service.return_value.run = MagicMock(side_effect=lambda **_: _noop())
             await start(config_path, debug=False, ignore_cert_errors=True)
 
@@ -296,12 +305,12 @@ class TestMythicStart:
 
     @pytest.mark.asyncio
     async def test_config_setting_kept_without_flag(self):
-        from cli.mythic_connector.config import get_settings
-        from cli.mythic_connector.mythic_connector import start
+        from nemesis_cli.mythic_connector.config import get_settings
+        from nemesis_cli.mythic_connector.mythic_connector import start
 
-        config_path = str(CLI_DIR / "settings_mythic.yaml")
+        config_path = str(EXAMPLES_DIR / "settings_mythic.yaml")
         get_settings.cache_clear()
-        with patch("cli.mythic_connector.sync.SyncService") as mock_service:
+        with patch("nemesis_cli.mythic_connector.sync.SyncService") as mock_service:
             mock_service.return_value.run = MagicMock(side_effect=lambda **_: _noop())
             await start(config_path, debug=False)
 
@@ -320,10 +329,13 @@ async def _noop():
 def test_shipped_connector_configs_verify_certs(name):
     import yaml
 
-    assert yaml.safe_load((CLI_DIR / name).read_text())["validate_https_certs"] is True
+    assert yaml.safe_load((EXAMPLES_DIR / name).read_text())["validate_https_certs"] is True
 
 
 def test_shipped_mythic_config_verifies_certs():
     import yaml
 
-    assert yaml.safe_load((CLI_DIR / "settings_mythic.yaml").read_text())["networking"]["validate_https_certs"] is True
+    assert (
+        yaml.safe_load((EXAMPLES_DIR / "settings_mythic.yaml").read_text())["networking"]["validate_https_certs"]
+        is True
+    )

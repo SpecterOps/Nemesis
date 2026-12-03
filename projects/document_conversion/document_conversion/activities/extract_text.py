@@ -12,10 +12,12 @@ import jpype.imports  # noqa: F401
 from common.helpers import as_uuid
 from common.logger import get_logger
 from common.models import Transform
+from common.settings import load_settings
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageS3
 from common.workflows.setup import workflow_activity
 from dapr.ext.workflow.workflow_activity_context import WorkflowActivityContext
+from document_conversion.settings import TikaSettings
 
 logger = get_logger(__name__)
 
@@ -202,8 +204,7 @@ def can_extract_plaintext(mime_type: str) -> bool:
     return mime_type in supported_mime_types
 
 
-TIKA_CLASSPATH = os.getenv("TIKA_CLASSPATH", "/opt/tika/lib/*")
-DEFAULT_TIKA_CONFIG = "/tika-config.json"
+TIKA_CLASSPATH = load_settings(TikaSettings).tika_classpath
 _LANGUAGE_PLACEHOLDER = '"language": "eng"'
 _OCR_LANGUAGES = re.compile(r"^[A-Za-z0-9_/]+(\+[A-Za-z0-9_/]+)*$")
 
@@ -233,7 +234,7 @@ def init_jvm():
 def ocr_languages_from_env() -> str:
     """TIKA_OCR_LANGUAGES ("eng chi_sim", "eng+deu") as Tesseract's '+'-joined list."""
     #   Note: Use underscores for language types, not hyphens (chi_sim not chi-sim)
-    raw = os.getenv("TIKA_OCR_LANGUAGES", "eng").strip() or "eng"
+    raw = load_settings(TikaSettings).tika_ocr_languages.strip() or "eng"
     languages = "+".join(raw.replace("-", "_").replace("+", " ").split())
     if not _OCR_LANGUAGES.match(languages):
         raise ValueError(f"TIKA_OCR_LANGUAGES has an invalid language name: {raw!r}")
@@ -250,7 +251,7 @@ def init_tika():
     global tika_instance
     init_jvm()
 
-    config_path = os.getenv("TIKA_CONFIG", DEFAULT_TIKA_CONFIG)
+    config_path = load_settings(TikaSettings).tika_config
     ocr_languages = ocr_languages_from_env()
     logger.info("Configuring Tika", config=config_path, ocr_languages=ocr_languages)
 

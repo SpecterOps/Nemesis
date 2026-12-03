@@ -18,6 +18,11 @@ logger = get_logger(__name__)
 #   Original Author: Scott Sutherland, NetSPI (@_nullbind / nullbind)
 #   License: BSD 3-clause
 
+NS = {
+    "unattend": "urn:schemas-microsoft-com:unattend",
+    "wcm": "http://schemas.microsoft.com/WMIConfig/2002/State",
+}
+
 
 class UnattendParser(EnrichmentModule):
     name: str = "unattend_parser"
@@ -46,26 +51,19 @@ rule Detect_Windows_Unattend_XML {
         $xml_header = "<?xml" nocase
         $unattend_ns = "schemas-microsoft-com:unattend" nocase
 
-        // Common sections
-        $settings = "<settings" nocase
         $component = "<component" nocase
-        $shell_setup = "Windows-Shell-Setup" nocase
 
-        // Sensitive content indicators
-        $autologon = "AutoLogon" nocase
+        // Credential containers
+        $autologon = "<AutoLogon" nocase
+        $user_accounts = "<UserAccounts" nocase
+        $unattended_join = "<Identification" nocase
         $password = "<Password>" nocase
-        $value_tag = "<Value>" nocase
-        $user_accounts = "UserAccounts" nocase
-
-        // OOBE indicators
-        $oobe = "OOBE" nocase
-        $hide = "Hide" nocase
+        $admin_password = "<AdministratorPassword>" nocase
 
     condition:
-        $xml_header and $unattend_ns and
-        all of ($settings, $component, $shell_setup) and
-        2 of ($autologon, $password, $value_tag, $user_accounts) and
-        1 of ($oobe, $hide)
+        $xml_header and $unattend_ns and $component and
+        1 of ($password, $admin_password) and
+        1 of ($autologon, $user_accounts, $unattended_join)
 }
         """)
 
@@ -90,49 +88,90 @@ rule Detect_Windows_Unattend_XML {
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
         return should_run
 
-    def _decode_password(self, password_value: str, is_plaintext: bool) -> str | None:
-        """Decode base64 password if needed."""
-        if not is_plaintext:
-            try:
-                return base64.b64decode(password_value).decode("utf-8")
-            except Exception as e:
-                logger.error(f"Error decoding password: {str(e)}")
-                return None
-        return password_value
+    def _decode_password(self, password_value: str, is_plaintext: bool, suffix: str = "Password") -> str | None:
+        """Decode a hidden (PlainText=false) password.
+
+        Windows SIM stores base64(UTF-16LE(password + suffix)), where the suffix is the element name: "Password", or
+        "AdministratorPassword" for UserAccounts/AdministratorPassword.
+        """
+        if is_plaintext:
+            return password_value
+        try:
+            decoded = base64.b64decode(password_value, validate=True).decode("utf-16-le")
+        except Exception as e:
+            logger.error(f"Error decoding password: {str(e)}")
+            return None
+        if decoded.endswith(suffix):
+            decoded = decoded[: -len(suffix)]
+        return decoded
+
+    def _read_password(self, password_elem: ET.Element | None, suffix: str) -> str | None:
+        if password_elem is None:
+            return None
+        password_value = password_elem.findtext("unattend:Value", "", NS)
+        if password_elem.find("unattend:Value", NS) is None:
+            # UnattendedJoin/Identification/Credentials/Password holds the password as text
+            password_value = password_elem.text or ""
+        is_plaintext = password_elem.findtext("unattend:PlainText", "true", NS).strip().lower() == "true"
+        password = self._decode_password(password_value.strip(), is_plaintext, suffix)
+        if not password or password == "***" or password == "*SENSITIVE*DATA*DELETED*":
+            return None
+        return password
 
     def _parse_unattend_xml(self, xml_content: str) -> list[dict]:
         """Parse the unattend.xml content and extract credentials."""
         credentials = []
+        ns = NS
+
+        def add(source: str, username: str, password: str | None, domain: str = "") -> None:
+            if not password:
+                return
+            entry = {"username": username, "password": password, "source": source}
+            if domain:
+                entry["domain"] = domain
+            if entry not in credentials:
+                credentials.append(entry)
+
         try:
             root = ET.fromstring(xml_content)
-            ns = {
-                "unattend": "urn:schemas-microsoft-com:unattend",
-                "wcm": "http://schemas.microsoft.com/WMIConfig/2002/State",
-            }
 
             # Parse AutoLogon credentials
             for autologon in root.findall(".//unattend:AutoLogon", ns):
-                username = autologon.findtext("unattend:Username", "", ns)
-                password_elem = autologon.find(".//unattend:Password", ns)
-                if password_elem is not None:
-                    password_value = password_elem.findtext("unattend:Value", "", ns)
-                    is_plaintext = password_elem.findtext("unattend:PlainText", "true", ns).lower() == "true"
-                    password = self._decode_password(password_value, is_plaintext)
-
-                    if password and username and password != "***":
-                        credentials.append({"username": username, "password": password, "source": "AutoLogon"})
+                username = autologon.findtext("unattend:Username", "", ns).strip()
+                domain = autologon.findtext("unattend:Domain", "", ns).strip()
+                password = self._read_password(autologon.find("unattend:Password", ns), "Password")
+                if username:
+                    add("AutoLogon", username, password, domain)
 
             # Parse LocalAccounts credentials
             for account in root.findall(".//unattend:LocalAccounts/unattend:LocalAccount", ns):
-                username = account.findtext("unattend:Name", "", ns)
-                password_elem = account.find(".//unattend:Password", ns)
-                if password_elem is not None:
-                    password_value = password_elem.findtext("unattend:Value", "", ns)
-                    is_plaintext = password_elem.findtext("unattend:PlainText", "true", ns).lower() == "true"
-                    password = self._decode_password(password_value, is_plaintext)
+                username = account.findtext("unattend:Name", "", ns).strip()
+                password = self._read_password(account.find("unattend:Password", ns), "Password")
+                if username:
+                    add("LocalAccount", username, password)
 
-                    if password and username and password != "***":
-                        credentials.append({"username": username, "password": password, "source": "LocalAccount"})
+            # Built-in Administrator password
+            for user_accounts in root.findall(".//unattend:UserAccounts", ns):
+                password = self._read_password(
+                    user_accounts.find("unattend:AdministratorPassword", ns), "AdministratorPassword"
+                )
+                add("AdministratorPassword", "Administrator", password)
+
+            # Domain accounts (normally only name and group, but report any password stored with them)
+            for account_list in root.findall(".//unattend:DomainAccounts/unattend:DomainAccountList", ns):
+                domain = account_list.findtext("unattend:Domain", "", ns).strip()
+                for account in account_list.findall("unattend:DomainAccount", ns):
+                    username = account.findtext("unattend:Name", "", ns).strip()
+                    password = self._read_password(account.find("unattend:Password", ns), "Password")
+                    if username:
+                        add("DomainAccount", username, password, domain)
+
+            # Domain join credentials
+            for creds in root.findall(".//unattend:Identification/unattend:Credentials", ns):
+                username = creds.findtext("unattend:Username", "", ns).strip()
+                domain = creds.findtext("unattend:Domain", "", ns).strip()
+                password = self._read_password(creds.find("unattend:Password", ns), "Password")
+                add("UnattendedJoin", username, password, domain)
 
             return credentials
 
@@ -146,6 +185,8 @@ rule Detect_Windows_Unattend_XML {
 
         for cred in credentials:
             summary += f"## {cred['source']}\n"
+            if cred.get("domain"):
+                summary += f"* **Domain**: `{cred['domain']}`\n"
             summary += f"* **Username**: `{cred['username']}`\n"
             summary += f"* **Password**: `{cred['password']}`\n\n"
 
@@ -198,54 +239,8 @@ rule Detect_Windows_Unattend_XML {
 
                     for cred in credentials:
                         display += f"Source: {cred['source']}\n"
-                        display += f"Username: {cred['username']}\n"
-                        display += f"Password: {cred['password']}\n"
-                        display += "-" * 40 + "\n"
-
-                    tmp_display_file.write(display)
-                    tmp_display_file.flush()
-
-                    object_id = self.storage.upload_file(tmp_display_file.name)
-
-                    displayable_parsed = Transform(
-                        type="displayable_parsed",
-                        object_id=object_id,
-                        metadata={
-                            "file_name": f"{file_enriched.file_name}_analysis.txt",
-                            "display_type_in_dashboard": "monaco",
-                            "default_display": True,
-                        },
-                    )
-                    enrichment_result.transforms = [displayable_parsed]
-
-                # Create finding summary
-                summary_markdown = self._create_finding_summary(credentials)
-
-                # Create display data
-                display_data = FileObject(type="finding_summary", metadata={"summary": summary_markdown})
-
-                # Create finding
-                finding = Finding(
-                    category=FindingCategory.CREDENTIAL,
-                    finding_name="unattend_credentials_detected",
-                    origin_type=FindingOrigin.ENRICHMENT_MODULE,
-                    origin_name=self.name,
-                    object_id=file_enriched.object_id,
-                    severity=8,
-                    raw_data={"credentials": credentials},
-                    data=[display_data],
-                )
-
-                enrichment_result.findings = [finding]
-                enrichment_result.results = {"credentials": credentials}
-
-                # Create a displayable version of the results
-                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_display_file:
-                    display = "Windows Unattend.xml Analysis\n"
-                    display += "==========================\n\n"
-
-                    for cred in credentials:
-                        display += f"Source: {cred['source']}\n"
+                        if cred.get("domain"):
+                            display += f"Domain: {cred['domain']}\n"
                         display += f"Username: {cred['username']}\n"
                         display += f"Password: {cred['password']}\n"
                         display += "-" * 40 + "\n"

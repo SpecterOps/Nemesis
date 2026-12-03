@@ -1,4 +1,5 @@
 # enrichment_modules/shadow/analyzer.py
+import re
 import tempfile
 import textwrap
 from pathlib import Path
@@ -13,6 +14,23 @@ from file_enrichment_modules.module_loader import EnrichmentModule
 
 logger = get_logger(__name__)
 
+# crypt(3) hashes: modular "$id$..." (MD5, bcrypt, SHA-256/512, yescrypt, ...), traditional DES (13 characters)
+# and BSDi extended DES ("_" + 19 characters)
+_CRYPT_HASH_RE = re.compile(r"\$[0-9a-zA-Z]+\$[^:\s]+|[./0-9A-Za-z]{13}|_[./0-9A-Za-z]{19}")
+
+
+def split_password_field(password_field: str) -> tuple[str | None, bool]:
+    """Return (hash, locked) for a shadow password field, or (None, ...) when it holds no hash.
+
+    Markers such as "", "x", "*", "!", "!!", "!*", "*LK*", "NP" and "LOCKED" are not hashes. `passwd -l`
+    locks an account by prefixing its hash with "!", which leaves the hash itself intact.
+    """
+    stripped = password_field.lstrip("!*")
+    locked = stripped != password_field
+    if _CRYPT_HASH_RE.fullmatch(stripped):
+        return stripped, locked
+    return None, locked
+
 
 class ShadowParser(EnrichmentModule):
     name: str = "shadow_parser"
@@ -24,6 +42,7 @@ class ShadowParser(EnrichmentModule):
         self.asyncpg_pool = None  # type: ignore
         # the workflows this module should automatically run in
         self.workflows = ["default"]
+        self.scan_limit = 1024 * 1024
 
         # Yara rule to detect shadow files
         self.yara_rule = yara_x.compile("""
@@ -60,13 +79,14 @@ rule shadow_file
         if not file_enriched.is_plaintext:
             return False
 
+        # Shadow files are a few KB with root first; scanning a bounded prefix keeps a large text file
+        # from being loaded whole
         if file_path:
-            # Use provided file path
             with open(file_path, "rb") as f:
-                file_bytes = f.read()
+                file_bytes = f.read(self.scan_limit)
         else:
-            # Fallback to downloading the file itself
-            file_bytes = self.storage.download_bytes(file_enriched.object_id)
+            num_bytes = min(file_enriched.size, self.scan_limit)
+            file_bytes = self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
 
         # Verify shadow file format using YARA
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
@@ -78,9 +98,9 @@ rule shadow_file
 
         Shadow file format: username:password:lastchanged:min:max:warn:inactive:expire:reserved
         Password field values:
-        - * or ! = locked/disabled account
+        - *, !, !!, *LK*, NP, x... = no usable password (locked, disabled, or stored elsewhere)
         - empty = no password required
-        - hash string = actual password hash
+        - hash string = actual password hash (prefixed with ! when the account is locked)
         """
         credentials = []
 
@@ -96,14 +116,16 @@ rule shadow_file
             username = fields[0]
             password_hash = fields[1]
 
-            # Skip entries with null/disabled passwords (*, !, !*, or empty)
-            if not password_hash or password_hash in ["*", "!", "!*"]:
+            # Skip entries without a hash (empty, x, *, !, !!, *LK*, NP, ...)
+            hash_value, locked = split_password_field(password_hash)
+            if hash_value is None:
                 continue
 
             # Extract additional fields if available
             credential = {
                 "username": username,
-                "password_hash": password_hash,
+                "password_hash": hash_value,
+                "locked": locked,
                 "last_changed": fields[2] if len(fields) > 2 else "",
                 "min_days": fields[3] if len(fields) > 3 else "",
                 "max_days": fields[4] if len(fields) > 4 else "",
@@ -124,6 +146,8 @@ rule shadow_file
             summary += f"## User {i}\n"
             summary += f"* **Username**: `{cred['username']}`\n"
             summary += f"* **Password Hash**: `{cred['password_hash']}`\n"
+            if cred.get("locked"):
+                summary += "* **Account Locked**: yes (the hash is still valid)\n"
 
             if cred.get("last_changed"):
                 summary += f"* **Last Changed**: {cred['last_changed']} days since epoch\n"
@@ -185,6 +209,8 @@ rule shadow_file
                         yaml_output.append(f"User {i}:")
                         yaml_output.append(f"   username: {cred['username']}")
                         yaml_output.append(f"   password_hash: {cred['password_hash']}")
+                        if cred.get("locked"):
+                            yaml_output.append("   locked: true")
 
                         if cred.get("last_changed"):
                             yaml_output.append(f"   last_changed: {cred['last_changed']} days since epoch")

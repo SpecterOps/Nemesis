@@ -1,10 +1,17 @@
+import '@/utils/monacoSetup';
 import { useTheme } from '@/components/ThemeProvider';
 import Editor from "@monaco-editor/react";
-import { AlertCircle, ChevronDown, ChevronRight, Database, Download, ExternalLink, FileWarning, Info, Play, RefreshCw, Table } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, Database, Download, ExternalLink, FileWarning, Info, ListTree, Play, RefreshCw, Table } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import initSQLJS from 'sql.js';
 import sqlWasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
 import { downloadBlob } from './blobUrl';
+import DataTable from './DataTable';
+import SqliteSchema from './SqliteSchema';
+import { sqlOrderBy, sqlSummaryQueries, sqlWhere, summaryFromSql } from './tableModel';
+
+/** @typedef {import('./DataTable').TableQuery} TableQuery */
+const EMPTY_QUERY = /** @type {TableQuery} */ ({ sorting: [], globalFilter: '', columnFilters: [] });
 
 // Maximum number of rows to display at once
 const MAX_ROWS = 1000;
@@ -20,25 +27,30 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
     const [tables, setTables] = useState([]);
     const [views, setViews] = useState([]);
     const [selectedTable, setSelectedTable] = useState(null);
-    const [tableData, setTableData] = useState(null);
-    const [tableStructure, setTableStructure] = useState(null);
     const [sqlQuery, setSqlQuery] = useState('');
     const [queryResult, setQueryResult] = useState(null);
     const [loading, setLoading] = useState(true);
     const [queryLoading, setQueryLoading] = useState(false);
     const [error, setError] = useState(null);
     const [activeTab, setActiveTab] = useState('tables');
-    const [rowCount, setRowCount] = useState(0);
-    const [hasMoreRows, setHasMoreRows] = useState(false);
+    // The table view's sort/search/filters, run as SQL over the whole table
+    const [tableQuery, setTableQuery] = useState(EMPTY_QUERY);
+    // Schema view: one table's schema (picked from the list) or, when null, the whole database's
+    const [schemaFocus, setSchemaFocus] = useState(/** @type {string | null} */ (null));
     const [sqlJsInitialized, setSqlJsInitialized] = useState(false);
     const sqlJsRef = useRef(null);
-    // Add state for table structure collapse
-    const [isStructureCollapsed, setIsStructureCollapsed] = useState(true);
 
     const editorRef = useRef(null);
     const setEditorRef = (editor) => {
         editorRef.current = editor;
     };
+
+    // Switching tables starts the table view's query over and points the SQL editor at the table
+    const selectTable = useCallback((name) => {
+        setSelectedTable(name);
+        setTableQuery(EMPTY_QUERY);
+        setSqlQuery(`SELECT * FROM ${escapeSQLIdentifier(name)} LIMIT 100;`);
+    }, []);
 
     // Initialize SQL.js once when component loads
     useEffect(() => {
@@ -100,7 +112,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
 
                     // Select first table by default
                     if (tableNames.length > 0) {
-                        setSelectedTable(tableNames[0]);
+                        selectTable(tableNames[0]);
                     }
                 }
 
@@ -121,7 +133,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
             setError(`${err.message}`);
             setLoading(false);
         }
-    }, [sqlJsInitialized, fileBuffer, fileHeaderHex]);
+    }, [sqlJsInitialized, fileBuffer, fileHeaderHex, selectTable]);
 
     // The rest of your component remains the same...
 
@@ -175,57 +187,65 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
         );
     };
 
-    // Load table data when selected table changes
-    useEffect(() => {
-        if (!db || !selectedTable) return;
-
-        const loadTableData = async () => {
-            try {
-                // Get table structure
-                const structureQuery = `PRAGMA table_info(${escapeSQLIdentifier(selectedTable)})`;
-                const structureResult = db.exec(structureQuery);
-                if (structureResult && structureResult.length > 0) {
-                    setTableStructure({
-                        columns: structureResult[0].columns,
-                        values: structureResult[0].values
-                    });
-                }
-
-                // Get row count
-                const countQuery = `SELECT COUNT(*) FROM ${escapeSQLIdentifier(selectedTable)}`;
-                const countResult = db.exec(countQuery);
-                if (countResult && countResult.length > 0) {
-                    const count = countResult[0].values[0][0];
-                    setRowCount(count);
-                    setHasMoreRows(count > MAX_ROWS);
-                }
-
-                // Get table data (limited to prevent browser freeze with large tables)
-                const dataQuery = `SELECT * FROM ${escapeSQLIdentifier(selectedTable)} LIMIT ${MAX_ROWS}`;
-                const dataResult = db.exec(dataQuery);
-                if (dataResult && dataResult.length > 0) {
-                    setTableData({
-                        columns: dataResult[0].columns,
-                        values: dataResult[0].values
-                    });
-                } else {
-                    setTableData({ columns: [], values: [] });
-                }
-
-                // Set default SQL query
-                setSqlQuery(`SELECT * FROM ${escapeSQLIdentifier(selectedTable)} LIMIT 100;`);
-            } catch (err) {
-                console.error('Error loading table data:', err);
-                setError(`Failed to load table data: ${err.message}`);
-            }
-        };
-
-        loadTableData();
+    // Selected table: column names (even when it has no rows) and total row count
+    const tableInfo = useMemo(() => {
+        if (!db || !selectedTable) return null;
+        try {
+            const table = escapeSQLIdentifier(selectedTable);
+            const stmt = db.prepare(`SELECT * FROM ${table} LIMIT 0`);
+            const columns = stmt.getColumnNames();
+            stmt.free();
+            const countResult = db.exec(`SELECT COUNT(*) FROM ${table}`);
+            return {
+                columns,
+                rowCount: Number(countResult[0]?.values[0][0] ?? 0),
+                error: null,
+            };
+        } catch (err) {
+            console.error('Error loading table:', err);
+            return { columns: [], rowCount: 0, error: `Failed to load table: ${err.message}` };
+        }
     }, [db, selectedTable]);
+    const tableColumns = useMemo(() => tableInfo?.columns ?? [], [tableInfo]);
+
+    // Rows for the current sort/search/filters: the first MAX_ROWS matches, and how many match in all
+    const tableRows = useMemo(() => {
+        if (!db || !selectedTable || tableColumns.length === 0) return null;
+        try {
+            const where = sqlWhere(tableColumns, tableQuery.globalFilter, tableQuery.columnFilters);
+            const orderBy = sqlOrderBy(tableColumns, tableQuery.sorting);
+            const table = escapeSQLIdentifier(selectedTable);
+            const countResult = db.exec(`SELECT COUNT(*) FROM ${table} ${where.sql}`, where.params);
+            const dataResult = db.exec(`SELECT * FROM ${table} ${where.sql} ${orderBy} LIMIT ${MAX_ROWS}`, where.params);
+            return { values: dataResult[0]?.values ?? [], matching: Number(countResult[0]?.values[0][0] ?? 0), error: null };
+        } catch (err) {
+            console.error('Error loading table data:', err);
+            return { values: [], matching: 0, error: `Failed to load table data: ${err.message}` };
+        }
+    }, [db, selectedTable, tableColumns, tableQuery]);
+    const matchingCount = tableRows?.matching ?? 0;
+
+
+    // Column summary over every row of the table that matches the search and filters
+    const summarizeTableColumn = useCallback(async (colIndex, query) => {
+        const where = sqlWhere(tableColumns, query.globalFilter, query.columnFilters);
+        const q = sqlSummaryQueries(selectedTable, tableColumns[colIndex], where);
+        const stats = db.exec(q.stats.sql, q.stats.params)[0]?.values[0] ?? [0, 0, 0, 0, null, null, null];
+        const top = db.exec(q.top.sql, q.top.params)[0]?.values ?? [];
+        return summaryFromSql(stats, top);
+    }, [db, selectedTable, tableColumns]);
+
+    const tableManual = useMemo(() => ({
+        totalRows: matchingCount,
+        onQueryChange: setTableQuery,
+        summarize: summarizeTableColumn,
+    }), [matchingCount, summarizeTableColumn]);
 
     // Execute custom SQL query
-    const executeQuery = () => {
-        if (!db || !sqlQuery.trim()) return;
+    // Runs `text` (the editor's current content, from the Ctrl/Cmd+Enter command) or the query in state
+    const executeQuery = (text) => {
+        const query = typeof text === 'string' ? text : sqlQuery;
+        if (!db || !query.trim()) return;
 
         setQueryLoading(true);
         setError(null);
@@ -234,7 +254,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
             // Step through statements ourselves instead of db.exec() so an unbounded
             // SELECT on a huge table only materializes the first MAX_ROWS rows.
             let firstResult = null;
-            for (const stmt of db.iterateStatements(sqlQuery)) {
+            for (const stmt of db.iterateStatements(query)) {
                 const columns = stmt.getColumnNames();
                 const values = [];
                 let truncated = false;
@@ -260,37 +280,12 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
         }
     };
 
-    // Format cell values for display
-    const formatCellValue = (value) => {
-        if (value === null) return <span className="text-gray-400 italic">NULL</span>;
-        if (typeof value === 'object') return JSON.stringify(value);
-        if (typeof value === 'string' && value.length > 100) {
-            return `${value.substring(0, 100)}...`;
-        }
-        return String(value);
-    };
-
-    // Keep the latest executeQuery (it closes over db and sqlQuery) for the keyboard handler
+    // Keep the latest executeQuery (it closes over db) for the editor's Ctrl/Cmd+Enter command
     const executeQueryRef = useRef(executeQuery);
     useEffect(() => {
         executeQueryRef.current = executeQuery;
     });
 
-    // Handle keyboard shortcuts
-    useEffect(() => {
-        const handleKeyDown = (e) => {
-            // Execute query on Ctrl+Enter or Cmd+Enter when in the SQL editor
-            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                if (activeTab === 'query' && document.activeElement.closest('.monaco-editor')) {
-                    e.preventDefault();
-                    executeQueryRef.current();
-                }
-            }
-        };
-
-        window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [activeTab]);
 
     if (loading) {
         return (
@@ -327,16 +322,49 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
         );
     }
 
-    // Toggle table structure visibility
-    const toggleStructure = () => {
-        setIsStructureCollapsed(!isStructureCollapsed);
-    };
 
     // Rest of your component (UI rendering for tabs, tables, etc.)
+    // One table/view in the left list: the name opens its data (its schema while in the Schema view); the icon
+    // opens its schema
+    const openSchema = (name) => { setSchemaFocus(name); setActiveTab('schema'); };
+    const renderSidebarItem = (name) => {
+        const current = activeTab === 'schema' ? schemaFocus === name : selectedTable === name;
+        return (
+            <div key={name} className={`group flex items-center text-sm hover:bg-gray-100 dark:hover:bg-gray-700 ${
+                current ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300' : 'text-gray-700 dark:text-gray-300'}`}>
+                <button
+                    type="button"
+                    className="flex min-w-0 flex-1 items-center px-3 py-2 text-left"
+                    onClick={() => (activeTab === 'schema' ? openSchema(name) : selectTable(name))}
+                >
+                    <Table className="w-4 h-4 mr-2 shrink-0 text-gray-500 dark:text-gray-400" />
+                    <span className="truncate">{name}</span>
+                </button>
+                <button
+                    type="button"
+                    onClick={() => openSchema(name)}
+                    aria-label={`Schema of ${name}`}
+                    title="View schema"
+                    className="mr-1 shrink-0 rounded p-1 text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 opacity-60 group-hover:opacity-100 focus-visible:opacity-100"
+                >
+                    <ListTree className="w-4 h-4" />
+                </button>
+            </div>
+        );
+    };
+
     return (
         <div className="flex flex-col h-full border dark:border-gray-700 rounded-lg overflow-hidden">
             <div className="text-sm font-medium text-gray-800 dark:text-gray-200 px-4 py-2 bg-gray-100 dark:bg-gray-800 border-b dark:border-gray-700 flex justify-between items-center">
-                <span>SQLite Explorer: {fileName}</span>
+                <span className="min-w-0 truncate">
+                    {activeTab === 'query'
+                        ? 'Query'
+                        : activeTab === 'schema'
+                            ? (schemaFocus ? `Schema: ${schemaFocus}` : 'Schema')
+                            : selectedTable
+                            ? `Table: ${selectedTable} (${(tableInfo?.rowCount ?? 0).toLocaleString()} ${tableInfo?.rowCount === 1 ? 'row' : 'rows'})`
+                            : 'Tables'}
+                </span>
                 <div className="flex gap-2">
                     <button
                         onClick={() => setActiveTab('tables')}
@@ -349,6 +377,16 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                         Tables
                     </button>
                     <button
+                        onClick={() => { setSchemaFocus(null); setActiveTab('schema'); }}
+                        className={`px-3 py-1 rounded-md text-sm flex items-center gap-1 ${activeTab === 'schema'
+                            ? 'bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-300'
+                            : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-300 dark:hover:bg-gray-600'
+                            }`}
+                    >
+                        <ListTree className="w-4 h-4" />
+                        Schema
+                    </button>
+                    <button
                         onClick={() => setActiveTab('query')}
                         className={`px-3 py-1 rounded-md text-sm flex items-center gap-1 ${activeTab === 'query'
                             ? 'bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-300'
@@ -356,7 +394,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                             }`}
                     >
                         <Play className="w-4 h-4" />
-                        Custom Query
+                        Query
                     </button>
                 </div>
             </div>
@@ -377,19 +415,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                             Tables
                         </div>
                     {tables.map(table => (
-                        <button
-                        type="button"
-                        key={table}
-                        className={`flex w-full text-left items-center px-3 py-2 text-sm cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                            selectedTable === table
-                            ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300'
-                            : 'text-gray-700 dark:text-gray-300'
-                        }`}
-                        onClick={() => setSelectedTable(table)}
-                        >
-                        <Table className="w-4 h-4 mr-2 text-gray-500 dark:text-gray-400" />
-                        <span className="truncate">{table}</span>
-                        </button>
+                        renderSidebarItem(table)
                     ))}
                     </div>
 
@@ -400,19 +426,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                         Views
                         </div>
                         {views.map(view => (
-                        <button
-                            type="button"
-                            key={view}
-                            className={`flex w-full text-left items-center px-3 py-2 text-sm cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                            selectedTable === view
-                                ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300'
-                                : 'text-gray-700 dark:text-gray-300'
-                            }`}
-                            onClick={() => setSelectedTable(view)}
-                        >
-                            <Table className="w-4 h-4 mr-2 text-gray-500 dark:text-gray-400" />
-                            <span className="truncate">{view}</span>
-                        </button>
+                        renderSidebarItem(view)
                         ))}
                     </div>
                     )}
@@ -420,110 +434,39 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
 
                 {/* Content area */}
                 <div className="flex-1 overflow-hidden">
-                    {activeTab === 'tables' ? (
+                    {activeTab === 'schema' ? (
+                        <SqliteSchema
+                            db={db}
+                            focus={schemaFocus}
+                            onShowAll={() => setSchemaFocus(null)}
+                            onOpenData={(name) => { selectTable(name); setActiveTab('tables'); }}
+                        />
+                    ) : activeTab === 'tables' ? (
                         // Table data view
                         <div className="h-full flex flex-col">
                             {selectedTable ? (
                                 <>
-                                    <div className="p-4 border-b dark:border-gray-700 bg-white dark:bg-gray-800 flex justify-between items-center">
-                                        <div>
-                                            <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">{selectedTable}</h3>
-                                            <p className="text-sm text-gray-500 dark:text-gray-400">
-                                                {rowCount} rows {hasMoreRows && `(showing first ${MAX_ROWS})`}
-                                            </p>
-                                        </div>
-                                    </div>
-
                                     {/* Collapsible Table Structure */}
-                                    {tableStructure && (
-                                        <div className="border-b dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
-                                            {/* Clickable header for collapsing/expanding */}
-                                            <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                                                <button
-                                                    type="button"
-                                                    aria-expanded={!isStructureCollapsed}
-                                                    className="w-full text-left px-4 py-3 flex items-center cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700"
-                                                    onClick={toggleStructure}
-                                                >
-                                                    {isStructureCollapsed ?
-                                                        <ChevronRight className="w-4 h-4 mr-2 text-gray-500 dark:text-gray-400" /> :
-                                                        <ChevronDown className="w-4 h-4 mr-2 text-gray-500 dark:text-gray-400" />
-                                                    }
-                                                    Table Structure
-                                                </button>
-                                            </h4>
-
-                                            {/* Collapsible content */}
-                                            {!isStructureCollapsed && (
-                                                <div className="px-4 pb-3">
-                                                    <div className="overflow-x-auto">
-                                                        <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm">
-                                                            <thead className="bg-gray-100 dark:bg-gray-700">
-                                                                <tr>
-                                                                    {tableStructure.columns.map(column => (
-                                                                        <th key={column} className="px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                                                                            {column}
-                                                                        </th>
-                                                                    ))}
-                                                                </tr>
-                                                            </thead>
-                                                            <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-                                                                {tableStructure.values.map((row, rowIndex) => (
-                                                                    <tr key={rowIndex} className="hover:bg-gray-50 dark:hover:bg-gray-700">
-                                                                        {row.map((cell, cellIndex) => (
-                                                                            <td key={cellIndex} className="px-3 py-2 whitespace-nowrap text-gray-700 dark:text-gray-300">
-                                                                                {formatCellValue(cell)}
-                                                                            </td>
-                                                                        ))}
-                                                                    </tr>
-                                                                ))}
-                                                            </tbody>
-                                                        </table>
-                                                    </div>
-                                                </div>
-                                            )}
+                                    {(tableInfo?.error || tableRows?.error) && (
+                                        <div className="m-4 p-3 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center">
+                                            <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 mr-2 flex-shrink-0" />
+                                            <p className="text-red-600 dark:text-red-400 text-sm">{tableInfo?.error || tableRows?.error}</p>
                                         </div>
                                     )}
 
                                     {/* Table data */}
-                                    {tableData && (
-                                        <div className="overflow-auto flex-1 bg-white dark:bg-gray-800">
-                                            <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm">
-                                                <thead className="bg-gray-100 dark:bg-gray-700 sticky top-0">
-                                                    <tr>
-                                                        {tableData.columns.map(column => (
-                                                            <th key={column} className="px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                                                                {column}
-                                                            </th>
-                                                        ))}
-                                                    </tr>
-                                                </thead>
-                                                <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
-                                                    {tableData.values.length > 0 ? (
-                                                        tableData.values.map((row, rowIndex) => (
-                                                            <tr key={rowIndex} className="hover:bg-gray-50 dark:hover:bg-gray-700">
-                                                                {row.map((cell, cellIndex) => (
-                                                                    <td key={cellIndex} className="px-3 py-2 whitespace-nowrap text-gray-700 dark:text-gray-300">
-                                                                        {formatCellValue(cell)}
-                                                                    </td>
-                                                                ))}
-                                                            </tr>
-                                                        ))
-                                                    ) : (
-                                                        <tr>
-                                                            <td colSpan={tableData.columns.length} className="px-3 py-2 text-center text-gray-500 dark:text-gray-400">
-                                                                No data available
-                                                            </td>
-                                                        </tr>
-                                                    )}
-                                                </tbody>
-                                            </table>
-
-                                            {hasMoreRows && (
-                                                <div className="p-3 text-center text-gray-500 dark:text-gray-400 text-sm bg-gray-50 dark:bg-gray-700 border-t dark:border-gray-600">
-                                                    Showing first {MAX_ROWS} rows of {rowCount}. Use a custom SQL query to filter or limit results.
-                                                </div>
-                                            )}
+                                    {tableRows && (
+                                        <div className="flex-1 min-h-0 flex flex-col bg-white dark:bg-gray-800">
+                                            <DataTable
+                                                key={selectedTable}
+                                                className="flex-1"
+                                                columns={tableColumns}
+                                                rows={tableRows.values}
+                                                label={`Table ${selectedTable}`}
+                                                stickyHeader
+                                                manual={tableManual}
+                                                note={matchingCount > MAX_ROWS ? `showing the first ${MAX_ROWS.toLocaleString()}` : undefined}
+                                            />
                                         </div>
                                     )}
                                 </>
@@ -562,6 +505,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                                         readOnly={false}
                                         onChange={setSqlQuery}
                                         editorRef={setEditorRef}
+                                        onRun={(text) => executeQueryRef.current(text)}
                                     />
                                 </div>
                             </div>
@@ -575,44 +519,21 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
 
                             {/* Query results */}
                             {queryResult && (
-                                <div className="flex-1 overflow-auto bg-white dark:bg-gray-800 p-4">
+                                <div className="flex-1 min-h-0 flex flex-col bg-white dark:bg-gray-800 p-4">
                                     <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
                                         Query Results {queryResult.values.length > 0 && (queryResult.truncated
                                             ? `(showing first ${MAX_ROWS} rows; add a LIMIT/WHERE to narrow results)`
                                             : `(${queryResult.values.length} rows)`)}
                                     </h4>
 
-                                    <div className="overflow-x-auto border dark:border-gray-700 rounded-md">
-                                        <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm">
-                                            <thead className="bg-gray-100 dark:bg-gray-700">
-                                                <tr>
-                                                    {queryResult.columns.map(column => (
-                                                        <th key={column} className="px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                                                            {column}
-                                                        </th>
-                                                    ))}
-                                                </tr>
-                                            </thead>
-                                            <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-                                                {queryResult.values.length > 0 ? (
-                                                    queryResult.values.map((row, rowIndex) => (
-                                                        <tr key={rowIndex} className="hover:bg-gray-50 dark:hover:bg-gray-700">
-                                                            {row.map((cell, cellIndex) => (
-                                                                <td key={cellIndex} className="px-3 py-2 whitespace-nowrap text-gray-700 dark:text-gray-300">
-                                                                    {formatCellValue(cell)}
-                                                                </td>
-                                                            ))}
-                                                        </tr>
-                                                    ))
-                                                ) : (
-                                                    <tr>
-                                                        <td colSpan={queryResult.columns.length || 1} className="px-3 py-2 text-center text-gray-500 dark:text-gray-400">
-                                                            {queryResult.columns.length === 0 ? 'Query executed successfully. No results to display.' : 'No data available'}
-                                                        </td>
-                                                    </tr>
-                                                )}
-                                            </tbody>
-                                        </table>
+                                    <div className="flex-1 min-h-0 flex flex-col border dark:border-gray-700 rounded-md">
+                                        <DataTable
+                                            className="flex-1"
+                                            columns={queryResult.columns}
+                                            rows={queryResult.values}
+                                            note={queryResult.truncated ? `only the first ${MAX_ROWS.toLocaleString()} rows were fetched` : undefined}
+                                            emptyMessage={queryResult.columns.length === 0 ? 'Query executed successfully. No results to display.' : 'No data available'}
+                                        />
                                     </div>
                                 </div>
                             )}
@@ -630,9 +551,20 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
     );
 };
 
-const EditableMonacoViewer = ({ content, language, readOnly = true, onChange, editorRef }) => {
+/**
+ * Editable Monaco editor for the SQL query. Ctrl/Cmd+Enter calls `onRun` with the editor's text: it's registered
+ * as an editor command because Monaco handles that key itself (insert line below) before any page listener.
+ * @param {{content: string, language: string, readOnly?: boolean, onChange?: (v: string) => void,
+ *   editorRef?: (editor: any) => void, onRun?: (text: string) => void}} props
+ */
+const EditableMonacoViewer = ({ content, language, readOnly = true, onChange, editorRef, onRun }) => {
     const { isDark } = useTheme();
     const [value, setValue] = useState(content);
+    // The command is registered once at mount; it calls the latest onRun
+    const onRunRef = useRef(onRun);
+    useEffect(() => {
+        onRunRef.current = onRun;
+    });
 
     // Follow external content changes
     const [prevContent, setPrevContent] = useState(content);
@@ -665,10 +597,11 @@ const EditableMonacoViewer = ({ content, language, readOnly = true, onChange, ed
                     folding: true,
                     fontSize: 14,
                 }}
-                onMount={(editor) => {
+                onMount={(editor, monaco) => {
                     if (editorRef) {
                         editorRef(editor);
                     }
+                    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => onRunRef.current?.(editor.getValue()));
                     // Initial layout
                     setTimeout(() => editor.layout(), 100);
                 }}

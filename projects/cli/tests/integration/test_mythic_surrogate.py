@@ -6,14 +6,15 @@ import os
 import sys
 from urllib.parse import urlparse
 
-import plyvel
 import pytest
 import pytest_asyncio
 import yaml
-from cli.config import NemesisConfig as HttpNemesisConfig
-from cli.config import PasswordCredential
-from cli.mythic_connector import handlers
-from cli.mythic_connector.config import (
+from mythic import mythic
+from nemesis_cli.config import NemesisConfig as HttpNemesisConfig
+from nemesis_cli.config import PasswordCredential
+from nemesis_cli.kvstore import KVStore
+from nemesis_cli.mythic_connector import handlers
+from nemesis_cli.mythic_connector.config import (
     DatabaseConfig,
     MythicConfig,
     NetworkingConfig,
@@ -21,14 +22,13 @@ from cli.mythic_connector.config import (
     TokenCredential,
     UsernamePasswordCredential,
 )
-from cli.mythic_connector.config import (
+from nemesis_cli.mythic_connector.config import (
     NemesisConfig as ConnectorNemesisConfig,
 )
-from cli.mythic_connector.db import Database
-from cli.mythic_connector.handlers import FileHandler
-from cli.mythic_connector.sync import SyncService
-from cli.nemesis_client import NemesisClient
-from mythic import mythic
+from nemesis_cli.mythic_connector.db import Database
+from nemesis_cli.mythic_connector.handlers import FileHandler
+from nemesis_cli.mythic_connector.sync import SyncService
+from nemesis_cli.nemesis_client import NemesisClient
 from tests.integration.mythic_surrogate import MythicSurrogate
 from tests.integration.nemesis_surrogate import NemesisSurrogate
 
@@ -358,11 +358,10 @@ async def test_legacy_completed_cursor_subscription_reproduces_missed_older_row(
 async def test_real_cli_dry_run_downloads_without_touching_configured_database(servers, tmp_path, monkeypatch):
     mythic_server, _ = servers
     row = mythic_server.add_file(b"preview bytes", name="preview.txt", path="C:\\evidence\\preview.txt")
-    monkeypatch.setenv("MYTHIC_SYNC_PROJECT", "inherited-environment-override")
+    monkeypatch.setenv("NEMESIS_MYTHIC__PROJECT", "inherited-environment-override")
     production_db = tmp_path / "production-state"
-    sentinel_db = plyvel.DB(str(production_db), create_if_missing=True)
-    sentinel_db.put(b"sentinel", b"preserve-me")
-    sentinel_db.close()
+    with KVStore(production_db) as sentinel_db:
+        sentinel_db.put("sentinel", "preserve-me")
     config_path = tmp_path / "settings.yaml"
     config_path.write_text(
         yaml.safe_dump(
@@ -381,11 +380,11 @@ async def test_real_cli_dry_run_downloads_without_touching_configured_database(s
         ),
         encoding="utf-8",
     )
-    child_env = {key: value for key, value in os.environ.items() if not key.startswith("MYTHIC_SYNC_")}
+    child_env = {key: value for key, value in os.environ.items() if not key.startswith("NEMESIS_MYTHIC__")}
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
-        "cli",
+        "nemesis_cli",
         "connect-mythic",
         "--config",
         str(config_path),
@@ -418,20 +417,17 @@ async def test_real_cli_dry_run_downloads_without_touching_configured_database(s
                 await process.wait()
         if process.stdout:
             output.extend(await process.stdout.read())
-    check_db = plyvel.DB(str(production_db), create_if_missing=False)
-    try:
-        assert check_db.get(b"sentinel") == b"preserve-me"
-        assert check_db.get(b"last_file_id") is None
-        assert check_db.get(f"filemeta{row.agent_file_id}".encode()) is None
-    finally:
-        check_db.close()
+    with KVStore(production_db) as check_db:
+        assert check_db.get("sentinel") == b"preserve-me"
+        assert check_db.get("last_file_id") is None
+        assert check_db.get(f"filemeta{row.agent_file_id}") is None
 
 
 @pytest.mark.asyncio
 async def test_service_recovers_from_ws_drop_and_mythic_server_restart(servers, tmp_path, monkeypatch):
     mythic_server, nemesis_server = servers
     cfg = config(mythic_server, nemesis_server, str(tmp_path / "supervisor-state"))
-    import cli.mythic_connector.sync as sync_module
+    import nemesis_cli.mythic_connector.sync as sync_module
 
     monkeypatch.setattr(sync_module, "RECONNECT_DELAYS_SEC", (0.05, 0.05, 0.05))
     service = SyncService(cfg)

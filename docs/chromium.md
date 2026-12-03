@@ -82,8 +82,8 @@ The Cookies tab provides access to extracted browser cookies:
 - **Last Access UTC**: Time (in UTC) the cookie value was last uased
 - **Name**: Name identifier of the cookie
 
-**Note**: If the cookie value has been decrypted, click "Download CSV" to download the currently filtered/viewable
-cookies on the page *including* decrypted values.
+**Note**: Decrypted cookie values are in the hidden **Value (decrypted)** column (turn it on from the **Columns**
+menu), and "Download CSV" exports every cookie matching the current search and filters *including* decrypted values.
 
 ![Chromium Cookies Tab](images/chromium-cookies-tab.png)
 
@@ -108,12 +108,24 @@ All Chromium data tables support CSV export for external analysis:
 
 1. Use the table interface to filter and search desired records
 2. Click the "Download CSV" button in the top-right of each tab
-3. All currently visible/filtered records will be exported
+3. Every record matching the current search and filters is exported (all pages, not only the one shown)
+
+### Table Features
+
+Every tab uses the same table as the file viewer, run by the database over all rows (not just the loaded page):
+
+- **Search all columns** and per-column **Filters**: text matches anywhere in the cell (case-insensitive); start with
+  `=` for an exact match. Dates match by their leading part in UTC (`2024-05`, `2024-05-03 12`), Yes/No columns
+  by `yes`/`no`, number columns by the exact number, and the Object ID by the start of the UUID.
+- **Sort** by clicking a header (Shift+click adds a second sort column); **resize** columns by dragging a header's
+  right edge (double-click to fit); show or hide columns from the **Columns** menu.
+- **Summaries**: the chart icon on a header shows row, empty and distinct counts and the most common values (click
+  one to filter on it). Columns with many distinct values show the most common values of the loaded page only, and
+  say so.
+- **Paging**: page controls and the rows per page are below the table.
+- The search, filters and sort are kept in the page URL, so a filtered view can be bookmarked or shared.
 
 ### Copy Operations
 
-Individual records or entire result sets can be copied to clipboard:
-
-- **Single Row**: Double-click any table row to copy all fields
-- **Multiple Rows**: Select rows and use Ctrl+C (or Cmd+C on Mac)
-- **Filtered Results**: Copy button will copy all currently visible records
+Click a cell, then press Ctrl+C (Cmd+C on Mac) or its copy button to copy the cell's full value. Hovering a cut-off
+cell shows its full content; dragging across text still selects it as usual.

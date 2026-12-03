@@ -1,19 +1,22 @@
 import logging
-import os
 import sys
 import warnings
 
 import structlog
+from common.settings import LoggingSettings, cached_settings
 from structlog.stdlib import ProcessorFormatter
 
 # Ignore DeprecationWarnings from third-party packages (site-packages)
 warnings.filterwarnings("ignore", category=DeprecationWarning, module=r".*site-packages.*")
 
-LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
-NUMERIC_LEVEL = getattr(logging, LOG_LEVEL, logging.INFO)
+# LOG_LEVEL, WORKFLOW_RUNTIME_LOG_LEVEL, WORKFLOW_CLIENT_LOG_LEVEL (common.settings.LoggingSettings): a bad value
+# stops the service at startup, naming the variable
+_logging_settings = cached_settings(LoggingSettings)
+LOG_LEVEL = _logging_settings.log_level
+NUMERIC_LEVEL = _logging_settings.numeric_log_level
 
-WORKFLOW_RUNTIME_LOG_LEVEL = os.getenv("WORKFLOW_RUNTIME_LOG_LEVEL", "WARNING")
-WORKFLOW_CLIENT_LOG_LEVEL = os.getenv("WORKFLOW_CLIENT_LOG_LEVEL", "WARNING")
+WORKFLOW_RUNTIME_LOG_LEVEL = _logging_settings.workflow_runtime_log_level
+WORKFLOW_CLIENT_LOG_LEVEL = _logging_settings.workflow_client_log_level
 
 
 def add_callsite_from_record(_logger: logging.Logger, _method_name: str, event_dict: dict) -> dict:

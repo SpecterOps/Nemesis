@@ -1,15 +1,15 @@
 # reference: https://docs.dapr.io/developing-applications/debugging/debugging-docker-compose/
 
 networks:
-  nemesis:
-    driver: bridge
+  # Docker publishes ports (and reaches host.docker.internal) only from a non-internal network
+  dev-host: {}
 
 services:
-  # Isolate the deployed service by removing its ports and taking it off the network
+  # Isolate the deployed service by removing its ports and taking it off the networks
   web-api:
     ports: !reset []
-    networks: !reset
-      - ""
+    networks: !reset []
+    network_mode: none
 
   # The command args should match the service's sidecar values
   # in the docker-compose.yml file (<service>_dapr)
@@ -32,17 +32,27 @@ services:
         "--config",
         "/dapr/configuration/config.yaml",
         "--app-channel-address",
-        "host.docker.internal"
+        "host.docker.internal",
+        "--dapr-internal-grpc-port",
+        "50050",
       ] # DO NOT CHANGE: Causes the sidecar look on the host for the App Channel
-    network_mode: !reset "" # Reset the network_mode...
+    network_mode: !reset null # Its own network namespace instead of the (isolated) app's
+    networks:
+      # The sidecar stands in for web-api: other sidecars reach it as web-api:50050
+      internal: { aliases: [web-api] }
+      dev-host: {}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
     # Expose the Dapr sidecar ports to the host so the app being debugged
     # can communicate with the sidecar running in the cluster
+    # (the sidecar requires DAPR_API_TOKEN from .env: set it in the debugged app's environment too)
     ports:
       - "127.0.0.1:3500:3500" # Sidecar HTTP port
       - "127.0.0.1:50001:50001" # Sidecar GRPC port (Dapr Worfklows depends on it)
 
   # Open up SeaweedFS so web-api being debugged can access it
   seaweedfs:
+    networks: [internal, dev-host]
     ports:
       - "127.0.0.1:8333:8333"

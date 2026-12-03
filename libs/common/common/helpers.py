@@ -5,10 +5,11 @@ import math
 import posixpath
 import re
 from dataclasses import asdict, dataclass
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Literal
 from uuid import UUID
 
 from common.data_issues import DataIssueKind, log_data_issue
+from common.settings import ExtractionSettings, cached_settings
 from pydantic import BaseModel
 from pydantic_core import to_jsonable_python
 
@@ -70,6 +71,16 @@ def is_container(mime_type: str) -> bool:
     }
 
     return mime_type in supported_mime_types
+
+
+# Files extracted from containers, or carved out of other files, are republished with nesting_level + 1.
+# Stop producing children past this depth, so a self-reproducing archive cannot recurse forever.
+MAX_EXTRACTION_NESTING_LEVEL = cached_settings(ExtractionSettings).max_extraction_nesting_level
+
+
+def nesting_limit_reached(nesting_level: int | None) -> bool:
+    """Return whether a file is nested too deeply for its children to be extracted and republished."""
+    return (nesting_level or 0) >= MAX_EXTRACTION_NESTING_LEVEL
 
 
 def is_text_file(file_path: str, sample_size: int = 1024):
@@ -134,6 +145,10 @@ def is_plaintext(data: bytes, sample_size: int = 1024) -> bool:
         return False
 
 
+# An extension shown unmasked by sanitize_file_path: short, letters and digits only
+_VISIBLE_EXTENSION = re.compile(r"[A-Za-z0-9]{1,10}")
+
+
 def sanitize_file_path(file_path: str, num_chars=5):
     """
     Replaces all but the first `num_chars` characters of a file path string with *'s,
@@ -151,6 +166,11 @@ def sanitize_file_path(file_path: str, num_chars=5):
 
     # Split the path into name and extension
     base_name, *extension = file_path.rsplit(".", 1)
+
+    # Only a real extension stays visible: everything after the last "." of a collected name is attacker-chosen, and
+    # used to carry chat markup into alerts unmasked (audit #195)
+    if extension and not _VISIBLE_EXTENSION.fullmatch(extension[0]):
+        base_name, extension = file_path, []
 
     # Sanitize the base name
     sanitized_base = base_name[0:num_chars] + len(base_name[num_chars:]) * "*"
@@ -451,3 +471,15 @@ def jsonb_dumps(obj: Any, *, column: str, object_id: UUID | None = None, **conte
     if report.changed:
         log_data_issue(DataIssueKind.JSONB_SANITIZED, field=column, object_id=object_id, **report.as_dict(), **context)
     return json.dumps(clean)
+
+
+def binary_format(magic_type: str | None) -> Literal["pe", "elf", "macho"] | None:
+    """The executable format a decompiler loads, from libmagic's description of the file; None when it isn't one."""
+    magic = magic_type or ""
+    if magic.startswith("PE32") or "PE32+" in magic or magic.startswith("MS-DOS executable PE"):
+        return "pe"
+    if magic.startswith("ELF "):
+        return "elf"
+    if magic.startswith("Mach-O"):
+        return "macho"
+    return None

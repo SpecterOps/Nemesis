@@ -359,6 +359,53 @@
       filter: {}
       check: {}
 - table:
+    name: symbol_stores
+    schema: public
+  select_permissions:
+  - role: operator
+    permission:
+      # auth_secret is write-only from the UI: it can be set or cleared, never read back (has_secret tells whether
+      # one is set)
+      columns:
+      - auth_type
+      - created_at
+      - enabled
+      - has_secret
+      - last_checked_at
+      - last_error
+      - last_status
+      - name
+      - priority
+      - updated_at
+      - url
+      filter: {}
+  insert_permissions:
+  - role: operator
+    permission:
+      check: {}
+      columns:
+      - auth_secret
+      - auth_type
+      - enabled
+      - name
+      - priority
+      - url
+  update_permissions:
+  - role: operator
+    permission:
+      columns:
+      - auth_secret
+      - auth_type
+      - enabled
+      - priority
+      - url
+      filter: {}
+      check: {}
+  delete_permissions:
+  - role: operator
+    permission:
+      filter: {}
+- table:
     name: file_linkings
     schema: public
   select_permissions:

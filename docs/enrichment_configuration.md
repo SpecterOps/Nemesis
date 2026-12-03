@@ -24,6 +24,50 @@ A higher score will return fewer false positives at the risk of increased false 
 Currently the PII module detects the following entity types: `CREDIT_CARD`, `US_SSN`, `UK_NINO`. To add or remove PII entity types (defined at https://microsoft.github.io/presidio/supported_entities/), modify the `PII_ENTITY_CONFIG` at the top of the [PII file enrichment module](https://github.com/SpecterOps/Nemesis/blob/main/libs/file_enrichment_modules/file_enrichment_modules/pii/analyzer.py).
 
 
+## Nested Archives
+
+Files extracted from an archive (or carved out of another file, such as unpacked Python from a PE) are submitted back into Nemesis with their nesting level increased by one. Files at or past `MAX_EXTRACTION_NESTING_LEVEL` (default `8`) are still enriched, but nothing more is extracted from them, so an archive that contains itself cannot be extracted forever. Set it in your `.env` or in [compose.yaml](https://github.com/SpecterOps/Nemesis/blob/main/compose.yaml):
+
+```bash
+export MAX_EXTRACTION_NESTING_LEVEL=5
+```
+
+## Module Timeouts and Parser Limits
+
+Enrichment modules run on worker threads, so a slow parser can't stall the rest of the service. Each call has a time limit; a module that runs past it is recorded as failed for that file and the workflow continues. A thread can't be stopped, so a module stuck in a long computation keeps a CPU busy until it finishes; when too many are stuck, `/healthz` reports the container unhealthy so it gets restarted.
+
+Parsers that crafted files can drive into very long runs or huge memory use (Office, certificates, PDF, LSASS dumps, registry hives, DPAPI masterkey decryption) run in separate processes with their own time and memory limits, and are killed when they exceed them.
+
+Office, certificate, PDF, LSASS and registry parsing runs in a small pool of reusable worker processes. A worker runs one parse at a time; one that exceeds its limits, crashes or returns too much output is killed and replaced, and workers are replaced after a set number of parses. Parses beyond the pool size wait for a free worker (the parse time limit starts when a worker takes the file, but the wait counts towards `ENRICHMENT_MODULE_TIMEOUT_SECONDS`).
+
+The first two settings below can be set in your `.env` (or the Helm values `fileEnrichment.env.moduleTimeoutSeconds` / `moduleWorkers`). The others are set in the `file-enrichment` service's `environment` in [compose.yaml](https://github.com/SpecterOps/Nemesis/blob/main/compose.yaml), or with Helm's `fileEnrichment.extraEnv`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ENRICHMENT_MODULE_TIMEOUT_SECONDS` | `180` | Time limit for one module's `process` call. Keep it below `MAX_WORKFLOW_EXECUTION_TIME` (300). |
+| `ENRICHMENT_MODULE_WORKERS` | `8` | Module calls that run at the same time in one file-enrichment container. |
+| `ENRICHMENT_MODULE_SHOULD_PROCESS_TIMEOUT_SECONDS` | `30` | Time limit for one module's `should_process` check. |
+| `ENRICHMENT_MODULE_MAX_STUCK_WORKERS` | `16` | Timed-out module calls still running at which new calls fail and `/healthz` reports unhealthy. |
+| `ENRICHMENT_MODULE_DB_POOL_MAX_SIZE` | `3` | Database connections per worker thread. |
+| `OFFICE_PARSE_TIMEOUT_SECONDS` / `OFFICE_PARSE_MEMORY_LIMIT_BYTES` | `120` / 1 GiB | Office document parsing (metadata, encryption, macros). |
+| `CERTIFICATE_PARSE_TIMEOUT_SECONDS` | `60` | Certificate parsing and password attempts. |
+| `CERTIFICATE_MAX_FILE_SIZE` | 5 MiB | Larger certificate files are skipped. |
+| `CERTIFICATE_MAX_KDF_ITERATIONS` / `CERTIFICATE_MAX_SCRYPT_WORK` | `1000000` / `1048576` | No passwords are tried on PFX/PEM files that ask for more key-derivation work. |
+| `PDF_PARSE_TIMEOUT_SECONDS` / `PDF_PARSE_MEMORY_LIMIT_BYTES` | `60` / 2 GiB | PDF parsing and hash extraction. |
+| `LSASS_DUMP_MAX_FILE_SIZE` | 100 MB | Larger LSASS dumps are skipped. |
+| `LSASS_PARSE_TIMEOUT_SECONDS` / `LSASS_PARSE_MEMORY_LIMIT_BYTES` | `150` / 3 GiB | LSASS dump parsing (pypykatz). |
+| `REGISTRY_PARSE_TIMEOUT_SECONDS` / `REGISTRY_PARSE_MEMORY_LIMIT_BYTES` | `40` / 2 GiB | Each registry hive parsing step (one hive can take up to four). |
+| `YARA_MAX_MATCHES_PER_PATTERN` | `10000` | Occurrences of one YARA string recorded per scan; bounds memory on files that repeat a matched string. A rule's `#a` count stops at this value, so only conditions like `#a > 10000` behave differently. |
+| `DPAPI_MAX_MASTERKEY_ITERATIONS` | `100000` | Masterkeys declaring more key-derivation rounds are never decrypted (Windows uses about 4000-17400). |
+| `DPAPI_DECRYPT_WORKERS` / `DPAPI_DECRYPT_TIMEOUT_SECONDS` | `2` / `60` | Processes that decrypt masterkeys, and the time limit for one masterkey. |
+| `ISOLATED_PARSER_WORKERS` | `3` | Parser worker processes (parses that run at the same time) in one file-enrichment container. |
+| `ISOLATED_PARSER_MAX_CALLS` | `200` | Parses a worker runs before it is replaced. |
+| `ISOLATED_PARSER_MAX_MEMORY_BYTES` | 4 GiB | Hard address-space cap of a parser worker; the per-parser memory limits above apply on top of what the worker has already loaded, up to this. |
+| `ISOLATED_PARSER_MAX_IDLE_RSS_BYTES` | 512 MiB | A worker using more memory than this after a parse is replaced instead of kept. |
+
+A process memory limit applies to that parser only; the container's own memory limit (4 GiB in the Helm chart) still has to fit it.
+
+
 ## Document Conversion
 
 ### ENV Variables
@@ -111,6 +155,12 @@ To enable secret validation:
 ```bash
 export ENABLE_VALIDATION=true
 ```
+
+Validation requests reach the internet only through the [egress proxy](network.md#the-egress-proxy) (role `titus`,
+which exists only while validation is on). It allows no destination by default: list the APIs of the services whose
+credentials you want checked in `EGRESS_PROXY_TITUS_ALLOW` (e.g. `api.github.com,slack.com`), or `*` for any public
+host. Validators
+that don't use HTTP(S), such as database logins, can't connect.
 
 When enabled, each detected secret is validated and assigned one of three outcomes:
 

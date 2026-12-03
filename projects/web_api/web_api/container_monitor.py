@@ -19,15 +19,12 @@ from web_api.large_containers import (
     LargeContainerProcessor,
     coerce_metadata_value,
 )
+from web_api.settings import get_settings
 
 logger = get_logger(__name__)
 
-MOUNTED_CONTAINER_PATH = os.getenv("MOUNTED_CONTAINER_PATH", "/mounted-containers")
-CLEANUP_CONTAINERS_AFTER_PROCESSING = os.getenv("CLEANUP_CONTAINERS_AFTER_PROCESSING", "true").lower() in (
-    "true",
-    "1",
-    "yes",
-)
+MOUNTED_CONTAINER_PATH = get_settings().mounted_container_path
+CLEANUP_CONTAINERS_AFTER_PROCESSING = get_settings().cleanup_containers_after_processing
 COMPLETED_FOLDER = "completed"
 # Containers that could not be fully extracted are moved here instead of being deleted
 FAILED_FOLDER = "failed"

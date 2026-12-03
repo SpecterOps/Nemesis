@@ -47,6 +47,37 @@ class TestHttpRequestHelper:
         assert captured["timeout"]["read"] == 12
         assert captured["timeout"]["connect"] == main.DAPR_CONNECT_TIMEOUT
 
+    def _capture_headers(self, monkeypatch):
+        seen = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request.headers)
+            return httpx.Response(200, json={})
+
+        monkeypatch.setattr(
+            main.httpx, "AsyncClient", functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handler))
+        )
+        return seen
+
+    def test_dapr_request_sends_the_dapr_api_token(self, monkeypatch):
+        monkeypatch.setenv("DAPR_API_TOKEN", "tok-123")
+        seen = self._capture_headers(monkeypatch)
+        asyncio.run(main._dapr_request("GET", "http://localhost:3500/v1.0/invoke/x/method/y", timeout=1))
+        assert seen[0]["dapr-api-token"] == "tok-123"
+
+    def test_dapr_request_without_token_sends_no_header(self, monkeypatch):
+        monkeypatch.delenv("DAPR_API_TOKEN", raising=False)
+        seen = self._capture_headers(monkeypatch)
+        asyncio.run(main._dapr_request("GET", "http://localhost:3500/v1.0/invoke/x/method/y", timeout=1))
+        assert "dapr-api-token" not in seen[0]
+
+    def test_plain_http_request_never_sends_the_token(self, monkeypatch):
+        """Non-Dapr upstreams (e.g. the Traefik API) must not receive the sidecar token."""
+        monkeypatch.setenv("DAPR_API_TOKEN", "tok-123")
+        seen = self._capture_headers(monkeypatch)
+        asyncio.run(main._http_request("GET", "http://traefik:8080/api/x", timeout=1))
+        assert "dapr-api-token" not in seen[0]
+
     def test_timeout_propagates(self, monkeypatch):
         def handler(request):
             raise httpx.ReadTimeout("slow", request=request)
@@ -119,6 +150,23 @@ class TestRunEnrichment:
             == 404
         )
         http_mock.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("upstream", "detail"),
+        [
+            (
+                {"detail": "File 00000000-0000-0000-0000-0000000000ab not found"},
+                "File 00000000-0000-0000-0000-0000000000ab not found",
+            ),
+            ({"detail": "Enrichment module 'yara' not found"}, "Enrichment module 'yara' not found"),
+            ({}, "Enrichment module 'yara' not found"),
+        ],
+    )
+    def test_upstream_404_detail_is_passed_through(self, client, http_mock, mock_storage, upstream, detail):
+        http_mock.return_value = _response(404, json_body=upstream)
+        response = client.post("/enrichments/yara", json={"object_id": "00000000-0000-0000-0000-0000000000ab"})
+        assert response.status_code == 404
+        assert response.json()["detail"] == detail
 
     def test_validate_enrichment_name_helper(self):
         main.validate_enrichment_name("good_name_1")

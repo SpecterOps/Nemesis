@@ -1,7 +1,9 @@
 package config
 
 import (
+	"errors"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -145,8 +147,8 @@ func TestLoadBulkDefaults(t *testing.T) {
 
 	cfg := Load()
 
-	if cfg.BulkMaxMessages != 100 {
-		t.Errorf("BulkMaxMessages default = %d, want 100", cfg.BulkMaxMessages)
+	if cfg.BulkMaxMessages != 10 {
+		t.Errorf("BulkMaxMessages default = %d, want 10", cfg.BulkMaxMessages)
 	}
 	if cfg.BulkMaxAwaitDurationMs != 1000 {
 		t.Errorf("BulkMaxAwaitDurationMs default = %d, want 1000", cfg.BulkMaxAwaitDurationMs)
@@ -223,5 +225,92 @@ func TestGetEnvBool(t *testing.T) {
 					key, tt.defaultVal, tt.envVal, got, tt.want)
 			}
 		})
+	}
+}
+
+func recordEnv() (map[string]string, func(string, string) error) {
+	got := map[string]string{}
+	return got, func(k, v string) error { got[k] = v; return nil }
+}
+
+func TestApplyValidationProxySetsProxyVariables(t *testing.T) {
+	cfg := &Config{
+		EnableValidation:   true,
+		ValidationProxyURL: "http://titus:s3cret@egress-proxy:3128",
+		ValidationNoProxy:  "seaweedfs, ",
+	}
+	got, setenv := recordEnv()
+	applied, err := ApplyValidationProxy(cfg, setenv)
+	if err != nil || !applied {
+		t.Fatalf("ApplyValidationProxy = %v, %v; want true, nil", applied, err)
+	}
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		if got[k] != cfg.ValidationProxyURL {
+			t.Errorf("%s = %q, want the proxy URL", k, got[k])
+		}
+	}
+	for _, k := range []string{"NO_PROXY", "no_proxy"} {
+		if got[k] != "localhost,127.0.0.1,::1,seaweedfs" {
+			t.Errorf("%s = %q", k, got[k])
+		}
+	}
+}
+
+func TestApplyValidationProxyDoesNothingWithoutValidationOrURL(t *testing.T) {
+	for _, cfg := range []*Config{
+		{EnableValidation: false, ValidationProxyURL: "http://titus:x@egress-proxy:3128"},
+		{EnableValidation: true, ValidationProxyURL: ""},
+	} {
+		got, setenv := recordEnv()
+		applied, err := ApplyValidationProxy(cfg, setenv)
+		if err != nil || applied || len(got) != 0 {
+			t.Errorf("cfg %+v: applied=%v err=%v env=%v; want nothing set", cfg.EnableValidation, applied, err, got)
+		}
+	}
+}
+
+func TestApplyValidationProxyRejectsInvalidURLWithoutLeakingIt(t *testing.T) {
+	for _, bad := range []string{"egress-proxy:3128", "socks5://titus:pw@egress-proxy:1080", "http://", "://titus:pw@x"} {
+		got, setenv := recordEnv()
+		applied, err := ApplyValidationProxy(&Config{EnableValidation: true, ValidationProxyURL: bad}, setenv)
+		if err == nil || applied || len(got) != 0 {
+			t.Errorf("%q: applied=%v err=%v env=%v; want an error and nothing set", bad, applied, err, got)
+			continue
+		}
+		if strings.Contains(err.Error(), "pw") {
+			t.Errorf("%q: error leaks the URL: %v", bad, err)
+		}
+	}
+}
+
+func TestApplyValidationProxyReportsSetenvFailure(t *testing.T) {
+	cfg := &Config{EnableValidation: true, ValidationProxyURL: "http://titus:x@egress-proxy:3128"}
+	applied, err := ApplyValidationProxy(cfg, func(string, string) error { return errors.New("boom") })
+	if err == nil || applied {
+		t.Fatalf("applied=%v err=%v; want an error", applied, err)
+	}
+}
+
+func TestLoadReadsValidationProxy(t *testing.T) {
+	t.Setenv("VALIDATION_PROXY_URL", "http://titus:x@egress-proxy:3128")
+	t.Setenv("VALIDATION_NO_PROXY", "seaweedfs")
+	cfg := Load()
+	if cfg.ValidationProxyURL != "http://titus:x@egress-proxy:3128" || cfg.ValidationNoProxy != "seaweedfs" {
+		t.Errorf("got %q, %q", cfg.ValidationProxyURL, cfg.ValidationNoProxy)
+	}
+}
+
+func TestLoad_StorageRegionAndProxy(t *testing.T) {
+	t.Setenv("S3_REGION", "")
+	t.Setenv("S3_PROXY_URL", "")
+	cfg := Load()
+	if cfg.S3Region != "us-east-1" || cfg.S3ProxyURL != "" {
+		t.Fatalf("defaults: region %q proxy %q", cfg.S3Region, cfg.S3ProxyURL)
+	}
+	t.Setenv("S3_REGION", "eu-west-1")
+	t.Setenv("S3_PROXY_URL", "http://storage:pw@egress-proxy:3129")
+	cfg = Load()
+	if cfg.S3Region != "eu-west-1" || cfg.S3ProxyURL != "http://storage:pw@egress-proxy:3129" {
+		t.Fatalf("from the environment: region %q proxy %q", cfg.S3Region, cfg.S3ProxyURL)
 	}
 }

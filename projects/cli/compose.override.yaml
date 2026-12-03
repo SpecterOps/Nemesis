@@ -10,7 +10,7 @@ services:
     network_mode: host
     volumes:
       - ../../libs/:/src/libs/
-      - ../../projects/cli/cli:/src/projects/cli/cli
+      - ../../projects/cli/nemesis_cli:/src/projects/cli/nemesis_cli
       - /src/projects/cli/.venv
     environment:
       - PYTHONUNBUFFERED=1

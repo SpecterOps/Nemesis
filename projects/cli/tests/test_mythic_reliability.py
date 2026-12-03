@@ -11,13 +11,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from cli.mythic_connector import config as mythic_config
-from cli.mythic_connector import handlers, sync, tls
-from cli.mythic_connector.db import Database
-from cli.mythic_connector.handlers import FileHandler, FileUnavailableError
-from cli.nemesis_client import PreviewUploadResult
 from gql.transport.exceptions import TransportClosed, TransportQueryError, TransportServerError
 from mythic import mythic_classes, mythic_utilities
+from nemesis_cli.mythic_connector import config as mythic_config
+from nemesis_cli.mythic_connector import handlers, sync, tls
+from nemesis_cli.mythic_connector.db import Database
+from nemesis_cli.mythic_connector.handlers import FileHandler, FileUnavailableError
+from nemesis_cli.nemesis_client import PreviewUploadResult
 from websockets.datastructures import Headers
 from websockets.exceptions import InvalidHandshake, InvalidMessage, InvalidStatusCode
 
@@ -646,14 +646,14 @@ def test_config_ca_file_must_exist(tmp_path):
         mythic_config.NetworkingConfig(timeout_sec=5, validate_https_certs=True, ca_file=str(tmp_path / "missing.pem"))
 
 
-# --- MYTHIC_SYNC_* environment overrides (used by tools/mythic_connect.sh) ---------------------------------------
+# --- NEMESIS_MYTHIC__* environment overrides (used by tools/mythic_connect.sh) -----------------------------------
 
 
 def test_env_overrides_db_path_and_ca_files(tmp_path, monkeypatch, ca_file):
-    """Dynaconf keeps env-set keys upper case (DB__PATH -> {"PATH": ...}); they must still be read."""
-    monkeypatch.setenv("MYTHIC_SYNC_DB__PATH", str(tmp_path / "state"))
-    monkeypatch.setenv("MYTHIC_SYNC_NEMESIS__CA_FILE", str(ca_file))
-    monkeypatch.setenv("MYTHIC_SYNC_NETWORKING__CA_FILE", str(ca_file))
+    """NEMESIS_MYTHIC__<SECTION>__<KEY> overrides the file (as tools/mythic_connect.sh passes the state and CA paths)."""
+    monkeypatch.setenv("NEMESIS_MYTHIC__DB__PATH", str(tmp_path / "state"))
+    monkeypatch.setenv("NEMESIS_MYTHIC__NEMESIS__CA_FILE", str(ca_file))
+    monkeypatch.setenv("NEMESIS_MYTHIC__NETWORKING__CA_FILE", str(ca_file))
     mythic_config.get_settings.cache_clear()
     try:
         settings = mythic_config.get_settings(write_settings(tmp_path, ""))
@@ -665,7 +665,7 @@ def test_env_overrides_db_path_and_ca_files(tmp_path, monkeypatch, ca_file):
 
 
 def test_env_override_missing_ca_file_rejected(tmp_path, monkeypatch):
-    monkeypatch.setenv("MYTHIC_SYNC_NEMESIS__CA_FILE", str(tmp_path / "missing.pem"))
+    monkeypatch.setenv("NEMESIS_MYTHIC__NEMESIS__CA_FILE", str(tmp_path / "missing.pem"))
     mythic_config.get_settings.cache_clear()
     try:
         with pytest.raises(ValueError, match="nemesis.ca_file not found"):

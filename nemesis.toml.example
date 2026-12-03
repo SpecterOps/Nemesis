@@ -1,0 +1,69 @@
+# nemesis.toml - defaults for the nemesis CLI (`nemesis start|stop|clean`, which replaces tools/nemesis-ctl.sh).
+# Copy it to nemesis.toml (or run `nemesis config init`). Settings are layered, highest first: command-line flags,
+# environment variables (NEMESIS_ENVIRONMENT, NEMESIS_PROFILES, ...), --config/$NEMESIS_CONFIG, <checkout>/nemesis.toml,
+# ~/.config/nemesis/nemesis.toml, /etc/xdg/nemesis/nemesis.toml (XDG paths), then built-in defaults; files merge key by
+# key, and `nemesis config show` lists each value and where it came from.
+# Secrets and service settings stay in .env; this file only controls how the deployment is run.
+
+[deploy]
+# Environment used when none is given on the command line: "prod" or "dev".
+environment = "prod"
+
+# Profiles to enable for start/stop/clean: "monitoring", "jupyter", "llm".
+# Keeping them here means stop/clean always match what start used.
+profiles = []
+
+# prod only: build images locally instead of using the published ones (dev always builds).
+build = false
+
+# start: after the containers are up, wait until every service is healthy (or a one-shot init
+# container has finished), and fail if one exits with an error or the timeout passes.
+wait = false
+# wait_timeout = 600   # seconds
+
+# prod only: file-enrichment replicas, each with its own Dapr sidecar. "auto" sizes to the CPUs (1 up to 5 CPUs,
+# 2 at 6-7, 3 at 8-9, then 4; $NEMESIS_CPUS overrides the detected count). $NEMESIS_ENRICHMENT_REPLICAS overrides this.
+# enrichment_replicas = "auto"
+
+# With the llm profile: enable Phoenix LLM tracing. $PHOENIX_ENABLED overrides this.
+# phoenix_enabled = true
+
+# Only useful in ~/.config/nemesis/nemesis.toml: the checkout to manage when not run from inside one.
+# project_dir = "~/Nemesis"
+
+# Destinations the egress proxy lets each role reach (docs/network.md). Host names, "*.domain" (the domain and its
+# subdomains), "~^regex$" (host names the anchored regex matches) or "*" (every public destination); private and
+# cloud-metadata addresses are always refused.
+# A role left out keeps its .env value (EGRESS_PROXY_<ROLE>_ALLOW); an empty list allows nothing.
+# $EGRESS_PROXY_<ROLE>_ALLOW in the environment overrides this. tools/nemesis-ctl.sh does not read this file.
+[egress]
+# llm = ["bedrock-runtime.us-east-1.amazonaws.com"]      # LiteLLM's model providers
+# alerting = ["hooks.slack.com", "*.webhook.office.com"] # Apprise notification services
+# jupyter = ["pypi.org", "files.pythonhosted.org"]
+# titus = ["api.github.com"]                             # secret validation (only with ENABLE_VALIDATION)
+# symbols = ['symbols.corp.example', '~^sym[0-9]+\.corp\.example$']  # symbol stores ('~^regex$': host names it matches;
+#                                                     # default: Microsoft's store and shards, or the enabled [symbols] stores' hosts)
+# storage = ["minio.corp.example"]                      # an external object store ([storage] below); exact host
+#                                                     # names or IPv4 addresses only (default: S3_ENDPOINT's host)
+# ports = [443, 80]                                      # destination ports for every role
+
+# Symbol stores (SYMSRV-layout HTTP(S) servers) the decompiler service queries for PDBs, added at startup when no store
+# of that name exists yet (later edits are made on the Settings page). Querying a store tells it the PDB name and
+# GUID of the binary being decompiled, so a store listed here is disabled unless enabled. Without stores (here or in
+# $SYMBOL_STORES), Microsoft's public store is added, enabled; `stores = []` adds none.
+# $SYMBOL_STORES (a JSON list) in the environment overrides this.
+[symbols]
+# stores = [
+#   { name = "Microsoft", url = "https://msdl.microsoft.com/download/symbols", enabled = true, priority = 10 },
+#   { name = "Corp", url = "https://symbols.corp.example/symbols", enabled = true, priority = 1, auth_type = "bearer", secret = "..." },
+# ]
+
+# The object store for uploaded files: the bundled SeaweedFS (the default), or any external S3-compatible store (AWS S3,
+# MinIO, Ceph, R2, ...) reached through the egress proxy's storage listener. The store's keys stay in .env
+# (S3_ACCESS_KEY, S3_SECRET_KEY), and an external bucket must already exist. A key left out keeps its .env value;
+# $STORAGE_BACKEND, $S3_ENDPOINT, $S3_REGION and $S3_BUCKET in the environment override this.
+[storage]
+# backend = "s3"                                         # "seaweedfs" (bundled) or "s3" (external)
+# endpoint = "https://s3.us-east-1.amazonaws.com"        # http:// or https://, a host and an optional port
+# region = "us-east-1"                                   # the signing region (AWS: the bucket's region)
+# bucket = "nemesis-files"

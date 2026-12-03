@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS files_enriched (
     timestamp TIMESTAMP WITH TIME ZONE NOT NULL,
     expiration TIMESTAMP WITH TIME ZONE NOT NULL,
     path TEXT NOT NULL,
-    file_name VARCHAR(255) NOT NULL,
+    file_name TEXT NOT NULL,                       -- archive member names have no length limit (audit #78)
     extension VARCHAR(50),
     size BIGINT NOT NULL,
     magic_type TEXT NOT NULL,
@@ -73,6 +73,8 @@ CREATE TABLE IF NOT EXISTS transforms (
     type VARCHAR(255) NOT NULL,
     transform_object_id UUID NOT NULL,
     metadata JSONB,
+    -- The module or service that made it; its next run for the same file replaces its transforms (no duplicates)
+    module_name VARCHAR(255),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (object_id) REFERENCES files_enriched(object_id) ON DELETE CASCADE
@@ -129,6 +131,9 @@ CREATE TABLE IF NOT EXISTS findings (
     -- NULL until the finding is first triaged
     triage_value VARCHAR(255) CHECK (triage_value IN ('true_positive', 'false_positive', 'needs_review', 'not_triaged', 'error')),
     triage_automated BOOLEAN,
+    -- When an alert was sent (or handed to LLM triage) for this finding; alerting claims findings with this NULL, so
+    -- each one is alerted once however often its results are replayed or redelivered (audit #84)
+    alerted_at TIMESTAMP WITH TIME ZONE,
     -- Copy of files_enriched.path (findings_set_file_path / files_enriched_propagate_path triggers) so
     -- the Findings list can sort and search by path without joining files_enriched
     file_path TEXT
@@ -195,6 +200,9 @@ CREATE INDEX IF NOT EXISTS idx_files_view_history_composite ON files_view_histor
 CREATE INDEX IF NOT EXISTS idx_findings_created_at ON findings(created_at DESC);
 -- Used by publish_findings.py for alert generation queries
 CREATE INDEX IF NOT EXISTS idx_findings_object_id ON findings(object_id);
+-- The same finding (same file, origin, name and raw data) is stored once: inserts use ON CONFLICT DO NOTHING, so a
+-- replayed activity or a redelivered result doesn't duplicate findings, their triage or their alerts (audit #84)
+CREATE UNIQUE INDEX IF NOT EXISTS idx_findings_dedup ON findings(object_id, origin_name, finding_name, md5(raw_data::text));
 -- Composite index for finding triage history joins (finding_triage_histories with order_by timestamp)
 CREATE INDEX IF NOT EXISTS idx_findings_triage_history_composite ON findings_triage_history(finding_id, timestamp DESC);
 
@@ -429,6 +437,28 @@ CREATE TABLE IF NOT EXISTS alert_settings (
 
 
 -----------------------
+-- Symbol stores (PDB symbol servers, SYMSRV layout) the decompiler service queries, one row each, lowest
+-- priority first. Seeded by name from SYMBOL_STORES at decompiler service start; edited on the Settings page.
+-- auth_secret is write-only for the UI (not selectable by the operator role, see Hasura metadata).
+-----------------------
+CREATE TABLE IF NOT EXISTS symbol_stores (
+    name TEXT PRIMARY KEY CHECK (name ~ '^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$'),
+    url TEXT NOT NULL CHECK (url ~ '^https?://[^/?#@]+(/[^?#]*)?$'),
+    enabled BOOLEAN NOT NULL DEFAULT false,
+    priority INTEGER NOT NULL DEFAULT 100 CHECK (priority BETWEEN 0 AND 100000),
+    auth_type TEXT NOT NULL DEFAULT 'none' CHECK (auth_type IN ('none', 'basic', 'bearer')),
+    auth_secret TEXT,
+    -- What the UI sees of the secret: whether one is set
+    has_secret BOOLEAN GENERATED ALWAYS AS (auth_secret IS NOT NULL AND auth_secret <> '') STORED,
+    last_status TEXT CHECK (last_status IN ('found', 'missing', 'error', 'blocked')),
+    last_error TEXT,
+    last_checked_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+
+-----------------------
 -- FILE LINKINGS
 -----------------------
 CREATE TABLE IF NOT EXISTS file_linkings (
@@ -612,6 +642,11 @@ CREATE OR REPLACE TRIGGER update_alert_settings_updated_at
     FOR EACH ROW
     EXECUTE FUNCTION update_updated_at_column();
 
+CREATE OR REPLACE TRIGGER update_symbol_stores_updated_at
+    BEFORE UPDATE ON symbol_stores
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column();
+
 CREATE OR REPLACE TRIGGER update_enrichments_updated_at
     BEFORE UPDATE ON enrichments
     FOR EACH ROW
@@ -755,8 +790,9 @@ CREATE TABLE IF NOT EXISTS chromium.history (
     FOREIGN KEY (originating_object_id) REFERENCES files_enriched(object_id) ON DELETE CASCADE
 );
 -- Rows from an unknown source never merge: they may come from different machines.
+-- NULLS NOT DISTINCT: rows with no username (unrecognised path) or NULL values still hit the conflict on re-ingest.
 CREATE UNIQUE INDEX IF NOT EXISTS chromium_history_source_key ON chromium.history (project, source, username, browser, url, title, last_visit_time)
-    WHERE source <> 'unknown://unknown';
+    NULLS NOT DISTINCT WHERE source <> 'unknown://unknown';
 
 -- "downloads" table in "History" file
 CREATE TABLE IF NOT EXISTS chromium.downloads (
@@ -777,8 +813,9 @@ CREATE TABLE IF NOT EXISTS chromium.downloads (
     FOREIGN KEY (originating_object_id) REFERENCES files_enriched(object_id) ON DELETE CASCADE
 );
 -- Rows from an unknown source never merge: they may come from different machines.
+-- NULLS NOT DISTINCT: rows with no username (unrecognised path) or NULL values still hit the conflict on re-ingest.
 CREATE UNIQUE INDEX IF NOT EXISTS chromium_downloads_source_key ON chromium.downloads (project, source, username, browser, url, download_path, start_time)
-    WHERE source <> 'unknown://unknown';
+    NULLS NOT DISTINCT WHERE source <> 'unknown://unknown';
 
 -- extracted from a Chromium "Local State" file
 CREATE TABLE chromium.state_keys (
@@ -824,7 +861,8 @@ CREATE TABLE chromium.chrome_keys (
     key_is_decrypted BOOLEAN,
 
     FOREIGN KEY (originating_object_id) REFERENCES files_enriched(object_id) ON DELETE CASCADE,
-    UNIQUE (project, key_masterkey_guid)
+    -- Keyed by host too: the same SYSTEM masterkey GUID from another source must not replace this host's key
+    UNIQUE (project, source, key_masterkey_guid)
 );
 
 -- Create indexes for masterkey GUID lookups on state_keys
@@ -861,8 +899,9 @@ CREATE TABLE IF NOT EXISTS chromium.logins (
     FOREIGN KEY (state_key_id) REFERENCES chromium.state_keys(id) ON DELETE SET NULL
 );
 -- Rows from an unknown source never merge: they may come from different machines.
+-- NULLS NOT DISTINCT: rows with no username (unrecognised path) or NULL values still hit the conflict on re-ingest.
 CREATE UNIQUE INDEX IF NOT EXISTS chromium_logins_source_key ON chromium.logins (project, source, username, browser, origin_url, username_value)
-    WHERE source <> 'unknown://unknown';
+    NULLS NOT DISTINCT WHERE source <> 'unknown://unknown';
 
 -- "cookies" table in "Cookies" file
 CREATE TABLE IF NOT EXISTS chromium.cookies (
@@ -893,13 +932,15 @@ CREATE TABLE IF NOT EXISTS chromium.cookies (
     is_decrypted BOOLEAN,
     value_enc BYTEA,                                    -- extracted from the Chromium DB `encrypted_value` field
     value_dec TEXT,
+    db_meta_version INTEGER,                            -- Cookies DB `meta` version; >= 24 means decrypted values start with SHA-256(host_key)
 
     FOREIGN KEY (originating_object_id) REFERENCES files_enriched(object_id) ON DELETE CASCADE,
     FOREIGN KEY (state_key_id) REFERENCES chromium.state_keys(id) ON DELETE SET NULL
 );
 -- Rows from an unknown source never merge: they may come from different machines.
+-- NULLS NOT DISTINCT: rows with no username (unrecognised path) or NULL values still hit the conflict on re-ingest.
 CREATE UNIQUE INDEX IF NOT EXISTS chromium_cookies_source_key ON chromium.cookies (project, source, username, browser, host_key, name, path)
-    WHERE source <> 'unknown://unknown';
+    NULLS NOT DISTINCT WHERE source <> 'unknown://unknown';
 
 -- DPAPI tables
 CREATE SCHEMA dpapi;
@@ -915,9 +956,14 @@ CREATE TABLE IF NOT EXISTS dpapi.masterkeys (
     plaintext_key_sha1 BYTEA,
     backup_key_guid TEXT,
     masterkey_type TEXT NOT NULL DEFAULT 'unknown' CHECK (masterkey_type IN ('unknown', 'user', 'system', 'system_user')),
+    -- TRUE only when the plaintext came out of the MASTERKEY structure with its HMAC checked under a credential key
+    -- (user credential or DPAPI_SYSTEM). Domain backup (BBK), LSASS and submitted plaintexts cannot be authenticated.
+    plaintext_verified BOOLEAN NOT NULL DEFAULT FALSE,
+    plaintext_source TEXT CHECK (plaintext_source IN ('credential', 'dpapi_system', 'domain_backup_key', 'lsass', 'submitted')),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (project, guid)
+    UNIQUE (project, guid),
+    CHECK (NOT plaintext_verified OR (plaintext_key IS NOT NULL AND plaintext_source IN ('credential', 'dpapi_system')))
 );
 
 CREATE TABLE IF NOT EXISTS dpapi.domain_backup_keys (
@@ -965,11 +1011,12 @@ CREATE OR REPLACE TRIGGER update_dpapi_system_credentials_updated_at
 -----------------------
 -- CHATBOT READ-ONLY USER
 -----------------------
--- Create read-only user for chatbot queries with restricted table access
+-- Create read-only user for chatbot queries with restricted table access. It has no password here (so it can't
+-- log in): 03-chatbot-password.sh sets one from CHATBOT_DB_PASSWORD.
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'chatbot_readonly') THEN
-        CREATE USER chatbot_readonly WITH PASSWORD 'chatbot_pass_change_me';
+        CREATE USER chatbot_readonly;
     END IF;
 END
 $$;
@@ -1025,8 +1072,12 @@ CREATE INDEX IF NOT EXISTS idx_container_processing_submitted_at ON container_pr
 -- File viewer lookups by object_id (enrichment tabs, transforms, workflow status) and
 -- derived/child files by originating_object_id (containers can have 100k+ children)
 CREATE INDEX IF NOT EXISTS idx_files_enriched_originating_object_id ON files_enriched(originating_object_id);
-CREATE INDEX IF NOT EXISTS idx_enrichments_object_id_module ON enrichments(object_id, module_name);
+-- One result per module and file: a replayed activity or a re-run replaces it instead of adding a duplicate (audit #84)
+CREATE UNIQUE INDEX IF NOT EXISTS idx_enrichments_object_id_module ON enrichments(object_id, module_name);
 CREATE INDEX IF NOT EXISTS idx_transforms_object_id ON transforms(object_id);
+-- A transform is stored once: a replayed store activity doesn't add a second row for the same output
+CREATE UNIQUE INDEX IF NOT EXISTS idx_transforms_object_transform ON transforms(object_id, transform_object_id);
+CREATE INDEX IF NOT EXISTS idx_transforms_object_module ON transforms(object_id, module_name);
 CREATE INDEX IF NOT EXISTS idx_workflows_object_id ON workflows(object_id);
 
 -- Chromium tables: originating_object_id serves per-file lookups and the ON DELETE CASCADE

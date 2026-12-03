@@ -22,13 +22,13 @@ spec:
       value: 2                  # 1=transient messages(messages stay in-memory), 2=Persistent messages(use in conjunction with durable queues)
     - name: publisherConfirm
       value: true
-    - name: requeueInFailure    # Requeue after a negative acknowledgement
+    - name: requeueInFailure    # true: RETRY here is backpressure (no workflow slot free); permanent failures answer DROP
       value: true
     - name: enableDeadLetter    # Enable forwarding Messages that cannot be handled to a dead-letter topic
       value: true
     - name: maxPriority   # set so we can prioritize some messages if wanted
       value: "3"
-    - name: prefetchCount # should >= to the number of queue workers.
-      value: "100"
+    - name: prefetchCount # about 2x MAX_PARALLEL_WORKFLOWS; each waits at most WORKFLOW_SLOT_WAIT_SECONDS
+      value: "10"
 auth:
   secretStore: nemesis-secret-store

@@ -24,11 +24,13 @@ data:
         static_configs:
           - targets: ["traefik-metrics.kube-system.svc.cluster.local:9100"]
 
+      {{- if eq .Values.storage.backend "seaweedfs" }}
       - job_name: "seaweedfs"
         metrics_path: /metrics
         scheme: http
         static_configs:
           - targets: ["seaweedfs:9324"]
+      {{- end }}
 
       - job_name: "loki"
         static_configs:
@@ -148,6 +150,7 @@ spec:
       annotations:
         dapr.io/enabled: "false"
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
       serviceAccountName: prometheus
       securityContext:
         fsGroup: 65534

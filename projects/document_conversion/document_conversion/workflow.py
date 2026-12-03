@@ -4,7 +4,7 @@ from datetime import timedelta
 
 from common.logger import get_logger
 from common.workflows.setup import wf_runtime
-from dapr.ext.workflow import DaprWorkflowContext, RetryPolicy, when_all
+from dapr.ext.workflow import DaprWorkflowContext, RetryPolicy, TaskFailedError
 
 from .activities.extract_strings import extract_strings
 from .activities.extract_text import extract_text
@@ -46,52 +46,55 @@ def document_conversion_workflow(ctx: DaprWorkflowContext, workflow_input: dict)
             retry_timeout=timedelta(minutes=10),
         )
 
-        # Run all extraction methods in parallel
+        # Run the extraction steps in parallel: text (Tika), strings and PDF (Gotenberg). An encrypted or protected
+        # document only gets strings (its raw bytes still reach Titus and search).
+        steps = [("extract_strings", extract_strings)]
+        if not workflow_input.get("strings_only"):
+            steps = [("extract_text", extract_text), *steps, ("convert_to_pdf", convert_to_pdf)]
         enrichment_tasks = [
-            ctx.call_activity(
-                extract_text,
-                input={"object_id": object_id},
-                retry_policy=retry_policy,
-            ),
-            ctx.call_activity(
-                extract_strings,
-                input={"object_id": object_id},
-                retry_policy=retry_policy,
-            ),
-            ctx.call_activity(
-                convert_to_pdf,
-                input={"object_id": object_id},
-                retry_policy=retry_policy,
-            ),
+            (name, ctx.call_activity(activity, input={"object_id": object_id}, retry_policy=retry_policy))
+            for name, activity in steps
         ]
 
-        # Wait for all extraction tasks to complete
-        results = yield when_all(enrichment_tasks)
+        # Each step is waited on (and may fail) on its own: one failure (a Gotenberg timeout, a huge strings line)
+        # no longer discards the transforms the other steps produced (audit #83)
+        valid_transforms = []
+        failed_steps = []
+        for name, task in enrichment_tasks:
+            try:
+                result = yield task
+            except TaskFailedError as e:
+                failed_steps.append(name)
+                if not ctx.is_replaying:
+                    logger.warning("Document conversion step failed", step=name, object=object_id, error=str(e)[:300])
+                continue
+            if result is not None:
+                valid_transforms.append(result)
 
-        valid_transforms = [result for result in results if result is not None]
+        if len(failed_steps) == len(enrichment_tasks):
+            raise RuntimeError(f"every document conversion step failed: {', '.join(failed_steps)}")
 
-        if valid_transforms:
-            # For each transform, create parallel tasks for storing and publishing
-            store_and_publish_tasks = []
-            for transform in valid_transforms:
+        # Store and publish each transform on its own, so one failure doesn't drop the others
+        store_and_publish_tasks = []
+        for transform in valid_transforms:
+            for activity in (store_transform, publish_file_message):
                 store_and_publish_tasks.append(
                     ctx.call_activity(
-                        store_transform,
+                        activity,
                         input={"object_id": object_id, "transform": transform},
                         retry_policy=retry_policy,
                     )
                 )
-
-                store_and_publish_tasks.append(
-                    ctx.call_activity(
-                        publish_file_message,
-                        input={"object_id": object_id, "transform": transform},
-                        retry_policy=retry_policy,
-                    )
-                )
-
-            # Wait for all store and publish tasks to complete
-            yield when_all(store_and_publish_tasks)
+        failed_outputs = 0
+        for task in store_and_publish_tasks:
+            try:
+                yield task
+            except TaskFailedError as e:
+                failed_outputs += 1
+                if not ctx.is_replaying:
+                    logger.warning("Storing or publishing a transform failed", object=object_id, error=str(e)[:300])
+        if store_and_publish_tasks and failed_outputs == len(store_and_publish_tasks):
+            raise RuntimeError("storing and publishing every transform failed")
 
         # Mark workflow as completed
         yield ctx.call_activity(
@@ -99,7 +102,11 @@ def document_conversion_workflow(ctx: DaprWorkflowContext, workflow_input: dict)
             input={"start_time": start_time.isoformat()},
         )
 
-        return {"status": "completed", "transforms_count": len(valid_transforms)}
+        return {
+            "status": "completed",
+            "transforms_count": len(valid_transforms),
+            "failed_steps": failed_steps,
+        }
 
     except Exception as e:
         logger.exception(message="Error in document conversion workflow")

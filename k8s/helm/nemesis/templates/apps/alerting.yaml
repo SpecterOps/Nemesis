@@ -18,6 +18,9 @@ spec:
       annotations:
         {{- include "nemesis.daprAnnotations" (dict "appId" .Values.alerting.dapr.appId "appPort" (toString .Values.alerting.port) "config" .Values.alerting.dapr.config "sidecarImage" .Values.dapr.sidecarImage) | nindent 8 }}
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
+      serviceAccountName: alerting
+      automountServiceAccountToken: false
       initContainers:
         {{- include "nemesis.waitForInfra" . | nindent 8 }}
       containers:
@@ -32,6 +35,7 @@ spec:
               value: {{ .Values.alerting.dapr.appId | quote }}
             - name: DAPR_GRPC_PORT
               value: "50001"
+            {{- include "nemesis.daprApiTokenEnv" . | nindent 12 }}
             - name: DAPR_HTTP_PORT
               value: "3500"
             - name: LOG_LEVEL
@@ -40,6 +44,8 @@ spec:
               value: {{ .Values.nemesis.url | quote }}
             - name: APPRISE_URLS
               value: {{ .Values.alerting.env.appriseUrls | quote }}
+            # Notifications go out through the egress proxy (role alerting: egressProxy.allow.alerting)
+            {{- include "nemesis.egressProxyEnv" (dict "context" . "role" "alerting") | nindent 12 }}
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
           readinessProbe:
             httpGet:

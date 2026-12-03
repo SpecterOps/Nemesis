@@ -13,8 +13,10 @@ from agents.base_agent import BaseAgent
 from agents.logger import set_agent_metadata
 from agents.model_manager import ModelManager
 from agents.prompt_manager import PromptManager
+from agents.settings import ChatbotSettings
 from common.db import get_postgres_connection_str
 from common.log_safety import mask
+from common.settings import cached_settings, load_settings
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -28,7 +30,7 @@ logger = structlog.get_logger(__name__)
 MCP_SERVER_HOST = "127.0.0.1"
 MCP_SERVER_PORT = 5000
 MCP_SERVER_URL = f"http://{MCP_SERVER_HOST}:{MCP_SERVER_PORT}/mcp"
-MCP_STARTUP_TIMEOUT = float(os.getenv("MCP_STARTUP_TIMEOUT", "30"))
+MCP_STARTUP_TIMEOUT = cached_settings(ChatbotSettings).mcp_startup_timeout
 MCP_HEALTH_CHECK_INTERVAL = 0.5
 MCP_HEALTH_CHECK_RETRIES = int(MCP_STARTUP_TIMEOUT / MCP_HEALTH_CHECK_INTERVAL)
 
@@ -62,7 +64,7 @@ class ChatbotAgent(BaseAgent):
         self.llm_temperature = 0.7  # Default, can be overridden per request
 
         # Get max rows from environment
-        max_results = int(os.getenv("MCP_MAX_RESULTS", "1000"))
+        max_results = load_settings(ChatbotSettings).mcp_max_results
 
         # System prompt - will be saved to DB on first use
         self.system_prompt = f"""You are a data query assistant for Nemesis, an offensive security data platform.
@@ -135,11 +137,16 @@ This order ensures you check the most relevant credential sources first before f
 
     def _get_chatbot_connection_string(self) -> str:
         """Get PostgreSQL connection string for chatbot read-only user."""
-        chatbot_password = quote(os.getenv("CHATBOT_DB_PASSWORD", "chatbot_pass_change_me"), safe="")
-        postgres_host = os.getenv("POSTGRES_HOST", "postgres")
-        postgres_port = os.getenv("POSTGRES_PORT", "5432")
-        postgres_db = os.getenv("POSTGRES_DB", "enrichment")
-        postgres_params = os.getenv("POSTGRES_PARAMETERS", "sslmode=disable")
+        # No default: Postgres sets chatbot_readonly's password from the same CHATBOT_DB_PASSWORD
+        chatbot = load_settings(ChatbotSettings)
+        password = chatbot.chatbot_db_password
+        if not password:
+            raise RuntimeError("CHATBOT_DB_PASSWORD is not set")
+        chatbot_password = quote(password, safe="")
+        postgres_host = chatbot.postgres_host
+        postgres_port = chatbot.postgres_port
+        postgres_db = chatbot.postgres_db
+        postgres_params = chatbot.postgres_parameters
 
         return f"postgresql://chatbot_readonly:{chatbot_password}@{postgres_host}:{postgres_port}/{postgres_db}?{postgres_params}"
 

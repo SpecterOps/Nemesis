@@ -1,34 +1,21 @@
 import asyncio
 import inspect
-import os
 from collections.abc import Callable
 from functools import wraps
 from typing import Any
 
 import dapr.ext.workflow as wf
 from common.logger import WORKFLOW_RUNTIME_LOG_LEVEL, get_logger
+from common.settings import WorkflowRuntimeSettings, cached_settings
 from dapr.ext.workflow.logger.options import LoggerOptions
-
-
-def _env_int(name: str, default: int) -> int:
-    value = os.getenv(name, "").strip()
-    if not value:
-        return default
-    try:
-        parsed = int(value)
-    except ValueError as e:
-        raise ValueError(f"{name} must be a positive integer, got {value!r}") from e
-    if parsed < 1:
-        raise ValueError(f"{name} must be a positive integer, got {value!r}")
-    return parsed
-
 
 # Worker limits. These live in the SDK, not the Dapr Configuration: Dapr turns WorkflowsFastPath off
 # when workflow concurrency limits are set there. Activities are async, so they hold no thread while
 # they run; the thread pool only sends results to the sidecar and runs orchestrator replays.
-WORKFLOW_MAX_CONCURRENT_ACTIVITIES = _env_int("WORKFLOW_MAX_CONCURRENT_ACTIVITIES", 100)
-WORKFLOW_MAX_CONCURRENT_ORCHESTRATIONS = _env_int("WORKFLOW_MAX_CONCURRENT_ORCHESTRATIONS", 100)
-WORKFLOW_THREAD_POOL_WORKERS = _env_int("WORKFLOW_THREAD_POOL_WORKERS", 16)
+_runtime_settings = cached_settings(WorkflowRuntimeSettings)
+WORKFLOW_MAX_CONCURRENT_ACTIVITIES = _runtime_settings.workflow_max_concurrent_activities
+WORKFLOW_MAX_CONCURRENT_ORCHESTRATIONS = _runtime_settings.workflow_max_concurrent_orchestrations
+WORKFLOW_THREAD_POOL_WORKERS = _runtime_settings.workflow_thread_pool_workers
 
 wf_runtime: wf.WorkflowRuntime = wf.WorkflowRuntime(
     logger_options=LoggerOptions(

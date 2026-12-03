@@ -22,6 +22,8 @@ In order to enable any LLM-powered agents, you first need to configure one or mo
 
 ***Note:*** service keys/tokens/etc. should be configured in your .env file and can be used in `./infra/litellm/config.yaml` as demonstrated in the current config file.
 
+***Note:*** LiteLLM reaches its model providers only through the [egress proxy](network.md#the-egress-proxy), which allows no destination for it by default: add each provider's API host to `EGRESS_PROXY_LLM_ALLOW` in `.env` (for the default Bedrock model, `bedrock-runtime.us-east-1.amazonaws.com`; for OpenAI, `api.openai.com`). Until then LiteLLM (and the agents, which wait for it) stays unhealthy.
+
 ## Agent Settings
 
 Agent settings/prompts can be viewed and modified in the `Settings` tab on the left, in the "Agents Configuration" section. This includes the LLM usage statistics for all LLM usage across Nemesis:

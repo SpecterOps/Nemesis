@@ -8,7 +8,7 @@ import asyncpg
 from common.logger import get_logger
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
-from common.untrusted_sqlite import read_untrusted_sqlite_async, require_tables
+from common.untrusted_sqlite import read_untrusted_sqlite_async, require_tables, select_list
 from nemesis_dpapi import Blob, DpapiManager
 
 from .helpers import (
@@ -21,8 +21,36 @@ from .helpers import (
     parse_chromium_file_path,
     try_decrypt_with_all_keys,
 )
+from .retry import retry_rows_stored_undecrypted
 
 logger = get_logger(__name__)
+
+# Upsert of one row; a re-ingest never replaces a decrypted value with an undecrypted one (audit #26)
+LOGINS_UPSERT_SQL = """
+INSERT INTO chromium.logins
+(originating_object_id, agent_id, source, project, username, browser,
+ origin_url, username_value, signon_realm, date_created, date_last_used,
+ date_password_modified, times_used, encryption_type, masterkey_guid,
+ state_key_id, is_decrypted, password_value_enc, password_value_dec)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+ON CONFLICT (project, source, username, browser, origin_url, username_value) WHERE source <> 'unknown://unknown'
+DO UPDATE SET
+    origin_url = EXCLUDED.origin_url,
+    username_value = EXCLUDED.username_value,
+    signon_realm = EXCLUDED.signon_realm,
+    date_created = EXCLUDED.date_created,
+    date_last_used = EXCLUDED.date_last_used,
+    date_password_modified = EXCLUDED.date_password_modified,
+    times_used = EXCLUDED.times_used,
+    encryption_type = EXCLUDED.encryption_type,
+    masterkey_guid = EXCLUDED.masterkey_guid,
+    state_key_id = EXCLUDED.state_key_id,
+    is_decrypted = EXCLUDED.is_decrypted,
+    password_value_enc = EXCLUDED.password_value_enc,
+    password_value_dec = EXCLUDED.password_value_dec
+-- Never replace a decrypted value with one that isn't (audit #26): keep the stored row instead
+WHERE chromium.logins.is_decrypted IS NOT TRUE OR EXCLUDED.is_decrypted IS TRUE
+"""
 
 
 async def process_chromium_logins(
@@ -66,14 +94,24 @@ async def process_chromium_logins(
         logger.debug("Completed processing Chromium Login Data", object_id=object_id)
 
 
+LOGIN_COLUMNS = [
+    "origin_url",
+    "username_value",
+    "signon_realm",
+    "date_created",
+    "date_last_used",
+    "date_password_modified",
+    "times_used",
+    "password_value",
+]
+
+
 def _read_login_rows(conn: sqlite3.Connection) -> list[tuple]:
     conn.text_factory = bytes  # Get raw bytes, we'll handle text decoding manually
     require_tables(conn, "logins")
-    return conn.execute("""
-        SELECT origin_url, username_value, signon_realm, date_created,
-               date_last_used, date_password_modified, times_used, password_value
-        FROM logins
-    """).fetchall()
+    # date_password_modified is newer than the insecure_credentials table should_process requires; NULL when absent
+    columns = select_list(conn, "logins", LOGIN_COLUMNS, required=("origin_url", "username_value", "password_value"))
+    return conn.execute(f"SELECT {columns} FROM logins").fetchall()
 
 
 async def _insert_logins(
@@ -94,6 +132,7 @@ async def _insert_logins(
 
         # Prepare data for PostgreSQL
         logins_data = []
+        stored_undecrypted: list[tuple[str, str | None]] = []
         for row in rows:
             (
                 origin_url,
@@ -116,7 +155,12 @@ async def _insert_logins(
                 password_value = b""
 
             # Detect encryption type and get masterkey GUID
-            encryption_type, masterkey_guid = detect_encryption_type(password_value)
+            try:
+                encryption_type, masterkey_guid = detect_encryption_type(password_value)
+            except Exception as e:
+                # One malformed value is stored undecrypted rather than failing every row of the file (audit #121)
+                logger.warning("Unparseable encrypted password value; storing it undecrypted", error=str(e)[:200])
+                encryption_type, masterkey_guid = "unknown", None
             is_decrypted = False
             password_value_dec = None
 
@@ -126,7 +170,7 @@ async def _insert_logins(
                     password_dec_bytes = await dpapi_manager.decrypt_blob(
                         Blob.from_bytes(password_value), project=file_enriched.project
                     )
-                    if password_dec_bytes:
+                    if password_dec_bytes is not None:  # an empty password decrypts to b""
                         password_value_dec = password_dec_bytes.decode("utf-8", errors="replace")
                         is_decrypted = True
                 except Exception:
@@ -148,16 +192,10 @@ async def _insert_logins(
                                 password_dec_bytes = decrypt_chrome_string(
                                     password_value, state_key_bytes, encryption_type
                                 )
-                                if password_dec_bytes:
-                                    # For passwords, may need to strip offset bytes depending on version
-                                    if encryption_type == "key" and len(password_dec_bytes) > 32:
-                                        # v10/v11 passwords may have 32-byte prefix + 16-byte suffix
-                                        password_dec_bytes = password_dec_bytes[32:-16]
-                                    elif encryption_type == "key" and len(password_dec_bytes) > 16:
-                                        # Or just 16-byte suffix
-                                        password_dec_bytes = password_dec_bytes[:-16]
-                                    # v20 passwords typically don't have offset like cookies
-
+                                # A saved password's plaintext is the password itself, for v10/v11 and v20
+                                # alike: no domain-hash prefix (that is cookie-only) and the GCM tag is already
+                                # removed by decrypt_chrome_string. Nothing to strip.
+                                if password_dec_bytes is not None:
                                     password_value_dec = password_dec_bytes.decode("utf-8", errors="replace")
                                     is_decrypted = True
                             except Exception as e:
@@ -182,18 +220,8 @@ async def _insert_logins(
                         asyncpg_pool,
                         project=file_enriched.project,
                     )
-                    if backup_decrypted_bytes and backup_state_key_id:
-                        # Apply the same offset handling as above
-                        if encryption_type == "abe" and len(backup_decrypted_bytes) > 32:
-                            # v20 cookies typically have 32-byte offset
-                            backup_decrypted_bytes = backup_decrypted_bytes[32:]
-                        elif encryption_type == "key" and len(backup_decrypted_bytes) > 48:
-                            # v10/v11 cookies may have 32-byte prefix + 16-byte suffix
-                            backup_decrypted_bytes = backup_decrypted_bytes[32:-16]
-                        elif encryption_type == "key" and len(backup_decrypted_bytes) > 16:
-                            # Or just 16-byte suffix
-                            backup_decrypted_bytes = backup_decrypted_bytes[:-16]
-
+                    if backup_decrypted_bytes is not None and backup_state_key_id:
+                        # Same as above: the plaintext is the password, whatever the encryption version
                         password_value_dec = backup_decrypted_bytes.decode("utf-8", errors="replace")
                         is_decrypted = True
                         state_key_id = backup_state_key_id
@@ -223,36 +251,30 @@ async def _insert_logins(
                 password_value_dec,  # password_value_dec
             )
             logins_data.append(login_data)
+            if not is_decrypted:
+                stored_undecrypted.append((encryption_type, masterkey_guid))
 
         # Insert into PostgreSQL using asyncpg
         async with asyncpg_pool.acquire() as conn:
-            insert_sql = """
-                INSERT INTO chromium.logins
-                (originating_object_id, agent_id, source, project, username, browser,
-                 origin_url, username_value, signon_realm, date_created, date_last_used,
-                 date_password_modified, times_used, encryption_type, masterkey_guid,
-                 state_key_id, is_decrypted, password_value_enc, password_value_dec)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
-                ON CONFLICT (project, source, username, browser, origin_url, username_value) WHERE source <> 'unknown://unknown'
-                DO UPDATE SET
-                    origin_url = EXCLUDED.origin_url,
-                    username_value = EXCLUDED.username_value,
-                    signon_realm = EXCLUDED.signon_realm,
-                    date_created = EXCLUDED.date_created,
-                    date_last_used = EXCLUDED.date_last_used,
-                    date_password_modified = EXCLUDED.date_password_modified,
-                    times_used = EXCLUDED.times_used,
-                    encryption_type = EXCLUDED.encryption_type,
-                    masterkey_guid = EXCLUDED.masterkey_guid,
-                    state_key_id = EXCLUDED.state_key_id,
-                    is_decrypted = EXCLUDED.is_decrypted,
-                    password_value_enc = EXCLUDED.password_value_enc,
-                    password_value_dec = EXCLUDED.password_value_dec
-            """
+            insert_sql = LOGINS_UPSERT_SQL
 
             await conn.executemany(insert_sql, logins_data)
 
         logger.info("Inserted logins into database", count=len(logins_data))
+
+        if stored_undecrypted:
+            try:
+                await retry_rows_stored_undecrypted(
+                    stored_undecrypted,
+                    file_enriched.source,
+                    username,
+                    browser,
+                    dpapi_manager,
+                    asyncpg_pool,
+                    project=file_enriched.project,
+                )
+            except Exception as e:
+                logger.warning("Failed to retry logins stored undecrypted", error=str(e))
 
     except Exception as e:
         logger.exception(

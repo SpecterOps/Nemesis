@@ -1,0 +1,101 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decompiler-service
+  namespace: {{ include "nemesis.namespace" . }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+    {{- include "nemesis.selectorLabels" (dict "name" "decompiler-service" "context" .) | nindent 4 }}
+spec:
+  replicas: {{ .Values.decompilerService.replicas }}
+  selector:
+    matchLabels:
+      {{- include "nemesis.selectorLabels" (dict "name" "decompiler-service" "context" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "nemesis.selectorLabels" (dict "name" "decompiler-service" "context" .) | nindent 8 }}
+      annotations:
+        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.decompilerService.dapr.appId "appPort" (toString .Values.decompilerService.port) "config" .Values.decompilerService.dapr.config "sidecarImage" .Values.dapr.sidecarImage) | nindent 8 }}
+    spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
+      serviceAccountName: decompiler-service
+      automountServiceAccountToken: false
+      containers:
+        - name: decompiler-service
+          image: {{ include "nemesis.image" (dict "image" .Values.decompilerService.image "context" .) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          ports:
+            - containerPort: {{ .Values.decompilerService.port }}
+              name: http
+          env:
+            - name: APP_ID
+              value: {{ .Values.decompilerService.dapr.appId | quote }}
+            - name: DAPR_GRPC_PORT
+              value: "50001"
+            {{- include "nemesis.daprApiTokenEnv" . | nindent 12 }}
+            - name: DAPR_HTTP_PORT
+              value: "3500"
+            - name: LOG_LEVEL
+              value: {{ .Values.nemesis.logLevel | quote }}
+            - name: DECOMPILERS
+              value: {{ .Values.decompilerService.env.decompilers | quote }}
+            - name: DECOMPILER_MAX_CONCURRENT
+              value: {{ .Values.decompilerService.env.maxConcurrent | quote }}
+            - name: DECOMPILER_TIMEOUT_SECONDS
+              value: {{ .Values.decompilerService.env.timeoutSeconds | quote }}
+            - name: DECOMPILER_JOBS
+              value: {{ .Values.decompilerService.env.jobs | quote }}
+            - name: DECOMPILER_MAX_FUNCTION_SECONDS
+              value: {{ .Values.decompilerService.env.maxFunctionSeconds | quote }}
+            - name: SYMBOL_STORES
+              value: {{ .Values.decompilerService.env.symbolStores | quote }}
+            - name: SYMBOL_MAX_PDB_MB
+              value: {{ .Values.decompilerService.env.symbolMaxPdbMb | quote }}
+            - name: DECOMPILER_PDB_CACHE_DIR
+              value: /var/cache/decompiler/pdb
+            - name: DECOMPILER_PDB_CACHE_MB
+              value: {{ .Values.decompilerService.env.pdbCacheMb | quote }}
+            {{- include "nemesis.postgresEnv" . | nindent 12 }}
+            {{- include "nemesis.s3Env" . | nindent 12 }}
+            # Symbol stores are reached only through the egress proxy (role symbols)
+            {{- include "nemesis.egressProxyEnv" (dict "context" . "role" "symbols") | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          resources:
+            {{- toYaml .Values.decompilerService.resources | nindent 12 }}
+          volumeMounts:
+            - name: pdb-cache
+              mountPath: /var/cache/decompiler/pdb
+      volumes:
+        {{- include "nemesis.daprSecretsVolume" . | nindent 8 }}
+        # The PDB cache: its limit plus room for one PDB being added before eviction
+        - name: pdb-cache
+          emptyDir:
+            sizeLimit: {{ printf "%dMi" (add (int .Values.decompilerService.env.pdbCacheMb) (int .Values.decompilerService.env.symbolMaxPdbMb)) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: decompiler-service
+  namespace: {{ include "nemesis.namespace" . }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+    {{- include "nemesis.selectorLabels" (dict "name" "decompiler-service" "context" .) | nindent 4 }}
+spec:
+  selector:
+    {{- include "nemesis.selectorLabels" (dict "name" "decompiler-service" "context" .) | nindent 4 }}
+  ports:
+    - port: {{ .Values.decompilerService.port }}
+      targetPort: http
+      name: http

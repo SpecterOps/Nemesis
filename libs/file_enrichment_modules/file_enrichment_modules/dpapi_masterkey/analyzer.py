@@ -10,6 +10,7 @@ from common.models import EnrichmentResult
 from common.models2.api import is_known_source
 from common.state_helpers import get_file_enriched_async
 from common.storage import StorageMinio
+from file_enrichment_modules.dpapi_masterkey.conflicts import masterkey_conflict_details, masterkey_conflict_finding
 from file_enrichment_modules.module_loader import EnrichmentModule
 from file_linking.helpers import add_file_linking
 from nemesis_dpapi import DpapiManager, MasterKey, MasterKeyFile, MasterKeyType
@@ -67,7 +68,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
         return self.guid_pattern.match(file_name_lower) is not None
 
     async def _find_existing_hive(self, file_enriched, target_hive_path: str) -> UUID | None:
-        """Find an existing hive by path."""
+        """Find an existing hive by path, in the masterkey file's project and source only."""
         if not self.asyncpg_pool:
             logger.warning("No connection pool available, cannot find existing hive")
             return None
@@ -83,12 +84,14 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
                     SELECT object_id
                     FROM files_enriched
                     WHERE source = $1
+                    AND project = $3
                     AND LOWER(path) = LOWER($2)
                     ORDER BY timestamp DESC
                     LIMIT 1
                 """,
                     file_enriched.source,
                     target_hive_path,
+                    file_enriched.project,
                 )
 
                 if result:
@@ -104,6 +107,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
                     FROM files_enriched fe
                     JOIN enrichments e ON fe.object_id = e.object_id
                     WHERE fe.source = $1
+                    AND fe.project = $3
                     AND fe.magic_type = 'MS Windows registry file, NT/2000 or above'
                     AND e.module_name = 'registry_hive'
                     AND e.result_data->'results'->'hive_type' = $2
@@ -112,6 +116,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
                 """,
                     file_enriched.source,
                     f'"{target_hive_type}"',
+                    file_enriched.project,
                 )
 
                 if result:
@@ -199,19 +204,20 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
 
         try:
             file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
-            file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
             enrichment_result = EnrichmentResult(module_name=self.name)
 
             # Parse the masterkey file
             if file_path:
                 # Use provided file path
                 masterkey_file = MasterKeyFile.from_file(file_path)
-                if masterkey_file.policy.value & 2:
-                    await self._create_proactive_file_linkings(file_enriched)
             else:
                 # Download the file and parse it
                 with self.storage.download(file_enriched.object_id) as temp_file:
                     masterkey_file = MasterKeyFile.from_file(temp_file.name)
+
+            # Policy bit 2: a system (LSA-protected) masterkey, decrypted with DPAPI_SYSTEM from SYSTEM/SECURITY
+            if masterkey_file.policy and masterkey_file.policy.value & 2:
+                await self._create_proactive_file_linkings(file_enriched)
 
             backup_key = masterkey_file.domain_backup_key
             mk = MasterKey(
@@ -223,7 +229,18 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
             )
 
             # The DPAPI manager handles all decryption automatically
-            await self.dpapi_manager.upsert_masterkey(mk, project=file_enriched.project)
+            try:
+                await self.dpapi_manager.upsert_masterkey(mk, project=file_enriched.project)
+            except WriteOnceViolationError as e:
+                # Another file already supplied different data for this GUID: one of them is corrupted or planted
+                logger.error(
+                    "Masterkey file conflicts with the stored masterkey",
+                    masterkey_guid=str(masterkey_file.masterkey_guid),
+                    fields=e.fields,
+                )
+                enrichment_result.findings = [
+                    masterkey_conflict_finding(self.name, file_enriched.object_id, [masterkey_conflict_details(e)])
+                ]
 
             # Check if it was decrypted
             stored_mks = await self.dpapi_manager.get_masterkeys(
@@ -252,8 +269,6 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
             enrichment_result.results = results_data
             return enrichment_result
 
-        except WriteOnceViolationError as e:
-            logger.warning(str(e))
         except Exception:
             logger.exception(message="Error in DPAPI masterkey process()")
 

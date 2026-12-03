@@ -3,10 +3,15 @@
 
 ALERTING_PUBSUB = "alerting"
 ALERTING_NEW_ALERT_TOPIC = "new_alert"
+ALERTING_FINDING_ALERT_TOPIC = "finding_alert"  # A new finding to alert on (alerting builds the message)
 
 DOCUMENT_CONVERSION_PUBSUB = "document-conversion"
 DOCUMENT_CONVERSION_INPUT_TOPIC = "document_conversion_input"
 DOCUMENT_CONVERSION_OUTPUT_TOPIC = "document_conversion_output"
+
+DECOMPILER_PUBSUB = "decompiler"
+DECOMPILE_REQUEST_TOPIC = "decompile_request"  # web_api -> decompiler_service (DecompileRequest)
+DECOMPILE_OUTPUT_TOPIC = "decompile_output"  # decompiler_service -> file_enrichment (DecompilerEnrichmentResult)
 
 DOTNET_PUBSUB = "dotnet"
 DOTNET_INPUT_TOPIC = "dotnet_input"
@@ -17,7 +22,6 @@ DPAPI_EVENTS_TOPIC = "dpapi_events"
 
 FILES_PUBSUB = "files"
 FILES_NEW_FILE_TOPIC = "new_file"  # Emitted when a new file is uploaded
-FILES_FILE_ENRICHED_TOPIC = "file_enriched"  # Emitted when a file is finished being enriched
 FILES_BULK_ENRICHMENT_TASK_TOPIC = "bulk_enrichment_task"
 
 TITUS_PUBSUB = "titus"

@@ -1,7 +1,9 @@
 import { useUser } from '@/contexts/UserContext';
-import { AlertTriangle, Bell, Bot, Calendar, Database, Edit3, Save, Trash2, User, X } from 'lucide-react';
+import { AlertTriangle, Bell, Binary, Bot, Calendar, Database, Edit3, Save, Trash2, User, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import Dialog from '../ui/dialog';
+import ThemeToggle from '@/components/ThemeToggle';
+import SymbolStoresEditor from './SymbolStoresEditor';
 
 // SettingsSection component remains the same
 const SettingsSection = ({ icon: Icon, title, description = null, children }) => (
@@ -149,13 +151,17 @@ const SettingsPage = () => {
   // New state variables for delete functionality
   const [showDeleteConfirmation, setShowDeleteConfirmation] = useState(false);
   const [deleteStatus, setDeleteStatus] = useState('');
+  const [deleteError, setDeleteError] = useState('');
   const [isDeleting, setIsDeleting] = useState(false);
 
   // Version information state
   const [versionInfo, setVersionInfo] = useState(null);
+  // Set once the fetch finished without usable version info (e.g. a dev server without a generated version.json)
+  const [versionUnavailable, setVersionUnavailable] = useState(false);
 
   // Alert information state
   const [alertInfo, setAlertInfo] = useState(null);
+  const [alertInfoError, setAlertInfoError] = useState(false);
 
   // Alert settings state
   // minimum_severity holds the raw <input> string while editing; it is parsed to an int on save
@@ -188,12 +194,17 @@ const SettingsPage = () => {
     const fetchVersionInfo = async () => {
       try {
         const response = await fetch('/version.json', { cache: 'no-store' });
-        if (!response.ok || !(response.headers.get('content-type') || '').includes('json')) return;
+        if (!response.ok || !(response.headers.get('content-type') || '').includes('json')) {
+          setVersionUnavailable(true);
+          return;
+        }
         const data = await response.json();
         // Only show it when it has the expected shape (a hand-made or partial file is ignored)
         if (data?.git && data?.build) setVersionInfo(data);
+        else setVersionUnavailable(true);
       } catch {
         // Version info is optional (e.g. a dev server without a generated version.json)
+        setVersionUnavailable(true);
       }
     };
 
@@ -205,14 +216,14 @@ const SettingsPage = () => {
     const fetchAlertInfo = async () => {
       try {
         const response = await fetch('/api/system/apprise-info');
-        if (response.ok) {
-          const data = await response.json();
-          if (data.channels && data.channels.length > 0) {
-            setAlertInfo(data);
-          }
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        if (data.channels && data.channels.length > 0) {
+          setAlertInfo(data);
         }
       } catch (error) {
         console.error('Failed to fetch alert info:', error);
+        setAlertInfoError(true);
       }
     };
 
@@ -502,6 +513,7 @@ const SettingsPage = () => {
   const handleDeleteData = async () => {
     setIsDeleting(true);
     setDeleteStatus('');
+    setDeleteError('');
 
     try {
       // Call the trigger-cleanup endpoint with "all" option
@@ -516,7 +528,15 @@ const SettingsPage = () => {
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP error! Status: ${response.status}`);
+        // The API answers failures with an ErrorResponse body ({detail}); 422s carry a list of validation errors
+        let detail = '';
+        try {
+          const body = await response.json();
+          detail = typeof body?.detail === 'string' ? body.detail : '';
+        } catch {
+          // Non-JSON error body (e.g. from the proxy); fall back to the status code
+        }
+        throw new Error(detail || `HTTP error! Status: ${response.status}`);
       }
 
       setDeleteStatus('success');
@@ -524,6 +544,7 @@ const SettingsPage = () => {
       setTimeout(() => setDeleteStatus(''), 5000);
     } catch (error) {
       console.error('Error deleting data:', error);
+      setDeleteError(error.message);
       setDeleteStatus('error');
     } finally {
       setIsDeleting(false);
@@ -715,6 +736,13 @@ const SettingsPage = () => {
               </button>
             </div>
           </form>
+          <div className="mt-6 pt-4 border-t dark:border-gray-700 flex items-center justify-between gap-4">
+            <div>
+              <p className="text-sm font-medium text-gray-700 dark:text-gray-300">Theme</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400">Saved in this browser</p>
+            </div>
+            <ThemeToggle />
+          </div>
         </SettingsSection>
 
         {/* Alert Settings section */}
@@ -993,7 +1021,9 @@ const SettingsPage = () => {
                 {deleteStatus === 'error' && (
                   <div className="flex items-center gap-2 text-red-600 dark:text-red-400 mt-2">
                     <AlertTriangle className="w-4 h-4" />
-                    <span className="text-sm">Failed to trigger data deletion.</span>
+                    <span className="text-sm">
+                      Failed to trigger data deletion{deleteError ? `: ${deleteError}` : '.'}
+                    </span>
                   </div>
                 )}
               </div>
@@ -1153,7 +1183,23 @@ const SettingsPage = () => {
           </div>
         </SettingsSection>
 
-        {/* Alert Information section - only shown if alert info is available */}
+        {/* Symbol stores the decompiler service queries for PDBs */}
+        <SettingsSection
+          icon={Binary}
+          title="Symbol Stores"
+          description="Where the Decompile button looks up PDB symbols for PE files (SYMSRV-layout HTTP(S) stores)"
+        >
+          <SymbolStoresEditor />
+        </SettingsSection>
+
+        {/* Alert Information section - shown when alert channels are configured, or when they couldn't be read */}
+        {alertInfoError && (
+          <SettingsSection icon={Bell} title="Alert Information">
+            <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
+              Alert channel information is unavailable (the request to the API failed).
+            </p>
+          </SettingsSection>
+        )}
         {alertInfo && alertInfo.channels && alertInfo.channels.length > 0 && (
           <SettingsSection
             icon={Bell}
@@ -1231,7 +1277,9 @@ const SettingsPage = () => {
               </>
             ) : (
               <div className="text-gray-500 dark:text-gray-400">
-                Loading version information...
+                {versionUnavailable
+                  ? 'Version information is unavailable (this build has no version.json).'
+                  : 'Loading version information...'}
               </div>
             )}
           </div>
@@ -1266,6 +1314,13 @@ const SettingsPage = () => {
               Do you really want to delete data from the Nemesis database and files from the Nemesis datalake?
             </p>
           </div>
+
+          {deleteStatus === 'error' && (
+            <div className="flex items-start gap-2 text-red-600 dark:text-red-400 text-sm">
+              <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+              <span>Failed to trigger data deletion{deleteError ? `: ${deleteError}` : '.'}</span>
+            </div>
+          )}
 
           <div className="flex justify-center gap-4 mt-4">
             <button

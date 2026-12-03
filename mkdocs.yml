@@ -17,6 +17,7 @@ nav:
   - Usage:
     - usage_guide.md
     - enrichment_configuration.md
+    - Settings in Three Places: configuration.md
     - alerting.md
     - cli.md
     - agents.md
@@ -40,6 +41,7 @@ nav:
     - Adding File Enrichment Modules: file_enrichment_modules.md
     - Operational Data Reference: odr.md
     - Docker Compose Documentation: docker_compose.md
+    - Network Isolation and Egress Proxy: network.md
     - Kubernetes Deployment (k3d): kubernetes.md
     - Kubernetes Deployment (EKS): eks.md
     - Nemesis API: api.md

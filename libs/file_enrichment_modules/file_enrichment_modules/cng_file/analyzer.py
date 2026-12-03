@@ -8,17 +8,17 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 import yara_x
-from chromium.local_state import retry_decrypt_state_keys_for_chromekey
-from common.logger import get_logger
-from common.models import EnrichmentResult
-from common.state_helpers import get_file_enriched_async
-from common.storage import StorageMinio
-from file_enrichment_modules.cng_file.cng_parser import (
+from chromium.cng_parser import (
     check_bcrypt_key_blob,
     extract_dpapi_blob_from_cng_property,
     extract_final_key_material,
     parse_cng_stream,
 )
+from chromium.local_state import retry_decrypt_state_keys_for_chromekey
+from common.logger import get_logger
+from common.models import EnrichmentResult
+from common.state_helpers import get_file_enriched_async
+from common.storage import StorageMinio
 from file_enrichment_modules.module_loader import EnrichmentModule
 from nemesis_dpapi import Blob, BlobDecryptionError, DpapiManager, MasterKeyNotDecryptedError, MasterKeyNotFoundError
 
@@ -28,6 +28,61 @@ if TYPE_CHECKING:
     import asyncpg
 
 logger = get_logger(__name__)
+
+
+# One Chrome key per host (source) and masterkey; a decrypted key is never replaced by one that isn't (audit #27)
+CHROME_KEY_UPSERT_SQL = """
+INSERT INTO chromium.chrome_keys (
+    originating_object_id,
+    agent_id,
+    source,
+    project,
+    key_masterkey_guid,
+    key_bytes_enc,
+    key_bytes_dec,
+    key_is_decrypted
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (project, source, key_masterkey_guid) DO UPDATE SET
+    originating_object_id = EXCLUDED.originating_object_id,
+    agent_id = EXCLUDED.agent_id,
+    key_bytes_enc = EXCLUDED.key_bytes_enc,
+    key_bytes_dec = EXCLUDED.key_bytes_dec,
+    key_is_decrypted = EXCLUDED.key_is_decrypted
+-- One key per host (source); a decrypted key is never replaced by one that isn't (audit #27)
+WHERE chromium.chrome_keys.key_is_decrypted IS NOT TRUE OR EXCLUDED.key_is_decrypted IS TRUE
+"""
+
+
+# Identifies CNG key files (e.g. %ProgramData%\Microsoft\Crypto\SystemKeys\*, Chrome's "Google Chromekey1") by their
+# structure rather than by one key's name length. Header (44 bytes, as in mimikatz's KULL_M_KEY_CNG_BLOB):
+#   DWORD version (1), DWORD unk (0), DWORD name_len (bytes of the UTF-16LE key name), DWORD type,
+#   DWORD public_properties_len, DWORD private_properties_len, DWORD private_key_len, BYTE unk[16]
+# followed by the name, the public properties, then the DPAPI-protected private properties and private key.
+# To keep false positives low the sizes must fit the file and a DPAPI blob (version 1 + the DPAPI provider GUID) must
+# start exactly where the private properties or the private key section begins.
+CNG_KEY_FILE_RULE = """
+rule is_cng_file
+{
+    strings:
+        // DPAPI blob header: dwVersion 1 + guidProvider {df9d8cd0-1501-11d1-8c7a-00c04fc297eb}
+        $dpapi_blob = { 01 00 00 00 D0 8C 9D DF 01 15 D1 11 8C 7A 00 C0 4F C2 97 EB }
+
+        // UTF-16LE description of the DPAPI blobs ("Private Key", "Private Key Properties")
+        $priv_key = "Private Key" wide
+
+    condition:
+        filesize >= 44 and filesize < 0x100000 and
+        uint32(0) == 1 and uint32(4) == 0 and
+        uint32(8) >= 2 and uint32(8) <= 0x400 and uint32(8) % 2 == 0 and
+        uint32(20) + uint32(24) > 0 and
+        44 + uint32(8) + uint32(16) + uint32(20) + uint32(24) <= filesize and
+        (
+            $dpapi_blob at (44 + uint32(8) + uint32(16)) or
+            $dpapi_blob at (44 + uint32(8) + uint32(16) + uint32(20))
+        ) and
+        $priv_key
+}
+"""
 
 
 class CngFileAnalyzer(EnrichmentModule):
@@ -44,30 +99,7 @@ class CngFileAnalyzer(EnrichmentModule):
         self.asyncpg_pool: asyncpg.Pool | None = None  # Connection pool for database operations
 
         # Yara rule to identify CNG files
-        self.yara_rule = yara_x.compile("""
-rule is_cng_file
-{
-    strings:
-        // CNG file header pattern:
-        // DWORD version (typically 0x00000001)
-        // DWORD headerLength (typically 0x00000000)
-        // DWORD type (0x22000000 for key files)
-        $cng_header = { 01 00 00 00 00 00 00 00 22 00 00 00 }
-
-        // UTF-16LE "Private Key Properties" string commonly found in CNG files
-        $priv_key_props = { 50 00 72 00 69 00 76 00 61 00 74 00 65 00 20 00 4B 00 65 00 79 00 20 00 50 00 72 00 6F 00 70 00 65 00 72 00 74 00 69 00 65 00 73 00 }
-
-        // UTF-16LE "Private Key" string
-        $priv_key = { 50 00 72 00 69 00 76 00 61 00 74 00 65 00 20 00 4B 00 65 00 79 00 }
-
-        // Modified timestamp property name in UTF-16LE
-        $modified = { 4D 00 6F 00 64 00 69 00 66 00 69 00 65 00 64 00 }
-
-    condition:
-        // CNG header at start of file + characteristic UTF-16LE strings
-        $cng_header at 0 and ($priv_key_props or ($priv_key and $modified))
-}
-""")
+        self.yara_rule = yara_x.compile(CNG_KEY_FILE_RULE)
 
     async def should_process(self, object_id: UUID, file_path: str | None = None) -> bool:
         """Check if this file should be processed as a CNG file.
@@ -190,7 +222,7 @@ rule is_cng_file
                 logger.info(f"Successfully decrypted private properties! Size: {len(decrypted_props)} bytes")
 
                 # Try to parse decrypted properties
-                from file_enrichment_modules.cng_file.cng_parser import parse_cng_properties
+                from chromium.cng_parser import parse_cng_properties
 
                 properties = parse_cng_properties(decrypted_props)
                 if properties:
@@ -227,24 +259,7 @@ rule is_cng_file
         try:
             async with self.asyncpg_pool.acquire() as conn:
                 await conn.execute(
-                    """
-                    INSERT INTO chromium.chrome_keys (
-                        originating_object_id,
-                        agent_id,
-                        source,
-                        project,
-                        key_masterkey_guid,
-                        key_bytes_enc,
-                        key_bytes_dec,
-                        key_is_decrypted
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                    ON CONFLICT (project, key_masterkey_guid) DO UPDATE SET
-                        originating_object_id = EXCLUDED.originating_object_id,
-                        agent_id = EXCLUDED.agent_id,
-                        key_bytes_enc = EXCLUDED.key_bytes_enc,
-                        key_bytes_dec = EXCLUDED.key_bytes_dec,
-                        key_is_decrypted = EXCLUDED.key_is_decrypted
-                    """,
+                    CHROME_KEY_UPSERT_SQL,
                     file_enriched.object_id,
                     file_enriched.agent_id,
                     file_enriched.source,

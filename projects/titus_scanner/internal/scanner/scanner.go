@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/praetorian-inc/titus"
 	"github.com/praetorian-inc/titus/pkg/enum"
@@ -433,21 +434,7 @@ func (s *Scanner) scanBytes(data []byte, filePath *string, gitCommit *models.Git
 	matches := make([]models.MatchInfo, 0, len(titusMatches))
 
 	for _, tm := range titusMatches {
-		// Extract snippet — truncate Matching to avoid multi-MB payloads.
-		// Hyperscan can report byte ranges spanning large regions of the file.
-		matchedContent := string(tm.Snippet.Matching)
-		if len(matchedContent) > s.opts.SnippetLength {
-			matchedContent = matchedContent[:s.opts.SnippetLength]
-		}
-
-		snippet := fmt.Sprintf("%s[%s]%s",
-			string(tm.Snippet.Before),
-			matchedContent,
-			string(tm.Snippet.After),
-		)
-		if len(snippet) > s.opts.SnippetLength*3 {
-			snippet = snippet[:s.opts.SnippetLength*3]
-		}
+		matchedContent, snippet := buildSnippet(tm.Snippet.Before, tm.Snippet.Matching, tm.Snippet.After, s.opts.SnippetLength)
 
 		// Titus only populates Offset (byte positions), not Source (line/column).
 		// Compute line/column from the byte offset in the original content.
@@ -490,7 +477,7 @@ func convertValidationResult(vr *types.ValidationResult) *models.ValidationInfo 
 		return nil
 	}
 	return &models.ValidationInfo{
-		Status:      string(vr.Status),
+		Status:      models.ValidationStatus(vr.Status),
 		Confidence:  vr.Confidence,
 		Message:     vr.Message,
 		ValidatedAt: vr.ValidatedAt.Format(time.RFC3339),
@@ -623,4 +610,50 @@ func (idx *lineIndex) lineColumn(offset int) (line, column int) {
 		column = offset - idx.newlines[lo-1]
 	}
 	return line, column
+}
+
+// buildSnippet returns the (truncated) matched text and a "before[match]after" snippet.
+//
+// Each part is limited to limit bytes on its own: Before keeps its last bytes (those next to the match), After its
+// first bytes, and the match its first bytes. Hyperscan can report matches spanning large regions, and Titus' Before
+// context can be several KB on long lines (minified JS, JSON, base64), so trimming the joined string instead could cut
+// the match out of the snippet entirely. Cuts are moved to UTF-8 rune boundaries.
+func buildSnippet(before, matching, after []byte, limit int) (string, string) {
+	if len(matching) > limit {
+		matching = matching[:runeBoundaryBefore(matching, limit)]
+	}
+	if len(before) > limit {
+		before = before[runeBoundaryAfter(before, len(before)-limit):]
+	}
+	if len(after) > limit {
+		after = after[:runeBoundaryBefore(after, limit)]
+	}
+	matched := string(matching)
+	return matched, fmt.Sprintf("%s[%s]%s", before, matched, after)
+}
+
+// runeBoundaryBefore returns the largest index <= i that does not split a UTF-8 rune.
+func runeBoundaryBefore(b []byte, i int) int {
+	for j := i; j > 0 && j > i-utf8.UTFMax; j-- {
+		if utf8.RuneStart(b[j]) {
+			return j
+		}
+	}
+	if i < utf8.UTFMax {
+		return 0
+	}
+	return i // not UTF-8 text: cut at the byte limit
+}
+
+// runeBoundaryAfter returns the smallest index >= i that does not split a UTF-8 rune.
+func runeBoundaryAfter(b []byte, i int) int {
+	for j := i; j < len(b) && j < i+utf8.UTFMax; j++ {
+		if utf8.RuneStart(b[j]) {
+			return j
+		}
+	}
+	if len(b)-i < utf8.UTFMax {
+		return len(b)
+	}
+	return i
 }

@@ -27,3 +27,12 @@ The following environment variables are required:
 - `S3_ACCESS_KEY` - S3 access key
 - `S3_SECRET_KEY` - S3 secret key
 - `S3_BUCKET` - S3 bucket name (e.g., `files`)
+
+## Tests
+
+Unit tests live in `tests/` (xUnit). Without a local .NET SDK, run them in the SDK image:
+
+```bash
+cd projects/dotnet_service
+docker run --rm -v "$PWD":/src -w /src/tests mcr.microsoft.com/dotnet/sdk:11.0 dotnet test
+```

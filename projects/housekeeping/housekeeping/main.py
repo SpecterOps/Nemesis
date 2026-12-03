@@ -1,7 +1,6 @@
 import asyncio
-import os
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import asyncpg
@@ -9,13 +8,19 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from common.data_issues import DataIssueKind, log_data_issue
 from common.db import get_postgres_connection_str
+from common.env_hints import warn_unknown_env
 from common.logger import get_logger
 from common.models2.api import ensure_utc_datetime
 from common.storage import StorageS3
 from fastapi import FastAPI
+from housekeeping.settings import Settings, get_settings
 from pydantic import BaseModel
 
 logger = get_logger(__name__)
+
+# Default file retention (the same setting web-api uses for files uploaded without an expiration). DPAPI keys of a
+# project with no files are kept this long after their last update.
+DEFAULT_EXPIRATION_DAYS = get_settings().default_expiration_days
 
 # Global variables
 scheduler = AsyncIOScheduler()
@@ -327,9 +332,11 @@ async def delete_expired_dpapi_data(expiration_date: datetime | None = None) -> 
 
     DPAPI rows are scoped to a project but record neither a source nor the file a key came from, and keys from one
     upload decrypt blobs from other uploads of the same project, so they cannot expire per file. A project's keys are
-    kept while any of its files is still within its retention, and deleted (rows last updated before the comparison
-    date) once all of them have expired. (A created_at < now() rule would delete every key on each nightly run while
-    their files are still being analysed.)
+    kept while any of its files is still within its retention. Once none is, they are deleted (rows last updated
+    before the comparison date) if the project still has expired file rows, or if the rows were last updated longer
+    ago than the default file retention (DEFAULT_EXPIRATION_DAYS). The second rule covers keys submitted before any
+    file was uploaded (a domain backup key at the start of an engagement, say), which must not be deleted just because
+    the project has no files yet, and projects whose expired file rows were already removed.
 
     Args:
         expiration_date: Optional date to use for comparison instead of current datetime.
@@ -359,8 +366,14 @@ async def delete_expired_dpapi_data(expiration_date: datetime | None = None) -> 
                               AND NOT EXISTS (
                                   SELECT 1 FROM files_enriched fe WHERE fe.project = d.project AND fe.expiration >= $1
                               )
+                              AND (
+                                  EXISTS (SELECT 1 FROM files f WHERE f.project = d.project)
+                                  OR EXISTS (SELECT 1 FROM files_enriched fe WHERE fe.project = d.project)
+                                  OR d.updated_at < $2
+                              )
                             """,
                             comparison_date,
+                            comparison_date - timedelta(days=DEFAULT_EXPIRATION_DAYS),
                         )
                         logger.info(
                             "Deleted DPAPI data of projects with no unexpired files", table=table, result=result
@@ -574,6 +587,8 @@ async def run_cleanup_job(expiration_date: datetime | None = None):
 async def lifespan(app: FastAPI):
     """Lifespan manager for FastAPI - handles startup and shutdown events"""
     global storage, scheduler, is_initialized, db_pool
+    # Variables that look meant for this service but aren't read as written (typos, wrong case or underscores)
+    warn_unknown_env(Settings, logger)
 
     try:
         logger.info("Initializing Housekeeping Service")
@@ -589,8 +604,7 @@ async def lifespan(app: FastAPI):
 
         storage = StorageS3()
 
-        # Get the cron schedule from environment or use default (midnight every day)
-        cron_schedule = os.getenv("CLEANUP_SCHEDULE", "0 0 * * *")
+        cron_schedule = get_settings().cleanup_schedule  # CLEANUP_SCHEDULE (validated at startup)
 
         # Schedule the cleanup job using a cron trigger
         scheduler.add_job(

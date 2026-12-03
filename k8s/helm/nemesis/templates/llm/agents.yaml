@@ -20,6 +20,9 @@ spec:
       annotations:
         {{- include "nemesis.daprAnnotations" (dict "appId" .Values.llm.agents.dapr.appId "appPort" (toString .Values.llm.agents.appPort) "config" .Values.llm.agents.dapr.config "sidecarImage" .Values.dapr.sidecarImage) | nindent 8 }}
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
+      serviceAccountName: agents
+      automountServiceAccountToken: false
       containers:
         - name: agents
           image: {{ include "nemesis.image" (dict "image" .Values.llm.agents.image "context" .) }}
@@ -34,12 +37,11 @@ spec:
               value: {{ .Values.llm.agents.dapr.appId | quote }}
             - name: DAPR_GRPC_PORT
               value: "50001"
+            {{- include "nemesis.daprApiTokenEnv" . | nindent 12 }}
             - name: DAPR_HTTP_PORT
               value: "3500"
             - name: LOG_LEVEL
               value: {{ .Values.nemesis.logLevel | quote }}
-            - name: NEMESIS_URL
-              value: {{ .Values.nemesis.url | quote }}
             - name: WORKFLOW_RUNTIME_LOG_LEVEL
               value: {{ .Values.llm.agents.env.workflowRuntimeLogLevel | quote }}
             - name: WORKFLOW_CLIENT_LOG_LEVEL
@@ -62,9 +64,12 @@ spec:
             - name: MCP_MAX_RESULTS
               value: {{ .Values.llm.agents.env.mcpMaxResults | quote }}
             - name: CHATBOT_DB_PASSWORD
-              value: {{ .Values.llm.agents.env.chatbotDbPassword | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-secrets
+                  key: CHATBOT_DB_PASSWORD
             - name: PHOENIX_ENABLED
-              value: "true"
+              value: {{ .Values.llm.agents.env.phoenixEnabled | quote }}
             - name: PHOENIX_ENDPOINT
               value: "http://phoenix:6006/v1/traces"
             - name: PHOENIX_SQL_DATABASE_URL

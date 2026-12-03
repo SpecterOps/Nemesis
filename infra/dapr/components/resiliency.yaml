@@ -1,0 +1,32 @@
+# Delivery retries for every pubsub subscription, then dead-lettering.
+#
+# A subscriber that fails (raises, returns RETRY or a non-2xx) is retried by its Dapr sidecar with exponential backoff
+# (0.5s, 0.75s, 1.1s ... capped at 60s; about 5 minutes over 15 retries), which rides out a restart of Postgres,
+# SeaweedFS or the subscriber's dependencies. If it still fails, the message is rejected without requeue
+# (requeueInFailure: false in each pubsub component) and RabbitMQ moves it to that queue's dead-letter queue
+# (enableDeadLetter: true), instead of redelivering it forever. Dead-lettered messages stay in RabbitMQ (queues named
+# dlq-*), where they can be inspected or moved back from the RabbitMQ management UI.
+#
+# The files component is deliberately not listed: its subscriber returns RETRY as backpressure when every workflow
+# slot is busy, so a large ingest would dead-letter legitimate files. It keeps requeueInFailure: true, and its handlers
+# answer DROP for messages that can never succeed (see file_enrichment/subscriptions/file.py and bulk_enrichment.py).
+apiVersion: dapr.io/v1alpha1
+kind: Resiliency
+metadata:
+  name: nemesis-pubsub
+spec:
+  policies:
+    retries:
+      pubsubDelivery:
+        policy: exponential
+        maxInterval: 60s
+        maxRetries: 15
+  targets:
+    components:
+      alerting: {inbound: {retry: pubsubDelivery}}
+      decompiler: {inbound: {retry: pubsubDelivery}}
+      document-conversion: {inbound: {retry: pubsubDelivery}}
+      dotnet: {inbound: {retry: pubsubDelivery}}
+      dpapi: {inbound: {retry: pubsubDelivery}}
+      titus: {inbound: {retry: pubsubDelivery}}
+      workflow-monitor: {inbound: {retry: pubsubDelivery}}

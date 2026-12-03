@@ -7,14 +7,20 @@ CHART="$(cd "$(dirname "${BASH_SOURCE[0]}")/../nemesis" && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+# There is no default login: every render passes one (apr1, as deploy.sh generates)
+LOGIN='n:$apr1$abcdefgh$AbCdEfGhIjKlMnOpQrStUv'
+
 render() { # render OUTFILE [helm args...]
   local out=$1
   shift
   helm template nemesis "$CHART" --set llm.enabled=true --set jupyter.enabled=true \
-    --set monitoring.enabled=true "$@" > "$out"
+    --set monitoring.enabled=true --set-string "credentials.basicAuthUsers=$LOGIN" "$@" > "$out"
 }
 
 render "$TMP/default.yaml"
+render "$TMP/two-users.yaml" --set-string "credentials.basicAuthUsers=$LOGIN\\,bob:\$apr1\$x\$y"
+# Without a login (and no installed one to keep), rendering must fail
+if helm template nemesis "$CHART" > "$TMP/no-login.out" 2>&1; then echo "no-login render succeeded" > "$TMP/no-login.status"; else echo "failed" > "$TMP/no-login.status"; fi
 render "$TMP/explicit.yaml" --set credentials.litellm.adminPassword=custom --set credentials.litellm.saltKey=sk-salt
 render "$TMP/legacy.yaml" --set llm.litellm.env.litellmAdminPassword=legacy
 render "$TMP/hosted.yaml" --set ingress.host=nemesis.example
@@ -112,6 +118,29 @@ gt_config = find(default, "Configuration", "gotenberg-dapr-config")
 denied = {s["storeName"] for s in gt_config["spec"]["secrets"]["scopes"] if s["defaultAccess"] == "deny"}
 check("gotenberg Dapr config denies every secret store", denied == {"nemesis-secret-store", "kubernetes"})
 
+# Gotenberg hardening: non-root, read-only root, no capabilities, in-memory scratch volumes, unused routes off
+gt_spec = gt_pod["spec"]
+gt_ctr = next(c for c in gt_spec["containers"] if c["name"] == "gotenberg")
+check("gotenberg pod runs non-root with RuntimeDefault seccomp",
+      gt_spec["securityContext"]["runAsNonRoot"] is True and gt_spec["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"})
+check("gotenberg container: the image's user, read-only root filesystem, no capabilities, no privilege escalation",
+      gt_ctr["securityContext"] == {"runAsUser": 1001, "runAsGroup": 1001, "readOnlyRootFilesystem": True,
+                                    "allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}})
+gt_mounts = {m["mountPath"]: m["name"] for m in gt_ctr["volumeMounts"]}
+gt_vols = {v["name"]: v for v in gt_spec["volumes"]}
+check("gotenberg writes only to /tmp and its home directory", gt_mounts == {"/tmp": "tmp", "/home/gotenberg": "home"})
+check("gotenberg's scratch volumes are in memory and size-capped",
+      gt_vols["tmp"]["emptyDir"] == {"medium": "Memory", "sizeLimit": "512Mi"}
+      and gt_vols["home"]["emptyDir"] == {"medium": "Memory", "sizeLimit": "64Mi"})
+check("gotenberg has CPU and memory limits", gt_ctr["resources"]["limits"] == {"cpu": "1", "memory": "2Gi"})
+gt_args = gt_ctr["command"]
+for flag in ("--pdf-disable-routes=true", "--pdf-disable-stages=true", "--api-disable-download-from=true",
+             "--webhook-disable=true", "--chromium-disable-javascript=true", "--chromium-deny-private-ips=true",
+             "--libreoffice-deny-public-ips=true"):
+    check(f"gotenberg runs with {flag}", flag in gt_args)
+check("gotenberg keeps the routes Nemesis uses (chromium, libreoffice)",
+      not any(a.startswith(("--chromium-disable-routes", "--libreoffice-disable-routes")) for a in gt_args))
+
 web_ann = find(default, "Deployment", "web-api")["spec"]["template"]["metadata"]["annotations"]
 check("other sidecars still mount the secrets file", web_ann.get("dapr.io/volume-mounts") == "dapr-secrets:/dapr/secrets")
 
@@ -122,6 +151,7 @@ for component in ("nemesis-secret-store", "statestore"):
 
 # --- /rabbitmq and /llm behind the Nemesis login ---
 import base64
+import hashlib
 
 routes = find(default, "IngressRoute", "nemesis-ingress")["spec"]["routes"]
 
@@ -136,14 +166,25 @@ def mw_names(r):
 
 rmq = route("PathPrefix(`/rabbitmq`)")
 check("rabbitmq route needs a login first", mw_names(rmq)[:1] == ["nemesis-rabbitmq-auth"])
-rmq_users = find(default, "Secret", "nemesis-rabbitmq-auth-secret")["stringData"]["users"].split()
-check("rabbitmq login accepts the Nemesis users", find(default, "Secret", "nemesis-basic-auth-secret")["stringData"]["users"] in rmq_users)
-check("rabbitmq login accepts the RabbitMQ account (bcrypt)", any(u.startswith("nemesis:$2a$") for u in rmq_users))
+RMQ_PASSWORD = secrets["RABBITMQ_PASSWORD"]
+check("rabbitmq password is generated (no public default)", len(RMQ_PASSWORD) >= 32 and RMQ_PASSWORD != "Qwerty12345")
+rmq_auth = find(default, "Middleware", "nemesis-rabbitmq-auth")["spec"]["basicAuth"]
+check("rabbitmq login accepts only the Nemesis users", rmq_auth["secret"] == "nemesis-basic-auth-secret" and rmq_auth["removeHeader"] is True)
+session_users = find(default, "Secret", "nemesis-rabbitmq-session-auth-secret")["stringData"]["users"].split()
+nemesis_users = find(default, "Secret", "nemesis-basic-auth-secret")["stringData"]["users"].split()
+check("the Nemesis login is the one passed in (no built-in default)", nemesis_users == ["n:$apr1$abcdefgh$AbCdEfGhIjKlMnOpQrStUv"])
+check("rabbitmq session login accepts the Nemesis users", all(u in session_users for u in nemesis_users))
+check("rendering without a login fails", (tmp / "no-login.status").read_text().strip() == "failed"
+      and "credentials.basicAuthUsers is required" in (tmp / "no-login.out").read_text())
+two = load(tmp / "two-users.yaml") if "load" in globals() else [d for d in yaml.safe_load_all((tmp / "two-users.yaml").read_text()) if d]
+two_users = next(d for d in two if d["kind"] == "Secret" and d["metadata"]["name"] == "nemesis-basic-auth-secret")["stringData"]["users"]
+check("several users become one line each (Traefik's secret format)", two_users.split("\n")[:2] == ["n:$apr1$abcdefgh$AbCdEfGhIjKlMnOpQrStUv", "bob:$apr1$x$y"])
+check("rabbitmq session login accepts the RabbitMQ account (bcrypt)", any(u.startswith("nemesis:$2a$") for u in session_users))
 check("rabbitmq route swaps in the RabbitMQ credentials", "nemesis-rabbitmq-credentials" in mw_names(rmq))
 creds = find(default, "Middleware", "nemesis-rabbitmq-credentials")["spec"]["headers"]["customRequestHeaders"]
 check(
     "credentials middleware carries user:password from values",
-    base64.b64decode(creds["Authorization"].removeprefix("Basic ")).decode() == "nemesis:Qwerty12345",
+    base64.b64decode(creds["Authorization"].removeprefix("Basic ")).decode() == "nemesis:" + RMQ_PASSWORD,
 )
 public = route("/rabbitmq/api/version")
 check("public rabbitmq route covers only version and auth", public["match"].count("Path(") == 2 and "PathPrefix" not in public["match"])
@@ -151,7 +192,41 @@ check("public rabbitmq route wins over the prefix route", public["priority"] > r
 check("public rabbitmq route strips credentials", mw_names(public) == ["nemesis-rabbitmq-anonymous"])
 anon = find(default, "Middleware", "nemesis-rabbitmq-anonymous")["spec"]["headers"]["customRequestHeaders"]
 check("anonymous middleware removes Authorization", anon == {"Authorization": ""})
-check("every other route needs the Nemesis login", all("nemesis-basic-auth" in mw_names(r) for r in routes if r not in (public, rmq) and "Sec-Fetch-Site" not in r["match"]))
+page = route("Path(`/rabbitmq/index.html`)")
+check("rabbitmq UI page needs a login first", mw_names(page)[:2] == ["nemesis-rabbitmq-auth", "nemesis-rabbitmq-credentials"])
+check("rabbitmq UI page wins over the prefix route", rmq["priority"] < page["priority"] < public["priority"])
+check("rabbitmq UI page sets the gate cookie", "nemesis-rabbitmq-ui-gate-cookie" in mw_names(page))
+set_cookie = find(default, "Middleware", "nemesis-rabbitmq-ui-gate-cookie")["spec"]["headers"]["customResponseHeaders"]["Set-Cookie"]
+gate = set_cookie.split(";")[0].removeprefix("nemesis_rabbitmq_ui=")
+check("gate cookie is Secure, HttpOnly, SameSite=Strict, scoped to /rabbitmq",
+      all(a in set_cookie for a in ("Path=/rabbitmq", "Secure", "HttpOnly", "SameSite=Strict")))
+check("gate cookie derives from the Nemesis login and the RabbitMQ password",
+      gate == hashlib.sha256(f"nemesis-rabbitmq-ui:{nemesis_users[0]}:{RMQ_PASSWORD}".encode()).hexdigest())
+session = next(r for r in routes if r["match"].endswith("PathPrefix(`/rabbitmq`) && HeaderRegexp(`Cookie`, `(^|;\\s*)nemesis_rabbitmq_ui=" + gate + "\\s*(;|$)`)"))
+check("RabbitMQ account accepted only on the route that requires the gate cookie",
+      mw_names(session) == ["nemesis-rabbitmq-session-auth", "nemesis-rabbitmq-credentials"])
+check("session route outranks the prefix route but not the page", rmq["priority"] < session["priority"] < page["priority"])
+session_mw = find(default, "Middleware", "nemesis-rabbitmq-session-auth")["spec"]["basicAuth"]
+check("session auth reads the session users and hides the login", session_mw == {"secret": "nemesis-rabbitmq-session-auth-secret", "removeHeader": True})
+check("no other route accepts the RabbitMQ account",
+      [r for r in routes if "nemesis-rabbitmq-session-auth" in mw_names(r)] == [session])
+check("public rabbitmq route requires the gate cookie", f"nemesis_rabbitmq_ui={gate}" in public["match"] and "HeaderRegexp(`Cookie`" in public["match"])
+check("every other route needs the Nemesis login", all("nemesis-basic-auth" in mw_names(r) for r in routes if r not in (public, rmq, page, session) and "Sec-Fetch-Site" not in r["match"]))
+
+# --- log shipping (Alloy): node log files only, no Kubernetes API access ---
+alloy = find(default, "DaemonSet", "alloy")["spec"]["template"]["spec"]
+check("no promtail objects remain", not [d for d in default if "promtail" in d["metadata"]["name"]])
+check("no cluster-wide RBAC for log shipping (the only ClusterRole is the internal DNS resolver's)",
+      {d["metadata"]["name"] for d in default if d["kind"] in ("ClusterRole", "ClusterRoleBinding")} == {"nemesis-nemesis-dns"})
+check("alloy mounts no ServiceAccount token", alloy.get("automountServiceAccountToken") is False)
+alloy_c = alloy["containers"][0]
+host_paths = {v["name"]: v["hostPath"]["path"] for v in alloy["volumes"] if "hostPath" in v}
+check("alloy's only host path is /var/log/pods", host_paths == {"pods-log": "/var/log/pods"})
+check("alloy mounts the pod logs read-only", any(m["name"] == "pods-log" and m.get("readOnly") for m in alloy_c["volumeMounts"]))
+sc = alloy_c["securityContext"]
+check("alloy drops all capabilities and can't escalate", sc["capabilities"]["drop"] == ["ALL"] and sc["allowPrivilegeEscalation"] is False and sc["readOnlyRootFilesystem"] is True)
+alloy_cfg = find(default, "ConfigMap", "alloy-config")["data"]["config.alloy"]
+check("alloy reads only this namespace's pod logs", '"/var/log/pods/nemesis_*/*/*.log"' in alloy_cfg)
 
 # --- cross-site (CSRF) block, same rule as Compose ---
 compose_rule = " ".join(
@@ -183,7 +258,7 @@ for script in ("setup-cluster-k3d.sh", "setup-cluster-k3s.sh", "setup-cluster-ek
     text = (repo / "k8s/scripts" / script).read_text()
     check(f"{script}: Traefik has no plain-HTTP entrypoint", '--set "ports.web=null"' in text)
     check(f"{script}: Traefik dashboard/API disabled", '--set "api.dashboard=false"' in text)
-    check(f"{script}: Traefik pinned to v3.7.20", '--set "image.tag=v3.7.20"' in text)
+    check(f"{script}: Traefik pinned to v3.8.0", '--set "image.tag=v3.8.0"' in text)
     check(f"{script}: Dapr scheduler serves actor placement", "--set global.scheduler.placement.enabled=true" in text)
     check(f"{script}: Traefik metrics get a ClusterIP Service", '--set "metrics.prometheus.service.enabled=true"' in text)
     check(f"{script}: Traefik metrics port is not exposed on the public Service", "ports.metrics.expose" not in text)

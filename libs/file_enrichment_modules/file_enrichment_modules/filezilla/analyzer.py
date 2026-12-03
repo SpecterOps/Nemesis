@@ -15,6 +15,44 @@ from file_enrichment_modules.module_loader import EnrichmentModule
 logger = get_logger(__name__)
 
 
+# FileZilla's ServerProtocol enum (src/include/server.h). Values are stored in sitemanager.xml/recentservers.xml.
+PROTOCOL_NAMES = {
+    "0": "FTP (explicit TLS if available)",
+    "1": "SFTP",
+    "2": "HTTP",
+    "3": "FTPS (implicit TLS)",
+    "4": "FTPES (explicit TLS)",
+    "5": "HTTPS",
+    "6": "FTP (insecure, plain)",
+    "7": "S3",
+    "8": "Storj",
+    "9": "WebDAV",
+    "10": "Azure File",
+    "11": "Azure Blob",
+    "12": "OpenStack Swift",
+    "13": "Google Cloud Storage",
+    "14": "Google Drive",
+    "15": "Dropbox",
+    "16": "OneDrive",
+    "17": "Backblaze B2",
+    "18": "Box",
+    "19": "WebDAV (insecure)",
+    "20": "Rackspace Cloud",
+    "21": "Storj (access grant)",
+}
+
+# FileZilla's LogonType enum (src/include/server.h)
+LOGON_TYPE_NAMES = {
+    "0": "Anonymous",
+    "1": "Normal",
+    "2": "Ask for password",
+    "3": "Interactive",
+    "4": "Account",
+    "5": "Key file",
+    "6": "Profile",
+}
+
+
 class FileZillaParser(EnrichmentModule):
     name: str = "filezilla_parser"
     dependencies: list[str] = []
@@ -122,8 +160,7 @@ rule Detect_FileZilla_Config {
 
     def _get_protocol_name(self, protocol_code: str) -> str:
         """Convert protocol code to human readable name."""
-        protocol_map = {"0": "FTP", "1": "SFTP", "3": "FTPS (Explicit)", "4": "FTPS (Implicit)", "6": "FTPES"}
-        return protocol_map.get(protocol_code, f"Unknown ({protocol_code})")
+        return PROTOCOL_NAMES.get((protocol_code or "").strip(), f"Unknown ({protocol_code})")
 
     def _parse_filezilla_xml(self, xml_content: str) -> list[dict]:
         """Parse the FileZilla XML content and extract server configurations."""
@@ -154,14 +191,7 @@ rule Detect_FileZilla_Config {
 
                 # Extract logon type
                 logontype = server.findtext("Logontype", "0")
-                logontype_map = {
-                    "0": "Anonymous",
-                    "1": "Normal",
-                    "2": "Ask for password",
-                    "3": "Key file",
-                    "4": "Interactive",
-                }
-                server_config["logon_type"] = logontype_map.get(logontype, f"Unknown ({logontype})")
+                server_config["logon_type"] = LOGON_TYPE_NAMES.get((logontype or "").strip(), f"Unknown ({logontype})")
 
                 # Additional settings
                 server_config["account"] = server.findtext("Account", "")

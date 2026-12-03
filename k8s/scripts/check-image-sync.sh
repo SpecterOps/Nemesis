@@ -90,6 +90,7 @@ check "RabbitMQ"    "rabbitmq:"              "^rabbitmq:"
 check "SeaweedFS"   "chrislusf/seaweedfs:"   "^seaweedfs:"
 check "Hasura"      "hasura/graphql-engine:"  "^hasura:"
 check "Gotenberg"   "gotenberg/gotenberg:"    "^gotenberg:"
+check "Egress proxy" "vey-oss/vey-proxy:"     "^egressProxy:"
 check_dapr
 
 echo ""

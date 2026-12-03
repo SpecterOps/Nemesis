@@ -20,6 +20,8 @@ spec:
       annotations:
         dapr.io/enabled: "false"
     spec:
+      {{- include "nemesis.podDns" $ | nindent 6 }}
+      automountServiceAccountToken: false
       containers:
         - name: jupyter
           image: {{ include "nemesis.image" (dict "image" .Values.jupyter.image "context" .) }}
@@ -33,6 +35,8 @@ spec:
               value: "http://hasura:8080/v1/graphql"
             - name: JUPYTER_PASSWORD
               value: {{ .Values.jupyter.env.jupyterPassword | quote }}
+            # pip goes out through the egress proxy (role jupyter: egressProxy.allow.jupyter)
+            {{- include "nemesis.egressProxyEnv" (dict "context" . "role" "jupyter") | nindent 12 }}
           readinessProbe:
             httpGet:
               path: /jupyter/api

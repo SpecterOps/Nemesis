@@ -45,6 +45,8 @@ The Jupyter environment includes:
 - **Database Access**: psycopg2-binary for direct PostgreSQL connections
 - **Utilities**: ipywidgets, python-dotenv
 
+`pip install` works for packages on PyPI: Jupyter reaches the internet only through the [egress proxy](network.md#the-egress-proxy), which allows `pypi.org` and `files.pythonhosted.org` for it by default. To install from elsewhere (e.g. GitHub), add those hosts to `EGRESS_PROXY_JUPYTER_ALLOW`.
+
 ### 3. Environment Variables
 
 The following environment variables are automatically configured:

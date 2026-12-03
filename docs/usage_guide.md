@@ -250,6 +250,8 @@ If Slack alerting is enabled (i.e., if the `APPRISE_URLS` ENV variable is set), 
 
 See the [Apprise Wiki](https://github.com/caronc/apprise/wiki) for the string format needed for each alerting service.
 
+Alerts leave through the [egress proxy](network.md#the-egress-proxy): for each service in `APPRISE_URLS`, add its host to `EGRESS_PROXY_ALERTING_ALLOW` (e.g. `hooks.slack.com`), then restart Nemesis. Email (SMTP) alerts can't go through the proxy.
+
 There are more details on alert configuration, filtering, and user feedback on the [Alerting](./alerting.md) page.
 
 ## Submitting Files via the API
@@ -261,7 +263,7 @@ You can submit files using Nemesis's `submit` CLI tool:
 
 Uploading a file with curl:
 ```bash
-curl -k -u n:n -F "file=@example.txt" \
+curl -k -u "nemesis:$NEMESIS_PASSWORD" -F "file=@example.txt" \
         -F 'metadata={"agent_id":"agent123","project":"assess-test","timestamp":"2025-01-29T12:00:00Z","expiration":"2026-02-29T12:00:00Z","path":"/data/files"}' \
         https://nemesis:7443/api/files
 ```

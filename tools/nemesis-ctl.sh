@@ -5,6 +5,24 @@
 # Exit on any error, and on unset variables.
 set -euo pipefail
 
+# Deprecated: the nemesis CLI (projects/cli, `nemesis start|stop|clean`) takes the same arguments and will replace
+# this script. Shown first and again when the script exits (however it exits), on stderr so it never mixes with
+# output a caller parses.
+DEPRECATED_ARGS="${*:-start prod}"
+deprecation_banner() {
+  cat >&2 << EOF
+##############################################################################################################
+#
+#  DEPRECATED: tools/nemesis-ctl.sh will be replaced by the nemesis CLI in a future release.
+#  It takes the same arguments: (cd projects/cli && uv run nemesis ${DEPRECATED_ARGS})
+#
+##############################################################################################################
+EOF
+}
+deprecation_banner
+echo >&2
+trap 'echo >&2; deprecation_banner' EXIT
+
 # --- Functions ---
 usage() {
   cat << EOF
@@ -115,27 +133,35 @@ fi
 # --- Secrets ---
 # shellcheck source=lib/env_secrets.sh
 source "${SCRIPT_DIR}/lib/env_secrets.sh"
-# Secrets the compose files require (${NAME:?}) that nemesis-ctl generates when unset
-GENERATED_SECRETS=(HASURA_ADMIN_SECRET LITELLM_SALT_KEY LITELLM_ADMIN_PASSWORD)
+# shellcheck source=lib/tls_cert.sh
+source "${SCRIPT_DIR}/lib/tls_cert.sh"
+# Egress proxy users, one per client role (infra/egress-proxy/entrypoint.sh)
+EGRESS_PROXY_PASSWORDS=(EGRESS_PROXY_LLM_PASSWORD EGRESS_PROXY_ALERTING_PASSWORD EGRESS_PROXY_TITUS_PASSWORD
+  EGRESS_PROXY_JUPYTER_PASSWORD EGRESS_PROXY_SYMBOLS_PASSWORD EGRESS_PROXY_STORAGE_PASSWORD)
+# The bundled SeaweedFS's compose profile: start runs it only for STORAGE_BACKEND=seaweedfs (export_storage_environment);
+# stop and clean always include it, so its containers and volume go whichever backend was used
+STORAGE_SEAWEEDFS=true
 if [ "$ACTION" = "start" ]; then
-  # Generate random values for any that are unset (values already in .env are kept)
-  ensure_random_env_secret .env HASURA_ADMIN_SECRET pass456
-  # The salt must be settled before the admin password: it falls back to the old default only when
-  # this deployment already has data that may have been encrypted with it.
-  POSTGRES_DATA_EXISTS=false
-  if docker volume inspect nemesis_postgres_data > /dev/null 2>&1; then
-    POSTGRES_DATA_EXISTS=true
-  fi
-  ensure_litellm_salt_key .env "$POSTGRES_DATA_EXISTS"
-  ensure_random_env_secret .env LITELLM_ADMIN_PASSWORD admin123
+  # env.example's secrets are <N_CHAR_RANDOM_STRING> placeholders: replace them with random values, saved in .env
+  fill_random_placeholders .env || exit 1
+  # Every setting compose (or the login) needs must be in .env: there are no hidden defaults
+  check_required_settings .env compose.yaml || exit 1
+  # The object store: the bundled SeaweedFS, or an external store through the egress proxy's storage listener
+  export_storage_environment .env || exit 1
   warn_if_env_file_shared .env
-  export_url_encoded_credentials .env POSTGRES_USER POSTGRES_PASSWORD RABBITMQ_USER RABBITMQ_PASSWORD || exit 1
+  export_url_encoded_credentials .env POSTGRES_USER POSTGRES_PASSWORD RABBITMQ_USER RABBITMQ_PASSWORD \
+    "${EGRESS_PROXY_PASSWORDS[@]}" || exit 1
+  export_nemesis_login .env || exit 1
+  # A self-signed certificate per deployment (none ships with Nemesis); your own server.crt/server.key is kept
+  ensure_tls_certificate infra/traefik/certs .env || exit 1
+  export_tls_certificate_fingerprint infra/traefik/certs
 else
-  # stop/clean never generate or write secrets (a `clean` must not settle a salt for a volume it is
-  # about to delete) and don't need the URL-encoded credentials, which only matter to running services.
-  # `down` still interpolates the compose file, so supply throwaway values for required secrets that
-  # were never generated.
-  export_placeholders_for_compose_down .env "${GENERATED_SECRETS[@]}"
+  # stop/clean never generate or write secrets, and don't need the URL-encoded credentials, which only matter
+  # to running services.
+  # `down` still interpolates the compose file, so supply throwaway values for the required settings that
+  # .env doesn't have.
+  # shellcheck disable=SC2046  # one name per word
+  export_placeholders_for_compose_down .env $(required_compose_names compose.yaml)
 fi
 
 # --- Build Command ---
@@ -154,11 +180,16 @@ fi
 
 if [ "$LLM" = "true" ]; then
   DOCKER_CMD+=("--profile" "llm")
-  if [ -n "${PHOENIX_ENABLED:-}" ] && [ "$PHOENIX_ENABLED" != "true" ] && [ "$PHOENIX_ENABLED" != "false" ]; then
+  # Checked on start only: stop/clean supply a throwaway value for every required setting .env lacks
+  if [ "$ACTION" = "start" ] && [ -n "${PHOENIX_ENABLED:-}" ] && [ "$PHOENIX_ENABLED" != "true" ] && [ "$PHOENIX_ENABLED" != "false" ]; then
     echo "Error: PHOENIX_ENABLED must be 'true' or 'false', got '$PHOENIX_ENABLED'." >&2
     exit 1
   fi
   ENV_VARS+=("PHOENIX_ENABLED=${PHOENIX_ENABLED:-true}")
+fi
+
+if [ "$STORAGE_SEAWEEDFS" = "true" ]; then
+  DOCKER_CMD+=("--profile" "seaweedfs")
 fi
 
 # 2. Handle Environment-specific files

@@ -14,6 +14,27 @@ This CLI tool serves as the primary interface for uploading files to Nemesis, mo
 - **Stress testing**: Load testing capabilities for the Nemesis API
 - **Module testing**: Execute file enrichment modules standalone for development
 
+## Installing
+
+The CLI is a self-contained Python package (`specterops-nemesis`, Python 3.13+) with no native build steps. It
+installs a single `nemesis` command:
+
+```bash
+pipx install "git+https://github.com/SpecterOps/Nemesis#subdirectory=projects/cli"   # or: uv tool install ...
+pip install ./projects/cli                                                         # from a checkout
+```
+
+The connectors and `submit`/`monitor` work anywhere. `nemesis start|stop|clean` work in a Nemesis checkout or, for
+prod from the prebuilt images, in a deployment made by `nemesis init` (no checkout needed):
+
+```bash
+nemesis init                # writes compose.yaml, env.example -> .env and the mounted config to ~/.local/share/nemesis
+nemesis start prod          # from any directory; pulls the images released with this CLI version
+nemesis init --upgrade      # after upgrading the CLI: replaces the files, keeps .env and the TLS certificate
+```
+
+See [Deploying without a checkout](#deploying-without-a-checkout).
+
 ## Commands
 
 ### submit
@@ -31,6 +52,135 @@ Monitor a directory for new files and automatically submit them to Nemesis.
 **Key options:**
 - `--only-monitor`: Skip existing files, only watch for new ones
 - `-w, --workers`: Number of threads for initial submission
+
+### start / stop / clean (deploying Nemesis)
+Python versions of `tools/nemesis-ctl.sh` that take the same arguments, run the same `docker compose`
+commands, and generate missing secrets in `.env` the same way, so either tool can manage a deployment.
+The bash script still works but is deprecated (it prints a warning) and will be replaced by this CLI in a future
+release. One addition is CLI-only: in prod, `start` runs extra
+file-enrichment replicas on machines with enough CPUs (see below); with one replica the commands are identical.
+
+```bash
+cd projects/cli
+uv run nemesis start prod --monitoring --llm   # same as ./tools/nemesis-ctl.sh start prod --monitoring --llm
+uv run nemesis stop prod --monitoring --llm
+uv run nemesis clean dev
+uv run nemesis status prod                      # docker compose ps
+uv run nemesis logs -e prod -f web-api          # docker compose logs
+uv run nemesis start prod --dry-run             # print the commands, change nothing
+uv run nemesis start prod --wait                # block until every service is healthy
+```
+
+`start` shows docker's own progress (builds, pulls, container start) as it happens, and returns once
+the containers are started. With `--wait` (or `wait = true` in `nemesis.toml`) it then polls
+`docker compose ps` and prints a line such as `24/31 ready; waiting on: web-api (starting)` whenever
+it changes. A service counts as ready when it is healthy, running without a healthcheck, or a one-shot
+init container that exited 0. It exits non-zero as soon as a service exits with an error, or after
+`--wait-timeout` seconds (default 600). This is not `docker compose up --wait`, which fails on the
+one-shot `scheduler-init` and `seaweedfs-init` containers even when they succeed.
+
+The checkout or deployment is `--project-dir` (or `$NEMESIS_PROJECT_DIR`), else the first found of: the current
+directory or a parent, the checkout the CLI is installed from (an editable install), and the default deployment
+(`$XDG_DATA_HOME/nemesis`, i.e. `~/.local/share/nemesis`) once `nemesis init` has created it.
+
+#### Deploying without a checkout
+The wheel carries everything a prod deployment reads from the repo: `compose.yaml`, `env.example`, and each file
+`compose.yaml` bind-mounts (Dapr components, Traefik and Postgres config, entrypoint scripts). Only files git tracks
+are bundled, never a generated `.env` or TLS key. `nemesis init` writes them to a deployment directory:
+
+```bash
+nemesis init                                   # ~/.local/share/nemesis (mode 0700); .env from env.example (0600)
+nemesis init --project-dir /opt/nemesis        # or anywhere else (also $NEMESIS_PROJECT_DIR)
+nemesis start prod --monitoring --llm          # the secrets and TLS certificate are generated on first start
+```
+
+In a deployment:
+- Only `prod` from prebuilt images works; `dev` and `--build` need a checkout.
+- The images are pinned to the release that wrote the files (`ghcr.io/specterops/nemesis/*:v2.2.3` after
+  `nemesis init` from CLI 2.2.3), so they always match them. A development build of the CLI uses `:latest`. Setting `NEMESIS_IMAGE_TAG` in `.env` or the
+  environment overrides both.
+- `start` warns when the files are from a different version than the CLI. `nemesis init --upgrade` then rewrites
+  them: `.env`, the TLS certificate and other files of your own are kept, and a bundled file you edited is saved as
+  `<name>.local` before it is replaced. There is no data migration between versions; see the release notes.
+
+The CLI's Docker image is built without the repo, so it has no bundle and its `nemesis init` explains that.
+
+#### File-enrichment replicas (prod)
+One file-enrichment process uses at most about one core, so on larger machines `start prod` runs several
+file-enrichment containers, each with its own Dapr sidecar under the same app ID, and they share the work. By
+default the count follows the CPUs: 1 replica up to 5 CPUs, 2 at 6-7, 3 at 8-9, and 4 from 10. On 8 CPUs, 3 replicas
+processed a benchmark of ~1000 files 41% faster than 1 (2 replicas: 31%); beyond that Postgres becomes the limit.
+
+```bash
+uv run nemesis start prod                           # "File enrichment: 3 replicas, ... (sized for 8 CPUs)"
+uv run nemesis start prod --enrichment-replicas 1   # one instance, exactly as tools/nemesis-ctl.sh runs it
+NEMESIS_CPUS=4 uv run nemesis start prod            # size as if the host had 4 CPUs (e.g. on a shared host)
+```
+
+The count comes from `--enrichment-replicas` (or `$NEMESIS_ENRICHMENT_REPLICAS`), then `enrichment_replicas` in
+`nemesis.toml`, then `auto`. The extra services (`file-enrichment-2`, `file-enrichment-2-dapr`, ...) are written to a
+compose override under `~/.local/state/nemesis/deployments/` that `stop`, `clean`, `status` and `logs` include too.
+Starting with fewer replicas removes the extra ones. Dev always runs one instance. Stop a deployment with replicas
+using `nemesis stop`: `tools/nemesis-ctl.sh stop` doesn't know about them.
+
+Defaults for the environment, profiles and `--build` can be kept in a `nemesis.toml`, so `stop` and `clean` always
+match what `start` used. `nemesis.toml.example` at the repo root shows every setting; copy it to `nemesis.toml`
+(git-ignored), or let `uv run nemesis config init` write the same file there (`--user` writes
+`~/.config/nemesis/nemesis.toml` instead). See [Configuration](#configuration) for how files, environment variables and
+flags combine; `--no-<profile>` turns off a profile a file or variable enables.
+
+```toml
+[deploy]
+environment = "prod"
+profiles = ["monitoring", "llm"]
+build = false
+wait = true               # start: wait until services are healthy
+# wait_timeout = 600       # seconds
+# phoenix_enabled = true
+# enrichment_replicas = "auto"   # prod: or a count
+```
+
+`uv run nemesis config show` (with the same arguments as `start`) prints each setting and where it came from.
+
+### Configuration
+
+Every CLI setting follows one precedence, highest first ([Twelve-Factor](https://12factor.net/config) style, with
+[XDG](https://specifications.freedesktop.org/basedir-spec/latest/) paths on both Linux and macOS):
+
+1. command-line flags
+2. environment variables
+3. config files, merged key by key (a key a higher file doesn't set keeps the lower file's value)
+4. built-in defaults
+
+For `start`/`stop`/`clean`/`status`/`logs`, the `nemesis.toml` files are, highest first: `--config` / `$NEMESIS_CONFIG`,
+`<checkout>/nemesis.toml`, `$XDG_CONFIG_HOME/nemesis/nemesis.toml` (default `~/.config/...`), then
+`$XDG_CONFIG_DIRS/nemesis/nemesis.toml` (default `/etc/xdg/...`). Their environment variables:
+
+| Setting | Variable |
+|---|---|
+| `deploy.environment` | `NEMESIS_ENVIRONMENT` |
+| `deploy.profiles` | `NEMESIS_PROFILES` (comma-separated) |
+| `deploy.build`, `deploy.wait` | `NEMESIS_BUILD`, `NEMESIS_WAIT` (`true`/`false`) |
+| `deploy.wait_timeout` | `NEMESIS_WAIT_TIMEOUT` |
+| `deploy.enrichment_replicas` | `NEMESIS_ENRICHMENT_REPLICAS` |
+| `deploy.phoenix_enabled` | `PHOENIX_ENABLED` |
+| `egress.<role>`, `egress.ports` | `EGRESS_PROXY_<ROLE>_ALLOW`, `EGRESS_PROXY_ALLOWED_PORTS` (comma-separated) |
+| `symbols.stores` | `SYMBOL_STORES` (JSON) |
+
+`NEMESIS_CONFIG` and `NEMESIS_PROJECT_DIR` pick the file and the checkout. An empty variable counts as unset, except
+an `EGRESS_PROXY_*_ALLOW` one, which allows nothing. A bad value fails with the file or variable named. A variable that
+looks meant for Nemesis but isn't read as written gets a warning before the command runs: an old name
+(`MYTHIC_SYNC_*`), a single underscore where nested keys need `__`, the wrong case, or a near-miss typo, each with the
+name to use instead.
+
+The connectors read their YAML file (`-c`) the same way: `NEMESIS_MYTHIC__`, `NEMESIS_OUTFLANK__` or
+`NEMESIS_COBALTSTRIKE__` followed by the setting's keys joined by `__` overrides it (e.g.
+`NEMESIS_MYTHIC__DB__PATH=/state`, `NEMESIS_OUTFLANK__NEMESIS__EXPIRATION_DAYS=30`; lists and tables as JSON), and
+`--ignore-cert-errors` overrides both. Connector state defaults to `$XDG_STATE_HOME/nemesis/connectors`
+(`~/.local/state/...`).
+
+[Settings in Three Places](https://specterops.github.io/Nemesis/configuration/) maps each `nemesis.toml` key and service setting to its
+environment variable, `.env` name and Helm value.
 
 ### Connector startup checks
 
@@ -62,14 +212,25 @@ path, project, source, byte count, and SHA-256. They skip Nemesis health checks
 and uploads. Dry runs use a temporary cache that is removed on exit.
 
 ```bash
-uv run python -m cli connect-mythic --config settings_mythic.yaml --dry-run
-uv run python -m cli connect-outflank --config settings_outflank.yaml --dry-run
-uv run python -m cli connect-cobaltstrike --config settings_cobaltstrike.yaml --dry-run
+uv run nemesis connect-mythic --config settings_mythic.yaml --dry-run
+uv run nemesis connect-outflank --config settings_outflank.yaml --dry-run
+uv run nemesis connect-cobaltstrike --config settings_cobaltstrike.yaml --dry-run
+```
+
+### Connector config files
+
+Without `--config`, a connector uses the first `settings_<connector>.yaml` it finds in the current directory,
+`$XDG_CONFIG_HOME/nemesis` (`~/.config/nemesis`), then `$XDG_CONFIG_DIRS/nemesis` (`/etc/xdg/nemesis`), the same
+places as `nemesis.toml`. If none exists it exits with the paths it searched. `--showconfig` prints the commented
+example that ships with the CLI (kept in `nemesis_cli/examples/`), so a config can be started with:
+
+```bash
+mkdir -p ~/.config/nemesis
+nemesis connect-mythic --showconfig > ~/.config/nemesis/settings_mythic.yaml
 ```
 
 The Mythic connector stores its discovery cursor and pending file UUIDs in
-LevelDB, scoped to the Mythic URL and selected operation. Existing
-`filemeta<agent-file-uuid>` success markers remain valid after upgrade. It
+SQLite, scoped to the Mythic URL and selected operation. It
 discovers incomplete file records too, then watches pending files through live
 GraphQL subscriptions in batches of up to 100 IDs. Completion and deletion
 updates arrive over WebSockets; there is no periodic connector metadata polling.
@@ -84,16 +245,16 @@ duplicate; delivery is at least once while the remote outcome is uncertain.
 Synchronize data between Mythic C2 framework and Nemesis.
 
 **Configuration:**
-- Uses `settings_mythic.yaml` configuration file
-- `--showconfig`: Display example configuration
+- Reads `settings_mythic.yaml` (see [Connector config files](#connector-config-files)) or `--config`
+- `--showconfig`: Print the example configuration
 - `--dry-run`: Download files and log upload previews without contacting Nemesis
 
 ### connect-outflank
 Ingest data from Outflank Stage1 C2 into Nemesis.
 
 **Configuration:**
-- Uses `settings_outflank.yaml` configuration file
-- `--showconfig`: Display example configuration
+- Reads `settings_outflank.yaml` (see [Connector config files](#connector-config-files)) or `--config`
+- `--showconfig`: Print the example configuration
 - `--dry-run`: Download files and log upload previews without contacting Nemesis
 
 ### connect-cobaltstrike
@@ -103,8 +264,8 @@ A Cobalt Strike startup or monitor failure exits with status 1 and cancels any
 other running monitors.
 
 **Configuration:**
-- Uses `settings_cobaltstrike.yaml` configuration file
-- `--showconfig`: Display example configuration
+- Reads `settings_cobaltstrike.yaml` (see [Connector config files](#connector-config-files)) or `--config`
+- `--showconfig`: Print the example configuration
 - `--dry-run`: Download files and log upload previews without contacting Nemesis
 
 ### Collector IDs and processing state
@@ -113,19 +274,17 @@ Set `agent_id` inside each collector's YAML entry to identify the C2 instance on
 When omitted, the defaults are `mythic`, `stage1` (Outflank), and `cobaltstrike`.
 Empty or whitespace-only IDs are rejected.
 
-Collectors keep separate LevelDB databases under `cache_db_path` (Cobalt Strike and Outflank)
+Collectors keep separate SQLite state files under `cache_db_path` (Cobalt Strike and Outflank)
 or `db.path` (Mythic). Both default to `$XDG_STATE_HOME/nemesis/connectors`
 (`~/.local/state/nemesis/connectors`). `tools/mythic_connect.sh` keeps Mythic state on the
 `nemesis-connector-state` Docker volume. Each database is identified by the framework, server URL, project, and
 agent ID, so different instances can run together without sharing download IDs or stream cursors.
-Keep those values stable across restarts. Two processes for the same instance still cannot
-open its database concurrently.
+Keep those values stable across restarts. Two processes for the same instance cannot
+open its database concurrently: the second exits with an "in use by another process" error.
 Each connector logs the resolved path of every instance database at startup, and
 `connect-* --help` shows the default state location.
 
-After upgrading from the shared database layout, the old database is retained and new instance
-databases start empty. Previously collected downloads may be uploaded again once. Changing an
-instance's URL, project, or agent ID also starts fresh processing state.
+Changing an instance's URL, project, or agent ID starts fresh processing state.
 
 ### Retries, limits and metadata
 
@@ -168,14 +327,27 @@ two seconds (or, on Linux, as soon as the writer closes it). Every file is uploa
 its name, including temporary, partial, lock and macOS metadata files; a file renamed into place is
 uploaded under its new name. This works the same on Linux and macOS.
 
+## Platforms
+
+Linux and macOS are supported; CI runs the tests on both (`.github/workflows/cli-tests.yml`).
+- Config and state live in the XDG directories on both (`~/.config/nemesis`, `~/.local/state/nemesis`; not
+  `~/Library`), honoring `XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS` and `XDG_STATE_HOME`.
+- The CLI needs no OpenSSL or GNU tools: its TLS certificate is made with the `cryptography` library.
+- On macOS, `start` sizes file-enrichment replicas to Docker Desktop's VM (`docker info`), not the Mac's CPUs.
+- The dev compose files use host networking, which on macOS needs a recent Docker Desktop with host networking
+  enabled; prod doesn't depend on it.
+
 ## Additional Tools
 
-- **stress_test**: Load testing tool for API performance evaluation
+These are development tools, run from this directory rather than installed as commands:
+
+- **stress_test**: Load testing tool for API performance evaluation (`uv run python -m nemesis_cli.stress_test`)
 - **module_runner**: Standalone execution of file enrichment modules for development and testing
+  (`uv run python -m nemesis_cli.module_runner`)
 
 ## Authentication
 
-All commands support basic authentication with configurable username and password options (default: n/n).
+All commands support basic authentication with configurable username and password options (default user: nemesis).
 
 # Manually running with Python
 1. Navigate to the cli directory. Perform all the following steps from this directory.
@@ -183,19 +355,10 @@ All commands support basic authentication with configurable username and passwor
 cd Nemesis/projects/cli
 ```
 
-2. Install system dependencies required for building native packages:
-```bash
-# Debian/Ubuntu
-sudo apt-get install -y libleveldb-dev
-
-# macOS
-brew install leveldb
-```
-
-3. Install dependencies and run it:
+2. Install dependencies and run it:
 ```bash
 uv sync
-uv run python -m cli
+uv run python -m nemesis_cli
 ```
 
 # Manually Building and Using with Docker

@@ -13,11 +13,13 @@ import json
 import os
 import re
 import tempfile
+import xml.etree.ElementTree as ET
 from collections import defaultdict
 from datetime import datetime, timedelta
 from uuid import UUID
 
 import evtx as evtx_lib
+from common.helpers import nesting_limit_reached
 from common.logger import get_logger
 from common.models import EnrichmentResult, FileObject, Finding, FindingCategory, FindingOrigin, Transform
 from common.state_helpers import get_file_enriched_async
@@ -44,6 +46,8 @@ SECURITY_EVENT_IDS = {
     "4729",  # Member removed from global security group
     "4732",  # Member added to local security group
     "4733",  # Member removed from local security group
+    "4756",  # Member added to universal security group
+    "4757",  # Member removed from universal security group
     "4768",  # Kerberos TGT request
     "4769",  # Kerberos service ticket request
     "4776",  # NTLM credential validation
@@ -72,6 +76,34 @@ TASKSCHEDULER_EVENT_IDS = {
     "140",  # Task updated
 }
 
+# The provider (System/Provider/@Name) each handled event ID must come from. Event IDs are only unique per provider:
+# Sysmon's EID 1/12/13 are process creation and registry events, and any application can write EID 1102 or 4104, so an
+# event from another provider is counted but never treated as a logon, log clear, power event, ... (audit #42).
+SECURITY_AUDITING_PROVIDER = "Microsoft-Windows-Security-Auditing"
+EVENT_PROVIDERS: dict[str, frozenset[str]] = {
+    **{eid: frozenset({SECURITY_AUDITING_PROVIDER}) for eid in SECURITY_EVENT_IDS - {"1102"}},
+    "1102": frozenset({"Microsoft-Windows-Eventlog"}),
+    "1": frozenset({"Microsoft-Windows-Power-Troubleshooter"}),
+    "12": frozenset({"Microsoft-Windows-Kernel-General"}),
+    "13": frozenset({"Microsoft-Windows-Kernel-General"}),
+    "42": frozenset({"Microsoft-Windows-Kernel-Power"}),
+    "6008": frozenset({"EventLog"}),
+    "7036": frozenset({"Service Control Manager"}),
+    "7040": frozenset({"Service Control Manager"}),
+    "7045": frozenset({"Service Control Manager"}),
+    "106": frozenset({"Microsoft-Windows-TaskScheduler"}),
+    "140": frozenset({"Microsoft-Windows-TaskScheduler"}),
+    "141": frozenset({"Microsoft-Windows-TaskScheduler"}),
+    "4103": frozenset({"Microsoft-Windows-PowerShell"}),
+    "4104": frozenset({"Microsoft-Windows-PowerShell"}),
+}
+_EVENT_PROVIDERS_LOWER = {eid: frozenset(p.lower() for p in providers) for eid, providers in EVENT_PROVIDERS.items()}
+
+# Scheduled task events from the Task Scheduler log (106/140/141) and the Security log (4698/4699/4702)
+TASK_CREATED_EVENT_IDS = {"106", "4698"}
+TASK_UPDATED_EVENT_IDS = {"140", "4702"}
+TASK_DELETED_EVENT_IDS = {"141", "4699"}
+
 # Logon types that indicate interactive/network/remote access
 INTERESTING_LOGON_TYPES = {
     2,
@@ -82,11 +114,39 @@ INTERESTING_LOGON_TYPES = {
     9,
 }  # Interactive, Network, RemoteInteractive, Batch, NetworkCleartext, NewCredentials
 
-# Local admin / privileged group SIDs
+# Privileged groups: the AD protected (AdminSDHolder) groups plus Group Policy Creator Owners. See
+# https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/plan/security-best-practices/appendix-c--protected-accounts-and-groups-in-active-directory
+# and https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-identifiers
+# BUILTIN groups have fixed SIDs
 ADMIN_GROUP_SIDS = {
     "S-1-5-32-544",  # BUILTIN\Administrators
-    "S-1-5-32-551",  # Backup Operators
     "S-1-5-32-548",  # Account Operators
+    "S-1-5-32-549",  # Server Operators
+    "S-1-5-32-550",  # Print Operators
+    "S-1-5-32-551",  # Backup Operators
+    "S-1-5-32-552",  # Replicator
+}
+# Domain groups are S-1-5-21-<domain>-<RID>, matched by RID
+ADMIN_DOMAIN_GROUP_RIDS = {
+    "512",  # Domain Admins
+    "516",  # Domain Controllers
+    "518",  # Schema Admins
+    "519",  # Enterprise Admins
+    "520",  # Group Policy Creator Owners
+    "521",  # Read-only Domain Controllers
+    "526",  # Key Admins
+    "527",  # Enterprise Key Admins
+}
+_DOMAIN_SID_RE = re.compile(r"^S-1-5-21-\d+-\d+-\d+-(\d+)$")
+
+# Group membership change event ID -> action
+GROUP_CHANGE_EVENTS = {
+    "4728": "Added to Global Group",
+    "4729": "Removed from Global Group",
+    "4732": "Added to Local Group",
+    "4733": "Removed from Local Group",
+    "4756": "Added to Universal Group",
+    "4757": "Removed from Universal Group",
 }
 
 # Max script blocks to emit as child files (avoid runaway on huge PS logs)
@@ -116,11 +176,66 @@ POWER_EVENT_LABELS = {
 }
 
 
+def _is_admin_group_sid(sid: str) -> bool:
+    """True for a BUILTIN privileged group SID or a domain SID with a privileged group RID."""
+    sid = sid.strip().upper()
+    if sid in ADMIN_GROUP_SIDS:
+        return True
+    match = _DOMAIN_SID_RE.match(sid)
+    return bool(match) and match.group(1) in ADMIN_DOMAIN_GROUP_RIDS
+
+
 def _normalize_event_id(eid_raw) -> str:
     """EventID is sometimes a plain int/str, sometimes {'#text': N, '#attributes': {...}}."""
     if isinstance(eid_raw, dict):
         return str(eid_raw.get("#text", ""))
     return str(eid_raw)
+
+
+# Consecutive unreadable chunks/records after which the rest of the file is given up on (a file that is corrupt
+# throughout would otherwise be retried chunk by chunk to the end)
+MAX_CONSECUTIVE_RECORD_ERRORS = 1000
+
+
+def iter_records(parser, skipped: list[int]):
+    """Yield the parser's JSON records, skipping unreadable ones instead of aborting the file.
+
+    The evtx iterator raises for a corrupt chunk (e.g. "Failed to parse chunk header") and continues with the next one
+    when asked again, so one bad chunk no longer loses every other record. `skipped[0]` counts what was skipped.
+    """
+    records = iter(parser.records_json())
+    consecutive = 0
+    while consecutive < MAX_CONSECUTIVE_RECORD_ERRORS:
+        try:
+            record = next(records)
+        except StopIteration:
+            return
+        except Exception as e:
+            skipped[0] += 1
+            consecutive += 1
+            if skipped[0] <= 5:
+                logger.warning("Skipping unreadable EVTX chunk or record", error=str(e)[:200])
+            continue
+        consecutive = 0
+        yield record
+    logger.warning("Too many consecutive unreadable EVTX records; stopping", skipped=skipped[0])
+
+
+def _provider_name(sys_block: dict) -> str:
+    """System/Provider/@Name of an event, or "" when missing or malformed."""
+    provider = sys_block.get("Provider")
+    if not isinstance(provider, dict):
+        return ""
+    attributes = provider.get("#attributes")
+    if not isinstance(attributes, dict):
+        return ""
+    return str(attributes.get("Name") or "")
+
+
+def _from_expected_provider(eid: str, provider: str) -> bool:
+    """True when an event with this ID is handled and comes from the provider that defines it."""
+    expected = _EVENT_PROVIDERS_LOWER.get(eid)
+    return expected is None or provider.strip().lower() in expected
 
 
 def _get_system_time(sys_block: dict) -> str | None:
@@ -135,6 +250,71 @@ def _safe_str(val) -> str:
     if val is None:
         return ""
     return str(val).strip()
+
+
+TASK_XML_MAX_LENGTH = 256 * 1024
+TASK_SUMMARY_MAX_LENGTH = 2000
+
+
+def summarize_task_xml(task_xml: str) -> str:
+    """Summarize a scheduled task definition (the XML in 4698/4702) as one line.
+
+    Lists the actions (Exec command lines and COM handlers), trigger types, the principal and hidden flag. Falls back to
+    a truncated copy of the raw text when it is not parseable task XML.
+    """
+    if not task_xml:
+        return ""
+    text = task_xml.strip()
+    if len(text) > TASK_XML_MAX_LENGTH:
+        return text[:TASK_SUMMARY_MAX_LENGTH]
+    try:
+        # The declaration usually says UTF-16, which no longer matches the already-decoded text: drop it
+        root = ET.fromstring(re.sub(r"^\ufeff?<\?xml[^>]*\?>", "", text))
+    except (ET.ParseError, ValueError):
+        return text[:TASK_SUMMARY_MAX_LENGTH]
+
+    def local(tag: str) -> str:
+        return tag.rsplit("}", 1)[-1]
+
+    def child_text(elem, name: str) -> str:
+        for c in elem:
+            if local(c.tag) == name and c.text:
+                return c.text.strip()
+        return ""
+
+    actions: list[str] = []
+    triggers: list[str] = []
+    run_as = ""
+    run_level = ""
+    hidden = False
+    for elem in root.iter():
+        name = local(elem.tag)
+        if name == "Exec":
+            cmd = child_text(elem, "Command")
+            args = child_text(elem, "Arguments")
+            actions.append(f"Exec: {cmd} {args}".rstrip())
+        elif name == "ComHandler":
+            actions.append(f"COM: {child_text(elem, 'ClassId')}")
+        elif name in ("SendEmail", "ShowMessage"):
+            actions.append(name)
+        elif name == "Triggers":
+            triggers.extend(local(t.tag) for t in elem)
+        elif name == "Principal":
+            run_as = child_text(elem, "UserId") or child_text(elem, "GroupId") or run_as
+            run_level = child_text(elem, "RunLevel") or run_level
+        elif name == "Hidden" and (elem.text or "").strip().lower() == "true":
+            hidden = True
+
+    parts = []
+    if actions:
+        parts.append("; ".join(actions))
+    if triggers:
+        parts.append(f"Triggers: {', '.join(triggers)}")
+    if run_as or run_level:
+        parts.append(f"RunAs: {run_as or '?'}{f' ({run_level})' if run_level else ''}")
+    if hidden:
+        parts.append("Hidden")
+    return " | ".join(parts)[:TASK_SUMMARY_MAX_LENGTH]
 
 
 def _is_noise_user(user: str, sid: str = "") -> bool:
@@ -197,6 +377,7 @@ class EVTXAnalyzer(EnrichmentModule):
 
         # Per-category collected events
         logon_events: list[dict] = []
+        failed_logon_events: list[dict] = []  # capped separately so 4624 volume can't crowd out 4625s
         explicit_logon_events: list[dict] = []
         process_creation_events: list[dict] = []
         account_change_events: list[dict] = []
@@ -212,7 +393,8 @@ class EVTXAnalyzer(EnrichmentModule):
         # Script block reassembly: script_block_id -> list of (msg_num, text)
         script_blocks: dict[str, dict] = {}  # id -> {total, chunks: {num: text}, path: str, time: str}
 
-        for record in parser.records_json():
+        skipped = [0]
+        for record in iter_records(parser, skipped):
             try:
                 data = json.loads(record["data"])
                 event = data.get("Event", {})
@@ -243,6 +425,10 @@ class EVTXAnalyzer(EnrichmentModule):
 
                 # --- Per-event-ID processing ---
 
+                if not _from_expected_provider(eid, _provider_name(sys)):
+                    # The same ID from another provider (Sysmon EID 1, an app's 1102): a different event
+                    continue
+
                 if eid == "4624":  # Successful logon
                     logon_type = edata.get("LogonType")
                     try:
@@ -264,8 +450,8 @@ class EVTXAnalyzer(EnrichmentModule):
                         )
 
                 elif eid == "4625":  # Failed logon
-                    if len(logon_events) < MAX_EVENTS_PER_ID:
-                        logon_events.append(
+                    if len(failed_logon_events) < MAX_EVENTS_PER_ID:
+                        failed_logon_events.append(
                             {
                                 "time": timestamp,
                                 "type": "FAILED",
@@ -320,7 +506,7 @@ class EVTXAnalyzer(EnrichmentModule):
                         }
                     )
 
-                elif eid in ("4728", "4729", "4732", "4733"):  # Group membership changes
+                elif eid in GROUP_CHANGE_EVENTS:  # Group membership changes
                     target_sid = _safe_str(edata.get("TargetSid", ""))
                     group_change_events.append(
                         {
@@ -331,7 +517,7 @@ class EVTXAnalyzer(EnrichmentModule):
                             "group_domain": _safe_str(edata.get("TargetDomainName")),
                             "group_sid": target_sid,
                             "subject_user": _safe_str(edata.get("SubjectUserName")),
-                            "is_admin_group": target_sid in ADMIN_GROUP_SIDS,
+                            "is_admin_group": _is_admin_group_sid(target_sid),
                         }
                     )
 
@@ -370,16 +556,21 @@ class EVTXAnalyzer(EnrichmentModule):
                                 "service_name": _safe_str(edata.get("ServiceName")),
                                 "ip_address": _safe_str(edata.get("IpAddress")),
                                 "ticket_options": _safe_str(edata.get("TicketOptions")),
-                                "result_code": _safe_str(edata.get("FailureCode")),
+                                "result_code": _safe_str(edata.get("Status")),
                             }
                         )
 
                 elif eid == "1102":  # Audit log cleared
+                    # The subject is in UserData/LogFileCleared, not EventData
+                    user_data = event.get("UserData") or {}
+                    cleared = user_data.get("LogFileCleared") if isinstance(user_data, dict) else None
+                    if not isinstance(cleared, dict):
+                        cleared = edata
                     log_cleared_events.append(
                         {
                             "time": timestamp,
-                            "subject_user": _safe_str(edata.get("SubjectUserName")),
-                            "subject_domain": _safe_str(edata.get("SubjectDomainName")),
+                            "subject_user": _safe_str(cleared.get("SubjectUserName")),
+                            "subject_domain": _safe_str(cleared.get("SubjectDomainName")),
                         }
                     )
 
@@ -404,16 +595,31 @@ class EVTXAnalyzer(EnrichmentModule):
                         }
                     )
 
-                elif eid in ("106", "141", "140"):  # Task registered/deleted/updated
-                    # edata may be nested under #attributes
-                    task_name = _safe_str(edata.get("TaskName", ""))
-                    user_ctx = _safe_str(edata.get("UserContext", ""))
+                elif eid in ("106", "141", "140"):  # Task registered/deleted/updated (Task Scheduler log)
+                    # 106 names the registering account UserContext; 140/141 call it UserName
+                    user_field = "UserContext" if eid == "106" else "UserName"
                     task_events.append(
                         {
                             "time": timestamp,
                             "event_id": eid,
-                            "task_name": task_name,
-                            "user_context": user_ctx,
+                            "task_name": _safe_str(edata.get("TaskName", "")),
+                            "user_context": _safe_str(edata.get(user_field) or edata.get("UserContext") or ""),
+                            "task_content": "",
+                        }
+                    )
+
+                elif eid in ("4698", "4699", "4702"):  # Task created/deleted/updated (Security log)
+                    subject_user = _safe_str(edata.get("SubjectUserName", ""))
+                    subject_domain = _safe_str(edata.get("SubjectDomainName", ""))
+                    # 4698 carries the task XML as TaskContent, 4702 as TaskContentNew
+                    content = edata.get("TaskContentNew") if eid == "4702" else edata.get("TaskContent")
+                    task_events.append(
+                        {
+                            "time": timestamp,
+                            "event_id": eid,
+                            "task_name": _safe_str(edata.get("TaskName", "")),
+                            "user_context": f"{subject_domain}\\{subject_user}" if subject_domain else subject_user,
+                            "task_content": summarize_task_xml(_safe_str(content or "")),
                         }
                     )
 
@@ -443,11 +649,12 @@ class EVTXAnalyzer(EnrichmentModule):
 
         return {
             "event_counts": dict(event_counts),
+            "skipped_records": skipped[0],
             "timestamps": sorted(timestamps),
             "unique_accounts": list(unique_accounts),
             "unique_computers": list(unique_computers),
             "unique_ips": list(unique_ips),
-            "logon_events": logon_events,
+            "logon_events": logon_events + failed_logon_events,
             "explicit_logon_events": explicit_logon_events,
             "process_creation_events": process_creation_events,
             "account_change_events": account_change_events,
@@ -503,6 +710,11 @@ class EVTXAnalyzer(EnrichmentModule):
             "",
             "## Summary",
             f"- **Total events:** {total_events:,}",
+            *(
+                [f"- **Unreadable chunks/records skipped:** {parsed['skipped_records']:,} (the file is partly corrupt)"]
+                if parsed.get("skipped_records")
+                else []
+            ),
             f"- **Time range:** {first_ts} → {last_ts}",
             f"- **Unique computers:** {', '.join(sorted(parsed['unique_computers'])) or 'none'}",
             f"- **Unique accounts:** {', '.join(sorted(parsed['unique_accounts'])[:20]) or 'none'}",
@@ -549,9 +761,9 @@ class EVTXAnalyzer(EnrichmentModule):
             ]
 
         if parsed["task_events"]:
-            task_registered = sum(1 for e in parsed["task_events"] if e["event_id"] == "106")
-            task_deleted = sum(1 for e in parsed["task_events"] if e["event_id"] == "141")
-            task_updated = sum(1 for e in parsed["task_events"] if e["event_id"] == "140")
+            task_registered = sum(1 for e in parsed["task_events"] if e["event_id"] in TASK_CREATED_EVENT_IDS)
+            task_deleted = sum(1 for e in parsed["task_events"] if e["event_id"] in TASK_DELETED_EVENT_IDS)
+            task_updated = sum(1 for e in parsed["task_events"] if e["event_id"] in TASK_UPDATED_EVENT_IDS)
             # Collect filtered unique user contexts
             seen_users: set[str] = set()
             for e in parsed["task_events"]:
@@ -738,6 +950,7 @@ class EVTXAnalyzer(EnrichmentModule):
             "file_name": file_enriched.file_name,
             "total_events": sum(parsed["event_counts"].values()),
             "event_counts": parsed["event_counts"],
+            "skipped_records": parsed.get("skipped_records", 0),
             "time_range": {
                 "first": parsed["timestamps"][0] if parsed["timestamps"] else None,
                 "last": parsed["timestamps"][-1] if parsed["timestamps"] else None,
@@ -812,12 +1025,7 @@ class EVTXAnalyzer(EnrichmentModule):
 
         # Group membership changes — CSV transform + findings split by admin/non-admin
         if parsed["group_change_events"]:
-            eid_desc = {
-                "4728": "Added to Global Group",
-                "4729": "Removed from Global Group",
-                "4732": "Added to Local Group",
-                "4733": "Removed from Local Group",
-            }
+            eid_desc = GROUP_CHANGE_EVENTS
             with tempfile.NamedTemporaryFile(
                 mode="w", encoding="utf-8", newline="", suffix=".csv", delete=False
             ) as tmp_csv:
@@ -966,22 +1174,36 @@ class EVTXAnalyzer(EnrichmentModule):
 
         # Scheduled task changes — finding + downloadable CSV (not inline markdown)
         if parsed["task_events"]:
-            task_registered = [e for e in parsed["task_events"] if e["event_id"] == "106"]
-            task_deleted = [e for e in parsed["task_events"] if e["event_id"] == "141"]
-            task_updated = [e for e in parsed["task_events"] if e["event_id"] == "140"]
+            task_registered = [e for e in parsed["task_events"] if e["event_id"] in TASK_CREATED_EVENT_IDS]
+            task_deleted = [e for e in parsed["task_events"] if e["event_id"] in TASK_DELETED_EVENT_IDS]
+            task_updated = [e for e in parsed["task_events"] if e["event_id"] in TASK_UPDATED_EVENT_IDS]
             summary = (
                 f"{len(task_registered)} task(s) registered, {len(task_deleted)} deleted, {len(task_updated)} updated"
             )
 
-            eid_desc = {"106": "Registered", "141": "Deleted", "140": "Updated"}
+            eid_desc = {
+                "106": "Registered",
+                "141": "Deleted",
+                "140": "Updated",
+                "4698": "Created",
+                "4699": "Deleted",
+                "4702": "Updated",
+            }
             with tempfile.NamedTemporaryFile(
                 mode="w", encoding="utf-8", newline="", suffix=".csv", delete=False
             ) as tmp_csv:
                 writer = csv.writer(tmp_csv)
-                writer.writerow(["time", "action", "task_name", "user_context"])
+                writer.writerow(["time", "event_id", "action", "task_name", "user_context", "task_content"])
                 for e in parsed["task_events"]:
                     writer.writerow(
-                        [e["time"], eid_desc.get(e["event_id"], e["event_id"]), e["task_name"], e["user_context"]]
+                        [
+                            e["time"],
+                            e["event_id"],
+                            eid_desc.get(e["event_id"], e["event_id"]),
+                            e["task_name"],
+                            e["user_context"],
+                            e.get("task_content", ""),
+                        ]
                     )
                 tmp_csv.flush()
                 task_csv_id = self.storage.upload_file(tmp_csv.name)
@@ -1117,7 +1339,13 @@ class EVTXAnalyzer(EnrichmentModule):
         # Each reassembled script block is uploaded and published as a new file
         # so the full enrichment pipeline (Titus, YARA, etc.) runs on it.
         resubmitted_count = 0
-        if script_block_data:
+        if script_block_data and nesting_limit_reached(file_enriched.nesting_level):
+            logger.warning(
+                "EVTX is nested too deeply, not resubmitting its script blocks",
+                object_id=file_enriched.object_id,
+                nesting_level=file_enriched.nesting_level,
+            )
+        elif script_block_data:
             from common.models import File
             from common.queues import FILES_NEW_FILE_TOPIC, FILES_PUBSUB
             from dapr.aio.clients import DaprClient

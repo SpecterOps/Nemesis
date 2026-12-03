@@ -12,6 +12,8 @@ from Crypto.Protocol.KDF import PBKDF2
 from impacket.dpapi import PRIVATE_KEY_BLOB
 from pydantic import BaseModel, ConfigDict, field_serializer, field_validator
 
+from .core import check_backup_key_size
+
 if TYPE_CHECKING:
     from .types import Sid
 
@@ -395,7 +397,7 @@ class DomainBackupKey(BaseModel):
 
         try:
             # Validate PRIVATE_KEY_BLOB can be parsed from the private key data
-            PRIVATE_KEY_BLOB(header.private_key)
+            check_backup_key_size(PRIVATE_KEY_BLOB(header.private_key))
         except Exception as e:
             raise ValueError(f"Invalid private key blob: {e}") from e
 

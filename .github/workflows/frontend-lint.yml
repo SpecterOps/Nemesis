@@ -37,4 +37,4 @@ jobs:
         run: npm run typecheck
 
       - name: Unit tests
-        run: node --test src/hooks/pagedList.test.js
+        run: npm test

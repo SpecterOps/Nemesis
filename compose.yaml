@@ -1,13 +1,42 @@
 name: nemesis
 
+# Logging for every service: rotated json-file logs (Docker's default keeps them forever), each line tagged with the
+# Compose project, service and container number, which Grafana Alloy (infra/alloy/config.alloy) reads from the log
+# files to label them without the Docker socket.
+x-logging: &logging-config
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+    labels: "com.docker.compose.project,com.docker.compose.service,com.docker.compose.container-number"
+
+# Networks (docs/network.md). Every service is on `internal`, a Docker internal network: no gateway, no external DNS
+# and no published ports. Only Traefik (its published port) and egress-proxy (its way out) are also on `edge`, the one
+# network routed off the host. Nothing else reaches the internet, except through egress-proxy, which authenticates each
+# client role and allows only the destinations configured for it. Inside the host, the services are kept apart by their
+# own authentication (Dapr API token, database/broker/S3 credentials) and Gotenberg's hardening, not by networks.
 networks:
-  nemesis:
-    driver: bridge
+  # Traefik and egress-proxy only: Docker publishes ports only from a non-internal network
+  edge: {}
+  # Every service (Traefik and egress-proxy too); Dapr sidecars share their app's network namespace
+  internal:
+    internal: true
+
+# Egress proxy clients (egress-proxy below): one user per role, its password generated in .env by nemesis-ctl.
+# NO_PROXY keeps loopback (each app's Dapr sidecar, gRPC included) and every Nemesis service off the proxy.
+x-egress-proxy:
+  no-proxy: &egress-no-proxy "localhost,127.0.0.1,::1,egress-proxy,web-api,file-enrichment,document-conversion,titus-scanner,dotnet-service,decompiler-service,alerting,housekeeping,gotenberg,frontend,jupyter,agents,litellm,phoenix,hasura,postgres,pgbouncer,rabbitmq,seaweedfs,scheduler,traefik,otel-collector,jaeger,loki,alloy,grafana,prometheus,node-exporter,cadvisor,postgres-exporter"
+  llm: &egress-proxy-llm "http://llm:${EGRESS_PROXY_LLM_PASSWORD_URLENC:-${EGRESS_PROXY_LLM_PASSWORD:?EGRESS_PROXY_LLM_PASSWORD must be set}}@egress-proxy:3128"
+  alerting: &egress-proxy-alerting "http://alerting:${EGRESS_PROXY_ALERTING_PASSWORD_URLENC:-${EGRESS_PROXY_ALERTING_PASSWORD:?EGRESS_PROXY_ALERTING_PASSWORD must be set}}@egress-proxy:3128"
+  jupyter: &egress-proxy-jupyter "http://jupyter:${EGRESS_PROXY_JUPYTER_PASSWORD_URLENC:-${EGRESS_PROXY_JUPYTER_PASSWORD:?EGRESS_PROXY_JUPYTER_PASSWORD must be set}}@egress-proxy:3128"
+  symbols: &egress-proxy-symbols "http://symbols:${EGRESS_PROXY_SYMBOLS_PASSWORD_URLENC:-${EGRESS_PROXY_SYMBOLS_PASSWORD:?EGRESS_PROXY_SYMBOLS_PASSWORD must be set}}@egress-proxy:3128"
 
 volumes:
+  decompiler_pdb_cache:
   grafana_data:
   jaeger_data:
   loki_data:
+  alloy_data:
   seaweedfs_data:
   phoenix_data:
   postgres_data:
@@ -23,38 +52,51 @@ services:
   ########################################
 
   web-api:
-    image: ghcr.io/specterops/nemesis/web-api:latest
+    image: ghcr.io/specterops/nemesis/web-api:${NEMESIS_IMAGE_TAG:-latest}
+    networks: [internal]
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8000/healthz"]
       interval: 10s
       timeout: 5s
       retries: 5
     environment:
+      # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
+      - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
+      - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      - S3_REGION=${S3_REGION:?S3_REGION must be set}
+      - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
+      - S3_PROXY_URL=${S3_PROXY_URL:-}
       - APP_ID=web-api
       - DAPR_GRPC_PORT=50001
       - DAPR_HTTP_PORT=3500
-      - DEFAULT_EXPIRATION_DAYS=${DEFAULT_EXPIRATION_DAYS:-100}
-      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - NEMESIS_MONITORING=${NEMESIS_MONITORING:-disabled}
+      - DEFAULT_EXPIRATION_DAYS=${DEFAULT_EXPIRATION_DAYS:?DEFAULT_EXPIRATION_DAYS must be set}
+      - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
+      # Low storage warning in the UI (env.example)
+      - DISK_SPACE_ALERTS_ENABLED=${DISK_SPACE_ALERTS_ENABLED:?DISK_SPACE_ALERTS_ENABLED must be set}
+      - DISK_SPACE_ALERT_THRESHOLD_PERCENT=${DISK_SPACE_ALERT_THRESHOLD_PERCENT:?DISK_SPACE_ALERT_THRESHOLD_PERCENT must be set}
+      - SEAWEEDFS_METRICS_URL=${SEAWEEDFS_METRICS_URL:-http://seaweedfs:9324/metrics}
     volumes:
       - ${MOUNTED_CONTAINER_PATH:-empty-mounted-containers}:/mounted-containers
-    logging: &logging-config
-      driver: "json-file"
-      options: { max-size: "10m", max-file: "3" }
+    logging: *logging-config
     depends_on:
       postgres: { condition: service_started }
       rabbitmq: { condition: service_healthy }
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.web-api.rule=PathPrefix(`/api`)"
-      - "traefik.http.services.web-api.loadbalancer.server.port=8000"
-      - "traefik.http.routers.web-api.entrypoints=websecure"
-      - "traefik.http.routers.web-api.tls=true"
-      - "traefik.http.routers.web-api.middlewares=auth@file"
   web-api-dapr:
+    logging: *logging-config
     image: "daprio/daprd:1.19.2"
     command:
       [
         "./daprd",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation, actors) on a fixed port: the Dapr configurations
+        # resolve an app ID to <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
         "--app-id",
         "web-api",
         "--max-body-size",
@@ -78,22 +120,26 @@ services:
         "5",
       ]
     volumes:
+      - ./infra/dapr/components/pubsub/decompiler.yaml:/dapr/components/decompiler.yaml:ro
       - ./infra/dapr/components/pubsub/files.yaml:/dapr/components/files.yaml:ro
       - ./infra/dapr/components/pubsub/workflow_monitor.yaml:/dapr/components/workflow_monitor.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
-      - ./infra/dapr/configuration/general.yaml:/dapr/configuration/config.yaml:ro
+      - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
+      - ./infra/dapr/configuration/web_api_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
     environment:
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?}
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?}
+      # Required on every call to this sidecar's API (the app sends it too)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
+      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
-      - POSTGRES_USER=${POSTGRES_USER:?}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?}
-      - POSTGRES_HOST=${POSTGRES_HOST:-postgres}
-      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
-      - POSTGRES_DB=${POSTGRES_DB:-enrichment}
-      - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:-sslmode=disable}
-      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD:?}
-      - RABBITMQ_USER=${RABBITMQ_USER:?}
+      - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      - POSTGRES_HOST=${POSTGRES_HOST:?POSTGRES_HOST must be set}
+      - POSTGRES_PORT=${POSTGRES_PORT:?POSTGRES_PORT must be set}
+      - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
+      - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
+      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
+      - RABBITMQ_USER=${RABBITMQ_USER:?RABBITMQ_USER must be set}
     depends_on:
       web-api: { condition: service_started }
       scheduler: { condition: service_started }
@@ -101,16 +147,24 @@ services:
     network_mode: "service:web-api"
 
   titus-scanner:
-    image: ghcr.io/specterops/nemesis/titus-scanner:latest
+    logging: *logging-config
+    image: ghcr.io/specterops/nemesis/titus-scanner:${NEMESIS_IMAGE_TAG:-latest}
+    networks: [internal]
     depends_on:
-      seaweedfs: { condition: service_healthy }
+      seaweedfs: { condition: service_healthy, required: false }  # only with STORAGE_BACKEND=seaweedfs
       rabbitmq: { condition: service_healthy }
     environment:
+      # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
+      - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
+      - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      - S3_REGION=${S3_REGION:?S3_REGION must be set}
+      - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
+      - S3_PROXY_URL=${S3_PROXY_URL:-}
       - DAPR_HTTP_PORT=3513
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?}
-      - S3_BUCKET=files
-      - S3_ENDPOINT=http://seaweedfs:8333
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?}
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
+      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
       - LOG_LEVEL=info
       - SNIPPET_LENGTH=${SNIPPET_LENGTH:-512} # context length around any Titus matches
       - MAX_CONCURRENT_FILES=${TITUS_MAX_CONCURRENT_FILES:-2} # maximum number of concurrent files to scan
@@ -122,11 +176,15 @@ services:
       - EXTRACT_MAX_TOTAL_SIZE_MB=${EXTRACT_MAX_TOTAL_SIZE_MB:-1000} # total extraction budget per archive (MB)
       - EXTRACT_MAX_DEPTH=${EXTRACT_MAX_DEPTH:-2} # max nesting depth for recursive archives
       - ENABLE_VALIDATION=${ENABLE_VALIDATION:-false} # whether to enable credential validation
+      # Validation reaches the internet only through egress-proxy (role titus, allowed only while ENABLE_VALIDATION
+      # is true); the scanner sets the proxy variables itself, only when validation is on
+      - VALIDATION_PROXY_URL=http://titus:${EGRESS_PROXY_TITUS_PASSWORD_URLENC:-${EGRESS_PROXY_TITUS_PASSWORD:?EGRESS_PROXY_TITUS_PASSWORD must be set}}@egress-proxy:3128
+      - VALIDATION_NO_PROXY=seaweedfs,rabbitmq,postgres
       - VALIDATION_WORKERS=${VALIDATION_WORKERS:-4} # concurrent validation workers
       - DISABLED_RULES=${DISABLED_RULES:-np.s3.1,np.s3.2,np.linkedin.3,kingfisher.jira.1} # comma-separated rule IDs to disable (np.s3.x have backtracking-prone patterns that timeout on large files, np.linkedin.3 / kingfisher.jira.1 have a lot of false positives)
       - PUBSUB_NAME=titus # Name of the Dapr pubsub resource
       - OUTPUT_TOPIC=titus_output # Name of the output topic in Dapr
-      - BULK_MAX_MESSAGES=${BULK_MAX_MESSAGES:-100} # max messages per bulk subscribe batch
+      - BULK_MAX_MESSAGES=${BULK_MAX_MESSAGES:-10} # max messages per bulk subscribe batch (= the titus prefetchCount)
       - BULK_MAX_AWAIT_DURATION_MS=${BULK_MAX_AWAIT_DURATION_MS:-1000} # max wait before delivering partial batch (ms)
     volumes:
       - ./projects/titus_scanner/custom_rules/:/opt/titus:ro
@@ -136,10 +194,18 @@ services:
           cpus: "1"
           memory: 2G
   titus-scanner-dapr:
+    logging: *logging-config
     image: "daprio/daprd:1.19.2"
     command:
       [
         "./daprd",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation, actors) on a fixed port: the Dapr configurations
+        # resolve an app ID to <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -163,16 +229,21 @@ services:
         "5",
       ]
     environment:
+      # Required on every call to this sidecar's API (the app sends it too)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     volumes:
       - ./infra/dapr/components/pubsub/titus.yaml:/dapr/components/titus.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
-      - ./infra/dapr/configuration/general.yaml:/dapr/configuration/config.yaml:ro
+      - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
+      - ./infra/dapr/configuration/general_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
     depends_on: [titus-scanner]
     network_mode: "service:titus-scanner"
 
   dotnet-service:
-    image: ghcr.io/specterops/nemesis/dotnet-service:latest
+    logging: *logging-config
+    image: ghcr.io/specterops/nemesis/dotnet-service:${NEMESIS_IMAGE_TAG:-latest}
+    networks: [internal]
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
       interval: 30s
@@ -180,23 +251,39 @@ services:
       retries: 3
       start_period: 30s
     depends_on:
-      seaweedfs: { condition: service_healthy }
+      seaweedfs: { condition: service_healthy, required: false }  # only with STORAGE_BACKEND=seaweedfs
       rabbitmq: { condition: service_healthy }
     environment:
+      # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
+      - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
+      - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      - S3_REGION=${S3_REGION:?S3_REGION must be set}
+      - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
+      - S3_PROXY_URL=${S3_PROXY_URL:-}
       - DAPR_GRPC_PORT=50014
       - DAPR_PORT=3514
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?}
-      - S3_BUCKET=files
-      - S3_ENDPOINT=http://seaweedfs:8333
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?}
+      - DAPR_HTTP_ENDPOINT=http://127.0.0.1:3514
+      - DAPR_GRPC_ENDPOINT=http://127.0.0.1:50014
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
+      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
       - ASPNETCORE_URLS=http://0.0.0.0:5000
     expose:
       - "5000"
   dotnet-service-dapr:
+    logging: *logging-config
     image: "daprio/daprd:1.19.2"
     command:
       [
         "./daprd",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation, actors) on a fixed port: the Dapr configurations
+        # resolve an app ID to <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -222,16 +309,122 @@ services:
         "5",
       ]
     environment:
+      # Required on every call to this sidecar's API (the app sends it too)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     volumes:
       - ./infra/dapr/components/pubsub/dotnet.yaml:/dapr/components/dotnet.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
-      - ./infra/dapr/configuration/general.yaml:/dapr/configuration/config.yaml:ro
+      - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
+      - ./infra/dapr/configuration/general_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
     depends_on: [dotnet-service]
     network_mode: "service:dotnet-service"
 
+  # On-demand decompilation (the Decompile button): resolves PDBs from the symbol stores (through egress-proxy, role
+  # symbols), runs the decompiler (kuna), and returns the output as the file's transforms. See
+  # projects/decompiler_service/README.md
+  decompiler-service:
+    logging: *logging-config
+    image: ghcr.io/specterops/nemesis/decompiler-service:${NEMESIS_IMAGE_TAG:-latest}
+    networks: [internal]
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8000/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      postgres: { condition: service_started }
+      seaweedfs: { condition: service_healthy, required: false }  # only with STORAGE_BACKEND=seaweedfs
+      rabbitmq: { condition: service_healthy }
+      egress-proxy: { condition: service_started }
+    environment:
+      DAPR_API_TOKEN: ${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
+      STORAGE_BACKEND: ${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
+      S3_ENDPOINT: ${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      S3_REGION: ${S3_REGION:?S3_REGION must be set}
+      S3_BUCKET: ${S3_BUCKET:?S3_BUCKET must be set}
+      S3_PROXY_URL: ${S3_PROXY_URL:-}
+      DAPR_GRPC_PORT: 50016
+      DAPR_HTTP_PORT: 3516
+      LOG_LEVEL: ${LOG_LEVEL:?LOG_LEVEL must be set}
+      DECOMPILERS: ${DECOMPILERS:-kuna}
+      DECOMPILER_MAX_CONCURRENT: ${DECOMPILER_MAX_CONCURRENT:-1}
+      DECOMPILER_TIMEOUT_SECONDS: ${DECOMPILER_TIMEOUT_SECONDS:-1200}
+      DECOMPILER_JOBS: ${DECOMPILER_JOBS:-2}
+      DECOMPILER_MAX_FUNCTION_SECONDS: ${DECOMPILER_MAX_FUNCTION_SECONDS:-60}
+      # JSON list of symbol stores to add at startup (existing rows, edited on the Settings page, are kept)
+      SYMBOL_STORES: ${SYMBOL_STORES:-}
+      SYMBOL_MAX_PDB_MB: ${SYMBOL_MAX_PDB_MB:-1024}
+      # PDBs from symbol stores are cached here, never stored in Nemesis (least recently used evicted first)
+      DECOMPILER_PDB_CACHE_DIR: /var/cache/decompiler/pdb
+      DECOMPILER_PDB_CACHE_MB: ${DECOMPILER_PDB_CACHE_MB:-4096}
+      # Symbol stores are reached only through egress-proxy (role symbols, EGRESS_PROXY_SYMBOLS_ALLOW)
+      HTTPS_PROXY: *egress-proxy-symbols
+      HTTP_PROXY: *egress-proxy-symbols
+      https_proxy: *egress-proxy-symbols
+      http_proxy: *egress-proxy-symbols
+      NO_PROXY: *egress-no-proxy
+      no_proxy: *egress-no-proxy
+    deploy:
+      resources:
+        limits:
+          cpus: "${DECOMPILER_CPUS:-2}"
+          memory: "${DECOMPILER_MEMORY:-4g}"
+    volumes:
+      - decompiler_pdb_cache:/var/cache/decompiler/pdb
+  decompiler-service-dapr:
+    logging: *logging-config
+    image: "daprio/daprd:1.19.2"
+    command:
+      [
+        "./daprd",
+        "--dapr-listen-addresses",
+        "127.0.0.1",
+        "--dapr-internal-grpc-port",
+        "50050",
+        "--max-body-size",
+        "1Gi",
+        "--app-id",
+        "decompiler-service",
+        "--app-port",
+        "8000",
+        "--dapr-http-port",
+        "3516",
+        "--dapr-grpc-port",
+        "50016",
+        "--resources-path",
+        "/dapr/components",
+        "--log-level",
+        "${DAPR_LOG_LEVEL:-info}",
+        "--config",
+        "/dapr/configuration/config.yaml",
+        "--enable-metrics",
+        "--dapr-graceful-shutdown-seconds",
+        "5",
+      ]
+    environment:
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
+      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
+      - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      - POSTGRES_HOST=${POSTGRES_HOST:?POSTGRES_HOST must be set}
+      - POSTGRES_PORT=${POSTGRES_PORT:?POSTGRES_PORT must be set}
+      - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
+      - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
+      - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
+    volumes:
+      - ./infra/dapr/components/pubsub/decompiler.yaml:/dapr/components/decompiler.yaml:ro
+      - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
+      - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
+      - ./infra/dapr/configuration/decompiler_service_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
+    depends_on: [decompiler-service]
+    network_mode: "service:decompiler-service"
+
   file-enrichment: &file-enrichment-template
-    image: ghcr.io/specterops/nemesis/file-enrichment:latest
+    image: ghcr.io/specterops/nemesis/file-enrichment:${NEMESIS_IMAGE_TAG:-latest}
+    networks: [internal]
     healthcheck: &file-enrichment-healthcheck
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8001/healthz"]
       interval: 5s
@@ -241,22 +434,30 @@ services:
       # Uncomment the following line to use custom YARA rules (*.yar/*.yara files)
       # - ./libs/file_enrichment_modules/yara_rules/prod/:/yara_rules/:ro
     environment: &file-enrichment-environment
-      ENABLE_PII_DETECTION: ${ENABLE_PII_DETECTION:-false}
-      PII_DETECTION_THRESHOLD: ${PII_DETECTION_THRESHOLD:-0.7}
+      # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
+      DAPR_API_TOKEN: ${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
+      STORAGE_BACKEND: ${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
+      S3_ENDPOINT: ${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      S3_REGION: ${S3_REGION:?S3_REGION must be set}
+      S3_BUCKET: ${S3_BUCKET:?S3_BUCKET must be set}
+      S3_PROXY_URL: ${S3_PROXY_URL:-}
+      ENABLE_PII_DETECTION: ${ENABLE_PII_DETECTION:?ENABLE_PII_DETECTION must be set}
+      PII_DETECTION_THRESHOLD: ${PII_DETECTION_THRESHOLD:?PII_DETECTION_THRESHOLD must be set}
+      MAX_EXTRACTION_NESTING_LEVEL: ${MAX_EXTRACTION_NESTING_LEVEL:-8}
+      ENRICHMENT_MODULE_TIMEOUT_SECONDS: ${ENRICHMENT_MODULE_TIMEOUT_SECONDS:-180}
+      ENRICHMENT_MODULE_WORKERS: ${ENRICHMENT_MODULE_WORKERS:-8}
       APP_ID: file-enrichment
       DAPR_GRPC_PORT: 50003
       DAPR_HTTP_PORT: 3503
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      MAX_PARALLEL_WORKFLOWS: ${ENRICHMENT_MAX_PARALLEL_WORKFLOWS:-5}
-      MAX_WORKFLOW_EXECUTION_TIME: ${MAX_WORKFLOW_EXECUTION_TIME:-300}
+      LOG_LEVEL: ${LOG_LEVEL:?LOG_LEVEL must be set}
+      MAX_PARALLEL_WORKFLOWS: ${ENRICHMENT_MAX_PARALLEL_WORKFLOWS:?ENRICHMENT_MAX_PARALLEL_WORKFLOWS must be set}
+      MAX_WORKFLOW_EXECUTION_TIME: ${MAX_WORKFLOW_EXECUTION_TIME:?MAX_WORKFLOW_EXECUTION_TIME must be set}
       NEMESIS_MONITORING: ${NEMESIS_MONITORING:-disabled}
-      NEMESIS_URL: ${NEMESIS_URL:?}
+      NEMESIS_URL: ${NEMESIS_URL:?NEMESIS_URL must be set}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-collector:4317
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT_INSECURE: true
       # PYTHONASYNCIOTHREADPOOLSIZE: 100  # Increase thread pool for asyncio.to_thread()
-      RIGGING_GENERATOR_CREDENTIALS: ${RIGGING_GENERATOR_CREDENTIALS:-}
-      RIGGING_GENERATOR_SUMMARY: ${RIGGING_GENERATOR_SUMMARY:-}
-      RIGGING_GENERATOR_TRIAGE: ${RIGGING_GENERATOR_TRIAGE:-}
       WORKFLOW_RUNTIME_LOG_LEVEL: ${WORKFLOW_RUNTIME_LOG_LEVEL:-WARNING}
       WORKFLOW_CLIENT_LOG_LEVEL: ${WORKFLOW_CLIENT_LOG_LEVEL:-WARNING}
     logging: *logging-config
@@ -265,10 +466,18 @@ services:
       scheduler: { condition: service_started }
       rabbitmq: { condition: service_healthy }
   file-enrichment-dapr: &file-enrichment-dapr-template
+    logging: *logging-config
     image: "daprio/daprd:1.19.2"
     command:
       [
         "./daprd",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation, actors) on a fixed port: the Dapr configurations
+        # resolve an app ID to <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -293,6 +502,7 @@ services:
       ]
     volumes: &file-enrichment-dapr-volumes
       - ./infra/dapr/components/pubsub/alerting.yaml:/dapr/components/alerting.yaml:ro
+      - ./infra/dapr/components/pubsub/decompiler.yaml:/dapr/components/decompiler.yaml:ro
       - ./infra/dapr/components/pubsub/document_conversion.yaml:/dapr/components/document_conversion.yaml:ro
       - ./infra/dapr/components/pubsub/dotnet.yaml:/dapr/components/dotnet.yaml:ro
       - ./infra/dapr/components/pubsub/dpapi.yaml:/dapr/components/dpapi.yaml:ro
@@ -300,20 +510,23 @@ services:
       - ./infra/dapr/components/pubsub/titus.yaml:/dapr/components/titus.yaml:ro
       - ./infra/dapr/components/pubsub/workflow_monitor.yaml:/dapr/components/workflow_monitor.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
+      - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
       - ./infra/dapr/components/workflowstate.yaml:/dapr/components/workflowstate.yaml:ro
       - ./infra/dapr/configuration/:/dapr/configuration/
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:?}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      # Required on every call to this sidecar's API (the app sends it too)
+      DAPR_API_TOKEN: ${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
-      POSTGRES_STATESTORE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-enrichment}?${POSTGRES_PARAMETERS:-sslmode=disable}
-      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
-      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
-      POSTGRES_DB: ${POSTGRES_DB:-enrichment}
-      POSTGRES_PARAMETERS: ${POSTGRES_PARAMETERS:-sslmode=disable}
+      POSTGRES_STATESTORE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
+      POSTGRES_HOST: ${POSTGRES_HOST:?POSTGRES_HOST must be set}
+      POSTGRES_PORT: ${POSTGRES_PORT:?POSTGRES_PORT must be set}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
+      POSTGRES_PARAMETERS: ${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
       RABBITMQ_CONNECTION_STRING: amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?}
-      S3_SECRET_KEY: ${S3_SECRET_KEY:?}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
       MAX_PARALLEL_WORKFLOWS: ${MAX_PARALLEL_WORKFLOWS:-5}
     depends_on: &file-enrichment-dapr-depends-on
       file-enrichment: { condition: service_started }
@@ -361,30 +574,35 @@ services:
   #   network_mode: "service:file-enrichment-3"
 
   frontend:
-    image: ghcr.io/specterops/nemesis/frontend:latest
+    logging: *logging-config
+    image: ghcr.io/specterops/nemesis/frontend:${NEMESIS_IMAGE_TAG:-latest}
+    networks: [internal]
     depends_on: [postgres, hasura]
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000"]
       interval: 10s
       timeout: 10s
       retries: 3
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.frontend.rule=PathPrefix(`/`)"
-      - "traefik.http.services.frontend.loadbalancer.server.port=3000"
-      - "traefik.http.routers.frontend.entrypoints=websecure"
-      - "traefik.http.routers.frontend.tls=true"
-      - "traefik.http.routers.frontend.middlewares=auth@file"
 
   jupyter:
+    logging: *logging-config
     profiles: ["jupyter"]
-    image: ghcr.io/specterops/nemesis/jupyter:latest
-    depends_on: [postgres, hasura]
+    image: ghcr.io/specterops/nemesis/jupyter:${NEMESIS_IMAGE_TAG:-latest}
+    networks: [internal]
+    depends_on: [postgres, hasura, egress-proxy]
     environment:
       # No HASURA_ADMIN_SECRET: notebooks use Hasura's limited operator role, so code running in
       # Jupyter cannot reach admin-only APIs (run_sql, metadata).
-      - HASURA_GRAPHQL_URL=http://hasura:8080/v1/graphql
-      - JUPYTER_PASSWORD=${JUPYTER_PASSWORD:-}
+      HASURA_GRAPHQL_URL: http://hasura:8080/v1/graphql
+      JUPYTER_PASSWORD: ${JUPYTER_PASSWORD:?JUPYTER_PASSWORD must be set}
+      # pip and notebooks reach the internet only through egress-proxy, role jupyter (EGRESS_PROXY_JUPYTER_ALLOW,
+      # by default PyPI)
+      HTTPS_PROXY: *egress-proxy-jupyter
+      HTTP_PROXY: *egress-proxy-jupyter
+      https_proxy: *egress-proxy-jupyter
+      http_proxy: *egress-proxy-jupyter
+      NO_PROXY: *egress-no-proxy
+      no_proxy: *egress-no-proxy
     volumes:
       - "./projects/jupyter/notebooks:/home/jovyan/work"
     healthcheck:
@@ -392,27 +610,32 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.jupyter.rule=PathPrefix(`/jupyter`)"
-      - "traefik.http.services.jupyter.loadbalancer.server.port=8888"
-      - "traefik.http.routers.jupyter.entrypoints=websecure"
-      - "traefik.http.routers.jupyter.tls=true"
-      - "traefik.http.routers.jupyter.middlewares=auth@file"
 
   alerting:
-    image: ghcr.io/specterops/nemesis/alerting:latest
+    image: ghcr.io/specterops/nemesis/alerting:${NEMESIS_IMAGE_TAG:-latest}
+    networks: [internal]
     environment:
-      - DAPR_HTTP_PORT=3508
-      - DAPR_GRPC_PORT=50008
-      - APPRISE_URLS=${APPRISE_URLS:-}
-      - NEMESIS_URL=${NEMESIS_URL:?}
-      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
+      DAPR_API_TOKEN: ${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      DAPR_HTTP_PORT: 3508
+      DAPR_GRPC_PORT: 50008
+      APPRISE_URLS: ${APPRISE_URLS?APPRISE_URLS must be set (empty for no alerts)}
+      NEMESIS_URL: ${NEMESIS_URL:?NEMESIS_URL must be set}
+      LOG_LEVEL: ${LOG_LEVEL:?LOG_LEVEL must be set}
+      # Notifications (Apprise, over HTTP(S) via requests) go out through egress-proxy, role alerting; allow their
+      # destinations with EGRESS_PROXY_ALERTING_ALLOW. The sidecar (gRPC/HTTP on loopback) is in NO_PROXY.
+      HTTPS_PROXY: *egress-proxy-alerting
+      HTTP_PROXY: *egress-proxy-alerting
+      https_proxy: *egress-proxy-alerting
+      http_proxy: *egress-proxy-alerting
+      NO_PROXY: *egress-no-proxy
+      no_proxy: *egress-no-proxy
     logging: *logging-config
     depends_on:
       postgres: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
       hasura: { condition: service_healthy }
+      egress-proxy: { condition: service_started }
     healthcheck: &healthcheck-python-svc
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8000/healthz"]
       interval: 5s
@@ -420,10 +643,18 @@ services:
       retries: 5
       start_period: 20s
   alerting-dapr:
+    logging: *logging-config
     image: "daprio/daprd:1.19.2"
     command:
       [
         "./daprd",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation, actors) on a fixed port: the Dapr configurations
+        # resolve an app ID to <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -449,10 +680,13 @@ services:
     volumes:
       - ./infra/dapr/components/pubsub/alerting.yaml:/dapr/components/alerting.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
-      - ./infra/dapr/configuration/general.yaml:/dapr/configuration/config.yaml:ro
+      - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
+      - ./infra/dapr/configuration/alerting_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
     environment:
+      # Required on every call to this sidecar's API (the app sends it too)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
-      - HASURA_ADMIN_SECRET=${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set in .env - tools/nemesis-ctl.sh generates one}
+      - HASURA_ADMIN_SECRET=${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set}
     depends_on:
       alerting: { condition: service_started }
       scheduler: { condition: service_started }
@@ -460,23 +694,42 @@ services:
     network_mode: "service:alerting"
 
   housekeeping:
-    image: ghcr.io/specterops/nemesis/housekeeping:latest
+    image: ghcr.io/specterops/nemesis/housekeeping:${NEMESIS_IMAGE_TAG:-latest}
+    networks: [internal]
     environment:
+      # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
+      - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
+      - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      - S3_REGION=${S3_REGION:?S3_REGION must be set}
+      - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
+      - S3_PROXY_URL=${S3_PROXY_URL:-}
       - APP_ID=housekeeping
+      # Keys of a project with no files yet are kept this long (the same default retention web-api gives files)
+      - DEFAULT_EXPIRATION_DAYS=${DEFAULT_EXPIRATION_DAYS:?DEFAULT_EXPIRATION_DAYS must be set}
       - CLEANUP_SCHEDULE=*/5 * * * * # Every 5 minutes
       - DAPR_GRPC_PORT=50011
       - DAPR_HTTP_PORT=3510
-      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
     logging: *logging-config
     depends_on:
       postgres: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
     healthcheck: *healthcheck-python-svc
   housekeeping-dapr:
+    logging: *logging-config
     image: "daprio/daprd:1.19.2"
     command:
       [
         "./daprd",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation, actors) on a fixed port: the Dapr configurations
+        # resolve an app ID to <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -501,19 +754,22 @@ services:
       ]
     volumes:
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
+      - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
       - ./infra/dapr/components/workflowstate.yaml:/dapr/components/workflowstate.yaml:ro
-      - ./infra/dapr/configuration/general.yaml:/dapr/configuration/config.yaml:ro
+      - ./infra/dapr/configuration/housekeeping_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
     environment:
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?}
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?}
-      - POSTGRES_USER=${POSTGRES_USER:?}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?}
+      # Required on every call to this sidecar's API (the app sends it too)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
+      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
+      - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
-      - POSTGRES_STATESTORE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-enrichment}?${POSTGRES_PARAMETERS:-sslmode=disable}
-      - POSTGRES_HOST=${POSTGRES_HOST:-postgres}
-      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
-      - POSTGRES_DB=${POSTGRES_DB:-enrichment}
-      - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:-sslmode=disable}
+      - POSTGRES_STATESTORE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
+      - POSTGRES_HOST=${POSTGRES_HOST:?POSTGRES_HOST must be set}
+      - POSTGRES_PORT=${POSTGRES_PORT:?POSTGRES_PORT must be set}
+      - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
+      - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
     depends_on:
       housekeeping: { condition: service_started }
       scheduler: { condition: service_started }
@@ -521,13 +777,23 @@ services:
     network_mode: "service:housekeeping"
 
   document-conversion:
-    image: ghcr.io/specterops/nemesis/document-conversion:latest
+    image: ghcr.io/specterops/nemesis/document-conversion:${NEMESIS_IMAGE_TAG:-latest}
+    networks: [internal]
     volumes:
       - ./infra/tika/tika-config${TIKA_USE_OCR:+-tesseract}.json:/tika-config.json:ro
     environment:
+      # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
+      - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
+      - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      - S3_REGION=${S3_REGION:?S3_REGION must be set}
+      - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
+      - S3_PROXY_URL=${S3_PROXY_URL:-}
       - APP_ID=document-conversion
       - DAPR_GRPC_PORT=50002
       - DAPR_HTTP_PORT=3501
+      - NEMESIS_MONITORING=${NEMESIS_MONITORING:-disabled}
       - TIKA_CONFIG=/tika-config.json
       # If you want to have additional language packs supported (see https://github.com/tesseract-ocr/tessdata for a full list):
       #   $ export TIKA_OCR_LANGUAGES="eng chi_sim chi_tra jpn rus deu spa"
@@ -535,9 +801,9 @@ services:
       #   - TIKA_OCR_LANGUAGES=${TIKA_OCR_LANGUAGES:-eng chi_sim chi_tra jpn rus deu spa}
       # Note: each package installed will increase the image size!
       - TIKA_OCR_LANGUAGES=${TIKA_OCR_LANGUAGES:-eng}
-      - MAX_PARALLEL_WORKFLOWS=${DOCUMENTCONVERSION_WORKERS:-5}
-      - MAX_WORKFLOW_EXECUTION_TIME=${MAX_WORKFLOW_EXECUTION_TIME:-300}
-      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - MAX_PARALLEL_WORKFLOWS=${DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS:?DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS must be set}
+      - MAX_WORKFLOW_EXECUTION_TIME=${MAX_WORKFLOW_EXECUTION_TIME:?MAX_WORKFLOW_EXECUTION_TIME must be set}
+      - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
       - OMP_THREAD_LIMIT=1 # Limit the number of tesseract instances
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8000/healthz"]
@@ -553,10 +819,18 @@ services:
         limits:
           cpus: "2"
   document-conversion-dapr:
+    logging: *logging-config
     image: "daprio/daprd:1.19.2"
     command:
       [
         "./daprd",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation, actors) on a fixed port: the Dapr configurations
+        # resolve an app ID to <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -583,19 +857,22 @@ services:
       - ./infra/dapr/components/pubsub/document_conversion.yaml:/dapr/components/document_conversion.yaml:ro
       - ./infra/dapr/components/pubsub/files.yaml:/dapr/components/files.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
+      - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
       - ./infra/dapr/components/workflowstate.yaml:/dapr/components/workflowstate.yaml:ro
       - ./infra/dapr/configuration/:/dapr/configuration/
     environment:
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?}
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?}
-      - POSTGRES_USER=${POSTGRES_USER:?}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?}
+      # Required on every call to this sidecar's API (the app sends it too)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
+      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
+      - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
-      - POSTGRES_STATESTORE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-enrichment}?${POSTGRES_PARAMETERS:-sslmode=disable}
-      - POSTGRES_HOST=${POSTGRES_HOST:-postgres}
-      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
-      - POSTGRES_DB=${POSTGRES_DB:-enrichment}
-      - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:-sslmode=disable}
+      - POSTGRES_STATESTORE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
+      - POSTGRES_HOST=${POSTGRES_HOST:?POSTGRES_HOST must be set}
+      - POSTGRES_PORT=${POSTGRES_PORT:?POSTGRES_PORT must be set}
+      - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
+      - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     depends_on:
       document-conversion: { condition: service_started }
@@ -604,8 +881,10 @@ services:
     network_mode: "service:document-conversion"
 
   gotenberg:
+    logging: *logging-config
     # 9.x drops the bundled JRE (Java4Shell, CVE-2026-114938)
-    image: gotenberg/gotenberg:9.9.3
+    image: gotenberg/gotenberg:9.10.3
+    networks: [internal]
     command:
       [
         "gotenberg",
@@ -627,7 +906,31 @@ services:
         "--libreoffice-deny-public-ips=true",
         "--api-disable-download-from=true",
         "--webhook-disable=true",
+        # Only /forms/libreoffice/convert (agents, document-conversion, file-enrichment) and
+        # /forms/chromium/convert/html (web-api) are used: no PDF engine routes (merge, split,
+        # encrypt, metadata, ...) and no PDF stages on the conversion routes
+        "--pdf-disable-routes=true",
+        "--pdf-disable-stages=true",
       ]
+    # Contain a renderer exploited by a crafted document: the image's non-root user (without its root
+    # supplementary group), no capabilities, no privilege gain, a read-only root filesystem and limits
+    user: "1001:1001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      # Uploads, conversion output, the LibreOffice profile and Chromium's user data dir
+      - /tmp:mode=1777,size=512m
+      # $HOME: Chromium's crash reports dir (~/.config/chromium) and the fontconfig cache (~/.cache)
+      - /home/gotenberg:mode=0700,uid=1001,gid=1001,size=64m
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          # The tmpfs contents count against it too
+          memory: 2G
+          # Tasks (threads included): about 240 at 12 parallel conversions; this stops a fork bomb
+          pids: 512
     environment:
       DISABLE_GOOGLE_CHROME: "1"
       OTEL_METRICS_EXPORTER: prometheus
@@ -638,10 +941,18 @@ services:
       timeout: 10s
       retries: 3
   gotenberg-dapr:
+    logging: *logging-config
     image: "daprio/daprd:1.19.2"
     command:
       [
         "./daprd",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation, actors) on a fixed port: the Dapr configurations
+        # resolve an app ID to <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -652,8 +963,7 @@ services:
         "3505",
         "--dapr-grpc-port",
         "50005",
-        "--scheduler-host-address",
-        "scheduler:50007",
+        # No Scheduler: Gotenberg runs no workflows, actors or jobs
         "--resources-path",
         "/dapr/components",
         "--log-level",
@@ -665,58 +975,72 @@ services:
         "5",
       ]
     volumes:
-      - ./infra/dapr/configuration/general.yaml:/dapr/configuration/config.yaml:ro
+      - ./infra/dapr/configuration/gotenberg.yaml:/dapr/configuration/config.yaml:ro
       - empty:/dapr/components:ro
-
+    environment:
+      # Required on every call to this sidecar's API (the app sends it too)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
     depends_on:
       gotenberg: { condition: service_started }
-      scheduler: { condition: service_started }
-      rabbitmq: { condition: service_healthy }
     network_mode: "service:gotenberg"
 
   ############################
   # Infrastructure Services
   ############################
+  # The bundled object store (STORAGE_BACKEND=seaweedfs): the start scripts enable its profile; not started for an
+  # external store
   seaweedfs:
+    logging: *logging-config
+    profiles: ["seaweedfs"]
     image: chrislusf/seaweedfs:4.55
+    networks: [internal]
     environment:
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?}
-      S3_SECRET_KEY: ${S3_SECRET_KEY:?}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
     volumes:
       - seaweedfs_data:/data
       - ./infra/seaweedfs/entrypoint.sh:/entrypoint.sh:ro
     entrypoint: ["/entrypoint.sh"]
     # 1 GB volumes: -volume.max=0 sizes the volume count from free disk / volume size, and each bucket
     # (collection) needs its own volume, so the 30 GB default left too few volumes on smaller disks
-    command: server -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json -master.port=9333 -master.volumeSizeLimitMB=1024 -volume.port=8080 -volume.max=0 -metricsPort=9324 -dir=/data
+    # -ip.bind: listen on every address, not only the one it detects, so it stays reachable if it is ever put on more
+    # than one network
+    command: server -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json -master.port=9333 -master.volumeSizeLimitMB=1024 -volume.port=8080 -volume.max=0 -metricsPort=9324 -dir=/data
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8333/status"]
       interval: 30s
       timeout: 20s
       retries: 3
 
+  # Creates the bucket in the bundled store (an external store's bucket must already exist)
   seaweedfs-init:
-    image: amazon/aws-cli:2.42.2
+    logging: *logging-config
+    profiles: ["seaweedfs"]
+    image: amazon/aws-cli:2.42.5
+    networks: [internal]
     depends_on:
       seaweedfs: { condition: service_healthy }
     environment:
       - AWS_ACCESS_KEY_ID=${S3_ACCESS_KEY}
       - AWS_SECRET_ACCESS_KEY=${S3_SECRET_KEY}
       - AWS_DEFAULT_REGION=us-east-1
+      - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
     entrypoint:
       [
         "/bin/sh",
         "-c",
-        "aws --endpoint-url http://seaweedfs:8333 s3 mb s3://loki-data --region us-east-1 2>/dev/null; aws --endpoint-url http://seaweedfs:8333 s3 mb s3://files --region us-east-1 2>/dev/null; echo 'SeaweedFS bucket initialization complete.'; true",
+        "aws --endpoint-url http://seaweedfs:8333 s3 mb \"s3://$$S3_BUCKET\" --region us-east-1 2>/dev/null; echo 'SeaweedFS bucket initialization complete.'; true",
       ]
     restart: "no"
 
   rabbitmq:
+    logging: *logging-config
     image: rabbitmq:4.4.1-management
+    networks: [internal]
     hostname: rabbitmq-node # have to do this for persistence reasons
     environment:
-      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASSWORD:?}
-      - RABBITMQ_DEFAULT_USER=${RABBITMQ_USER:?}
+      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
+      - RABBITMQ_DEFAULT_USER=${RABBITMQ_USER:?RABBITMQ_USER must be set}
       - RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=-rabbitmq_management path_prefix "/rabbitmq"
       - RABBITMQ_NODENAME=rabbit@rabbitmq-node # have to do this for persistence reasons
     volumes:
@@ -728,24 +1052,11 @@ services:
       interval: 10s
       timeout: 10s
       retries: 5
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.rabbitmq-ui.entrypoints=websecure"
-      - "traefik.http.routers.rabbitmq-ui.tls=true"
-      - "traefik.http.services.rabbitmq-ui.loadbalancer.server.port=15672"
-      - "traefik.http.routers.rabbitmq-ui.rule=PathPrefix(`/rabbitmq`)"
-      # Nemesis login, then Traefik swaps in the RabbitMQ credentials (infra/traefik/config/rabbitmq.yml)
-      - "traefik.http.routers.rabbitmq-ui.middlewares=rabbitmq-auth@file,rabbitmq-credentials@file"
-      # The UI fetches these two public endpoints before its login form exists, sending "Authorization: null"
-      - "traefik.http.routers.rabbitmq-ui-public.rule=Path(`/rabbitmq/api/version`) || Path(`/rabbitmq/api/auth`)"
-      - "traefik.http.routers.rabbitmq-ui-public.priority=100"
-      - "traefik.http.routers.rabbitmq-ui-public.entrypoints=websecure"
-      - "traefik.http.routers.rabbitmq-ui-public.tls=true"
-      - "traefik.http.routers.rabbitmq-ui-public.service=rabbitmq-ui"
-      - "traefik.http.routers.rabbitmq-ui-public.middlewares=rabbitmq-anonymous@file"
 
   postgres:
+    logging: *logging-config
     image: postgres:18.7
+    networks: [internal]
     command:
       [
         "postgres",
@@ -770,9 +1081,11 @@ services:
     # ports:
     #   - "${POSTGRES_EXTERNAL_PORT:-}5432"
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-enrichment}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
-      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
+      # 03-chatbot-password.sh sets the chatbot's read-only role password from it
+      CHATBOT_DB_PASSWORD: ${CHATBOT_DB_PASSWORD:?CHATBOT_DB_PASSWORD must be set}
     volumes:
       - ./infra/postgres:/docker-entrypoint-initdb.d:ro
       - postgres_data:/var/lib/postgresql
@@ -783,17 +1096,21 @@ services:
       retries: 5
 
   postgres-exporter:
+    logging: *logging-config
     profiles: ["monitoring"]
     image: prometheuscommunity/postgres-exporter:v0.21.1
+    networks: [internal]
     environment:
-      DATA_SOURCE_NAME: "postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER:?}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD:?}}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-enrichment}?${POSTGRES_PARAMETERS:-sslmode=disable}"
+      DATA_SOURCE_NAME: "postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER:?POSTGRES_USER must be set}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}"
     volumes:
       - ./infra/postgres-exporter/postgres_exporter.yml:/postgres_exporter.yml:ro
     depends_on:
       postgres: { condition: service_healthy }
 
   hasura:
+    logging: *logging-config
     image: hasura/graphql-engine:v2.51.9.cli-migrations-v2
+    networks: [internal]
     # The image no longer ships a HEALTHCHECK (it did up to v2.48); services wait on service_healthy
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8080/healthz"]
@@ -804,15 +1121,15 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
     environment:
-      HASURA_GRAPHQL_ADMIN_SECRET: "${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set in .env - tools/nemesis-ctl.sh generates one}"
+      HASURA_GRAPHQL_ADMIN_SECRET: "${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set}"
       HASURA_GRAPHQL_BASE_PATH: "/hasura"
-      HASURA_GRAPHQL_DATABASE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-enrichment}
+      HASURA_GRAPHQL_DATABASE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}
       HASURA_GRAPHQL_ENABLE_CONSOLE: "true"
       HASURA_GRAPHQL_ENABLE_METADATA_SYNC: "true"
       HASURA_GRAPHQL_ENABLE_TELEMETRY: "false"
       HASURA_GRAPHQL_ENABLED_LOG_TYPES: startup, http-log, webhook-log, websocket-log, query-log
       HASURA_GRAPHQL_LOG_LEVEL: "warn"
-      HASURA_GRAPHQL_METADATA_DATABASE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-enrichment}
+      HASURA_GRAPHQL_METADATA_DATABASE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}
       HASURA_GRAPHQL_METADATA_DIR: /hasura-metadata
       # Requests without the admin secret (the web UI) get the restricted `operator` role defined in
       # infra/hasura/metadata/tables.yaml: read access plus the UI's own writes, no SQL/metadata API.
@@ -823,50 +1140,77 @@ services:
       HASURA_GRAPHQL_DISABLE_CORS: "true"
     volumes:
       - ./infra/hasura/metadata:/hasura-metadata:ro
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.hasura.rule=PathPrefix(`/hasura`)"
-      - "traefik.http.services.hasura.loadbalancer.server.port=8080"
-      # Same Traefik login as the rest of Nemesis (the UI calls /hasura from the same origin)
-      - "traefik.http.routers.hasura.middlewares=auth@file,graphql-stripprefix"
-      - "traefik.http.middlewares.graphql-stripprefix.stripprefix.prefixes=/hasura"
-      - "traefik.http.routers.hasura.entrypoints=websecure"
-      - "traefik.http.routers.hasura.tls=true"
 
   traefik:
-    image: traefik:v3.7.20
+    logging: *logging-config
+    image: traefik:v3.8.0
+    networks: [edge, internal]
     command:
       # - "--log.level=DEBUG"
       - "--log.level=WARN"
-      - "--providers.docker=true"
-      - "--providers.docker.exposedbydefault=false"
-      # Only route this Compose project's containers, not other stacks on the same Docker host
-      - "--providers.docker.constraints=Label(`com.docker.compose.project`,`nemesis`)"
+      # Access log (JSON, to stdout; Alloy ships it to Loki with --monitoring): who requested what, and failed
+      # logins (401). Request headers are dropped by default, so the Authorization header is never logged.
+      - "--accesslog=true"
+      - "--accesslog.format=json"
+      - "--accesslog.fields.headers.defaultmode=drop"
+      # Routes, middlewares and TLS all come from infra/traefik/config (routes.yml): no Docker provider, so Traefik
+      # needs no access to the Docker socket
       - "--providers.file=true"
       - "--providers.file.directory=/config"
       - "--providers.file.watch=true"
       - "--entrypoints.websecure.address=:443"
       # Metrics for Prometheus on an internal-only entrypoint (not published); no API/dashboard is served
       - "--entrypoints.metrics.address=:8082"
+      # Drop request headers whose names alias another one (X_Auth_User or X.Auth.User for X-Auth-User), so a client
+      # can't smuggle a header that a backend reads under the name of a header Traefik manages
+      - "--entrypoints.websecure.http.aliasheadersstrategy=delete"
+      # Per-client request rate limit on every route (auth.yml), so the login can't be guessed at full speed
+      - "--entrypoints.websecure.http.middlewares=rate-limit@file"
+      - "--entrypoints.metrics.http.aliasheadersstrategy=delete"
+      # Encoded characters in request paths: no backend needs an encoded NUL or backslash, so reject those; keep the
+      # rest, which the RabbitMQ UI (vhost "/" as %2F) and Jupyter (file names) put into paths
+      - "--entrypoints.websecure.http.encodedcharacters.allowencodednullcharacter=false"
+      - "--entrypoints.websecure.http.encodedcharacters.allowencodedbackslash=false"
+      - "--entrypoints.websecure.http.encodedcharacters.allowencodedslash=true"
+      - "--entrypoints.websecure.http.encodedcharacters.allowencodedsemicolon=true"
+      - "--entrypoints.websecure.http.encodedcharacters.allowencodedpercent=true"
+      - "--entrypoints.websecure.http.encodedcharacters.allowencodedquestionmark=true"
+      - "--entrypoints.websecure.http.encodedcharacters.allowencodedhash=true"
+      # The metrics entrypoint only serves /metrics: no encoded characters at all
+      - "--entrypoints.metrics.http.encodedcharacters.allowencodednullcharacter=false"
+      - "--entrypoints.metrics.http.encodedcharacters.allowencodedbackslash=false"
+      - "--entrypoints.metrics.http.encodedcharacters.allowencodedslash=false"
+      - "--entrypoints.metrics.http.encodedcharacters.allowencodedsemicolon=false"
+      - "--entrypoints.metrics.http.encodedcharacters.allowencodedpercent=false"
+      - "--entrypoints.metrics.http.encodedcharacters.allowencodedquestionmark=false"
+      - "--entrypoints.metrics.http.encodedcharacters.allowencodedhash=false"
       - "--metrics.prometheus=true"
       - "--metrics.prometheus.entrypoint=metrics"
       - "--metrics.prometheus.addrouterslabels=true"
     environment:
       # Used by infra/traefik/config/auth.yml (the Nemesis login)
-      - BASIC_AUTH_USERS=${BASIC_AUTH_USERS:-n:$$apr1$$RbnOjtKr$$S706SPJ3KzCKIref.gRFT.}
-      - NEMESIS_PORT=${NEMESIS_PORT:-7443}
+      # The Nemesis login: NEMESIS_USER / NEMESIS_PASSWORD from .env, hashed by tools/nemesis-ctl.sh (or the CLI)
+      - NEMESIS_LOGIN_HTPASSWD=${NEMESIS_LOGIN_HTPASSWD:?start Nemesis with tools/nemesis-ctl.sh, which sets the login from NEMESIS_PASSWORD in .env}
+      # Optional extra users (user:apr1-hash, comma-separated)
+      - BASIC_AUTH_USERS=${BASIC_AUTH_USERS:-}
+      # Fingerprint of infra/traefik/certs/server.crt (set by nemesis-ctl.sh): Traefik loads the certificate only at
+      # startup, so a new certificate changes this value and makes compose recreate Traefik
+      - NEMESIS_TLS_CERT_SHA256=${NEMESIS_TLS_CERT_SHA256:-}
+      - NEMESIS_PORT=${NEMESIS_PORT:?NEMESIS_PORT must be set}
       # Used by infra/traefik/config/rabbitmq.yml to log the RabbitMQ UI in behind the Nemesis login
-      - RABBITMQ_USER=${RABBITMQ_USER:?}
-      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD:?}
-    ports: ["${NEMESIS_PORT:-7443}:443"]
+      - RABBITMQ_USER=${RABBITMQ_USER:?RABBITMQ_USER must be set}
+      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
+    ports: ["${NEMESIS_PORT:?NEMESIS_PORT must be set}:443"]
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./auth:/auth:ro
       - ./infra/traefik/certs:/certs:ro
       - ./infra/traefik/config:/config:ro
 
   scheduler-init:
+    logging: *logging-config
     image: busybox:1.38.0
+    # Only prepares the Scheduler's volume
+    network_mode: none
     user: "0:0"
     command: >
       sh -c "
@@ -879,7 +1223,9 @@ services:
     restart: "no"
 
   scheduler:
+    logging: *logging-config
     image: "daprio/scheduler:1.19.2"
+    networks: [internal]
     command:
       [
         "./scheduler",
@@ -888,6 +1234,10 @@ services:
         # Dapr 1.19: the Scheduler also places actors (workflows run on actors), so there is no
         # separate Placement service; sidecars learn this from the Scheduler
         "--placement-enabled=true",
+        # Advertise the service name, not one of its IPs: if the Scheduler is ever on more than one network, an IP
+        # would be unreachable from the others, while the name resolves to the right address on each
+        "--override-broadcast-host-port",
+        "scheduler:50007",
         "--etcd-data-dir=/data",
         "--enable-metrics",
         "--log-level",
@@ -899,21 +1249,84 @@ services:
     volumes:
       - scheduler_data:/data
 
+  # The only way out to the internet (docs/network.md): an authenticated HTTP forward proxy (CONNECT for HTTPS, no
+  # TLS interception). Each client role (llm, alerting, titus, jupyter) has its own user and may only reach the
+  # destinations in its EGRESS_PROXY_<ROLE>_ALLOW list; private, loopback, link-local and CGNAT addresses (the
+  # Nemesis services, cloud metadata, the LAN) are refused whatever the list says. Every request is logged to stdout.
+  egress-proxy:
+    logging: *logging-config
+    # VEY vey-proxy (the successor of ByteDance's g3proxy). The Debian image: the Alpine build of this release dies
+    # with SIGILL (illegal instruction) on x86-64 CPUs without AVX2.
+    image: ghcr.io/vey-oss/vey-proxy:1.15.2-debian
+    networks: [edge, internal]
+    # Renders the configuration (users, allowlists) from the environment into the tmpfs, then runs vey-proxy
+    entrypoint: ["/etc/egress-proxy/entrypoint.sh"]
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /run/vey-proxy:mode=0700,uid=65534,gid=65534,size=4m
+    volumes:
+      - ./infra/egress-proxy/entrypoint.sh:/etc/egress-proxy/entrypoint.sh:ro
+    environment:
+      # One user per client role
+      EGRESS_PROXY_LLM_PASSWORD: ${EGRESS_PROXY_LLM_PASSWORD:?EGRESS_PROXY_LLM_PASSWORD must be set}
+      EGRESS_PROXY_ALERTING_PASSWORD: ${EGRESS_PROXY_ALERTING_PASSWORD:?EGRESS_PROXY_ALERTING_PASSWORD must be set}
+      EGRESS_PROXY_TITUS_PASSWORD: ${EGRESS_PROXY_TITUS_PASSWORD:?EGRESS_PROXY_TITUS_PASSWORD must be set}
+      EGRESS_PROXY_JUPYTER_PASSWORD: ${EGRESS_PROXY_JUPYTER_PASSWORD:?EGRESS_PROXY_JUPYTER_PASSWORD must be set}
+      EGRESS_PROXY_SYMBOLS_PASSWORD: ${EGRESS_PROXY_SYMBOLS_PASSWORD:?EGRESS_PROXY_SYMBOLS_PASSWORD must be set}
+      EGRESS_PROXY_STORAGE_PASSWORD: ${EGRESS_PROXY_STORAGE_PASSWORD:?EGRESS_PROXY_STORAGE_PASSWORD must be set}
+      # Destinations per role: comma-separated host names, *.domain (the domain and its subdomains) or * (anything
+      # public). LiteLLM's model providers and Apprise's notification services must be listed (none by default).
+      EGRESS_PROXY_LLM_ALLOW: ${EGRESS_PROXY_LLM_ALLOW:-}
+      EGRESS_PROXY_ALERTING_ALLOW: ${EGRESS_PROXY_ALERTING_ALLOW:-}
+      # Titus secret validation calls many services' APIs; the titus user exists only while ENABLE_VALIDATION is on
+      EGRESS_PROXY_TITUS_ALLOW: ${EGRESS_PROXY_TITUS_ALLOW:-}
+      ENABLE_VALIDATION: ${ENABLE_VALIDATION:-false}
+      # pip in Jupyter; set it empty to allow nothing
+      EGRESS_PROXY_JUPYTER_ALLOW: ${EGRESS_PROXY_JUPYTER_ALLOW-pypi.org,files.pythonhosted.org}
+      # Symbol stores the decompiler service queries for PDBs (their hosts, plus the hosts they redirect downloads to)
+      # Microsoft's public symbol store (seeded and enabled by default) and the Azure blob shards it redirects downloads
+      # to: exactly the storage accounts that exist (vsblobprodscussu1shard1-24, vsblobprodscussu5shard1-90)
+      EGRESS_PROXY_SYMBOLS_ALLOW: ${EGRESS_PROXY_SYMBOLS_ALLOW-msdl.microsoft.com,~^vsblobprodscussu(1shard([1-9]|1[0-9]|2[0-4])|5shard([1-9]|[1-8][0-9]|90))\.blob\.core\.windows\.net$$}
+      EGRESS_PROXY_ALLOWED_PORTS: ${EGRESS_PROXY_ALLOWED_PORTS:-443,80}
+      # An external object store (STORAGE_BACKEND=s3), on its own listener (3129) that may reach a private (LAN)
+      # address: the start scripts set its host and port from S3_ENDPOINT (empty for the bundled store: no user)
+      EGRESS_PROXY_STORAGE_ALLOW: ${EGRESS_PROXY_STORAGE_ALLOW:-}
+      EGRESS_PROXY_STORAGE_PORTS: ${EGRESS_PROXY_STORAGE_PORTS:-443}
+    healthcheck:
+      test: ["CMD", "vey-proxy-ctl", "-C", "/run/vey-proxy", "-G", "egress", "-p", "1", "version"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 128M
+
   ############################
   # Monitoring Services (optional profile)
   ############################
 
   otel-collector:
+    logging: *logging-config
     profiles: ["monitoring"]
-    image: otel/opentelemetry-collector:0.165.0
+    image: otel/opentelemetry-collector:0.166.0
+    networks: [internal]
     command: ["--config=/etc/otel-collector-config.yaml"]
     volumes:
       - ./infra/otel-collector/otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
-    depends_on: [jaeger]
+    depends_on:
+      jaeger: { condition: service_healthy }
 
   jaeger:
+    logging: *logging-config
     profiles: ["monitoring"]
     image: jaegertracing/jaeger:2.23.0
+    networks: [internal]
     user: "0:0"
     deploy:
       resources:
@@ -922,19 +1335,11 @@ services:
         reservations:
           memory: 1G
     environment:
-      - QUERY_BASE_PATH=/jaeger
       - GOGC=80
     volumes:
       - ./infra/jaeger/jaeger-config.yaml:/etc/jaeger/config.yaml
       - jaeger_data:/badger # Persist trace data
     command: ["--config", "/etc/jaeger/config.yaml"]
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.jaeger.rule=PathPrefix(`/jaeger`)"
-      - "traefik.http.services.jaeger.loadbalancer.server.port=16686"
-      - "traefik.http.routers.jaeger.entrypoints=websecure"
-      - "traefik.http.routers.jaeger.tls=true"
-      - "traefik.http.routers.jaeger.middlewares=auth@file"
     healthcheck:
       test:
         [
@@ -947,64 +1352,70 @@ services:
       start_period: 30s
 
   loki:
+    logging: *logging-config
     profiles: ["monitoring"]
-    image: grafana/loki:3.7.10
+    image: grafana/loki:3.7.11
+    networks: [internal]
     command:
       ["-config.file=/etc/loki/local-config.yaml", "-config.expand-env=true"]
-    environment:
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY}
-      - S3_SECRET_KEY=${S3_SECRET_KEY}
+    # Logs are kept on its own volume (whichever object store Nemesis uses)
     volumes:
       - ./infra/loki:/etc/loki:ro
       - loki_data:/loki
-    depends_on: [seaweedfs-init]
     # No healthcheck: the Loki 3.7 image is distroless (no shell, wget or curl), and nothing
     # waits on Loki being healthy. Kubernetes probes /ready over HTTP instead.
 
-  promtail:
+  alloy:
+    logging: *logging-config
     profiles: ["monitoring"]
-    image: grafana/promtail:3.6.11
+    image: grafana/alloy:v1.22.0
+    networks: [internal]
+    # Container logs to Loki (infra/alloy/config.alloy), read from the json-file logs: no Docker socket.
+    # Root only to read those files (owned by root, mode 0640); everything is mounted read-only.
     user: "0:0"
     volumes:
-      - ./infra/promtail:/etc/promtail:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./infra/alloy:/etc/alloy:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - alloy_data:/var/lib/alloy/data
     command:
-      ["-config.file=/etc/promtail/config.yaml", "-config.expand-env=true"]
+      [
+        "run",
+        "--server.http.listen-addr=0.0.0.0:12345",
+        "--storage.path=/var/lib/alloy/data",
+        "--disable-reporting",
+        "/etc/alloy/config.alloy",
+      ]
     depends_on: [loki]
 
   grafana:
+    logging: *logging-config
     profiles: ["monitoring"]
-    image: grafana/grafana:13.3.1
+    image: grafana/grafana:13.3.2
+    networks: [internal]
     environment:
       - GF_AUTH_ANONYMOUS_ENABLED=true
       # Viewer, not Editor: Explore (ad-hoc Loki/Postgres queries over every container's logs) stays off
       - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
-      # - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-Qwerty12345}
+      # - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?}
       # - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-nemesis}
       - GF_SERVER_DOMAIN=${EXTERNAL_HOST:-https://localhost}
       - GF_SERVER_ROOT_URL=${EXTERNAL_HOST:-https://localhost}/grafana
       - GF_SERVER_SERVE_FROM_SUB_PATH=true
-      - POSTGRES_CONNECTION_STRING=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-enrichment}?${POSTGRES_PARAMETERS:-sslmode=disable}
+      - POSTGRES_CONNECTION_STRING=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
     volumes:
       - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
       - grafana_data:/var/lib/grafana
     depends_on:
       postgres: { condition: service_healthy }
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.grafana.rule=PathPrefix(`/grafana`)"
-      - "traefik.http.services.grafana.loadbalancer.server.port=3000"
-      - "traefik.http.routers.grafana.entrypoints=websecure"
-      - "traefik.http.routers.grafana.tls=true"
-      - "traefik.http.routers.grafana.middlewares=auth@file"
     healthcheck:
       test: ["CMD", "curl", "-sSf", "http://localhost:3000/"]
       interval: 10s
 
   prometheus:
+    logging: *logging-config
     profiles: ["monitoring"]
     image: prom/prometheus:v3.16.0
+    networks: [internal]
     volumes:
       - ./infra/prometheus:/etc/prometheus:ro
       - prometheus_data:/prometheus
@@ -1024,17 +1435,12 @@ services:
           "http://localhost:9090/prometheus/-/healthy",
         ]
       interval: 10s
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.prometheus.rule=PathPrefix(`/prometheus`)"
-      - "traefik.http.services.prometheus.loadbalancer.server.port=9090"
-      - "traefik.http.routers.prometheus.entrypoints=websecure"
-      - "traefik.http.routers.prometheus.tls=true"
-      - "traefik.http.routers.prometheus.middlewares=auth@file"
 
   node-exporter:
+    logging: *logging-config
     profiles: ["monitoring"]
     image: prom/node-exporter:v1.13.1
+    networks: [internal]
     restart: unless-stopped
     volumes:
       - /proc:/host/proc:ro
@@ -1049,8 +1455,10 @@ services:
       ]
 
   cadvisor:
+    logging: *logging-config
     profiles: ["monitoring"]
     image: ghcr.io/google/cadvisor:v0.61.1
+    networks: [internal]
     restart: unless-stopped
     privileged: true
     command:
@@ -1071,30 +1479,38 @@ services:
 
   agents:
     profiles: ["llm"]
-    image: ghcr.io/specterops/nemesis/agents:latest
+    image: ghcr.io/specterops/nemesis/agents:${NEMESIS_IMAGE_TAG:-latest}
+    networks: [internal]
     environment:
+      # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
+      - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
+      - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      - S3_REGION=${S3_REGION:?S3_REGION must be set}
+      - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
+      - S3_PROXY_URL=${S3_PROXY_URL:-}
       - DAPR_HTTP_PORT=3509
       - DAPR_GRPC_PORT=50009
-      - NEMESIS_URL=${NEMESIS_URL:?}
       - WORKFLOW_RUNTIME_LOG_LEVEL=${WORKFLOW_RUNTIME_LOG_LEVEL:-WARNING}
       - WORKFLOW_CLIENT_LOG_LEVEL=${WORKFLOW_CLIENT_LOG_LEVEL:-WARNING}
-      - LITELLM_ADMIN_KEY=sk-${LITELLM_ADMIN_PASSWORD:?LITELLM_ADMIN_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}
-      - MAX_BUDGET=${LLM_MAX_BUDGET:-100}
-      - BUDGET_DURATION=${LLM_BUDGET_DURATION:-30d}
+      - LITELLM_ADMIN_KEY=sk-${LITELLM_ADMIN_PASSWORD:?LITELLM_ADMIN_PASSWORD must be set}
+      - MAX_BUDGET=${LLM_MAX_BUDGET:?LLM_MAX_BUDGET must be set}
+      - BUDGET_DURATION=${LLM_BUDGET_DURATION:?LLM_BUDGET_DURATION must be set}
       - DOTNET_ANALYSIS_RUN_REQUEST_LIMIT=${DOTNET_ANALYSIS_RUN_REQUEST_LIMIT:-25} # max LLM calls to use per .NET program analysis run
       - DOTNET_ANALYSIS_RUN_TOKENS_LIMIT=${DOTNET_ANALYSIS_RUN_TOKENS_LIMIT:-1000000} # max tokens to use per .NET program analysis run
       # if we hit this number of the same triage values for the same file, all future findings get that value
       - TRIAGE_CONSENSUS_THRESHOLD=${TRIAGE_CONSENSUS_THRESHOLD:-3}
       # Phoenix LLM tracing configuration
-      - PHOENIX_ENABLED=${PHOENIX_ENABLED:-false}
+      - PHOENIX_ENABLED=${PHOENIX_ENABLED:?PHOENIX_ENABLED must be set}
       - PHOENIX_ENDPOINT=${PHOENIX_ENDPOINT:-http://phoenix:6006/v1/traces}
-      - PHOENIX_SQL_DATABASE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/phoenix
+      - PHOENIX_SQL_DATABASE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/phoenix
       - NEMESIS_MONITORING=${NEMESIS_MONITORING:-disabled}
       - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://otel-collector:4317
       - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT_INSECURE=true
       # Chatbot configuration
-      - CHATBOT_DB_PASSWORD=${CHATBOT_DB_PASSWORD:-chatbot_pass_change_me}
-      - MCP_MAX_RESULTS=${MCP_MAX_RESULTS:-100}
+      - CHATBOT_DB_PASSWORD=${CHATBOT_DB_PASSWORD:?CHATBOT_DB_PASSWORD must be set}
+      - MCP_MAX_RESULTS=${MCP_MAX_RESULTS:?MCP_MAX_RESULTS must be set}
     logging: *logging-config
     depends_on:
       postgres: { condition: service_healthy }
@@ -1102,19 +1518,20 @@ services:
       hasura: { condition: service_healthy }
       litellm: { condition: service_healthy }
     healthcheck: *healthcheck-python-svc
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.mcp.rule=PathPrefix(`/mcp`)"
-      - "traefik.http.services.mcp.loadbalancer.server.port=5000"
-      - "traefik.http.routers.mcp.entrypoints=websecure"
-      - "traefik.http.routers.mcp.tls=true"
-      - "traefik.http.routers.mcp.middlewares=auth@file"
   agents-dapr:
+    logging: *logging-config
     profiles: ["llm"]
     image: "daprio/daprd:1.19.2"
     command:
       [
         "./daprd",
+        # The Dapr API only on loopback: reachable from this app, not from other containers
+        "--dapr-listen-addresses",
+        "127.0.0.1",
+        # Sidecar-to-sidecar calls (service invocation, actors) on a fixed port: the Dapr configurations
+        # resolve an app ID to <app-id>:50050 through Docker DNS (infra/dapr/configuration)
+        "--dapr-internal-grpc-port",
+        "50050",
         "--max-body-size",
         "1Gi",
         "--app-id",
@@ -1137,21 +1554,24 @@ services:
       ]
     volumes:
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
+      - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
       - ./infra/dapr/components/workflowstate.yaml:/dapr/components/workflowstate.yaml:ro
       - ./infra/dapr/configuration/:/dapr/configuration/
     environment:
-      - POSTGRES_USER=${POSTGRES_USER:?}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?}
+      # Required on every call to this sidecar's API (the app sends it too)
+      - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
-      - POSTGRES_STATESTORE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-enrichment}?${POSTGRES_PARAMETERS:-sslmode=disable}
-      - POSTGRES_HOST=${POSTGRES_HOST:-postgres}
-      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
-      - POSTGRES_DB=${POSTGRES_DB:-enrichment}
-      - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:-sslmode=disable}
-      - HASURA_ADMIN_SECRET=${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set in .env - tools/nemesis-ctl.sh generates one}
+      - POSTGRES_STATESTORE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
+      - POSTGRES_HOST=${POSTGRES_HOST:?POSTGRES_HOST must be set}
+      - POSTGRES_PORT=${POSTGRES_PORT:?POSTGRES_PORT must be set}
+      - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
+      - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
+      - HASURA_ADMIN_SECRET=${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?}
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?}
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
+      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
     depends_on:
       agents: { condition: service_started }
       scheduler: { condition: service_started }
@@ -1160,25 +1580,39 @@ services:
 
   litellm:
     profiles: ["llm"]
-    image: ghcr.io/berriai/litellm:v1.110.2
+    image: ghcr.io/berriai/litellm:v1.111.0
+    networks: [internal]
     environment:
-      - DATABASE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/litellm
-      - STORE_MODEL_IN_DB=True
-      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
-      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
-      - AWS_REGION_NAME=${AWS_REGION_NAME:-us-east-1}
-      - LITELLM_MASTER_KEY=sk-${LITELLM_ADMIN_PASSWORD:?LITELLM_ADMIN_PASSWORD must be set in .env - tools/nemesis-ctl.sh generates one}
-      - LITELLM_SALT_KEY=${LITELLM_SALT_KEY:?LITELLM_SALT_KEY must be set in .env - tools/nemesis-ctl.sh generates one}
-      - SERVER_ROOT_PATH=/llm
-      - PROXY_BASE_URL=${NEMESIS_URL:?}
-      - UI_BASE_PATH=/llm/ui
+      DATABASE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/litellm
+      STORE_MODEL_IN_DB: "True"
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_REGION_NAME: ${AWS_REGION_NAME:-us-east-1}
+      LITELLM_MASTER_KEY: sk-${LITELLM_ADMIN_PASSWORD:?LITELLM_ADMIN_PASSWORD must be set}
+      LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?LITELLM_SALT_KEY must be set}
+      SERVER_ROOT_PATH: /llm
+      PROXY_BASE_URL: ${NEMESIS_URL:?NEMESIS_URL must be set}
+      UI_BASE_PATH: /llm/ui
       # Trust Traefik's X-Forwarded-Proto so LiteLLM's redirects stay on https (the port is not published)
-      - FORWARDED_ALLOW_IPS=*
+      FORWARDED_ALLOW_IPS: "*"
+      # Model providers are reached only through egress-proxy, role llm: allow each provider's API host with
+      # EGRESS_PROXY_LLM_ALLOW (docs/network.md). httpx and boto3 read these variables; LiteLLM's aiohttp transport
+      # only with AIOHTTP_TRUST_ENV.
+      HTTPS_PROXY: *egress-proxy-llm
+      HTTP_PROXY: *egress-proxy-llm
+      https_proxy: *egress-proxy-llm
+      http_proxy: *egress-proxy-llm
+      NO_PROXY: *egress-no-proxy
+      no_proxy: *egress-no-proxy
+      AIOHTTP_TRUST_ENV: "True"
+      # Use the model cost map bundled with LiteLLM instead of fetching it from GitHub at startup
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
     volumes:
       - ./infra/litellm/config.yml:/app/config.yml:ro
     command: ["--config", "/app/config.yml"]
     depends_on:
       postgres: { condition: service_healthy }
+      egress-proxy: { condition: service_started }
     healthcheck:
       test:
         [
@@ -1190,34 +1624,21 @@ services:
       retries: 3
       start_period: 60s
     logging: *logging-config
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.litellm.rule=PathPrefix(`/llm`)"
-      - "traefik.http.services.litellm.loadbalancer.server.port=4000"
-      - "traefik.http.routers.litellm.entrypoints=websecure"
-      - "traefik.http.routers.litellm.tls=true"
-      - "traefik.http.routers.litellm.middlewares=auth@file"
 
   phoenix:
+    logging: *logging-config
     profiles: ["llm"]
-    image: arizephoenix/phoenix:22.0.1
+    image: arizephoenix/phoenix:22.1.0
+    networks: [internal]
     environment:
       - PHOENIX_WORKING_DIR=/data
       - PHOENIX_HOST_ROOT_PATH=/phoenix
-      - PHOENIX_SQL_DATABASE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/phoenix
+      - PHOENIX_SQL_DATABASE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/phoenix
       - PHOENIX_DEFAULT_RETENTION_POLICY_DAYS=100
     volumes:
       - phoenix_data:/data
     # ports:
     #   - "6006:6006"  # Phoenix UI port, for debugging
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.services.phoenix.loadbalancer.server.port=6006"
-      - "traefik.http.routers.phoenix.rule=PathPrefix(`/phoenix`)"
-      - "traefik.http.routers.phoenix.entrypoints=websecure"
-      - "traefik.http.routers.phoenix.tls=true"
-      - "traefik.http.routers.phoenix.middlewares=auth@file,phoenix-stripprefix"
-      - "traefik.http.middlewares.phoenix-stripprefix.stripprefix.prefixes=/phoenix"
     depends_on:
       postgres: { condition: service_healthy }
     healthcheck:

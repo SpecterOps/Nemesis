@@ -2,20 +2,20 @@
 
 import asyncio
 import math
-import os
 
 import document_conversion.global_vars as global_vars
 from common.helpers import jsonable
 from common.logger import get_logger
 from common.models import FileEnriched
+from document_conversion.settings import get_settings
 
 from .workflow import document_conversion_workflow
 
 logger = get_logger(__name__)
 
 # Configuration
-max_parallel_workflows = int(os.getenv("MAX_PARALLEL_WORKFLOWS", 3))
-max_workflow_execution_time = int(os.getenv("MAX_WORKFLOW_EXECUTION_TIME", 300))
+max_parallel_workflows = get_settings().max_parallel_workflows
+max_workflow_execution_time = get_settings().max_workflow_execution_time
 
 # Semaphore for controlling concurrent workflow execution
 workflow_semaphore = asyncio.Semaphore(max_parallel_workflows)
@@ -24,8 +24,8 @@ workflow_lock = asyncio.Lock()  # For synchronizing access to active_workflows
 _monitor_tasks: set[asyncio.Task] = set()  # Keep references so monitor tasks are not garbage-collected
 
 
-async def start_workflow_with_concurrency_control(file_enriched: FileEnriched):
-    """Start a workflow using semaphore for backpressure control."""
+async def start_workflow_with_concurrency_control(file_enriched: FileEnriched, *, strings_only: bool = False):
+    """Start a workflow using semaphore for backpressure control (strings only for an encrypted document)."""
     assert global_vars.tracking_service is not None, "tracking_service must be initialized"
     assert global_vars.async_workflow_client is not None, "async_workflow_client must be initialized"
 
@@ -61,7 +61,7 @@ async def start_workflow_with_concurrency_control(file_enriched: FileEnriched):
         await global_vars.async_workflow_client.schedule_new_workflow(
             workflow=document_conversion_workflow,
             instance_id=instance_id,
-            input=jsonable({"object_id": object_id}),
+            input=jsonable({"object_id": object_id, "strings_only": strings_only}),
         )
 
         # Start monitoring task for this workflow

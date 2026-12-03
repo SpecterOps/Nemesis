@@ -17,12 +17,23 @@ from uuid import UUID
 
 import httpx
 import psycopg
+from common.dapr_auth import dapr_api_headers
 from common.data_issues import DataIssueKind, log_data_issue, log_rejected_validation
 from common.db import get_postgres_connection_str
-from common.helpers import as_uuid, get_drive_from_path
+from common.env_hints import warn_unknown_env
+from common.helpers import as_uuid, binary_format, get_drive_from_path
 from common.log_safety import mask
 from common.logger import get_logger
-from common.models import BulkEnrichmentEvent, CloudEvent
+from common.models import (
+    DECOMPILATION_QUEUED_STALE_SECONDS,
+    DECOMPILATION_RUNNING_STALE_SECONDS,
+    BulkEnrichmentEvent,
+    CloudEvent,
+    DecompileRequest,
+    DecompilerTransform,
+    decompilation_placeholder,
+    resolve_decompiler_options,
+)
 from common.models import File as FileModel
 from common.models2.api import (
     APIInfo,
@@ -34,13 +45,17 @@ from common.models2.api import (
 from common.models2.dpapi import DpapiCredentialRequest
 from common.models2.enrichments import EnrichmentRequest
 from common.queues import (
+    DECOMPILE_REQUEST_TOPIC,
+    DECOMPILER_PUBSUB,
     FILES_BULK_ENRICHMENT_TASK_TOPIC,
     FILES_NEW_FILE_TOPIC,
     FILES_PUBSUB,
     WORKFLOW_MONITOR_COMPLETED_TOPIC,
     WORKFLOW_MONITOR_PUBSUB,
 )
+from common.settings import StorageSettings, load_settings
 from common.storage import StorageS3
+from common.tracing import setup_tracing
 from dapr.aio.clients import DaprClient
 from dapr.ext.fastapi import DaprApp
 from fastapi import Body, FastAPI, File, Form, HTTPException, Path, Query, Request, UploadFile
@@ -49,6 +64,7 @@ from psycopg import Connection
 from psycopg.rows import TupleRow
 from psycopg_pool import ConnectionPool
 from pydantic import ValidationError
+from web_api import image_preview
 from web_api.container_monitor import get_monitor, start_monitor, stop_monitor
 from web_api.cross_site import CrossSiteRequestBlocker
 from web_api.large_containers import (
@@ -61,6 +77,8 @@ from web_api.models.requests import ChatbotRequest, CleanupRequest
 from web_api.models.responses import (
     ContainerStatusResponse,
     ContainerSubmissionResponse,
+    DecompileResponse,
+    DecompilersResponse,
     EnrichmentResponse,
     EnrichmentsListResponse,
     FailedWorkflowsResponse,
@@ -69,25 +87,32 @@ from web_api.models.responses import (
     SingleQueueResponse,
     SourceReport,
     SourceSummary,
+    StorageStatusResponse,
     SystemHealthResponse,
     SystemReport,
     WorkflowStatusResponse,
 )
 from web_api.pdf_generator import generate_source_report_pdf
 from web_api.queue_monitor import WorkflowQueueMonitor
+from web_api.settings import Settings, UploadSettings, get_settings
+from web_api.storage_status import get_storage_status
 from web_api.workflow_stats import get_workflow_metrics
 
 logger = get_logger(__name__)
 
 # TODO: is this needed really?
 VERSION = "0.1.0"
-MOUNTED_CONTAINER_PATH = "/mounted-containers"
-DAPR_PORT = os.getenv("DAPR_HTTP_PORT", 3500)
+MOUNTED_CONTAINER_PATH = get_settings().mounted_container_path
+DAPR_PORT = get_settings().dapr_http_port
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Manage application lifespan events"""
+    # Variables that look meant for this service but aren't read as written (typos, wrong case or underscores)
+    warn_unknown_env(Settings, logger)
+    # In the background (never delays startup); the reference keeps the task alive
+    app.state.storage_check = asyncio.create_task(report_storage_at_startup())
     lock_file = None
     monitor_started = False
 
@@ -150,6 +175,7 @@ app = FastAPI(
         {"name": "system", "description": "System and health check endpoints"},
     ],
 )
+setup_tracing(app, "web_api")
 # Refuse requests another site makes a logged-in browser send (see web_api/cross_site.py)
 app.add_middleware(CrossSiteRequestBlocker)
 
@@ -175,7 +201,7 @@ async def timeout_middleware(request: Request, call_next):
 
 storage = StorageS3()
 DOWNLOAD_SIZE_LIMIT_MB = 500
-default_expiration_days = int(os.getenv("DEFAULT_EXPIRATION_DAYS", 100))
+default_expiration_days = get_settings().default_expiration_days
 
 # Initialize container processor
 container_processor = LargeContainerProcessor()
@@ -202,11 +228,18 @@ DAPR_CONNECT_TIMEOUT = 5.0
 UPSTREAM_ERRORS = (httpx.HTTPError, json.JSONDecodeError)
 
 
-async def _http_request(method: str, url: str, *, timeout: float, json_body: Any = None) -> httpx.Response:
+async def _http_request(
+    method: str, url: str, *, timeout: float, json_body: Any = None, headers: dict[str, str] | None = None
+) -> httpx.Response:
     """Make a non-blocking HTTP request with a total timeout of `timeout` seconds."""
     client_timeout = httpx.Timeout(timeout, connect=min(DAPR_CONNECT_TIMEOUT, timeout))
     async with httpx.AsyncClient(timeout=client_timeout) as client:
-        return await client.request(method, url, json=json_body)
+        return await client.request(method, url, json=json_body, headers=headers)
+
+
+async def _dapr_request(method: str, url: str, *, timeout: float, json_body: Any = None) -> httpx.Response:
+    """_http_request to the local Dapr sidecar, which requires the Dapr API token."""
+    return await _http_request(method, url, timeout=timeout, json_body=json_body, headers=dapr_api_headers())
 
 
 # Enrichment module names are plain identifiers; anything else (e.g. "..") could be normalized
@@ -284,6 +317,20 @@ async def send_postgres_notify(channel: str, payload: str = ""):
         raise
 
 
+async def reset_workflows() -> int:
+    """Delete every workflow tracking row (all services'); returns how many were deleted. Part of a full wipe."""
+
+    def delete_all() -> int:
+        with get_db_pool().connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM workflows")
+                return cur.rowcount
+
+    deleted = await asyncio.to_thread(delete_all)
+    logger.info("Reset workflows", deleted=deleted)
+    return deleted
+
+
 def is_valid_uri(uri):
     try:
         result = urlparse(uri)
@@ -340,21 +387,21 @@ def normalize_path(path: str) -> str:
 
     Example:
     ```
-    curl -k -u n:n -F "file=@example.txt" \
+    curl -k -u "nemesis:$NEMESIS_PASSWORD" -F "file=@example.txt" \
          -F 'metadata={"agent_id":"agent123","project":"proj1","timestamp":"2024-01-29T12:00:00Z","expiration":"2024-02-29T12:00:00Z","path":"/tmp/example.txt"}' \
          https://nemesis:7443/api/files
     ```
 
     Example:
     ```
-    curl -k -u n:n -F "file=@example.txt" \
+    curl -k -u "nemesis:$NEMESIS_PASSWORD" -F "file=@example.txt" \
          -F 'metadata={"agent_id":"agent123","project":"proj1","path":"/tmp/example.txt"}' \
          https://nemesis:7443/api/files
     ```
 
     Example with original file times and ownership:
     ```
-    curl -k -u n:n -F "file=@example.txt" \
+    curl -k -u "nemesis:$NEMESIS_PASSWORD" -F "file=@example.txt" \
          -F 'metadata={"agent_id":"agent123","project":"proj1","path":"/tmp/example.txt","modification_time":"2024-01-28T09:15:00Z","security_info":{"owner":"alice","group":"staff","mode":33188}}' \
          https://nemesis:7443/api/files
     ```
@@ -499,6 +546,47 @@ async def download_file(
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
+@app.get(
+    "/files/{object_id}/image",
+    tags=["files"],
+    responses={404: {"model": ErrorResponse}, 400: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
+    summary="Show a file as an image",
+    description=(
+        "Serve a file for an image preview. Raster images are served as their image type; anything else is served as "
+        "SVG only to an <img> (Sec-Fetch-Dest: image) and as plain text otherwise, so a preview opened in its own tab "
+        "shows the source instead of running it."
+    ),
+)
+async def view_file_as_image(
+    request: Request,
+    object_id: UUID = Path(..., description="Unique identifier of the file to show"),
+):
+    try:
+        if not await asyncio.to_thread(storage.check_file_exists, object_id):
+            raise HTTPException(status_code=404, detail=f"File {object_id} not found")
+        file_data = await asyncio.to_thread(storage.get_object_stats, object_id)
+        if not file_data or not file_data.size:
+            raise HTTPException(status_code=404, detail=f"File data for {object_id} not retrieved")
+        if file_data.size > DOWNLOAD_SIZE_LIMIT_MB * 1024 * 1024:
+            raise HTTPException(
+                status_code=400,
+                detail=f"File too large to show. Maximum size is {DOWNLOAD_SIZE_LIMIT_MB}MB.",
+            )
+
+        head = await asyncio.to_thread(
+            storage.download_bytes, object_id, 0, min(image_preview.SNIFF_BYTES, file_data.size)
+        )
+        content_type = image_preview.preview_content_type(head, request.headers.get("sec-fetch-dest"))
+        headers = {**image_preview.PREVIEW_HEADERS, "Content-Type": content_type}
+        return StreamingResponse(storage.download_stream(object_id), headers=headers, media_type=content_type)
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(message="Error serving image preview")
+        raise HTTPException(status_code=500, detail=str(e)) from e
+
+
 #######################################
 #
 # container routes
@@ -551,7 +639,7 @@ async def submit_container(
         container_id = uuid.uuid4()
 
         # Save uploaded file to temporary location
-        temp_dir = os.getenv("TEMP_CONTAINER_PATH", "/tmp/containers")
+        temp_dir = load_settings(UploadSettings).temp_container_path
         os.makedirs(temp_dir, exist_ok=True)
 
         # Never use the client-supplied filename in the temp path; the original name travels in the
@@ -894,7 +982,7 @@ async def list_enrichments():
     try:
         url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/file-enrichment/method/enrichments"
 
-        response = await _http_request("GET", url, timeout=30)
+        response = await _dapr_request("GET", url, timeout=30)
         if response.status_code != 200:
             raise HTTPException(status_code=response.status_code, detail=f"Error listing enrichments: {response.text}")
 
@@ -910,13 +998,177 @@ async def list_enrichments():
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
+async def _decompilers() -> DecompilersResponse:
+    """The decompilers the decompiler service offers (Dapr service invocation)."""
+    url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/decompiler-service/method/decompilers"
+    try:
+        response = await _dapr_request("GET", url, timeout=10)
+    except UPSTREAM_ERRORS as e:
+        raise HTTPException(status_code=503, detail="Decompiler service unavailable") from e
+    if response.status_code != 200:
+        raise HTTPException(status_code=503, detail="Decompiler service unavailable")
+    return DecompilersResponse.model_validate(response.json())
+
+
+@app.get(
+    "/decompilers",
+    response_model=DecompilersResponse,
+    tags=["decompilation"],
+    responses={503: {"model": ErrorResponse}},
+    summary="List decompilers",
+    description="The decompilers the Decompile button offers, the file formats each one loads, and whether it is installed",
+)
+async def list_decompilers() -> DecompilersResponse:
+    return await _decompilers()
+
+
+@app.post(
+    "/decompile",
+    response_model=DecompileResponse,
+    status_code=202,
+    tags=["decompilation"],
+    responses={
+        400: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    summary="Decompile a file",
+    description="Start decompiling a PE, ELF or Mach-O file. With resolve_symbols (the default), the PDB of a PE is "
+    "fetched from the enabled symbol stores first. The run shows as the file's `decompilation` transform with status "
+    "queued, then running (with progress), and its output replaces it as the file's transforms. 409 while a run with "
+    "the same decompiler is queued or running for the file. `options` are the decompiler's settings (GET /decompilers "
+    "lists them); left out ones take their default, and an unknown option or value is a 400.",
+)
+async def start_decompilation(request: DecompileRequest = Body(...)) -> DecompileResponse:
+    def magic_type() -> tuple[str | None] | None:
+        with get_db_pool().connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT magic_type FROM files_enriched WHERE object_id = %s", (request.object_id,))
+                return cur.fetchone()
+
+    row = await asyncio.to_thread(magic_type)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"File {request.object_id} not found")
+    fmt = binary_format(row[0])
+    if fmt is None:
+        raise HTTPException(status_code=400, detail="Only PE, ELF and Mach-O files can be decompiled")
+
+    info = next((d for d in (await _decompilers()).decompilers if d.name == request.decompiler), None)
+    if info is None:
+        raise HTTPException(status_code=404, detail=f"Decompiler '{request.decompiler}' not found")
+    if not info.available:
+        raise HTTPException(status_code=503, detail=f"Decompiler '{request.decompiler}' is not installed")
+    if fmt not in info.formats:
+        raise HTTPException(status_code=400, detail=f"{info.display_name} does not decompile {fmt} files")
+    try:
+        # Every option of the decompiler, defaults filled in: the run (and its placeholder) records what it used
+        options = resolve_decompiler_options(info.options, request.options)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Invalid {info.display_name} options: {e}") from e
+    request = request.model_copy(update={"options": options})
+
+    placeholder = decompilation_placeholder(request, datetime.now(UTC))
+    if not await asyncio.to_thread(_add_decompilation_placeholder, placeholder, request):
+        raise HTTPException(
+            status_code=409, detail=f"A decompilation with {info.display_name} is already queued or running"
+        )
+    try:
+        async with DaprClient() as client:
+            await client.publish_event(
+                pubsub_name=DECOMPILER_PUBSUB,
+                topic_name=DECOMPILE_REQUEST_TOPIC,
+                data=request.model_dump_json(),
+                data_content_type="application/json",
+            )
+    except Exception as e:
+        logger.exception(message="Could not queue the decompilation", object_id=request.object_id)
+        await asyncio.to_thread(_remove_decompilation_placeholder, placeholder.object_id, request)
+        raise HTTPException(status_code=503, detail="Could not queue the decompilation") from e
+
+    logger.info(
+        "Decompilation requested",
+        object_id=request.object_id,
+        decompiler=request.decompiler,
+        resolve_symbols=request.resolve_symbols,
+        options=request.options,
+    )
+    return DecompileResponse(
+        status="started",
+        object_id=request.object_id,
+        decompiler=request.decompiler,
+        resolve_symbols=request.resolve_symbols,
+        options=request.options,
+    )
+
+
+# The run's placeholder transform (status queued), unless a live one (queued or running, recently updated) exists: a
+# run is requested once at a time per file and decompiler. The run's result replaces it (module decompiler:<name>).
+_ADD_DECOMPILATION_PLACEHOLDER = """
+    INSERT INTO transforms (object_id, type, transform_object_id, metadata, module_name)
+    VALUES (%(object_id)s, %(type)s, %(transform_object_id)s, %(metadata)s::jsonb, %(module_name)s)
+    ON CONFLICT (object_id, transform_object_id) DO UPDATE
+        SET type = EXCLUDED.type, metadata = EXCLUDED.metadata, module_name = EXCLUDED.module_name,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE NOT (
+            (transforms.metadata->>'status' = 'queued'
+                AND transforms.updated_at > CURRENT_TIMESTAMP - make_interval(secs => %(queued_stale)s))
+            OR (transforms.metadata->>'status' = 'running'
+                AND transforms.updated_at > CURRENT_TIMESTAMP - make_interval(secs => %(running_stale)s))
+        )
+    RETURNING transform_object_id
+"""
+
+
+def _add_decompilation_placeholder(placeholder: DecompilerTransform, request: DecompileRequest) -> bool:
+    """Store the run's queued placeholder; False when a live run of this decompiler exists for the file."""
+    with get_db_pool().connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                _ADD_DECOMPILATION_PLACEHOLDER,
+                {
+                    "object_id": request.object_id,
+                    "type": placeholder.type,
+                    "transform_object_id": placeholder.object_id,
+                    "metadata": placeholder.metadata.model_dump_json(exclude_none=True),
+                    "module_name": f"decompiler:{request.decompiler}",
+                    "queued_stale": DECOMPILATION_QUEUED_STALE_SECONDS,
+                    "running_stale": DECOMPILATION_RUNNING_STALE_SECONDS,
+                },
+            )
+            return cur.fetchone() is not None
+
+
+def _remove_decompilation_placeholder(transform_object_id: UUID, request: DecompileRequest) -> None:
+    """Best effort: the request could not be queued, so its placeholder goes (a stale one is replaceable anyway)."""
+    try:
+        with get_db_pool().connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM transforms WHERE object_id = %s AND transform_object_id = %s"
+                    " AND metadata->>'status' = 'queued'",
+                    (request.object_id, transform_object_id),
+                )
+    except Exception as e:
+        logger.warning("Could not remove a decompilation placeholder", object_id=request.object_id, error=str(e))
+
+
+def _upstream_detail(response, default: str) -> str:
+    """The `detail` of an upstream FastAPI error response, or `default`."""
+    try:
+        detail = response.json().get("detail")
+    except Exception:
+        return default
+    return detail if isinstance(detail, str) and detail else default
+
+
 @app.post(
     "/enrichments/{enrichment_name}",
     response_model=EnrichmentResponse,
     tags=["enrichments"],
     responses={404: {"model": ErrorResponse}, 500: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
     summary="Run enrichment module",
-    description="Run a specific enrichment module on a file",
+    description="Start a run of a specific enrichment module on a file (returns once the run is scheduled)",
 )
 async def run_enrichment(
     enrichment_name: str = Path(..., description="Name of the enrichment module to run"),
@@ -934,11 +1186,14 @@ async def run_enrichment(
 
         logger.info("Forwarding enrichment request", enrichment_name=enrichment_name, object_id=request.object_id)
 
-        response = await _http_request("POST", url, json_body=request.model_dump(), timeout=30)
+        response = await _dapr_request("POST", url, json_body=request.model_dump(), timeout=30)
 
         # Handle various response status codes
         if response.status_code == 404:
-            raise HTTPException(status_code=404, detail=f"Enrichment module '{enrichment_name}' not found")
+            # Unknown module, or a file file-enrichment has no record of
+            raise HTTPException(
+                status_code=404, detail=_upstream_detail(response, f"Enrichment module '{enrichment_name}' not found")
+            )
         elif response.status_code == 503:
             raise HTTPException(status_code=503, detail="Enrichment service is unavailable or not initialized")
         elif response.status_code != 200:
@@ -979,7 +1234,7 @@ async def run_bulk_enrichment(
         # First verify enrichment module exists
         enrichments_url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/file-enrichment/method/enrichments"
 
-        enrichments_response = await _http_request("GET", enrichments_url, timeout=10)
+        enrichments_response = await _dapr_request("GET", enrichments_url, timeout=10)
         if enrichments_response.status_code != 200:
             raise HTTPException(status_code=503, detail="Enrichment service unavailable")
 
@@ -1094,7 +1349,7 @@ async def submit_dpapi_credential(
         has_user_sid = hasattr(request, "user_sid")
         logger.info("Forwarding DPAPI credential request", credential_type=request.type, has_user_sid=has_user_sid)
 
-        response = await _http_request("POST", url, json_body=request.model_dump(), timeout=30)
+        response = await _dapr_request("POST", url, json_body=request.model_dump(), timeout=30)
 
         # Handle various response status codes
         if response.status_code == 400:
@@ -1195,63 +1450,74 @@ async def reload_yara_rules():
 @app.post(
     "/system/cleanup",
     tags=["system"],
-    responses={500: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+    responses={
+        500: {"model": ErrorResponse},
+        502: {"model": ErrorResponse, "description": "Housekeeping reported an error; nothing was purged"},
+        503: {"model": ErrorResponse, "description": "Housekeeping service unreachable; nothing was purged"},
+        504: {"model": ErrorResponse, "description": "Housekeeping service timed out; nothing was purged"},
+    },
     summary="Trigger database and datalake cleanup",
-    description="Trigger the housekeeping service to clean up expired files and database entries, "
-    "and reset the workflow manager state. Optionally specify an expiration date or 'all' to remove all files.",
+    description="Trigger the housekeeping service to clean up expired files and database entries. "
+    "Optionally specify an ISO datetime with a timezone, or 'all' to remove all files. Only 'all' also purges the "
+    "RabbitMQ queues and resets the workflow manager state, and only once housekeeping accepted the request. "
+    "If housekeeping reports an error the request fails with 502 (504 on timeout, 503 if unreachable) and "
+    "nothing is purged.",
 )
 async def trigger_cleanup(request: CleanupRequest = Body(default=None, description="Optional cleanup parameters")):
     """
-    Trigger the housekeeping service to clean up expired files and reset the workflow manager
-    by forwarding requests through Dapr service invocation.
+    Forward a cleanup request to the housekeeping service through Dapr service invocation. A full wipe
+    (expiration "all") then purges the RabbitMQ queues and resets the workflows; a dated cleanup leaves in-flight
+    work alone.
     """
     try:
         # Create request payload (default to empty dict if no request body provided)
         payload = {} if request is None else request.model_dump(exclude_unset=True)
+        full_wipe = request is not None and request.is_full_wipe
         results = {}
 
-        # 1. Purge everything in the RabbitMQ queues
-        async with WorkflowQueueMonitor() as monitor:
-            results["queues"] = await monitor.purge_all_rabbitmq_queues()
-
-        # 2. Send PostgreSQL NOTIFY to trigger workflow reset across all workers/replicas
-        try:
-            logger.info("Sending PostgreSQL NOTIFY for workflow reset")
-            await send_postgres_notify("nemesis_workflow_reset", "reset")
-            results["file_enrichment"] = {
-                "status": "success",
-                "message": "Workflow reset notification sent to all workers/replicas",
-            }
-        except Exception as reset_error:
-            logger.exception("Error sending workflow reset notification", error=str(reset_error))
-            results["file_enrichment"] = {
-                "status": "error",
-                "message": f"Error sending workflow reset notification: {str(reset_error)}",
-            }
-
-        # 3. Call housekeeping service
+        # 1. Call housekeeping service
         housekeeping_url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/housekeeping/method/trigger-cleanup"
         logger.info("Forwarding cleanup request to housekeeping service", expiration=payload.get("expiration"))
 
-        housekeeping_response = await _http_request("POST", housekeeping_url, json_body=payload, timeout=30)
+        housekeeping_response = await _dapr_request("POST", housekeeping_url, json_body=payload, timeout=30)
 
-        # 3.5 Handle housekeeping response
         if housekeeping_response.status_code != 200:
             logger.warning(
                 "Error from housekeeping service",
                 status_code=housekeeping_response.status_code,
                 response=mask(housekeeping_response.text),
             )
-            results["housekeeping"] = {
-                "status": "error",
-                "message": f"Error from housekeeping service: {housekeeping_response.text}",
-            }
-        else:
-            results["housekeeping"] = housekeeping_response.json()
+            raise HTTPException(
+                status_code=502,
+                detail=f"Housekeeping service failed (HTTP {housekeeping_response.status_code}); "
+                "nothing was cleaned up or purged",
+            )
 
-        # 4. Purge everything in the RabbitMQ queues (again)
-        async with WorkflowQueueMonitor() as monitor:
-            await monitor.purge_all_rabbitmq_queues()
+        results["housekeeping"] = housekeeping_response.json()
+        # Housekeeping reports rejected input or an uninitialized service as 200 with status "error"
+        if isinstance(results["housekeeping"], dict) and results["housekeeping"].get("status") == "error":
+            reason = results["housekeeping"].get("message") or "unknown error"
+            logger.warning("Housekeeping service reported an error", reason=reason)
+            raise HTTPException(
+                status_code=502,
+                detail=f"Housekeeping service failed: {reason}; nothing was cleaned up or purged",
+            )
+
+        # 2. A full wipe also drops in-flight work: purge every RabbitMQ queue and reset the workflows. Never for a
+        # dated cleanup (that would drop the enrichment of files that are kept). Housekeeping succeeded to get here.
+        if full_wipe:
+            async with WorkflowQueueMonitor() as monitor:
+                results["queues"] = await monitor.purge_all_rabbitmq_queues()
+
+            try:
+                deleted = await reset_workflows()
+                results["workflows"] = {"status": "success", "message": f"Deleted {deleted} workflow rows"}
+            except Exception as reset_error:
+                logger.exception("Error resetting workflows", error=str(reset_error))
+                results["workflows"] = {
+                    "status": "error",
+                    "message": f"Error resetting workflows: {str(reset_error)}",
+                }
 
         # Return combined results
         return {"status": "completed", "services": results, "timestamp": datetime.now(UTC).isoformat()}
@@ -1285,6 +1551,27 @@ def _check_database() -> None:
 def _check_storage() -> None:
     if not storage.minio_client.bucket_exists(storage.bucket_name):
         raise RuntimeError(f"Bucket '{storage.bucket_name}' does not exist")
+
+
+async def report_storage_at_startup() -> bool:
+    """With an external store (STORAGE_BACKEND=s3), check once at startup that its bucket is reachable and log one
+    clear error naming the settings if it isn't (the bundled SeaweedFS creates its bucket itself)."""
+    settings = load_settings(StorageSettings)
+    if settings.storage_backend != "s3":
+        return True
+    try:
+        await asyncio.wait_for(asyncio.to_thread(_check_storage), timeout=30)
+    except Exception as e:
+        logger.error(
+            "The external object store isn't usable: check S3_ENDPOINT, S3_BUCKET (it must already exist), S3_REGION, "
+            "S3_ACCESS_KEY/S3_SECRET_KEY and EGRESS_PROXY_STORAGE_ALLOW",
+            endpoint=settings.s3_endpoint,
+            bucket=settings.s3_bucket,
+            error=str(e) or type(e).__name__,
+        )
+        return False
+    logger.info("External object store reachable", endpoint=settings.s3_endpoint, bucket=settings.s3_bucket)
+    return True
 
 
 async def _run_health_check(name: str, check) -> str:
@@ -1330,6 +1617,19 @@ async def liveness():
 
 
 @app.get(
+    "/system/storage-status",
+    response_model=StorageStatusResponse,
+    tags=["system"],
+    summary="Get object storage capacity status",
+    description="Free space on each SeaweedFS data disk (from its Prometheus metrics, cached for 30 seconds) "
+    "and whether it is below DISK_SPACE_ALERT_THRESHOLD_PERCENT. The UI shows a warning while it is.",
+)
+async def system_storage_status(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return await get_storage_status()
+
+
+@app.get(
     "/system/info",
     response_model=APIInfo,
     tags=["system"],
@@ -1354,7 +1654,7 @@ async def get_apprise_info():
     try:
         url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/alerting/method/apprise-info"
 
-        response = await _http_request("GET", url, timeout=10)
+        response = await _dapr_request("GET", url, timeout=10)
         if response.status_code != 200:
             logger.error(f"Error from alerting service: {response.status_code}")
             raise HTTPException(
@@ -1384,7 +1684,7 @@ async def _scan_agent_metadata():
     try:
         url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/agents/method/agents/metadata"
 
-        response = await _http_request("GET", url, timeout=5)  # Short timeout to prevent blocking
+        response = await _dapr_request("GET", url, timeout=5)  # Short timeout to prevent blocking
         if response.status_code == 200:
             return response.json().get("agents", [])
         else:
@@ -1444,7 +1744,7 @@ async def get_agents_spend_data():
     try:
         url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/agents/method/agents/spend-data"
 
-        response = await _http_request("GET", url, timeout=10)
+        response = await _dapr_request("GET", url, timeout=10)
         if response.status_code == 200:
             return response.json()
         else:
@@ -1488,7 +1788,7 @@ async def run_text_summarizer(request: dict = Body(..., description="Request con
     try:
         url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/agents/method/agents/text_summarizer"
 
-        response = await _http_request("POST", url, json_body=request, timeout=10)  # Returns immediately
+        response = await _dapr_request("POST", url, json_body=request, timeout=10)  # Returns immediately
         if response.status_code == 200:
             return response.json()
         else:
@@ -1519,7 +1819,7 @@ async def run_llm_credential_analysis(request: dict = Body(..., description="Req
     try:
         url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/agents/method/agents/llm_credential_analysis"
 
-        response = await _http_request("POST", url, json_body=request, timeout=10)  # Returns immediately
+        response = await _dapr_request("POST", url, json_body=request, timeout=10)  # Returns immediately
         if response.status_code == 200:
             return response.json()
         else:
@@ -1549,7 +1849,7 @@ async def run_dotnet_analysis(request: dict = Body(..., description="Request con
     """Trigger .NET assembly analysis in agents service (returns immediately)."""
     try:
         url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/agents/method/agents/dotnet_analysis"
-        response = await _http_request("POST", url, json_body=request, timeout=10)  # Returns immediately
+        response = await _dapr_request("POST", url, json_body=request, timeout=10)  # Returns immediately
         if response.status_code == 200:
             return response.json()
         else:
@@ -1580,7 +1880,7 @@ async def run_translation(
     """Trigger text translation in agents service (returns immediately)."""
     try:
         url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/agents/method/agents/translate"
-        response = await _http_request("POST", url, json_body=request, timeout=10)  # Returns immediately
+        response = await _dapr_request("POST", url, json_body=request, timeout=10)  # Returns immediately
         if response.status_code == 200:
             return response.json()
         else:
@@ -1625,6 +1925,7 @@ async def chatbot_stream(
                         "POST",
                         url,
                         json=request.model_dump(),
+                        headers=dapr_api_headers(),
                         timeout=120.0,
                     ) as response:
                         response.raise_for_status()
@@ -2021,7 +2322,7 @@ async def synthesize_source_report(
             "max_tokens": max_tokens,
         }
 
-        response = await _http_request("POST", url, json_body=request_data, timeout=120)
+        response = await _dapr_request("POST", url, json_body=request_data, timeout=120)
 
         if response.status_code != 200:
             logger.error("Error calling agents service", status_code=response.status_code, response=mask(response.text))
@@ -2098,7 +2399,7 @@ async def synthesize_system_report(
             "max_tokens": max_tokens,
         }
 
-        response = await _http_request("POST", url, json_body=request_data, timeout=120)
+        response = await _dapr_request("POST", url, json_body=request_data, timeout=120)
 
         if response.status_code != 200:
             logger.error("Error calling agents service", status_code=response.status_code, response=mask(response.text))

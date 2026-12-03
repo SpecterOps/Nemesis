@@ -1,0 +1,44 @@
+const UNAVAILABLE_MODEL = { kind: 'unavailable' };
+
+export const formatAvailableBytes = (bytes) => {
+  if (!Number.isFinite(bytes) || bytes < 0) return null;
+  if (bytes === 0) return '0 B';
+
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  const unitIndex = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const formatted = bytes / (1024 ** unitIndex);
+  const digits = unitIndex === 0 || formatted >= 100 ? 0 : 1;
+  return `${formatted.toFixed(digits)} ${units[unitIndex]}`;
+};
+
+export const getStorageWarningModel = (data) => {
+  if (!data || typeof data !== 'object') return UNAVAILABLE_MODEL;
+  if (data.enabled === false || data.status === 'disabled') return { kind: 'hidden' };
+  if (data.enabled !== true) return UNAVAILABLE_MODEL;
+  if (data.status === 'ok') return { kind: 'hidden' };
+  if (data.status === 'unavailable') return UNAVAILABLE_MODEL;
+  if (data.status !== 'low' || !Number.isFinite(data.threshold_percent)) return UNAVAILABLE_MODEL;
+
+  if (!Array.isArray(data.disks) || data.disks.length === 0) return UNAVAILABLE_MODEL;
+  const validDisks = data.disks.filter((disk) => (
+    disk &&
+    typeof disk.path === 'string' &&
+    disk.path.length > 0 &&
+    Number.isFinite(disk.free_percent) &&
+    Number.isFinite(disk.available_bytes) &&
+    disk.available_bytes >= 0
+  ));
+  const lowDisks = validDisks.filter((disk) => disk.low === true);
+  const disks = lowDisks.length > 0 ? lowDisks : validDisks;
+  if (disks.length === 0) return UNAVAILABLE_MODEL;
+
+  return {
+    kind: 'low',
+    thresholdPercent: data.threshold_percent,
+    disks: disks.map((disk) => ({
+      path: disk.path,
+      freePercent: disk.free_percent,
+      available: formatAvailableBytes(disk.available_bytes)
+    }))
+  };
+};

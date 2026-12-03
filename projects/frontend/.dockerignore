@@ -22,9 +22,9 @@ dist
 *.swp
 *.swo
 
-# Environment
-.env*
-!.env.example
+# Environment (any directory)
+**/.env*
+!**/.env.example
 
 # OS generated
 .DS_Store

@@ -25,6 +25,7 @@ SERVICES=(
     "document-conversion:projects/document_conversion/Dockerfile:."
     "titus-scanner:projects/titus_scanner/Dockerfile:."
     "dotnet-service:projects/dotnet_service/Dockerfile:."
+    "decompiler-service:projects/decompiler_service/Dockerfile:."
     "alerting:projects/alerting/Dockerfile:."
     "housekeeping:projects/housekeeping/Dockerfile:."
     "frontend:projects/frontend/Dockerfile:projects/frontend"
@@ -129,7 +130,7 @@ fi
 # Mirror external images into the local registry so k3d nodes can pull them.
 # These are third-party images referenced in values.yaml that aren't built from source.
 EXTERNAL_IMAGES=(
-    "ghcr.io/cloudnative-pg/pgbouncer:1.26.1-202611051526-trixie:cloudnative-pg/pgbouncer"
+    "ghcr.io/cloudnative-pg/pgbouncer:1.26.1-202611251233-trixie:cloudnative-pg/pgbouncer"
 )
 
 if [[ ${#SELECTED_SERVICES[@]} -eq 0 ]]; then

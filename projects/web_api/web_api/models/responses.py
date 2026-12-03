@@ -1,7 +1,24 @@
+from typing import Literal
 from uuid import UUID
 
+from common.models import DecompilerOption
 from common.models2.api import UTCDatetime
 from pydantic import BaseModel, Field
+
+
+class StorageDiskStatus(BaseModel):
+    path: str
+    total_bytes: int
+    available_bytes: int
+    free_percent: float
+    low: bool
+
+
+class StorageStatusResponse(BaseModel):
+    enabled: bool
+    threshold_percent: float
+    status: Literal["ok", "low", "unavailable", "disabled"]
+    disks: list[StorageDiskStatus]
 
 
 class EnrichmentResponse(BaseModel):
@@ -9,6 +26,28 @@ class EnrichmentResponse(BaseModel):
     message: str
     instance_id: str
     object_id: UUID
+
+
+class DecompilerInfo(BaseModel):
+    name: str
+    display_name: str
+    formats: list[Literal["pe", "elf", "macho"]]
+    available: bool
+    version: str | None = None
+    # The settings the Decompile dialog offers (POST /decompile `options`)
+    options: list[DecompilerOption] = []
+
+
+class DecompilersResponse(BaseModel):
+    decompilers: list[DecompilerInfo]
+
+
+class DecompileResponse(BaseModel):
+    status: Literal["started"]
+    object_id: UUID
+    decompiler: str
+    resolve_symbols: bool
+    options: dict[str, str] = {}  # every option of the decompiler, defaults filled in
 
 
 class BulkEnrichmentResponse(BaseModel):

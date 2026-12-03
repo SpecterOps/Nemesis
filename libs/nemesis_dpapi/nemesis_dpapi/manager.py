@@ -1,5 +1,6 @@
 """Main DPAPI manager class."""
 
+from logging import getLogger
 from typing import TYPE_CHECKING, Self
 from uuid import UUID
 
@@ -7,6 +8,7 @@ import asyncpg
 
 from .auto_decrypt import AutoDecryptionObserver
 from .core import Blob, MasterKey, MasterKeyType
+from .decryption_pool import shutdown_decryption_pool
 from .eventing import (
     DaprDpapiEventPublisher,
     DpapiObserver,
@@ -28,7 +30,12 @@ from .storage_postgres import (
     PostgresDpapiSystemCredentialRepository,
     PostgresMasterKeyRepository,
 )
-from .validation import check_write_once_conflicts, validate_and_calculate_sha1, validate_no_empty_string
+from .validation import (
+    merge_backup_key,
+    merge_masterkey,
+    validate_and_calculate_sha1,
+    validate_no_empty_string,
+)
 
 if TYPE_CHECKING:
     from .repositories import (
@@ -39,6 +46,8 @@ if TYPE_CHECKING:
 
 from .protocols import DpapiManagerProtocol
 from .repositories import EncryptionFilter
+
+logger = getLogger(__name__)
 
 
 def require_project(project: str) -> str:
@@ -117,7 +126,7 @@ class DpapiManager(DpapiManagerProtocol):
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
         """Async context manager exit."""
-        pass
+        shutdown_decryption_pool()
 
     async def subscribe(self, observer: DpapiObserver) -> None:
         """Subscribe an observer to DPAPI events.
@@ -135,8 +144,11 @@ class DpapiManager(DpapiManagerProtocol):
     ) -> None:
         """Add or update a project's masterkey (encrypted or plaintext).
 
-        This method enforces write-once semantics: once a field is set to a non-NULL value,
-        it cannot be changed to a different value. Fields can only be written once.
+        The new record is merged into any stored record for the same GUID: NULL fields are filled from whichever
+        side has a value and an UNKNOWN masterkey_type is replaced by a known one. Once a field holds a non-NULL
+        value it cannot be changed to a different non-NULL value (write-once), with one exception: a verified
+        plaintext (from an HMAC-checked MASTERKEY decryption) replaces a different unverified one (domain backup
+        key, LSASS, submitted). Every plaintext disagreement is logged at error level.
 
         Args:
             masterkey: MasterKey object to add or update
@@ -144,7 +156,9 @@ class DpapiManager(DpapiManagerProtocol):
 
         Raises:
             ValueError: If plaintext_key and plaintext_key_sha1 don't match, or project is empty
-            WriteOnceViolationError: If attempting to modify fields that already have values
+            WriteOnceViolationError: If a field already holds a different non-NULL value, or the record's known
+                masterkey_type differs from the new known type. For a plaintext disagreement that kept the stored
+                plaintext, ``plaintext_conflict`` describes both sides.
         """
         require_project(project)
         if not self._initialized:
@@ -165,34 +179,44 @@ class DpapiManager(DpapiManagerProtocol):
         else:
             new_masterkey = masterkey
 
-        # Check write-once constraints against existing record
+        # Merge with the stored record: NULL fields are filled from the new record, while two different non-NULL
+        # values (or two different known masterkey types) are a write-once conflict.
         existing_list = await self._masterkey_repo.get_masterkeys(guid=new_masterkey.guid, project=project)
-        if existing_list:
-            existing = existing_list[0]
-            conflicts = check_write_once_conflicts(
-                existing,
-                new_masterkey,
-                fields=[
-                    "encrypted_key_usercred",
-                    "encrypted_key_backup",
-                    "plaintext_key",
-                    "plaintext_key_sha1",
-                    "backup_key_guid",
-                    "masterkey_type",
-                ],
-            )
+        existing = existing_list[0] if existing_list else None
+        plaintext_replaced = False
+        if existing is not None:
+            new_masterkey, conflicts, plaintext_conflict = merge_masterkey(existing, new_masterkey)
+            if plaintext_conflict is not None:
+                plaintext_replaced = plaintext_conflict.replaced
+                logger.error(
+                    "Conflicting plaintexts for DPAPI masterkey %s in project %r: %s",
+                    plaintext_conflict.guid,
+                    project,
+                    plaintext_conflict.describe(),
+                )
             if conflicts:
-                raise WriteOnceViolationError("masterkey", str(new_masterkey.guid), conflicts)
+                raise WriteOnceViolationError("masterkey", str(new_masterkey.guid), conflicts, plaintext_conflict)
+            if new_masterkey == existing:
+                return  # Nothing new (e.g. the same masterkey file ingested again)
 
         # Call repository to perform the upsert (repository layer also enforces write-once at SQL level)
         await self._masterkey_repo.upsert_masterkey(new_masterkey, project=project)
 
-        # Publish appropriate event based on what was added
-        if new_masterkey.plaintext_key or new_masterkey.plaintext_key_sha1:
+        # Publish appropriate event based on what was added. A replaced plaintext is a new key for the GUID, so
+        # data that failed to decrypt with the old one is retried.
+        # An unverified plaintext that just gained its encrypted MASTERKEY can now be verified with a credential.
+        had_plaintext = existing is not None and existing.is_decrypted
+        gained_usercred = new_masterkey.encrypted_key_usercred is not None and (
+            existing is None or existing.encrypted_key_usercred is None
+        )
+        if new_masterkey.is_decrypted and (not had_plaintext or plaintext_replaced):
             await self._publisher.publish_event(
                 NewPlaintextMasterKeyEvent(project=project, masterkey_guid=new_masterkey.guid)
             )
-        elif new_masterkey.encrypted_key_usercred or new_masterkey.encrypted_key_backup:
+        if (
+            not new_masterkey.is_decrypted
+            and (new_masterkey.encrypted_key_usercred or new_masterkey.encrypted_key_backup)
+        ) or (new_masterkey.is_decrypted and not new_masterkey.plaintext_verified and gained_usercred):
             await self._publisher.publish_event(
                 NewEncryptedMasterKeyEvent(project=project, masterkey_guid=new_masterkey.guid)
             )
@@ -232,8 +256,8 @@ class DpapiManager(DpapiManagerProtocol):
     async def upsert_domain_backup_key(self, backup_key: DomainBackupKey, *, project: str) -> int:
         """Add or update a project's domain backup key and decrypt the project's compatible masterkeys.
 
-        This method enforces write-once semantics: once a field is set to a non-NULL value,
-        it cannot be changed to a different value. Fields can only be written once.
+        Re-submitting a stored key merges into it: the key data must match, and a domain controller is kept once
+        set (a submission without one never conflicts, a different one does).
 
         Args:
             backup_key: Domain backup key to add or update
@@ -253,15 +277,10 @@ class DpapiManager(DpapiManagerProtocol):
         # Validate that domain_controller is not an empty string (NULL or non-empty only)
         validate_no_empty_string(backup_key.domain_controller, "domain_controller")
 
-        # Check write-once constraints against existing record
+        # Merge with the stored record: the key data must match, a missing domain controller never conflicts
         existing_list = await self._backup_key_repo.get_backup_keys(guid=backup_key.guid, project=project)
         if existing_list:
-            existing = existing_list[0]
-            conflicts = check_write_once_conflicts(
-                existing,
-                backup_key,
-                fields=["key_data", "domain_controller"],
-            )
+            backup_key, conflicts = merge_backup_key(existing_list[0], backup_key)
             if conflicts:
                 raise WriteOnceViolationError("backup_key", str(backup_key.guid), conflicts)
 

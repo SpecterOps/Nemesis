@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# Render-time checks for generated credentials and Dapr sidecar hardening (audit 2026-11-24, findings #2 and #3).
+# Requires helm and python3 with PyYAML. Run: ./k8s/helm/tests/test_secrets_dapr_render.sh
+set -euo pipefail
+
+CHART="$(cd "$(dirname "${BASH_SOURCE[0]}")/../nemesis" && pwd)"
+REPO="$(cd "$CHART/../../.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+LOGIN='n:$apr1$abcdefgh$AbCdEfGhIjKlMnOpQrStUv'
+
+render() { # render OUTFILE [helm args...]
+  local out=$1
+  shift
+  helm template nemesis "$CHART" --set-string "credentials.basicAuthUsers=$LOGIN" "$@" > "$out"
+}
+
+render "$TMP/full.yaml" --set llm.enabled=true --set jupyter.enabled=true --set monitoring.enabled=true
+render "$TMP/minimal.yaml"
+render "$TMP/full2.yaml" --set llm.enabled=true
+render "$TMP/explicit.yaml" --set llm.enabled=true --set-string credentials.postgres.password=pg-explicit \
+  --set-string credentials.rabbitmq.password=rmq-explicit --set-string credentials.s3.secretKey=s3-explicit \
+  --set-string credentials.chatbotDbPassword=chat-explicit --set-string credentials.daprApiToken=tok-explicit
+# A public default passed explicitly must fail the render
+for setting in credentials.postgres.password=Qwerty12345 credentials.rabbitmq.password=Qwerty12345 \
+  credentials.s3.secretKey=Qwerty12345 credentials.chatbotDbPassword=chatbot_pass_change_me; do
+  name="${setting%%=*}"
+  if render "$TMP/default-$name.yaml" --set-string "$setting" 2> "$TMP/default-$name.err"; then
+    echo "rendered" > "$TMP/default-$name.status"
+  else
+    echo "failed" > "$TMP/default-$name.status"
+  fi
+done
+
+python3 - "$TMP" "$REPO" <<'EOF'
+import json
+import sys
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+import yaml
+
+tmp, repo = Path(sys.argv[1]), Path(sys.argv[2])
+failures = 0
+
+
+def check(desc, cond):
+    global failures
+    print(("ok   - " if cond else "FAIL - ") + desc)
+    failures += 0 if cond else 1
+
+
+def docs(name):
+    return [d for d in yaml.safe_load_all((tmp / name).read_text()) if d]
+
+
+def find(objs, kind, name):
+    return next(d for d in objs if d["kind"] == kind and d["metadata"]["name"] == name)
+
+
+def pods(objs):
+    return [d for d in objs if d["kind"] in ("Deployment", "StatefulSet", "DaemonSet")]
+
+
+def annotations(d):
+    return d["spec"]["template"]["metadata"].get("annotations") or {}
+
+
+full = docs("full.yaml")
+text = (tmp / "full.yaml").read_text()
+secrets = find(full, "Secret", "nemesis-secrets")["stringData"]
+
+# --- #2: no public default credentials; generated ones are long and consistent everywhere ---
+for default in ("Qwerty12345", "chatbot_pass_change_me", "pass456", "admin123"):
+    check(f"no {default} anywhere in the rendered chart", default not in text)
+GENERATED = ("POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY", "CHATBOT_DB_PASSWORD")
+for name in GENERATED:
+    check(f"{name} is generated (48 random characters)", len(secrets[name]) == 48 and secrets[name].isalnum())
+check("generated credentials differ from each other", len({secrets[n] for n in GENERATED}) == len(GENERATED))
+token = find(full, "Secret", "nemesis-dapr-api-token")["stringData"]["token"]
+check("Dapr API token is generated", len(token) == 48 and token not in {secrets[n] for n in GENERATED})
+full2 = find(docs("full2.yaml"), "Secret", "nemesis-secrets")["stringData"]
+check("each render without an installed release generates new values", full2["POSTGRES_PASSWORD"] != secrets["POSTGRES_PASSWORD"])
+
+dapr_file = json.loads(find(full, "Secret", "nemesis-dapr-secrets")["stringData"]["secrets.json"])
+check("Dapr secrets file has the same Postgres password", dapr_file["POSTGRES_PASSWORD"] == secrets["POSTGRES_PASSWORD"])
+check("Dapr secrets file has the same RabbitMQ password", dapr_file["RABBITMQ_PASSWORD"] == secrets["RABBITMQ_PASSWORD"])
+check("Dapr secrets file has the same S3 key", dapr_file["S3_SECRET_KEY"] == secrets["S3_SECRET_KEY"])
+check("Dapr secrets file drops what no app reads through Dapr",
+      "BASIC_AUTH_USERS" not in dapr_file and "CHATBOT_DB_PASSWORD" not in dapr_file)
+check("state store URL carries the generated password",
+      unquote(urlsplit(dapr_file["POSTGRES_STATESTORE_URL"]).password) == secrets["POSTGRES_PASSWORD"])
+check("RabbitMQ connection string carries the generated password",
+      unquote(urlsplit(secrets["RABBITMQ_CONNECTION_STRING"]).password) == secrets["RABBITMQ_PASSWORD"])
+userlist = find(full, "Secret", "pgbouncer-userlist")["stringData"]["userlist.txt"]
+check("pgbouncer userlist has the generated password", f'"{secrets["POSTGRES_PASSWORD"]}"' in userlist)
+
+
+def env_of(objs, kind, name, container):
+    c = next(c for c in find(objs, kind, name)["spec"]["template"]["spec"]["containers"] if c["name"] == container)
+    return {e["name"]: e for e in c.get("env", [])}
+
+
+def from_secret(env, name, secret="nemesis-secrets", key=None):
+    ref = env.get(name, {}).get("valueFrom", {}).get("secretKeyRef", {})
+    return ref.get("name") == secret and ref.get("key") == (key or name)
+
+
+pg_env = env_of(full, "Deployment", "postgres", "postgres")
+check("postgres gets CHATBOT_DB_PASSWORD from the secret", from_secret(pg_env, "CHATBOT_DB_PASSWORD"))
+agents_env = env_of(full, "Deployment", "agents", "agents")
+check("agents gets CHATBOT_DB_PASSWORD from the secret (not a literal)", from_secret(agents_env, "CHATBOT_DB_PASSWORD"))
+init = find(full, "ConfigMap", "postgres-init")["data"]
+check("postgres init sets the chatbot password from the environment",
+      init["03-chatbot-password.sh"] == (repo / "infra/postgres/03-chatbot-password.sh").read_text().rstrip("\n"))
+check("schema has no hardcoded chatbot password", "chatbot_readonly WITH PASSWORD" not in init["01-schema.sql"])
+
+explicit = docs("explicit.yaml")
+ex = find(explicit, "Secret", "nemesis-secrets")["stringData"]
+check("explicit credentials are used as-is",
+      (ex["POSTGRES_PASSWORD"], ex["RABBITMQ_PASSWORD"], ex["S3_SECRET_KEY"], ex["CHATBOT_DB_PASSWORD"])
+      == ("pg-explicit", "rmq-explicit", "s3-explicit", "chat-explicit"))
+check("explicit Dapr API token is used", find(explicit, "Secret", "nemesis-dapr-api-token")["stringData"]["token"] == "tok-explicit")
+for name in ("credentials.postgres.password", "credentials.rabbitmq.password", "credentials.s3.secretKey",
+             "credentials.chatbotDbPassword"):
+    check(f"explicit public default for {name} fails the render",
+          (tmp / f"default-{name}.status").read_text().strip() == "failed"
+          and "public default" in (tmp / f"default-{name}.err").read_text())
+
+# --- #3: every sidecar requires the API token, listens on loopback, and has a scoped secrets API ---
+PG = {"POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_PARAMETERS"}
+S3 = {"S3_ACCESS_KEY", "S3_SECRET_KEY"}
+ALLOWED = {
+    "web-api": PG | S3 | {"RABBITMQ_USER", "RABBITMQ_PASSWORD"},
+    "file-enrichment": PG | S3,
+    "document-conversion": PG | S3,
+    "housekeeping": PG | S3,
+    "alerting": {"HASURA_ADMIN_SECRET"},
+    "agents": PG | S3 | {"HASURA_ADMIN_SECRET", "LITELLM_ADMIN_KEY"},
+    "titus-scanner": set(),
+    "dotnet-service": set(),
+    "decompiler-service": PG | S3,
+    "gotenberg": set(),
+}
+for name, objs in (("full", full), ("minimal", docs("minimal.yaml"))):
+    dapr_pods = [d for d in pods(objs) if annotations(d).get("dapr.io/enabled") == "true"]
+    app_ids = {annotations(d)["dapr.io/app-id"] for d in dapr_pods}
+    check(f"{name}: found the Dapr-enabled pods", app_ids >= set(ALLOWED) - {"agents"})
+    configs = {d["metadata"]["name"]: d for d in objs if d["kind"] == "Configuration"}
+    for d in dapr_pods:
+        ann, app = annotations(d), annotations(d)["dapr.io/app-id"]
+        check(f"{name}/{app}: sidecar requires the API token", ann.get("dapr.io/api-token-secret") == "nemesis-dapr-api-token")
+        check(f"{name}/{app}: sidecar API on loopback only", ann.get("dapr.io/sidecar-listen-addresses") == "[::1],127.0.0.1")
+        containers = d["spec"]["template"]["spec"]["containers"]
+        token_env = [c["name"] for c in containers
+                     if from_secret({e["name"]: e for e in c.get("env", [])}, "DAPR_API_TOKEN", "nemesis-dapr-api-token", "token")]
+        if app == "gotenberg":
+            check(f"{name}/gotenberg: the renderer gets no Dapr API token", not token_env)
+        else:
+            check(f"{name}/{app}: app container sends the API token (DAPR_API_TOKEN)", len(token_env) == 1)
+        config = configs.get(ann["dapr.io/config"])
+        check(f"{name}/{app}: its Dapr Configuration exists", config is not None)
+        if config is None:
+            continue
+        scopes = {s["storeName"]: s for s in config["spec"].get("secrets", {}).get("scopes", [])}
+        store = scopes.get("nemesis-secret-store", {})
+        check(f"{name}/{app}: secrets API denies by default", store.get("defaultAccess") == "deny")
+        check(f"{name}/{app}: secrets API allows only what the app reads",
+              set(store.get("allowedSecrets") or []) == ALLOWED[app])
+        check(f"{name}/{app}: built-in Kubernetes secret store denied",
+              scopes.get("kubernetes", {}).get("defaultAccess") == "deny")
+    readers = {
+        annotations(d)["dapr.io/app-id"] for d in dapr_pods
+        if "HASURA_ADMIN_SECRET" in (configs[annotations(d)["dapr.io/config"]]["spec"]["secrets"]["scopes"][0].get("allowedSecrets") or [])
+    }
+    check(f"{name}: only alerting and agents may read the Hasura admin secret", readers <= {"alerting", "agents"})
+    check(f"{name}: no Service exposes a Dapr API port",
+          not any(p.get("port") in (3500, 50001) for d in objs if d["kind"] == "Service" for p in d["spec"].get("ports", [])))
+
+if failures:
+    print(f"{failures} check(s) failed")
+    sys.exit(1)
+print("All checks passed")
+EOF

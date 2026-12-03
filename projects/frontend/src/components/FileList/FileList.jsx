@@ -1,7 +1,7 @@
 import { CheckCell, CheckHeaderCell, LIST_ROW_HEIGHT, SortableHeader, listRowClassName } from '@/components/shared/ListTable';
 import Tooltip from '@/components/shared/Tooltip2';
 import { useUser } from '@/contexts/UserContext';
-import { fetchPage, forEachIdChunk, hasuraRequest, isEditableTarget } from '@/hooks/pagedList';
+import { fetchPage, forEachIdChunk, hasuraRequest, isEditableTarget, isKeyboardFocusedControl } from '@/hooks/pagedList';
 import { useBulkAction } from '@/hooks/useBulkAction';
 import { usePagedList } from '@/hooks/usePagedList';
 import { AlertTriangle, ChevronDown, Eye, Search, Tag, X } from 'lucide-react';
@@ -10,6 +10,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import { FILES_PAGE_SIZE, FILE_SORT_COLUMNS, buildFilesOrderBy, buildFilesWhere } from './fileQuery';
 import BulkActionBar from './BulkActionBar';
 import PaginationControls from './PaginationControls';
+import { keyboardFocusedElement } from '@/utils/inputModality';
 
 const ROW_HEIGHT = LIST_ROW_HEIGHT;
 const PAGE_SIZE = FILES_PAGE_SIZE;
@@ -420,7 +421,8 @@ const FileList = () => {
 
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if (isEditableTarget(e.target)) return;
+      if (e.defaultPrevented || e.isComposing) return;
+      if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
       if (keyState.current.bulkAction.handleKey(e)) return;
       const n = nav.current;
       const l = listRef.current;
@@ -448,7 +450,12 @@ const FileList = () => {
       }
 
       if (!n.triage) return;
-      if (!['ArrowUp', 'ArrowDown', 'Escape', 'ArrowRight', 'v', ' '].includes(e.key)) return;
+      if (!['ArrowUp', 'ArrowDown', 'Escape', 'ArrowRight', 'Enter', 'v', ' '].includes(e.key)) return;
+      // Browser shortcuts (Alt+←/→, Ctrl+…) aren't triage keys; Shift+↑/↓ extends the selection
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      // A button or link focused from the keyboard keeps Space/Enter (one that was just clicked doesn't)
+      const kbd = keyboardFocusedElement();
+      if ((e.key === ' ' || e.key === 'Enter') && (isKeyboardFocusedControl(e.target, kbd) || isKeyboardFocusedControl(document.activeElement, kbd))) return;
       e.preventDefault();
       const { key, shiftKey } = e;
 
@@ -472,6 +479,7 @@ const FileList = () => {
             }
             break;
           case 'ArrowRight':
+          case 'Enter':
             if (row) keyState.current.openFile(row);
             break;
           case ' ':

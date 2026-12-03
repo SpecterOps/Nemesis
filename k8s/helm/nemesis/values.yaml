@@ -16,16 +16,27 @@ global:
 # ============================================
 # Credentials
 # ============================================
+# Passwords left empty are generated on install and kept across upgrades (stored in the nemesis-secrets Secret);
+# read one back with, e.g.
+#   kubectl get secret nemesis-secrets -n <namespace> -o jsonpath='{.data.RABBITMQ_PASSWORD}' | base64 -d
+# Postgres and RabbitMQ keep the password they were first started with (in their volumes): don't change one later.
 credentials:
   postgres:
     user: nemesis
-    password: Qwerty12345
+    password: ""
   rabbitmq:
+    # The RabbitMQ UI (/rabbitmq/, after the Nemesis login) logs in with this account
     user: nemesis
-    password: Qwerty12345
+    password: ""
+  # The object store's keys. The bundled SeaweedFS: the secret key is generated when empty. An external store
+  # (storage.backend "s3"): both must be the store's own credentials.
   s3:
     accessKey: nemesis
-    secretKey: Qwerty12345
+    secretKey: ""
+  # Password of chatbot_readonly, the chatbot's (llm.enabled) read-only Postgres role
+  chatbotDbPassword: ""
+  # Token the apps send to their Dapr sidecars (stored in the nemesis-dapr-api-token Secret)
+  daprApiToken: ""
   hasura:
     # Leave empty to generate a random secret on install (kept across upgrades); read it back with
     #   kubectl get secret nemesis-secrets -n <namespace> -o jsonpath='{.data.HASURA_ADMIN_SECRET}' | base64 -d
@@ -38,9 +49,21 @@ credentials:
     # Encrypts provider credentials LiteLLM stores in its database. Leave empty to generate one on install;
     # never change it after models are added in the LiteLLM UI.
     saltKey: ""
-  # Basic auth users for Traefik (htpasswd format)
-  # Default: n:n
-  basicAuthUsers: "n:$apr1$bcQYJ0ci$QLOjnsYcpoauiEZ5VcXBi/"
+  # The Nemesis login: comma-separated user:hash entries in htpasswd format. There is no default: left empty,
+  # an upgrade keeps the login already installed, and a first install fails unless k8s/scripts/deploy.sh
+  # generated one (it does, and stores the password in the nemesis-login secret). Use apr1 (MD5) hashes, not
+  # bcrypt: Traefik checks the hash on every request, and bcrypt costs ~50 ms of CPU each. To make one:
+  #   printf 'n:%s' "$(openssl passwd -apr1 'your-password')"
+  basicAuthUsers: ""
+  # Passwords of the egress proxy's users, one per client role (stored in the nemesis-egress-proxy Secret). Leave
+  # empty to generate random ones on install (kept across upgrades).
+  egressProxy:
+    llmPassword: ""
+    alertingPassword: ""
+    titusPassword: ""
+    jupyterPassword: ""
+    symbolsPassword: ""
+    storagePassword: ""
 
 # ============================================
 # Nemesis settings
@@ -49,7 +72,8 @@ nemesis:
   url: "https://localhost:7443/"
   port: 7443
   logLevel: INFO
-  defaultExpirationDays: 100
+  # Days before uploaded files expire (web-api's default for uploads, housekeeping's cleanup)
+  defaultExpirationDays: "100"
 
 # ============================================
 # Monitoring Stack
@@ -76,7 +100,7 @@ monitoring:
   grafana:
     image:
       repository: grafana/grafana
-      tag: "13.3.1"
+      tag: "13.3.2"
     port: 3000
     storage:
       size: 5Gi
@@ -96,7 +120,7 @@ monitoring:
   loki:
     image:
       repository: grafana/loki
-      tag: "3.7.10"
+      tag: "3.7.11"
     port: 3100
     storage:
       size: 10Gi
@@ -109,10 +133,11 @@ monitoring:
         cpu: "1"
         memory: 1Gi
 
-  promtail:
+  # Ships container logs to Loki (replaces Promtail); reads the node's pod log files, no Kubernetes API access
+  alloy:
     image:
-      repository: grafana/promtail
-      tag: "3.6.11"
+      repository: grafana/alloy
+      tag: "v1.22.0"
     resources:
       requests:
         cpu: 50m
@@ -140,7 +165,7 @@ monitoring:
   otelCollector:
     image:
       repository: otel/opentelemetry-collector
-      tag: "0.165.0"
+      tag: "0.166.0"
     resources:
       requests:
         cpu: 100m
@@ -201,7 +226,8 @@ llm:
       dotnetAnalysisRunTokensLimit: "1000000"
       triageConsensusThreshold: "3"
       mcpMaxResults: "100"
-      chatbotDbPassword: chatbot_pass_change_me
+      # Trace LLM calls to Phoenix (deployed with llm.enabled)
+      phoenixEnabled: "false"
     resources:
       requests:
         cpu: 250m
@@ -213,7 +239,7 @@ llm:
   litellm:
     image:
       repository: ghcr.io/berriai/litellm
-      tag: "v1.110.2"
+      tag: "v1.111.0"
     port: 4000
     env:
       storeModelInDb: "True"
@@ -232,7 +258,7 @@ llm:
   phoenix:
     image:
       repository: arizephoenix/phoenix
-      tag: "22.0.1"
+      tag: "22.1.0"
     port: 6006
     storage:
       size: 5Gi
@@ -307,7 +333,7 @@ pgbouncer:
     # values-dev.yaml overrides the registry accordingly.
     registry: "ghcr.io"
     repository: cloudnative-pg/pgbouncer
-    tag: "1.26.1-202611051526-trixie"
+    tag: "1.26.1-202611251233-trixie"
   replicas: 1
   port: 5432
   poolMode: transaction
@@ -346,13 +372,28 @@ rabbitmq:
 # ============================================
 # SeaweedFS (S3-compatible object storage)
 # ============================================
+# ============================================
+# Object storage (uploaded files and their derived files)
+# ============================================
+storage:
+  # "seaweedfs": the bundled SeaweedFS (seaweedfs: below), or "s3": an external S3-compatible store (AWS S3, MinIO,
+  # Ceph, R2, ...) reached through the egress proxy's storage listener (egressProxy.storagePort). Nothing is
+  # migrated between them: switch on a fresh install.
+  backend: seaweedfs
+  s3:
+    # backend "s3": the store's S3 endpoint URL, http:// or https:// (certificates are verified), a host and an optional
+    # port, e.g. "https://s3.us-east-1.amazonaws.com" or "http://10.0.0.5:9000" (a MinIO on the LAN)
+    endpoint: ""
+    # The signing region (AWS: the bucket's region)
+    region: us-east-1
+    # The bucket for Nemesis's files: the bundled store creates it; on an external store it must already exist
+    bucket: files
+
+# The bundled object store (storage.backend "seaweedfs")
 seaweedfs:
   image:
     repository: chrislusf/seaweedfs
     tag: "4.55"
-  buckets:
-    - files
-    - loki-data
   storage:
     size: 50Gi
     storageClass: ""
@@ -398,20 +439,36 @@ ingress:
 dapr:
   sidecarImage: "daprio/daprd:1.19.2"
   logLevel: warn
+  # Pubsub delivery retries (templates/dapr/resiliency.yaml): a failing subscriber is retried with exponential backoff
+  # up to maxRetries, capped at maxInterval apart, then the message is dead-lettered (queues named dlq-*), never
+  # requeued forever
+  resiliency:
+    maxRetries: 15
+    maxInterval: 60s
   # Pubsub prefetch counts (per component)
   pubsub:
     files:
-      prefetchCount: "100"
+      # About 2x fileEnrichment.env.maxParallelWorkflows. KEDA's RabbitMQ scaler counts only messages still in the
+      # queue, so a pod that prefetches more hides the backlog: a burst it holds never scales out, and new pods can't
+      # take the files it already holds. (100 vs 10 made no measurable difference with replicas already running.)
+      prefetchCount: "10"
     alerting:
       prefetchCount: "25"
     documentConversion:
-      prefetchCount: "50"
+      # About 2x documentConversion workers; more would wait past RabbitMQ's consumer_timeout behind slow conversions
+      prefetchCount: "10"
+    decompiler:
+      # One at a time: a decompilation takes up to decompilerService.env.timeoutSeconds (20 min), and a prefetched
+      # message waiting behind it would exceed RabbitMQ's 30-minute consumer_timeout
+      prefetchCount: "1"
     dotnet:
-      prefetchCount: "25"
+      # dotnet-service runs one assembly at a time (maxConcurrency 1): one running, one ready
+      prefetchCount: "2"
     dpapi:
       prefetchCount: "25"
     titus:
-      prefetchCount: "100"
+      # = titusScanner.env.bulkMaxMessages: one bulk batch at a time (acked only when all of it is scanned)
+      prefetchCount: "10"
     workflowMonitor:
       prefetchCount: "25"
 
@@ -439,9 +496,13 @@ webApi:
   port: 8000
   dapr:
     appId: web-api
-    config: dapr-config
+    config: web-api-config
   env:
-    defaultExpirationDays: "100"
+    # Low storage warning in the UI: shown while a SeaweedFS data disk has less than this percent free
+    diskSpaceAlertsEnabled: "true"
+    diskSpaceAlertThresholdPercent: "5"
+    # The bundled SeaweedFS's Prometheus endpoint the banner reads (disabled for an external store)
+    seaweedfsMetricsUrl: http://seaweedfs:9324/metrics
   resources:
     requests:
       cpu: 100m
@@ -464,8 +525,19 @@ fileEnrichment:
   env:
     enablePiiDetection: "false"
     piiDetectionThreshold: "0.7"
+    maxExtractionNestingLevel: "8"
+    # Seconds one enrichment module may run on a file before it is abandoned
+    moduleTimeoutSeconds: "180"
+    # Enrichment module calls that run at the same time (one worker thread each)
+    moduleWorkers: "8"
     maxParallelWorkflows: "5"
     maxWorkflowExecutionTime: "300"
+    workflowRuntimeLogLevel: WARNING
+    workflowClientLogLevel: WARNING
+  # Other file-enrichment settings as NAME: value, e.g. parser limits (see docs/enrichment_configuration.md):
+  #   LSASS_PARSE_TIMEOUT_SECONDS: "150"
+  #   DPAPI_MAX_MASTERKEY_ITERATIONS: "100000"
+  extraEnv: {}
   resources:
     requests:
       cpu: 500m
@@ -527,7 +599,7 @@ titusScanner:
     disabledRules: "np.s3.1,np.s3.2,np.linkedin.3,kingfisher.jira.1"
     pubsubName: titus
     outputTopic: titus_output
-    bulkMaxMessages: "100"
+    bulkMaxMessages: "10"
     bulkMaxAwaitDurationMs: "1000"
   resources:
     requests:
@@ -556,6 +628,41 @@ dotnetService:
       cpu: "1"
       memory: 1Gi
 
+# On-demand decompilation (projects/decompiler_service): symbols from the symbol stores through the egress proxy (role
+# symbols), then kuna
+decompilerService:
+  image:
+    registry: ""
+    repository: decompiler-service
+    tag: latest
+  replicas: 1
+  port: 8000
+  dapr:
+    appId: decompiler-service
+    config: decompiler-service-config
+    # No app-max-concurrency: GET /decompilers must answer while a run is in progress. Runs are limited by the
+    # decompiler pubsub's prefetchCount (1) and env.maxConcurrent.
+  env:
+    decompilers: "kuna"
+    maxConcurrent: "1"
+    timeoutSeconds: "1200"
+    jobs: "2"
+    maxFunctionSeconds: "60"
+    # JSON list of symbol stores to add at startup, e.g.
+    # '[{"name": "Microsoft", "url": "https://msdl.microsoft.com/download/symbols", "enabled": true, "priority": 10}]'
+    # (also allow their hosts in egressProxy.allow.symbols). Empty: Microsoft's public store, enabled; "[]": none
+    symbolStores: ""
+    symbolMaxPdbMb: "1024"
+    # PDBs from symbol stores are cached on the pod (emptyDir), never stored in Nemesis
+    pdbCacheMb: "4096"
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+
 alerting:
   image:
     registry: ""
@@ -565,7 +672,7 @@ alerting:
   port: 8000
   dapr:
     appId: alerting
-    config: dapr-config
+    config: alerting-config
   env:
     appriseUrls: ""
   resources:
@@ -584,9 +691,9 @@ housekeeping:
   replicas: 1
   dapr:
     appId: housekeeping
-    config: dapr-config
+    config: housekeeping-config
   env:
-    cleanupSchedule: "*/3 * * * *"
+    cleanupSchedule: "*/5 * * * *"
   resources:
     requests:
       cpu: 100m
@@ -598,20 +705,125 @@ housekeeping:
 gotenberg:
   image:
     repository: gotenberg/gotenberg
-    tag: "9.9.3"
+    tag: "9.10.3"
   replicas: 1
   port: 3000
   metricsPort: 9464
   env:
     apiTimeout: "180s"
     libreofficeRestartAfter: "5"
+  # Writable scratch space on a read-only root filesystem (emptyDir, in memory: it counts against the memory limit)
+  # /tmp: uploads, conversion output, the LibreOffice profile and Chromium's user data dir
+  tmpSizeLimit: 512Mi
+  # $HOME (/home/gotenberg): Chromium's crash reports dir and the fontconfig cache
+  homeSizeLimit: 64Mi
   resources:
     requests:
       cpu: 100m
       memory: 256Mi
     limits:
       cpu: "1"
-      memory: 1Gi
+      memory: 2Gi
+
+# ============================================
+# Egress proxy (docs/network.md)
+# ============================================
+# The only way out to the internet for Nemesis pods: an authenticated HTTP forward proxy (VEY vey-proxy; CONNECT for
+# HTTPS, no TLS interception). LiteLLM, alerting (Apprise), Jupyter and Titus secret validation use it, each as its
+# own user that may only reach the destinations allowed below; destinations that resolve to private, loopback,
+# link-local or CGNAT addresses (cluster services, cloud metadata, the LAN) are always refused. Every request is
+# logged to stdout. With networkPolicies.egress.restrict, the proxy is the only pod allowed to reach the internet.
+egressProxy:
+  enabled: true
+  image:
+    repository: ghcr.io/vey-oss/vey-proxy
+    # The Debian image: the Alpine build of this release dies with SIGILL on x86-64 CPUs without AVX2
+    tag: "1.15.2-debian"
+  port: 3128
+  # Destination ports every role may reach
+  allowedPorts: [443, 80]
+  # An external object store (storage.backend "s3") is reached through its own listener, which may reach private (LAN)
+  # addresses, but only the hosts in allow.storage (default: storage.s3.endpoint's host) on storagePorts (default: the
+  # endpoint's port)
+  storagePort: 3129
+  storagePorts: []
+  # Destinations per role: comma-separated host names, "*.example.com" (example.com and its subdomains) or "*"
+  # (any public destination). Empty: nothing.
+  allow:
+    # LiteLLM's model providers, e.g. "api.openai.com,api.anthropic.com,*.openai.azure.com" or, for the default
+    # Bedrock model, "bedrock-runtime.us-east-1.amazonaws.com"
+    llm: ""
+    # Apprise's notification services (alerting.env.appriseUrls), e.g. "hooks.slack.com,discord.com"
+    alerting: ""
+    # Titus secret validation calls many services' APIs; the titus user exists only with
+    # titusScanner.env.enableValidation "true"
+    titus: ""
+    # pip in Jupyter
+    jupyter: "pypi.org,files.pythonhosted.org"
+    # Symbol stores the decompiler service queries for PDBs (decompilerService.env.symbolStores and the Settings
+    # page): their hosts and the hosts they redirect downloads to ("~^regex$" entries match host names). Default:
+    # Microsoft's public store (seeded and enabled by default) and the Azure blob shards it redirects downloads to:
+    # exactly the storage accounts that exist (vsblobprodscussu1shard1-24, vsblobprodscussu5shard1-90)
+    symbols: 'msdl.microsoft.com,~^vsblobprodscussu(1shard([1-9]|1[0-9]|2[0-4])|5shard([1-9]|[1-8][0-9]|90))\.blob\.core\.windows\.net$'
+    # An external object store (storage.backend "s3"): exact host names or IPv4 addresses only (default: the endpoint's
+    # host)
+    storage: ""
+  # Never reached by the proxy's NetworkPolicy (the proxy refuses these resolved addresses itself as well)
+  blockedCidrs:
+    - 0.0.0.0/8
+    - 10.0.0.0/8
+    - 100.64.0.0/10
+    - 127.0.0.0/8
+    - 169.254.0.0/16
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+    - 224.0.0.0/4
+    - 240.0.0.0/4
+  resources:
+    requests:
+      cpu: 50m
+      memory: 32Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
+
+# ============================================
+# Internal DNS resolver (docs/kubernetes.md)
+# ============================================
+# Every Nemesis pod but the egress proxy resolves names through this CoreDNS, which answers only cluster names
+# (Services in the release namespace and internalDns.namespaces, reverse lookups of their addresses) and refuses
+# everything else: it forwards nothing upstream, so a compromised pod can't tunnel data out through DNS queries. The
+# egress proxy alone keeps the cluster DNS (it resolves the allowed internet destinations). With
+# networkPolicies.enabled, pods may send DNS only to this resolver, and only it and the egress proxy reach kube-dns.
+# false: every pod uses the cluster DNS again (dnsPolicy ClusterFirst).
+internalDns:
+  enabled: true
+  image:
+    repository: coredns/coredns
+    tag: "1.13.1"
+  replicas: 2
+  # Fixed ClusterIP of its Service, which the pods' dnsConfig names: a free address inside the cluster's service
+  # CIDR. Empty: the address the installed Service already has, else the kube-dns Service's address with the last
+  # octet replaced by 53 (k3s/k3d 10.43.0.10 -> 10.43.0.53; EKS 172.20.0.10 -> 172.20.0.53 or 10.100.0.10 ->
+  # 10.100.0.53), else (no cluster access, e.g. helm template) fallbackClusterIP, k3s's default service CIDR.
+  clusterIP: ""
+  fallbackClusterIP: "10.43.0.53"
+  clusterDomain: cluster.local
+  # Other namespaces whose names it answers: the Dapr control plane (sentry, operator, placement, scheduler) that the
+  # sidecars dial
+  namespaces: [dapr-system]
+  # Its route to the Kubernetes API server (the kubernetes plugin watches Services, EndpointSlices and Namespaces):
+  # narrow the CIDRs to the API server's addresses where they are known
+  apiServer:
+    cidrs: ["0.0.0.0/0"]
+    ports: [443, 6443]
+  resources:
+    requests:
+      cpu: 50m
+      memory: 32Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
 
 frontend:
   image:
@@ -706,3 +918,74 @@ autoscaling:
     scaleUpStabilization: 30
     # Seconds CPU must stay below threshold before removing a replica
     scaleDownStabilization: 30
+
+# ============================================
+# Network policies (templates/security/networkpolicies.yaml)
+# ============================================
+# Default-deny ingress for the namespace plus one allow per edge Nemesis uses (see the matrix in the
+# template). Needs a CNI that enforces NetworkPolicy: k3s/k3d (kube-router, on by default), Calico,
+# Cilium, or the EKS VPC CNI with enableNetworkPolicy=true. Elsewhere the objects are ignored.
+networkPolicies:
+  enabled: true
+  # Where the ingress controller (Traefik) runs; k8s/scripts/setup-cluster-*.sh install it in kube-system
+  ingressController:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: kube-system
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: traefik
+  # Extra peers (NetworkPolicyPeer list) allowed to reach every service Traefik routes to, e.g.
+  #   - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+  #   - ipBlock: {cidr: 10.0.0.0/8}
+  extraIngressFrom: []
+  # KEDA's operator reads RabbitMQ queue lengths over AMQP
+  keda:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: keda
+  daprControlPlane:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: dapr-system
+    # Pod ports Gotenberg's sidecar may reach there (the other sidecars reach the whole namespace): dapr-sentry
+    # 50001, dapr-operator 6500, dapr-scheduler-server 50006 (Dapr 1.19; the Scheduler also serves actor placement)
+    ports: [50001, 6500, 50006]
+  dapr:
+    # Sidecar-to-sidecar port (service invocation, workflow actors) and sidecar metrics port
+    internalGrpcPort: 50002
+    metricsPort: 9090
+  # The cluster DNS: only the egress proxy uses it with internalDns.enabled (the other pods use the internal resolver)
+  dns:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: kube-system
+    podSelector:
+      matchLabels:
+        k8s-app: kube-dns
+  # Let `helm test` reach each Service port
+  allowHelmTest: true
+  egress:
+    # Parser pods (file-enrichment, document-conversion, titus-scanner, dotnet-service) may only reach this
+    # namespace (Titus secret validation goes out through the egress proxy), the Dapr control plane and DNS; gotenberg
+    # only DNS, its sidecar's Dapr control plane ports (daprControlPlane.ports) and otel-collector
+    restrict: true
+    # CIDRs every restricted pod may also reach (e.g. NodeLocal DNSCache 169.254.20.10/32)
+    extraCidrs: []
+    # With egressProxy.enabled, the pods that used to reach the internet directly (alerting, Jupyter, LiteLLM,
+    # Phoenix, agents) are restricted the same way: this namespace (the egress proxy included), DNS and, for Dapr
+    # apps, the Dapr control plane. Only the egress proxy reaches the internet (egressProxy.blockedCidrs excluded).
+    # Extra NetworkPolicyEgressRule entries per pod, e.g. a direct route for one pod:
+    #   alerting: [{to: [{ipBlock: {cidr: 203.0.113.10/32}}], ports: [{port: 587}]}]
+    extraRules:
+      fileEnrichment: []
+      documentConversion: []
+      titusScanner: []
+      dotnetService: []
+      decompilerService: []
+      gotenberg: []
+      alerting: []
+      jupyter: []
+      litellm: []
+      phoenix: []
+      agents: []

@@ -1,133 +1,129 @@
-"""Tests for publish_findings alert building, specifically raw_data JSON parsing."""
+"""publish_alerts_for_findings claims new findings and publishes one FindingAlert each (alerting builds the message)."""
 
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID
+
+import pytest
+from common.models import FindingAlert
+
+with patch("common.storage.StorageS3", MagicMock()):
+    import file_enrichment.activities.publish_findings as publish_findings
+
+OBJECT_ID = UUID("00000000-0000-0000-0000-0000000000ab")
 
 
-class TestRawDataParsing:
-    """Test that raw_data from asyncpg (which may be a JSON string) is handled correctly."""
+def _row(finding_name="titus_secret", raw_data=None, **over):
+    return {
+        "finding_id": 7,
+        "finding_name": finding_name,
+        "category": "credential",
+        "severity": 9,
+        "origin_name": "titus",
+        "raw_data": raw_data,
+        **over,
+    }
 
-    def _extract_titus_info(self, raw_data):
-        """Simulate the raw_data processing logic from publish_alerts_for_findings."""
-        if isinstance(raw_data, str):
-            raw_data = json.loads(raw_data)
 
-        rule_message = ""
-        validation_message = ""
-        try:
-            if raw_data and "match" in raw_data and "rule_name" in raw_data["match"]:
-                rule_name = raw_data["match"]["rule_name"]
-                rule_id = raw_data["match"].get("rule_id", "")
-                rule_id_suffix = f" (`{rule_id}`)" if rule_id else ""
-                rule_message = f"- *Rule name:* {rule_name}{rule_id_suffix}\n"
-            if raw_data and "match" in raw_data and raw_data["match"].get("validation_result"):
-                vr = raw_data["match"]["validation_result"]
-                status = vr.get("status", "undetermined")
-                status_label = {
-                    "valid": "CONFIRMED ACTIVE",
-                    "invalid": "INACTIVE",
-                    "undetermined": "UNVERIFIED",
-                }.get(status, "UNVERIFIED")
-                validation_message = f"- *Validation:* {status_label}\n"
-        except (json.JSONDecodeError, KeyError, TypeError):
-            pass
-
-        return rule_message, validation_message
+class TestTitusDetails:
+    """Rule and validation details come from raw_data, which asyncpg may return as a JSON string."""
 
     def test_raw_data_as_dict(self):
-        """raw_data already parsed as dict (normal case)."""
-        raw_data = {
-            "match": {
-                "rule_name": "AWS Access Key",
-                "rule_id": "aws-key-001",
-                "validation_result": {"status": "valid"},
-            }
+        raw = {
+            "match": {"rule_name": "AWS Access Key", "rule_id": "aws-key-001", "validation_result": {"status": "valid"}}
         }
-        rule_msg, val_msg = self._extract_titus_info(raw_data)
-        assert "AWS Access Key" in rule_msg
-        assert "aws-key-001" in rule_msg
-        assert "CONFIRMED ACTIVE" in val_msg
+        assert publish_findings._titus_details(raw) == ("AWS Access Key", "aws-key-001", "valid")
 
     def test_raw_data_as_json_string(self):
-        """raw_data as JSON string (asyncpg returning string for JSONB after json.dumps INSERT)."""
-        raw_data_dict = {
-            "match": {
-                "rule_name": "GitHub Token",
-                "rule_id": "gh-token-001",
-                "validation_result": {"status": "invalid"},
-            }
-        }
-        raw_data = json.dumps(raw_data_dict)
-        rule_msg, val_msg = self._extract_titus_info(raw_data)
-        assert "GitHub Token" in rule_msg
-        assert "INACTIVE" in val_msg
+        raw = json.dumps({"match": {"rule_name": "GitHub Token", "validation_result": {"status": "invalid"}}})
+        assert publish_findings._titus_details(raw) == ("GitHub Token", None, "invalid")
 
-    def test_raw_data_as_json_string_without_match(self):
-        """raw_data as JSON string but no 'match' key — should not error."""
-        raw_data = json.dumps({"some_other_key": "value"})
-        rule_msg, val_msg = self._extract_titus_info(raw_data)
-        assert rule_msg == ""
-        assert val_msg == ""
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            json.dumps({"some_other_key": "value"}),
+            None,
+            {},
+            json.dumps(json.dumps({"match": {"rule_name": "Test Rule"}})),  # double-encoded
+            "not json",
+            {"match": "not an object"},
+        ],
+    )
+    def test_no_details(self, raw):
+        assert publish_findings._titus_details(raw) == (None, None, None)
 
-    def test_raw_data_none(self):
-        """raw_data is None — should not error."""
-        rule_msg, val_msg = self._extract_titus_info(None)
-        assert rule_msg == ""
-        assert val_msg == ""
+    @pytest.mark.parametrize(
+        ("validation", "expected"),
+        [
+            ({"status": "undetermined"}, "undetermined"),
+            ({"confidence": 0.5}, "undetermined"),  # no status
+            ({"status": "something-new"}, "undetermined"),
+            ({}, None),  # empty result: no validation line, as before
+            (None, None),
+        ],
+    )
+    def test_validation_status(self, validation, expected):
+        assert (
+            publish_findings._titus_details({"match": {"rule_name": "R", "validation_result": validation}})[2]
+            == expected
+        )
 
-    def test_raw_data_empty_dict(self):
-        """raw_data is empty dict."""
-        rule_msg, val_msg = self._extract_titus_info({})
-        assert rule_msg == ""
-        assert val_msg == ""
+    def test_empty_rule_id_is_none(self):
+        assert publish_findings._titus_details({"match": {"rule_name": "R", "rule_id": ""}}) == ("R", None, None)
 
-    def test_raw_data_double_encoded_json(self):
-        """raw_data double-encoded (json.dumps of a json string) — should handle gracefully."""
-        raw_data_dict = {"match": {"rule_name": "Test Rule"}}
-        double_encoded = json.dumps(json.dumps(raw_data_dict))
-        # After one json.loads, it's still a string; should be caught by except
-        rule_msg, val_msg = self._extract_titus_info(double_encoded)
-        # After first parse it's a string, second "match" in raw_data does substring,
-        # then raw_data["match"] raises TypeError, caught by except clause
-        assert rule_msg == ""
-        assert val_msg == ""
 
-    def test_raw_data_with_validation_undetermined(self):
-        """raw_data with undetermined validation status."""
-        raw_data = json.dumps({"match": {"rule_name": "Slack Token", "validation_result": {"status": "undetermined"}}})
-        rule_msg, val_msg = self._extract_titus_info(raw_data)
-        assert "Slack Token" in rule_msg
-        assert "UNVERIFIED" in val_msg
+class TestFindingAlert:
+    def test_titus_finding_carries_rule_details(self):
+        raw = {"match": {"rule_name": "AWS", "rule_id": "np.aws.6", "validation_result": {"status": "valid"}}}
+        alert = publish_findings.finding_alert(_row(raw_data=raw), OBJECT_ID, "C:/loot/a.txt")
+        assert alert == FindingAlert(
+            finding_id=7,
+            finding_name="titus_secret",
+            category="credential",
+            severity=9,
+            origin_name="titus",
+            object_id=OBJECT_ID,
+            file_path="C:/loot/a.txt",
+            rule_name="AWS",
+            rule_id="np.aws.6",
+            validation_status="valid",
+        )
+
+    def test_other_findings_have_no_rule_details(self):
+        raw = {"match": {"rule_name": "looks like titus"}}
+        alert = publish_findings.finding_alert(
+            _row("yara_match", raw, category="yara_match", origin_name="yara_scanner"), OBJECT_ID, "/a"
+        )
+        assert (alert.rule_name, alert.rule_id, alert.validation_status) == (None, None, None)
+
+    def test_invalid_category_is_rejected(self):
+        with pytest.raises(ValueError):
+            publish_findings.finding_alert(_row(category="not-a-category"), OBJECT_ID, "/a")
 
 
 # --- publish_alerts_for_findings itself (storage, Dapr and Postgres mocked) ---
 
-import asyncio  # noqa: E402
-from types import SimpleNamespace  # noqa: E402
-from unittest.mock import AsyncMock, MagicMock, patch  # noqa: E402
-
-import pytest  # noqa: E402
-
-with patch("common.storage.StorageS3", MagicMock()):
-    import file_enrichment.activities.publish_findings as publish_findings  # noqa: E402
-
 
 class _Pool:
-    """asyncpg-like pool that records how many connections are checked out."""
+    """asyncpg-like pool returning `rows` from the claim and recording released claims."""
 
     def __init__(self, rows):
         self.rows = rows
-        self.in_use = 0
+        self.released = []
 
     def acquire(self):
         pool = self
 
         class _Conn:
             async def __aenter__(self):
-                pool.in_use += 1
-                return SimpleNamespace(fetch=AsyncMock(return_value=pool.rows))
+                async def execute(query, finding_id):
+                    pool.released.append(finding_id)
+
+                return SimpleNamespace(fetch=AsyncMock(return_value=pool.rows), execute=execute)
 
             async def __aexit__(self, *exc):
-                pool.in_use -= 1
+                return False
 
         return _Conn()
 
@@ -135,78 +131,67 @@ class _Pool:
 @pytest.fixture
 def wired(monkeypatch):
     rows = [
-        {
-            "finding_name": "titus_aws",
-            "category": "credential",
-            "severity": 9,
-            "origin_name": "titus",
-            "raw_data": "{}",
-        },
-        {"finding_name": "yara_x", "category": "yara_match", "severity": 5, "origin_name": "yara", "raw_data": None},
+        _row(raw_data=json.dumps({"match": {"rule_name": "AWS", "rule_id": "np.aws.6"}})),
+        _row("yara_x", None, finding_id=8, category="yara_match", severity=5, origin_name="yara"),
     ]
     pool = _Pool(rows)
     monkeypatch.setattr(publish_findings.global_vars, "asyncpg_pool", pool)
     monkeypatch.setattr(
         publish_findings,
         "get_file_enriched_async",
-        AsyncMock(return_value=SimpleNamespace(path="C:/loot/a.txt", object_id="obj-1")),
+        AsyncMock(return_value=SimpleNamespace(path="C:/loot/a.txt", object_id=OBJECT_ID)),
     )
     dapr = MagicMock()
     dapr.publish_event = AsyncMock()
-    dapr.__aenter__ = AsyncMock(return_value=dapr)
-    dapr.__aexit__ = AsyncMock(return_value=False)
-    monkeypatch.setattr(publish_findings, "DaprClient", MagicMock(return_value=dapr))
+    monkeypatch.setattr(publish_findings.global_vars, "dapr_client", dapr)
     return pool, dapr
 
 
-@pytest.mark.asyncio
-async def test_connection_is_released_before_the_llm_check(wired, monkeypatch):
-    pool, dapr = wired
-    seen = {}
-
-    async def llm_check():
-        seen["in_use"] = pool.in_use
-        return False
-
-    monkeypatch.setattr(publish_findings, "is_llm_enabled", llm_check)
-    await publish_findings.publish_alerts_for_findings("obj-1")
-    assert seen["in_use"] == 0
-    assert dapr.publish_event.await_count == 2
+def _published(dapr):
+    return [FindingAlert.model_validate_json(call.kwargs["data"]) for call in dapr.publish_event.await_args_list]
 
 
 @pytest.mark.asyncio
-async def test_llm_triaged_findings_skip_the_immediate_alert(wired, monkeypatch):
+async def test_each_claimed_finding_is_published_to_alerting(wired):
     _, dapr = wired
-    monkeypatch.setattr(publish_findings, "is_llm_enabled", AsyncMock(return_value=True))
-    await publish_findings.publish_alerts_for_findings("obj-1")
-    # Only the excluded category (yara_match) alerts right away
-    assert dapr.publish_event.await_count == 1
-    assert "yara_x" in dapr.publish_event.await_args.kwargs["data"]
+    await publish_findings.publish_alerts_for_findings(OBJECT_ID)
+
+    assert {call.kwargs["topic_name"] for call in dapr.publish_event.await_args_list} == {"finding_alert"}
+    assert {call.kwargs["pubsub_name"] for call in dapr.publish_event.await_args_list} == {"alerting"}
+    titus, yara = _published(dapr)
+    assert (titus.finding_id, titus.rule_name, titus.rule_id, titus.file_path) == (
+        7,
+        "AWS",
+        "np.aws.6",
+        "C:/loot/a.txt",
+    )
+    assert (yara.finding_id, yara.category, yara.rule_name) == (8, "yara_match", None)
 
 
 @pytest.mark.asyncio
-async def test_no_findings_publishes_nothing(wired, monkeypatch):
+async def test_file_without_a_path_is_unknown(wired, monkeypatch):
+    _, dapr = wired
+    monkeypatch.setattr(
+        publish_findings,
+        "get_file_enriched_async",
+        AsyncMock(return_value=SimpleNamespace(path=None, object_id=OBJECT_ID)),
+    )
+    await publish_findings.publish_alerts_for_findings(OBJECT_ID)
+    assert {alert.file_path for alert in _published(dapr)} == {"UNKNOWN"}
+
+
+@pytest.mark.asyncio
+async def test_no_findings_publishes_nothing(wired):
     pool, dapr = wired
     pool.rows = []
-    check = AsyncMock(return_value=False)
-    monkeypatch.setattr(publish_findings, "is_llm_enabled", check)
-    await publish_findings.publish_alerts_for_findings("obj-1")
-    check.assert_not_awaited()
+    await publish_findings.publish_alerts_for_findings(OBJECT_ID)
     dapr.publish_event.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_slow_llm_check_does_not_hold_connections(wired, monkeypatch):
-    pool, _ = wired
-    gate = asyncio.Event()
-
-    async def slow_check():
-        await gate.wait()
-        return False
-
-    monkeypatch.setattr(publish_findings, "is_llm_enabled", slow_check)
-    tasks = [asyncio.create_task(publish_findings.publish_alerts_for_findings("obj-1")) for _ in range(25)]
-    await asyncio.sleep(0.05)
-    assert pool.in_use == 0  # 25 activities waiting on the check, no connections held
-    gate.set()
-    await asyncio.gather(*tasks)
+async def test_failed_publish_releases_the_claim_and_raises(wired):
+    pool, dapr = wired
+    dapr.publish_event.side_effect = [None, RuntimeError("pubsub down")]
+    with pytest.raises(RuntimeError):
+        await publish_findings.publish_alerts_for_findings(OBJECT_ID)
+    assert pool.released == [8]  # only the one that wasn't sent

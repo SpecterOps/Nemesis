@@ -4,7 +4,6 @@ Author: @dreadnode
 License: None
 """
 
-import os
 import sys
 import tempfile
 import typing as t
@@ -19,8 +18,10 @@ from agents.logger import set_agent_metadata
 from agents.model_manager import ModelManager
 from agents.prompt_manager import PromptManager
 from agents.schemas import DotNetAnalysisResponse
+from agents.settings import TaskSettings
 from common.db import get_postgres_connection_str
 from common.helpers import as_uuid, jsonb_dumps
+from common.settings import load_settings
 from common.state_helpers import get_file_enriched
 from common.storage import StorageS3
 from dapr.ext.workflow.workflow_activity_context import WorkflowActivityContext
@@ -313,8 +314,9 @@ class DotNetAnalyzer(BaseAgent):
         self.has_prompt = True
         self.llm_temperature = 0.3
         # Usage limits from environment variables with defaults
-        self.request_limit = int(os.getenv("DOTNET_ANALYSIS_RUN_REQUEST_LIMIT", 25))
-        self.total_tokens_limit = int(os.getenv("DOTNET_ANALYSIS_RUN_TOKENS_LIMIT", 1_000_000))
+        limits = load_settings(TaskSettings)
+        self.request_limit = limits.dotnet_analysis_run_request_limit
+        self.total_tokens_limit = limits.dotnet_analysis_run_tokens_limit
         #         self.system_prompt = """You are a .NET reverse engineering expert with access to decompilation and analysis tools.
 
         # Analyze the following .NET assembly and resolve the task below using all the tools available to you.

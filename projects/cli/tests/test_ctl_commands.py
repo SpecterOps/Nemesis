@@ -1,0 +1,470 @@
+"""nemesis.toml loading and the start/stop/clean/status/logs/config commands (docker is faked)."""
+
+import re
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+from nemesis_cli.ctl import compose
+from nemesis_cli.ctl.compose import Controller, Deployment, compose_command
+from nemesis_cli.ctl.config import MICROSOFT_SYMBOL_SHARDS, ConfigError, egress_environment, load_config
+from nemesis_cli.ctl.settings import load_effective_config
+from nemesis_cli.main import cli
+
+
+@pytest.fixture
+def checkout(tmp_path, monkeypatch):
+    root = tmp_path / "nemesis"
+    (root / "tools").mkdir(parents=True)
+    (root / "compose.base.yaml").write_text("")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.delenv("NEMESIS_CONFIG", raising=False)
+    monkeypatch.delenv("NEMESIS_PROJECT_DIR", raising=False)
+    monkeypatch.delenv("PHOENIX_ENABLED", raising=False)
+    return root
+
+
+@pytest.fixture
+def calls(monkeypatch):
+    """Record docker calls instead of running them."""
+    recorded: list[tuple[list[str], dict[str, str]]] = []
+
+    def fake_runner(argv, env, cwd, quiet):
+        if argv[0].endswith("generate-version.sh"):
+            Path(argv[1]).write_text("{}")
+        if not quiet:
+            recorded.append((list(argv), dict(env)))
+        return 1 if quiet else 0  # `docker volume inspect` -> no existing data
+
+    original_init = Controller.__init__
+
+    def init(self, *args, **kwargs):
+        kwargs["runner"] = fake_runner
+        original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(Controller, "__init__", init)
+    return recorded
+
+
+def invoke(*args):
+    return CliRunner().invoke(cli, list(args))
+
+
+def write_toml(path: Path, body: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body)
+    return path
+
+
+# --- config file ---
+
+
+def test_load_config_values(tmp_path):
+    cfg = load_config(
+        write_toml(
+            tmp_path / "n.toml",
+            '[deploy]\nenvironment = "dev"\nprofiles = ["llm"]\nbuild = true\n'
+            'phoenix_enabled = false\nproject_dir = "sub"\n',
+        )
+    )
+    assert (cfg.environment, cfg.profiles, cfg.build, cfg.phoenix_enabled) == ("dev", ["llm"], True, False)
+    assert cfg.project_dir == (tmp_path / "sub").resolve()
+
+
+def test_empty_config_is_all_defaults(tmp_path):
+    cfg = load_config(write_toml(tmp_path / "n.toml", ""))
+    assert cfg.environment is None and cfg.profiles == [] and cfg.build is None
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ('[deploy]\nenvironment = "staging"', "environment must be one of"),
+        ('[deploy]\nprofiles = ["grafana"]', "unknown profile"),
+        ('[deploy]\nprofiles = "llm"', "list of strings"),
+        ('[deploy]\nbuild = "yes"', "build must be a bool"),
+        ("[deploy]\nbiuld = true", "unknown key"),
+        ("deploy = 3", "must be a table"),
+        ("[deploy\n", "invalid TOML"),
+    ],
+)
+def test_invalid_config_is_rejected(tmp_path, body, message):
+    with pytest.raises(ConfigError, match=message):
+        load_config(write_toml(tmp_path / "n.toml", body))
+
+
+def test_project_config_layers_over_user_config(checkout, tmp_path, monkeypatch):
+    # Only the files' settings (not conftest's storage variables)
+    for name in ("STORAGE_BACKEND", "S3_ENDPOINT"):
+        monkeypatch.delenv(name)
+    user = write_toml(tmp_path / "xdg" / "nemesis" / "nemesis.toml", '[deploy]\nenvironment = "dev"\nbuild = true\n')
+    cfg, project = load_effective_config(None, None, cwd=checkout)
+    assert cfg.environment == "dev" and project == checkout
+    write_toml(checkout / "nemesis.toml", '[deploy]\nenvironment = "prod"\n')
+    cfg, _ = load_effective_config(None, None, cwd=checkout)
+    # The project file wins for what it sets; the user file's other keys stay (merged key by key)
+    assert cfg.environment == "prod" and cfg.build is True
+    assert cfg.files == [user, checkout / "nemesis.toml"]
+    assert cfg.sources == {"environment": str(checkout / "nemesis.toml"), "build": str(user)}
+
+
+def test_user_config_project_dir_used_outside_checkout(checkout, tmp_path):
+    write_toml(tmp_path / "xdg" / "nemesis" / "nemesis.toml", f'[deploy]\nproject_dir = "{checkout}"\n')
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    _, project = load_effective_config(None, None, cwd=elsewhere)
+    assert project == checkout
+
+
+def test_project_found_from_subdirectory(checkout):
+    sub = checkout / "projects" / "cli"
+    sub.mkdir(parents=True)
+    _, project = load_effective_config(None, None, cwd=sub)
+    assert project == checkout
+
+
+def test_bad_project_dir_is_rejected(tmp_path, checkout):
+    with pytest.raises(ConfigError, match="not a Nemesis checkout"):
+        load_effective_config(None, tmp_path)
+
+
+# --- command building ---
+
+
+@pytest.mark.parametrize(
+    ("action", "deployment", "expected_env", "expected_argv"),
+    [
+        ("start", Deployment("prod"), {}, ["--profile", "seaweedfs", "-f", "compose.yaml", "up", "-d"]),
+        ("start", Deployment("prod", build=True), {}, ["--profile", "seaweedfs", "-f", "compose.yaml", "-f", "compose.prod.build.yaml", "up", "--build", "-d"]),
+        ("start", Deployment("dev"), {}, ["--profile", "seaweedfs", "up", "--build", "-d"]),
+        (
+            "stop",
+            Deployment("prod", frozenset({"llm", "monitoring"}), phoenix_enabled=False),
+            {"NEMESIS_MONITORING": "enabled", "PHOENIX_ENABLED": "false"},
+            ["--profile", "monitoring", "--profile", "llm", "--profile", "seaweedfs", "-f", "compose.yaml", "down"],
+        ),
+        ("clean", Deployment("dev", frozenset({"jupyter"})), {}, ["--profile", "jupyter", "--profile", "seaweedfs", "down", "--volumes"]),
+    ],
+)  # fmt: skip
+def test_compose_command(action, deployment, expected_env, expected_argv):
+    env, argv = compose_command(action, deployment)
+    assert env == expected_env
+    assert argv == ["docker", "compose", *expected_argv]
+
+
+def test_resolve_phoenix_enabled():
+    assert compose.resolve_phoenix_enabled({}, None) is True
+    assert compose.resolve_phoenix_enabled({}, False) is False
+    assert compose.resolve_phoenix_enabled({"PHOENIX_ENABLED": "true"}, False) is True
+    with pytest.raises(compose.CtlError):
+        compose.resolve_phoenix_enabled({"PHOENIX_ENABLED": "1"}, None)
+
+
+# --- commands ---
+
+
+def test_stop_uses_config_profiles_and_flags_override(checkout, calls, monkeypatch):
+    monkeypatch.chdir(checkout)
+    write_toml(checkout / "nemesis.toml", '[deploy]\nenvironment = "prod"\nprofiles = ["monitoring", "jupyter"]\n')
+    result = invoke("stop", "--no-jupyter", "--llm")
+    assert result.exit_code == 0, result.output
+    argv, env = calls[-1]
+    assert argv == [
+        "docker",
+        "compose",
+        "--profile",
+        "monitoring",
+        "--profile",
+        "llm",
+        "--profile",
+        "seaweedfs",
+        "-f",
+        "compose.yaml",
+        "down",
+    ]
+    assert env["NEMESIS_MONITORING"] == "enabled"
+
+
+def test_cli_environment_overrides_config(checkout, calls):
+    write_toml(checkout / "nemesis.toml", '[deploy]\nenvironment = "prod"\n')
+    result = invoke("clean", "dev", "--project-dir", str(checkout))
+    assert result.exit_code == 0, result.output
+    assert calls[-1][0] == ["docker", "compose", "--profile", "seaweedfs", "down", "--volumes"]
+
+
+def test_missing_environment_is_a_usage_error(checkout, calls):
+    result = invoke("stop", "--project-dir", str(checkout))
+    assert result.exit_code == 2
+    assert "Missing ENVIRONMENT" in result.output
+    assert calls == []
+
+
+def test_build_rejected_for_stop_and_clean(checkout, calls):
+    for command in ("stop", "clean"):
+        result = invoke(command, "prod", "--build", "--project-dir", str(checkout))
+        assert result.exit_code == 2
+        assert "cannot be used" in result.output
+    assert calls == []
+
+
+def test_config_build_ignored_by_stop(checkout, calls):
+    write_toml(checkout / "nemesis.toml", "[deploy]\nbuild = true\n")
+    assert invoke("stop", "prod", "--project-dir", str(checkout)).exit_code == 0
+
+
+def test_start_without_env_file_fails(checkout, calls):
+    result = invoke("start", "prod", "--project-dir", str(checkout))
+    assert result.exit_code == 1
+    assert "cp env.example .env" in result.output
+    assert calls == []
+
+
+def test_start_uses_config_build_and_phoenix(checkout, calls):
+    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
+    (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
+    write_toml(checkout / "nemesis.toml", '[deploy]\nbuild = true\nprofiles = ["llm"]\nphoenix_enabled = false\n')
+    result = invoke("start", "prod", "--project-dir", str(checkout))
+    assert result.exit_code == 0, result.output
+    assert calls[1][0] == ["docker", "compose", "-f", "compose.base.yaml", "build"]
+    argv, env = calls[-1]
+    assert argv[-3:] == ["up", "--build", "-d"] and "compose.prod.build.yaml" in argv
+    assert env["PHOENIX_ENABLED"] == "false"
+    assert (checkout / "projects" / "frontend" / "public" / "version.json").read_text() == "{}"
+
+
+def test_dry_run_runs_nothing_and_writes_nothing(checkout, calls):
+    (checkout / ".env").write_text('HASURA_ADMIN_SECRET=""\n')
+    result = invoke("start", "dev", "--monitoring", "--dry-run", "--project-dir", str(checkout))
+    assert result.exit_code == 0, result.output
+    assert calls == []
+    assert (checkout / ".env").read_text() == 'HASURA_ADMIN_SECRET=""\n'
+    assert (
+        "NEMESIS_MONITORING=enabled docker compose --profile monitoring --profile seaweedfs up --build -d"
+        in result.output
+    )
+    assert "nothing was run" in result.output
+
+
+def test_status_and_logs(checkout, calls):
+    # stop/status/logs supply throwaway values for the settings compose.yaml requires
+    (checkout / "compose.yaml").write_text("x: ${HASURA_ADMIN_SECRET:?must be set}\n")
+    assert invoke("status", "prod", "--jupyter", "--project-dir", str(checkout)).exit_code == 0
+    assert calls[-1][0] == [
+        "docker",
+        "compose",
+        "--profile",
+        "jupyter",
+        "--profile",
+        "seaweedfs",
+        "-f",
+        "compose.yaml",
+        "ps",
+    ]
+    result = invoke("logs", "-e", "dev", "-f", "-n", "50", "web-api", "--project-dir", str(checkout))
+    assert result.exit_code == 0, result.output
+    assert calls[-1][0] == ["docker", "compose", "--profile", "seaweedfs", "logs", "-f", "--tail", "50", "web-api"]
+    assert calls[-1][1]["HASURA_ADMIN_SECRET"] == "unused-by-compose-down"
+
+
+def test_config_init_and_show(checkout):
+    result = invoke("config", "init", "--project-dir", str(checkout))
+    assert result.exit_code == 0, result.output
+    assert load_config(checkout / "nemesis.toml").environment == "prod"  # the example is valid
+    assert invoke("config", "init", "--project-dir", str(checkout)).exit_code == 1  # no overwrite
+    assert invoke("config", "init", "--force", "--project-dir", str(checkout)).exit_code == 0
+    shown = invoke("config", "show", "--project-dir", str(checkout))
+    assert shown.exit_code == 0
+    assert "environment     = prod" in shown.output
+
+
+def test_config_init_user(checkout, tmp_path):
+    result = invoke("config", "init", "--user")
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "xdg" / "nemesis" / "nemesis.toml").is_file()
+
+
+def test_invalid_config_reported_cleanly(checkout):
+    write_toml(checkout / "nemesis.toml", "[deploy]\nnope = 1\n")
+    result = invoke("stop", "prod", "--project-dir", str(checkout))
+    assert result.exit_code == 1
+    assert "unknown key(s) in [deploy]: nope" in result.output
+
+
+# --- [egress]: egress-proxy allowlists ---
+
+
+def test_egress_config_parsed(tmp_path):
+    cfg = load_config(
+        write_toml(
+            tmp_path / "n.toml",
+            '[egress]\nllm = ["bedrock-runtime.us-east-1.amazonaws.com", "API.OpenAI.com"]\n'
+            'alerting = ["*.webhook.office.com"]\njupyter = []\nports = [443]\n',
+        )
+    )
+    assert cfg.egress_allow == {
+        "llm": ["bedrock-runtime.us-east-1.amazonaws.com", "api.openai.com"],
+        "alerting": ["*.webhook.office.com"],
+        "jupyter": [],
+    }
+    assert cfg.egress_ports == [443]
+
+
+def test_egress_environment_and_precedence(tmp_path):
+    cfg = load_config(
+        write_toml(
+            tmp_path / "n.toml", '[egress]\nllm = ["a.example.com", "*.b.example"]\ntitus = ["*"]\nports = [443, 80]\n'
+        )
+    )
+    assert egress_environment(cfg, {}) == {
+        "EGRESS_PROXY_LLM_ALLOW": "a.example.com,*.b.example",
+        "EGRESS_PROXY_TITUS_ALLOW": "*",
+        "EGRESS_PROXY_ALLOWED_PORTS": "443,80",
+    }
+    # A variable set in the environment wins over the file; roles not in the file are left to .env
+    env = egress_environment(cfg, {"EGRESS_PROXY_LLM_ALLOW": "override.example"})
+    assert "EGRESS_PROXY_LLM_ALLOW" not in env and "EGRESS_PROXY_ALERTING_ALLOW" not in env
+    assert egress_environment(load_config(write_toml(tmp_path / "e.toml", "")), {}) == {}
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ('[egress]\nllm = "api.openai.com"\n', "must be a list of host names"),
+        ("[egress]\nllm = [1]\n", "must be a list of host names"),
+        ('[egress]\nllm = ["https://api.openai.com"]\n', "invalid destination"),
+        ('[egress]\nllm = ["api.openai.com\\nmalicious: true"]\n', "invalid destination"),
+        ('[egress]\nllm = ["a b"]\n', "invalid destination"),
+        ('[egress]\nllm = ["*example.com"]\n', "invalid destination"),
+        ('[egress]\nsymbols = ["~cdn[0-9]+.example"]\n', "a regex is ~^...$"),
+        ('[egress]\nsymbols = ["~^cdn.example"]\n', "a regex is ~^...$"),
+        ('[egress]\nsymbols = ["~^a\'b$"]\n', "a regex is ~^...$"),
+        ('[egress]\nsymbols = ["~^a,b$"]\n', "a regex is ~^...$"),
+        ('[egress]\nsymbols = ["~^(cdn$"]\n', "the regex doesn't compile"),
+        ('[egress]\nopenai = ["api.openai.com"]\n', "unknown key(s) in [egress]: openai"),
+        ("[egress]\nports = []\n", "non-empty list of port numbers"),
+        ("[egress]\nports = [0]\n", "non-empty list of port numbers"),
+        ("[egress]\nports = [70000]\n", "non-empty list of port numbers"),
+        ('[egress]\nports = ["443"]\n', "non-empty list of port numbers"),
+        ("[egress]\nports = [true]\n", "non-empty list of port numbers"),
+        ('egress = "x"\n', "[egress] must be a table"),
+    ],
+)
+def test_invalid_egress_config_is_rejected(tmp_path, body, message):
+    with pytest.raises(ConfigError, match=re.escape(message)):
+        load_config(write_toml(tmp_path / "n.toml", body))
+
+
+def test_start_passes_egress_allowlists_to_compose(checkout, calls, monkeypatch):
+    monkeypatch.delenv("EGRESS_PROXY_LLM_ALLOW", raising=False)
+    monkeypatch.setenv("EGRESS_PROXY_ALERTING_ALLOW", "from-environment.example")
+    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
+    (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
+    write_toml(
+        checkout / "nemesis.toml",
+        '[egress]\nllm = ["bedrock-runtime.us-east-1.amazonaws.com", "api.openai.com"]\nalerting = ["hooks.slack.com"]\n',
+    )
+    result = invoke("start", "prod", "--project-dir", str(checkout))
+    assert result.exit_code == 0, result.output
+    _, env = calls[-1]
+    assert env["EGRESS_PROXY_LLM_ALLOW"] == "bedrock-runtime.us-east-1.amazonaws.com,api.openai.com"
+    assert env["EGRESS_PROXY_ALERTING_ALLOW"] == "from-environment.example"  # the environment wins
+    shown = invoke("config", "show", "--project-dir", str(checkout))
+    assert "egress.llm       = bedrock-runtime.us-east-1.amazonaws.com, api.openai.com" in shown.output
+    assert "egress.jupyter   = (not set: Compose's default, or .env EGRESS_PROXY_JUPYTER_ALLOW)" in shown.output
+
+
+def test_example_config_egress_section_is_valid_and_empty(checkout):
+    assert invoke("config", "init", "--project-dir", str(checkout)).exit_code == 0
+    cfg = load_config(checkout / "nemesis.toml")
+    assert cfg.egress_allow == {} and cfg.egress_ports is None
+
+
+# --- [symbols]: symbol stores for the decompiler service ---
+
+SYMBOLS = """[symbols]
+stores = [
+  { name = "Microsoft", url = "https://msdl.microsoft.com/download/symbols", enabled = true, priority = 10 },
+  { name = "Corp", url = "https://Symbols.Corp.example/sym", enabled = true, auth_type = "bearer", secret = "t" },
+  { name = "Off", url = "https://off.example/sym" },
+]
+"""
+
+
+def test_symbol_stores_become_symbol_stores_and_the_default_allowlist(tmp_path):
+    import json
+
+    cfg = load_config(write_toml(tmp_path / "n.toml", SYMBOLS))
+    env = egress_environment(cfg, {})
+    assert [s["name"] for s in json.loads(env["SYMBOL_STORES"])] == ["Microsoft", "Corp", "Off"]
+    # Only the enabled stores' hosts, and the Azure blob hosts Microsoft's redirects downloads to
+    assert env["EGRESS_PROXY_SYMBOLS_ALLOW"] == f"msdl.microsoft.com,symbols.corp.example,{MICROSOFT_SYMBOL_SHARDS}"
+
+
+def test_microsofts_redirect_hosts_only_with_microsofts_store_enabled(tmp_path):
+    corp_only = SYMBOLS.replace("enabled = true, priority = 10", "enabled = false, priority = 10")
+    env = egress_environment(load_config(write_toml(tmp_path / "n.toml", corp_only)), {})
+    assert env["EGRESS_PROXY_SYMBOLS_ALLOW"] == "symbols.corp.example"
+
+
+def test_no_stores_means_none_and_nothing_allowed(tmp_path):
+    env = egress_environment(load_config(write_toml(tmp_path / "n.toml", "[symbols]\nstores = []\n")), {})
+    assert (env["SYMBOL_STORES"], env["EGRESS_PROXY_SYMBOLS_ALLOW"]) == ("[]", "")
+
+
+def test_an_explicit_symbols_allowlist_wins(tmp_path):
+    cfg = load_config(
+        write_toml(tmp_path / "n.toml", SYMBOLS + '\n[egress]\nsymbols = ["msdl.microsoft.com", "cdn.example"]\n')
+    )
+    assert egress_environment(cfg, {})["EGRESS_PROXY_SYMBOLS_ALLOW"] == "msdl.microsoft.com,cdn.example"
+    # And the environment wins over both
+    env = egress_environment(cfg, {"EGRESS_PROXY_SYMBOLS_ALLOW": "x.example", "SYMBOL_STORES": "[]"})
+    assert "EGRESS_PROXY_SYMBOLS_ALLOW" not in env and "SYMBOL_STORES" not in env
+
+
+def test_no_symbols_table_changes_nothing(tmp_path):
+    # Compose's defaults apply: Microsoft's store (seeded by the service) and its hosts
+    env = egress_environment(load_config(write_toml(tmp_path / "n.toml", "")), {})
+    assert "SYMBOL_STORES" not in env and "EGRESS_PROXY_SYMBOLS_ALLOW" not in env
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ('[symbols]\nstores = [{ name = "A", url = "ftp://a.example" }]\n', "url must be an http(s) URL"),
+        ('[symbols]\nstores = [{ name = "A", url = "https://u:p@a.example" }]\n', "url must be an http(s) URL"),
+        ('[symbols]\nstores = [{ name = "A", url = "https://a.example/?k=v" }]\n', "url must be an http(s) URL"),
+        ('[symbols]\nstores = [{ name = "../A", url = "https://a.example" }]\n', "name must be"),
+        (
+            '[symbols]\nstores = [{ name = "A", url = "https://a.example" }, { name = "A", url = "https://b.example" }]\n',
+            "duplicate store name",
+        ),
+        (
+            '[symbols]\nstores = [{ name = "A", url = "https://a.example", enabled = "yes" }]\n',
+            "enabled must be true or false",
+        ),
+        ('[symbols]\nstores = [{ name = "A", url = "https://a.example", priority = -1 }]\n', "priority must be"),
+        (
+            '[symbols]\nstores = [{ name = "A", url = "https://a.example", auth_type = "digest" }]\n',
+            "auth_type must be",
+        ),
+        ('[symbols]\nstores = [{ name = "A", url = "https://a.example", token = "x" }]\n', "unknown key(s) token"),
+        ("[symbols]\nservers = []\n", "unknown key(s) in [symbols]: servers"),
+        ('[symbols]\nstores = "x"\n', "symbols.stores must be a list"),
+    ],
+)
+def test_invalid_symbol_stores_are_rejected(tmp_path, body, message):
+    with pytest.raises(ConfigError, match=re.escape(message)):
+        load_config(write_toml(tmp_path / "n.toml", body))
+
+
+def test_example_config_symbols_section_is_valid_and_empty(checkout):
+    assert invoke("config", "init", "--project-dir", str(checkout)).exit_code == 0
+    assert load_config(checkout / "nemesis.toml").symbol_stores is None
+
+
+def test_regex_destinations_are_kept_as_written(tmp_path):
+    body = "[egress]\nsymbols = ['Sym.Corp.Example', '~^cdn[0-9]+\\.Corp\\.example$']\n"
+    cfg = load_config(write_toml(tmp_path / "n.toml", body))
+    # Host names are lowercased; a regex isn't (its classes and escapes would change)
+    assert cfg.egress_allow["symbols"] == ["sym.corp.example", r"~^cdn[0-9]+\.Corp\.example$"]
+    assert egress_environment(cfg, {})["EGRESS_PROXY_SYMBOLS_ALLOW"] == r"sym.corp.example,~^cdn[0-9]+\.Corp\.example$"
