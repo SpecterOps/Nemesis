@@ -197,7 +197,7 @@ def check_consensus_activity(ctx: WorkflowActivityContext, activity_input: dict)
             return consensus
 
     except Exception:
-        logger.exception(message=f"Error checking consensus for object {object_id}")
+        logger.exception(message=f"Error checking consensus for object {activity_input.get('object_id')}")
         return None
 
 
@@ -255,7 +255,7 @@ def insert_triage_result(ctx: WorkflowActivityContext, activity_input: dict):
         )
 
     except Exception:
-        logger.exception(message=f"Error inserting triage result for finding {finding_id}")
+        logger.exception(message=f"Error inserting triage result for finding {activity_input.get('finding_id')}")
         raise
 
 
@@ -369,7 +369,7 @@ def finding_triage_workflow(ctx: DaprWorkflowContext, workflow_input: dict):
             return
 
     except Exception:
-        logger.exception(message=f"Error in finding triage workflow for finding {finding_id}")
+        logger.exception(message=f"Error in finding triage workflow for finding {workflow_input.get('finding_id')}")
 
 
 async def handle_findings_subscription():

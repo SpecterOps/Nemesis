@@ -59,6 +59,15 @@ override-dependencies = ["graphql-core>=3.2.12,<3.3"]
 [tool.uv.sources]
 common = { path = "../../libs/common", editable = true }
 
+[tool.ty.rules]
+# Opt-in rules (off by default) that catch real bugs
+possibly-unresolved-reference = "error"
+possibly-missing-attribute = "error"
+possibly-missing-import = "error"
+division-by-zero = "error"
+disjoint-cast = "error"
+blanket-ignore-comment = "error"
+
 [tool.ty.environment]
 python-version = "3.13"
 python-platform = "linux"

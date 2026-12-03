@@ -72,6 +72,15 @@ oscrypto = { git = "https://github.com/wbond/oscrypto.git", rev = "d5f3437" }
 asyncio_default_fixture_loop_scope = "function"
 addopts = "--ignore=tests/integration"
 
+[tool.ty.rules]
+# Opt-in rules (off by default) that catch real bugs
+possibly-unresolved-reference = "error"
+possibly-missing-attribute = "error"
+possibly-missing-import = "error"
+division-by-zero = "error"
+disjoint-cast = "error"
+blanket-ignore-comment = "error"
+
 [tool.ty.environment]
 python-version = "3.13"
 python-platform = "linux"
@@ -91,3 +100,4 @@ include = ["file_enrichment_modules/office_doc/office2john.py"]
 missing-attribute = "ignore"
 missing-union-attribute = "ignore"
 invalid-argument-type = "ignore"
+possibly-unresolved-reference = "ignore"

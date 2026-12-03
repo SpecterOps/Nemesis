@@ -764,6 +764,7 @@ def parse_pdf_file(file_path: str) -> dict[str, Any]:
         if encrypt_dict:
             parsed_data["is_encrypted"] = True
 
+        encryption_info: dict = {}
         if parsed_data["is_encrypted"]:
             encryption_info = _extract_encryption_info(doc, file_path, encrypt_dict)
             parsed_data["encryption_hash"] = encryption_info["encryption_hash"]

@@ -92,6 +92,7 @@ class ChromeLoginsParser(EnrichmentModule):
             object_id: The object ID of the file
             file_path: Optional path to already downloaded file
         """
+        file_enriched = None
         try:
             file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
             enrichment_result = EnrichmentResult(module_name=self.name, dependencies=self.dependencies)
@@ -202,7 +203,7 @@ class ChromeLoginsParser(EnrichmentModule):
             logger.exception(
                 message="Error processing Chrome Login Data database",
                 object_id=object_id,
-                file_path=file_enriched.path,
+                file_path=file_enriched.path if file_enriched else file_path,
             )
 
 

@@ -36,5 +36,9 @@ async def store_transform(ctx, activity_input):
 
         logger.debug(f"Stored {transform_type} transform", object_id=object_id)
     except Exception:
-        logger.exception(message=f"Error storing {transform_type} transform")
+        logger.exception(
+            message="Error storing transform",
+            object_id=activity_input.get("object_id"),
+            transform_type=(activity_input.get("transform") or {}).get("type"),
+        )
         raise

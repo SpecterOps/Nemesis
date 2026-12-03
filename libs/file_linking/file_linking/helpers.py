@@ -59,6 +59,7 @@ async def add_file_linkings(
         )
     """
 
+    temp_pool = None
     try:
         if connection_pool is not None:
             file_linking_engine = FileLinkingEngine(connection_pool)
@@ -95,7 +96,7 @@ async def add_file_linkings(
         )
 
         # Close temporary pool if we created one
-        if connection_pool is None and temp_pool:
+        if temp_pool is not None:
             await temp_pool.close()
 
         return result
@@ -110,7 +111,7 @@ async def add_file_linkings(
             error=str(e),
         )
         # Close temporary pool if we created one
-        if connection_pool is None and temp_pool:
+        if temp_pool is not None:
             await temp_pool.close()
         return 0
 

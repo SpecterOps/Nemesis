@@ -598,6 +598,11 @@ class FileHandler:
             agent_file_id = file_meta["agent_file_id"]
             file_id = file_meta["id"]
             file_name = _decode_text(file_meta.get("filename_text"))
+        except Exception as e:
+            logger.exception(f"Error processing file {file_meta.get('id')}: {str(e)}")
+            return
+
+        try:
             path = _remote_path(file_meta, file_name, _decode_text(file_meta.get("full_remote_path_text")))
 
             logger.debug(f"Processing file. ID: {file_id}. Name: {file_name}. Agent ID: {agent_file_id}")
