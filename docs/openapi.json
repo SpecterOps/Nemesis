@@ -172,6 +172,80 @@
         }
       }
     },
+    "/files/{object_id}/image": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Show a file as an image",
+        "description": "Serve a file for an image preview. Raster images are served as their image type; anything else is served as SVG only to an <img> (Sec-Fetch-Dest: image) and as plain text otherwise, so a preview opened in its own tab shows the source instead of running it.",
+        "operationId": "view_file_as_image_files__object_id__image_get",
+        "parameters": [
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "Unique identifier of the file to show",
+              "title": "Object Id"
+            },
+            "description": "Unique identifier of the file to show"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/containers": {
       "post": {
         "tags": [
@@ -376,13 +450,127 @@
         }
       }
     },
+    "/decompilers": {
+      "get": {
+        "tags": [
+          "decompilation"
+        ],
+        "summary": "List decompilers",
+        "description": "The decompilers the Decompile button offers, the file formats each one loads, and whether it is installed",
+        "operationId": "list_decompilers_decompilers_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecompilersResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/decompile": {
+      "post": {
+        "tags": [
+          "decompilation"
+        ],
+        "summary": "Decompile a file",
+        "description": "Start decompiling a PE, ELF or Mach-O file. With resolve_symbols (the default), the PDB of a PE is fetched from the enabled symbol stores first. The run shows as the file's `decompilation` transform with status queued, then running (with progress), and its output replaces it as the file's transforms. 409 while a run with the same decompiler is queued or running for the file. `options` are the decompiler's settings (GET /decompilers lists them); left out ones take their default, and an unknown option or value is a 400.",
+        "operationId": "start_decompilation_decompile_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecompileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecompileResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/enrichments/{enrichment_name}": {
       "post": {
         "tags": [
           "enrichments"
         ],
         "summary": "Run enrichment module",
-        "description": "Run a specific enrichment module on a file",
+        "description": "Start a run of a specific enrichment module on a file (returns once the run is scheduled)",
         "operationId": "run_enrichment_enrichments__enrichment_name__post",
         "parameters": [
           {
@@ -932,6 +1120,28 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SystemHealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/storage-status": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Get object storage capacity status",
+        "description": "Free space on each SeaweedFS data disk (from its Prometheus metrics, cached for 30 seconds) and whether it is below DISK_SPACE_ALERT_THRESHOLD_PERCENT. The UI shows a warning while it is.",
+        "operationId": "system_storage_status_system_storage_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageStatusResponse"
                 }
               }
             }
@@ -2593,6 +2803,229 @@
         ],
         "title": "ContainerSubmissionResponse"
       },
+      "DecompileRequest": {
+        "properties": {
+          "object_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Object Id"
+          },
+          "decompiler": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$",
+            "title": "Decompiler"
+          },
+          "resolve_symbols": {
+            "type": "boolean",
+            "title": "Resolve Symbols",
+            "default": true
+          },
+          "options": {
+            "patternProperties": {
+              "^[a-z][a-z0-9_]{0,31}$": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"
+              }
+            },
+            "type": "object",
+            "maxProperties": 16,
+            "title": "Options",
+            "default": {}
+          }
+        },
+        "type": "object",
+        "required": [
+          "object_id",
+          "decompiler"
+        ],
+        "title": "DecompileRequest",
+        "description": "web_api -> decompiler_service (decompiler/decompile_request)."
+      },
+      "DecompileResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "started",
+            "title": "Status"
+          },
+          "object_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Object Id"
+          },
+          "decompiler": {
+            "type": "string",
+            "title": "Decompiler"
+          },
+          "resolve_symbols": {
+            "type": "boolean",
+            "title": "Resolve Symbols"
+          },
+          "options": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Options",
+            "default": {}
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "object_id",
+          "decompiler",
+          "resolve_symbols"
+        ],
+        "title": "DecompileResponse"
+      },
+      "DecompilerInfo": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          },
+          "formats": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "pe",
+                "elf",
+                "macho"
+              ]
+            },
+            "type": "array",
+            "title": "Formats"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/DecompilerOption"
+            },
+            "type": "array",
+            "title": "Options",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "display_name",
+          "formats",
+          "available"
+        ],
+        "title": "DecompilerInfo"
+      },
+      "DecompilerOption": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$",
+            "title": "Name"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/DecompilerOptionChoice"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Choices"
+          },
+          "default": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+            "title": "Default"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "choices",
+          "default"
+        ],
+        "title": "DecompilerOption",
+        "description": "One setting a decompiler offers in the Decompile dialog: a choice among fixed values."
+      },
+      "DecompilerOptionChoice": {
+        "properties": {
+          "value": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+            "title": "Value"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          }
+        },
+        "type": "object",
+        "required": [
+          "value",
+          "label"
+        ],
+        "title": "DecompilerOptionChoice"
+      },
+      "DecompilersResponse": {
+        "properties": {
+          "decompilers": {
+            "items": {
+              "$ref": "#/components/schemas/DecompilerInfo"
+            },
+            "type": "array",
+            "title": "Decompilers"
+          }
+        },
+        "type": "object",
+        "required": [
+          "decompilers"
+        ],
+        "title": "DecompilersResponse"
+      },
       "DomainBackupKeyCredential": {
         "properties": {
           "type": {
@@ -3353,6 +3786,76 @@
           "verified_findings"
         ],
         "title": "SourceSummary"
+      },
+      "StorageDiskStatus": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "total_bytes": {
+            "type": "integer",
+            "title": "Total Bytes"
+          },
+          "available_bytes": {
+            "type": "integer",
+            "title": "Available Bytes"
+          },
+          "free_percent": {
+            "type": "number",
+            "title": "Free Percent"
+          },
+          "low": {
+            "type": "boolean",
+            "title": "Low"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "total_bytes",
+          "available_bytes",
+          "free_percent",
+          "low"
+        ],
+        "title": "StorageDiskStatus"
+      },
+      "StorageStatusResponse": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "threshold_percent": {
+            "type": "number",
+            "title": "Threshold Percent"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "low",
+              "unavailable",
+              "disabled"
+            ],
+            "title": "Status"
+          },
+          "disks": {
+            "items": {
+              "$ref": "#/components/schemas/StorageDiskStatus"
+            },
+            "type": "array",
+            "title": "Disks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "threshold_percent",
+          "status",
+          "disks"
+        ],
+        "title": "StorageStatusResponse"
       },
       "SystemHealthResponse": {
         "properties": {

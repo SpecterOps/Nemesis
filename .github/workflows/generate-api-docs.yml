@@ -9,17 +9,13 @@ on:
       - '.github/scripts/generate_api_docs.py'
   workflow_dispatch: # For manual triggering
 
+# Generate and build, then deploy in a separate job (GitHub's Pages pattern; see docs.yml)
 jobs:
   generate-docs:
     runs-on: ubuntu-22.04
 
     permissions:
       contents: write
-      pages: write
-      id-token: write
-
-    environment:
-      name: github-pages
 
     steps:
       - name: Checkout repository
@@ -68,5 +64,19 @@ jobs:
         with:
           path: site
 
+  deploy:
+    needs: generate-docs
+    runs-on: ubuntu-latest
+
+    permissions:
+      pages: write
+      id-token: write
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
       - name: Deploy documentation to Github pages
+        id: deployment
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

@@ -22,7 +22,7 @@ def extract_openapi_spec() -> dict[str, Any]:
         os.environ.setdefault("POSTGRES_CONNECTION_URI", "postgresql://test:test@localhost/test")
         os.environ.setdefault("S3_ACCESS_KEY", "test")
         os.environ.setdefault("S3_SECRET_KEY", "test")
-        os.environ.setdefault("S3_ENDPOINT", "localhost:9000")
+        os.environ.setdefault("S3_ENDPOINT", "http://localhost:9000")
         os.environ.setdefault("BUCKET_NAME", "test")
 
         # Mock Dapr dependencies to avoid connection issues
@@ -89,7 +89,7 @@ def extract_openapi_spec() -> dict[str, Any]:
                 "POSTGRES_PARAMETERS": "sslmode=disable",
                 "S3_ACCESS_KEY": "test",
                 "S3_SECRET_KEY": "test",
-                "S3_ENDPOINT": "localhost:9000",
+                "S3_ENDPOINT": "http://localhost:9000",
                 "BUCKET_NAME": "test",
             }
             mock_response.secret = {key: secrets_map.get(key, "test")}

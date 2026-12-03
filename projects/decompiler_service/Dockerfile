@@ -1,18 +1,31 @@
 ARG PYTHON_BASE_DEV_IMAGE=nemesis-python-base-dev
 ARG PYTHON_BASE_PROD_IMAGE=nemesis-python-base-prod
-# kuna (https://github.com/noelo-Lab/kuna): the static (musl) Linux build of a pinned release, checked by sha256
+# kuna (https://github.com/noelo-Lab/kuna): a pinned release for the image's architecture, checked by sha256. amd64:
+# the static (musl) build; arm64: the glibc build (it needs glibc 2.39; the Debian 13 base has 2.41)
 ARG KUNA_VERSION="v1.1011"
-ARG KUNA_SHA256="5540bbee53a3884c92fd996a4b0c6b5abc54adb286974f8d8af90fd3b2953b34"
+ARG KUNA_SHA256_AMD64="5540bbee53a3884c92fd996a4b0c6b5abc54adb286974f8d8af90fd3b2953b34"
+ARG KUNA_SHA256_ARM64="fe257fbf65a55e60c326a4f0a8eacddb4f73a170103a682fd8cc899049472ec2"
+# Set by BuildKit to the platform being built (amd64 or arm64)
+ARG TARGETARCH
 
 ########################
 # kuna
 ########################
-FROM ${PYTHON_BASE_DEV_IMAGE} AS kuna
+FROM ${PYTHON_BASE_DEV_IMAGE} AS kuna-download-amd64
 ARG KUNA_VERSION
-ARG KUNA_SHA256
-ADD --checksum=sha256:${KUNA_SHA256} \
+ARG KUNA_SHA256_AMD64
+ADD --checksum=sha256:${KUNA_SHA256_AMD64} \
     https://github.com/noelo-Lab/kuna/releases/download/${KUNA_VERSION}/kuna-${KUNA_VERSION}-linux-x86_64-musl.tar.gz \
     /tmp/kuna.tar.gz
+
+FROM ${PYTHON_BASE_DEV_IMAGE} AS kuna-download-arm64
+ARG KUNA_VERSION
+ARG KUNA_SHA256_ARM64
+ADD --checksum=sha256:${KUNA_SHA256_ARM64} \
+    https://github.com/noelo-Lab/kuna/releases/download/${KUNA_VERSION}/kuna-${KUNA_VERSION}-linux-arm64.tar.gz \
+    /tmp/kuna.tar.gz
+
+FROM kuna-download-${TARGETARCH} AS kuna
 RUN mkdir -p /opt/kuna && \
     tar xzf /tmp/kuna.tar.gz -C /opt/kuna --strip-components=1 && \
     rm /tmp/kuna.tar.gz && \

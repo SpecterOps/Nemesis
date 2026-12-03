@@ -23,6 +23,31 @@ Stream interactive chatbot responses for querying Nemesis data
 ---
 
 
+## Decompilation
+
+### `POST /decompile`
+
+Decompile a file
+
+Start decompiling a PE, ELF or Mach-O file. With resolve_symbols (the default), the PDB of a PE is fetched from the enabled symbol stores first. The run shows as the file's `decompilation` transform with status queued, then running (with progress), and its output replaces it as the file's transforms. 409 while a run with the same decompiler is queued or running for the file. `options` are the decompiler's settings (GET /decompilers lists them); left out ones take their default, and an unknown option or value is a 400.
+
+**Request Body:** `DecompileRequest` (JSON)
+
+**Returns:** 202 on success
+
+---
+
+### `GET /decompilers`
+
+List decompilers
+
+The decompilers the Decompile button offers, the file formats each one loads, and whether it is installed
+
+**Returns:** 200 on success
+
+---
+
+
 ## Dpapi
 
 ### `POST /dpapi/credentials`
@@ -54,7 +79,7 @@ Get a list of all available enrichment modules
 
 Run enrichment module
 
-Run a specific enrichment module on a file
+Start a run of a specific enrichment module on a file (returns once the run is scheduled)
 
 **Parameters:**
 
@@ -233,6 +258,20 @@ Download a file by its object ID with optional raw format and custom filename
 - `name` (string, optional): Custom filename for the downloaded file
 - `offset` (integer, optional): Byte offset to start reading from
 - `length` (integer, optional): Number of bytes to read (0 = entire file)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /files/{object_id}/image`
+
+Show a file as an image
+
+Serve a file for an image preview. Raster images are served as their image type; anything else is served as SVG only to an <img> (Sec-Fetch-Dest: image) and as plain text otherwise, so a preview opened in its own tab shows the source instead of running it.
+
+**Parameters:**
+
+- `object_id` (string, **required**): Unique identifier of the file to show
 
 **Returns:** 200 on success
 
@@ -524,6 +563,16 @@ Reports 'healthy' when PostgreSQL and object storage are reachable, otherwise 'd
 API information
 
 Root endpoint that shows API information
+
+**Returns:** 200 on success
+
+---
+
+### `GET /system/storage-status`
+
+Get object storage capacity status
+
+Free space on each SeaweedFS data disk (from its Prometheus metrics, cached for 30 seconds) and whether it is below DISK_SPACE_ALERT_THRESHOLD_PERCENT. The UI shows a warning while it is.
 
 **Returns:** 200 on success
 

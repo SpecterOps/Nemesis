@@ -14,17 +14,14 @@ concurrency:
   group: "pages"
   cancel-in-progress: false
 
+# Build, then deploy in a separate job (GitHub's Pages pattern): a deploy in the same job could look the artifact up
+# before the API lists it ("No artifacts named github-pages"), and a re-run would then find two
 jobs:
-  docs:
+  build:
     runs-on: ubuntu-latest
 
     permissions:
-      pages: write
-      id-token: write
       contents: read
-
-    environment:
-      name: github-pages
 
     steps:
       - name: Checkout
@@ -49,5 +46,19 @@ jobs:
         with:
           path: site
 
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+
+    permissions:
+      pages: write
+      id-token: write
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
       - name: Deploy documentation to Github pages
+        id: deployment
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
