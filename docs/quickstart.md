@@ -41,6 +41,8 @@ There are no default passwords either: the passwords and secrets in `env.example
 
 Some Nemesis enrichments allow for (or require) configuration. See the [enrichment configuration](./enrichment_configuration.md) guide for details, for example to enable PII detection (which can be a performance hit).
 
+**NOTE:** Nemesis keeps files in its bundled SeaweedFS by default. To use an external S3-compatible store instead (AWS S3, MinIO, Ceph, R2, ...), set `STORAGE_BACKEND="s3"`, its `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET` (which must already exist) and its keys (`S3_ACCESS_KEY`, `S3_SECRET_KEY`) in `.env`, on a fresh deployment. See the "Object storage" section of `env.example`.
+
 **NOTE:** `NEMESIS_URL` is used to construct the appropriate absolute hyperlinks for findings and Apprise alerts. It does not affect the hosting of Nemesis itself. If using a hostname, a FQDN is preferred.
 
 **NOTE:** for `APPRISE_URLs` to route user feedback to a specific channel use `?tag=feedback` as shown in the example .env file. Otherwise stock alerts will go to the first URL listed. See the [Alerting](./usage_guide.md#alerting) section of the Usage Guide for more information.

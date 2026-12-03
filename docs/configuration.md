@@ -30,6 +30,11 @@ The tests check that the default of every service setting is the same in the ser
 | `[egress] jupyter` | `EGRESS_PROXY_JUPYTER_ALLOW` | `egressProxy.allow.jupyter` | |
 | `[egress] symbols` | `EGRESS_PROXY_SYMBOLS_ALLOW` | `egressProxy.allow.symbols` | default: Microsoft's symbol store and its shards |
 | `[egress] ports` | `EGRESS_PROXY_ALLOWED_PORTS` | `egressProxy.allowedPorts` | default 443, 80 |
+| `[egress] storage` | `EGRESS_PROXY_STORAGE_ALLOW` | `egressProxy.allow.storage` | an external object store; default: `S3_ENDPOINT`'s host |
+| `[storage] backend` | `STORAGE_BACKEND` | `storage.backend` | `seaweedfs` (bundled) or `s3` (an external S3-compatible store) |
+| `[storage] endpoint` | `S3_ENDPOINT` | `storage.s3.endpoint` | `http://seaweedfs:8333` for the bundled store |
+| `[storage] region` | `S3_REGION` | `storage.s3.region` | |
+| `[storage] bucket` | `S3_BUCKET` | `storage.s3.bucket` | an external store's bucket must already exist |
 | `[symbols] stores` | `SYMBOL_STORES` | `decompilerService.env.symbolStores` | a JSON list in the environment and Helm; empty: Microsoft's public symbol server |
 
 `[deploy] environment`, `build`, `wait` and `wait_timeout` only concern Docker Compose. The equivalents for Kubernetes are the image tags and `helm upgrade --wait`.
