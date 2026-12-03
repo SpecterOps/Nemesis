@@ -573,3 +573,21 @@ def test_an_external_store_runs_no_seaweedfs(tmp_path):
     services = _resolved(tmp_path, "-f", "compose.yaml", "--profile", "llm", seaweedfs=False)["services"]
     assert "seaweedfs" not in services and "seaweedfs-init" not in services
     assert S3_CLIENTS <= set(services)
+
+
+@pytest.mark.skipif(DOCKER is None, reason="docker unavailable")
+def test_compose_accepts_the_teardown_placeholders(tmp_path):
+    """stop/clean of a deployment whose .env lacks the required settings: compose runs on the placeholders alone
+    (they must parse where compose checks them, e.g. a published port)."""
+    from nemesis_cli.ctl import envfile
+
+    required = envfile.required_compose_settings(COMPOSE)
+    placeholders = envfile.placeholders_for_compose_down(tmp_path / "missing.env", sorted(required), {})
+    env_file = tmp_path / "placeholders.env"
+    env_file.write_text("".join(f"{k}={v}\n" for k, v in placeholders.items()))
+    profiles = ["--profile", "monitoring", "--profile", "jupyter", "--profile", "llm", "--profile", "seaweedfs"]
+    proc = subprocess.run(
+        [DOCKER, "compose", "--env-file", str(env_file), "-f", "compose.yaml", *profiles, "config", "--quiet"],
+        cwd=REPO, capture_output=True, text=True, check=False, env={"PATH": "/usr/bin:/bin:/usr/local/bin"},
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stderr

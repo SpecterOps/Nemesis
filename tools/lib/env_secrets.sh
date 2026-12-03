@@ -307,6 +307,11 @@ export_placeholders_for_compose_down() {
     value=""
     [ -f "$env_file" ] && value="$(env_file_value "$env_file" "$name")"
     [ -n "$value" ] && continue
-    export "${name}=unused-by-compose-down"
+    # A port must still parse as one (compose checks published ports even for `down`)
+    if [[ "$name" == *_PORT ]]; then
+      export "${name}=0"
+    else
+      export "${name}=unused-by-compose-down"
+    fi
   done
 }

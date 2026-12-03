@@ -371,4 +371,9 @@ def placeholders_for_compose_down(env_file: Path, names: Iterable[str], environ:
     value is missing, so this lets a deployment that never started (or has no .env) be torn down.
     Nothing is written to ENV_FILE.
     """
-    return {name: "unused-by-compose-down" for name in names if not current_value(env_file, name, environ)}
+    # A port must still parse as one (compose checks published ports even for `down`)
+    return {
+        name: "0" if name.endswith("_PORT") else "unused-by-compose-down"
+        for name in names
+        if not current_value(env_file, name, environ)
+    }

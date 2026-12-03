@@ -434,3 +434,10 @@ def test_bash_prepares_storage_the_same_way(tmp_path, content):
         "ok",
     ]
     assert result.stdout.split("|") == expected
+
+
+def test_port_placeholders_are_numbers(tmp_path):
+    assert envfile.placeholders_for_compose_down(tmp_path / "missing", ["NEMESIS_PORT", "X"], {}) == {
+        "NEMESIS_PORT": "0",
+        "X": "unused-by-compose-down",
+    }
