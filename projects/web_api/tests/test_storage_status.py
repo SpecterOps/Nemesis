@@ -260,3 +260,15 @@ def test_storage_status_route_sets_no_store_header():
     get_status.assert_awaited_once()
     assert response.headers["cache-control"] == "no-store"
     assert result.model_dump() == {"enabled": False, "threshold_percent": 5.0, "status": "disabled", "disks": []}
+
+
+def test_an_external_store_is_disabled_without_calling_seaweedfs(monkeypatch):
+    enable_status(monkeypatch)
+    monkeypatch.setenv("STORAGE_BACKEND", "s3")
+    monkeypatch.setenv("S3_ENDPOINT", "https://s3.us-east-1.amazonaws.com")
+    calls = install_fake_client(monkeypatch, FakeResponse(metrics_text()))
+
+    result = asyncio.run(storage_status.get_storage_status())
+
+    assert (result.status, result.enabled, result.disks) == ("disabled", False, [])
+    assert calls == []

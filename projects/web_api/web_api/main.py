@@ -1620,7 +1620,7 @@ async def liveness():
     "/system/storage-status",
     response_model=StorageStatusResponse,
     tags=["system"],
-    summary="Get SeaweedFS storage capacity status",
+    summary="Get object storage capacity status",
     description="Free space on each SeaweedFS data disk (from its Prometheus metrics, cached for 30 seconds) "
     "and whether it is below DISK_SPACE_ALERT_THRESHOLD_PERCENT. The UI shows a warning while it is.",
 )

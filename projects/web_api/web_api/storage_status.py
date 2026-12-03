@@ -1,4 +1,5 @@
-"""Safe, cached projection of SeaweedFS volume disk capacity."""
+"""Safe, cached projection of the bundled SeaweedFS's volume disk capacity (an external S3 store reports no capacity
+over S3: the status is "disabled" for STORAGE_BACKEND=s3)."""
 
 import asyncio
 import math
@@ -8,7 +9,7 @@ from decimal import Decimal
 
 import httpx
 from common.logger import get_logger
-from common.settings import load_settings
+from common.settings import StorageSettings, load_settings
 from prometheus_client.parser import text_string_to_metric_families
 from web_api.models.responses import StorageDiskStatus, StorageStatusResponse
 from web_api.settings import DiskSpaceSettings
@@ -27,6 +28,9 @@ _DECIMAL_PERCENT = re.compile(r"^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$")
 
 def _configuration() -> tuple[bool, float, str]:
     settings = load_settings(DiskSpaceSettings)  # read per call; an invalid value disables the alerts
+    if load_settings(StorageSettings).storage_backend != "seaweedfs":
+        # An external store has no disks of ours to watch (and S3 has no capacity API)
+        return False, DEFAULT_THRESHOLD_PERCENT, settings.seaweedfs_metrics_url
     enabled_value = settings.disk_space_alerts_enabled
     enabled_value = enabled_value.lower()
     enabled_values = {"true": True, "1": True, "yes": True, "false": False, "0": False, "no": False}
