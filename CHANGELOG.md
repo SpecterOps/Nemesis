@@ -11,8 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CLI is a pip package, `specterops-nemesis` (Python 3.13+), with one `nemesis` command
 - `nemesis start/stop/clean/status/logs` replace `tools/nemesis-ctl.sh`, with `--wait` and CPU-sized file-enrichment replicas
 - `nemesis init` deploys prod without a repo checkout ([docs](projects/cli/README.md#deploying-without-a-checkout))
-- `nemesis.toml` deploy settings and `nemesis config init/show` ([where each setting lives](docs/configuration.md))
-- Release-tagged images (`vX.Y.Z`); `NEMESIS_IMAGE_TAG` selects them
+- `nemesis.toml` holds every setting (no `.env` editing) and `nemesis config init/show` ([where each setting lives](docs/configuration.md))
+- Release-tagged images (`vX.Y.Z`); `nemesis init` pins them
 - CLI support for macOS
 - Connectors find `settings_<connector>.yaml` without `--config`; `--showconfig` prints an example
 - Connector `agent_id` to tell C2 instances apart (#111, #112 by @IC3-512)
@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `tools/nemesis-ctl.sh` is deprecated
+- Every setting is required and listed in `env.example`; no hidden defaults
+- Microsoft's symbol store is an explicit `SYMBOL_STORES` entry
 - Connector state is in SQLite (no native deps), per framework, URL, project and `agent_id`; previously collected downloads may upload once more
 - Cobalt Strike's default `agent_id` is `cobaltstrike`
 - Modules run with per-file time limits; heavy parsers run in killable processes
@@ -62,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SeaweedFS used up to 200% CPU while idle (#120)
 - File page tab bar overflowed with many tabs (#110)
 - Various UI bugs
+- C2 connectors ignored unexpected HTTP statuses
 
 ### Security
 
