@@ -46,14 +46,16 @@ ssl_context = ssl.create_default_context()
 ssl_context.check_hostname = False
 ssl_context.verify_mode = ssl.CERT_NONE
 
+
 def basic_auth(username, password):
-    token = b64encode(f"{username}:{password}".encode('utf-8')).decode("ascii")
-    return f'Basic {token}'
+    token = b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+    return f"Basic {token}"
+
 
 transport = AIOHTTPTransport(
     url=HASURA_ENDPOINT,
-    headers={'Authorization': basic_auth(BASIC_AUTH_USERNAME, BASIC_AUTH_PASSWORD)},
-    ssl=ssl_context
+    headers={"Authorization": basic_auth(BASIC_AUTH_USERNAME, BASIC_AUTH_PASSWORD)},
+    ssl=ssl_context,
 )
 
 client = Client(transport=transport, fetch_schema_from_transport=True)
