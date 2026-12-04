@@ -3,6 +3,7 @@
 import asyncio
 import os
 import time
+from contextlib import AsyncExitStack
 from uuid import UUID
 
 import common.helpers as helpers
@@ -68,22 +69,22 @@ async def run_enrichment_modules(ctx: WorkflowActivityContext, activity_input: d
             )
 
         try:
-            # Download file as a separate span
-            with tracer.start_as_current_span("download_file") as download_span:
-                set_object_id_attribute(download_span, object_id)
-                temp_file = await global_vars.storage.download_async(object_id)
-                temp_file.__enter__()
-                file_size = os.path.getsize(temp_file.name)  # noqa: ASYNC240  # a stat of a local file just written
-                download_span.set_attribute("file_size", file_size)
+            # The download is deleted when this block exits, whatever the modules did
+            async with AsyncExitStack() as cleanup:
+                # Download file as a separate span
+                with tracer.start_as_current_span("download_file") as download_span:
+                    set_object_id_attribute(download_span, object_id)
+                    temp_file = await cleanup.enter_async_context(global_vars.storage.download(object_id))
+                    file_size = os.path.getsize(temp_file.name)  # noqa: ASYNC240  # a stat of a local file just written
+                    download_span.set_attribute("file_size", file_size)
 
-                logger.debug(
-                    "Downloaded file for processing",
-                    object_id=object_id,
-                    temp_file=temp_file.name,
-                    size=file_size,
-                )
+                    logger.debug(
+                        "Downloaded file for processing",
+                        object_id=object_id,
+                        temp_file=temp_file.name,
+                        size=file_size,
+                    )
 
-            try:
                 # Determine modules to process as a separate span (sibling to download_file)
                 with tracer.start_as_current_span("determine_modules_to_process") as determine_span:
                     set_object_id_attribute(determine_span, object_id)
@@ -160,9 +161,6 @@ async def run_enrichment_modules(ctx: WorkflowActivityContext, activity_input: d
                             results.append((module_name, None))
                             module_span.set_attribute("module.error", str(e)[:200])
                             # Continue with other modules instead of raising
-            finally:
-                # Ensure temp_file is cleaned up
-                temp_file.__exit__(None, None, None)
 
             # Tracking is now done incrementally inside the loop above
             logger.debug(

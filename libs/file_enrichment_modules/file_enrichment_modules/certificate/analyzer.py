@@ -1,5 +1,4 @@
 # enrichment_modules/certificate/analyzer.py
-import asyncio
 import os
 import tempfile
 from pathlib import Path
@@ -220,9 +219,9 @@ class CertificateAnalyzer(EnrichmentModule):
         if analysis_result is None:
             return None
 
-        return await asyncio.to_thread(self._build_result, analysis_result, file_enriched)
+        return await self._build_result(analysis_result, file_enriched)
 
-    def _build_result(self, analysis_result: dict, file_enriched) -> EnrichmentResult | None:
+    async def _build_result(self, analysis_result: dict, file_enriched) -> EnrichmentResult | None:
         enrichment_result = EnrichmentResult(module_name=self.name, dependencies=self.dependencies)
         try:
             enrichment_result.results = analysis_result
@@ -234,7 +233,7 @@ class CertificateAnalyzer(EnrichmentModule):
                 tmp_file.write(report)
                 tmp_file.flush()
 
-                object_id = self.storage.upload_file(tmp_file.name)
+                object_id = await self.storage.upload_file(tmp_file.name)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -361,7 +360,7 @@ class CertificateAnalyzer(EnrichmentModule):
             if file_path:
                 return await self._analyze_certificate(file_path, file_enriched)
             else:
-                with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id) as temp_file:
                     return await self._analyze_certificate(temp_file.name, file_enriched)
 
         except Exception:

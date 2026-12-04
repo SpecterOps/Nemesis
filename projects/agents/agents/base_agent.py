@@ -21,9 +21,9 @@ class BaseAgent(ABC):
         self.enabled: bool = True
 
     @abstractmethod
-    def execute(self, ctx: WorkflowActivityContext, activity_input: dict) -> dict:
+    async def execute(self, ctx: WorkflowActivityContext, activity_input: dict) -> dict:
         """
-        Execute the agent's main logic.
+        Execute the agent's main logic, on the app's event loop: keep blocking work off it.
 
         Args:
             ctx: Workflow activity context

@@ -15,7 +15,7 @@ Modules share resources that are bound to the service loop, so they cannot be aw
   loop has a small pool of its own, with the main pool's connection settings.
 - the DPAPI manager (asyncpg pool, Dapr aio publisher, background decrypt tasks): modules get a `MainLoopProxy`,
   which runs each of its coroutine methods on the service loop.
-Everything else modules use is loop-independent: StorageS3 is synchronous (its async methods use `to_thread`),
+Everything else modules use is loop-independent: StorageS3 runs its calls on its own thread pool, from any loop,
 Dapr aio clients are opened per call, and yara/pii keep their scanners in thread-locals.
 """
 

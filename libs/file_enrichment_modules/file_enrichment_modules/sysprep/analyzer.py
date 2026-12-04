@@ -73,7 +73,7 @@ rule Windows_Unattended_Answer_File {
         else:
             # Fallback to downloading the file itself
             num_bytes = file_enriched.size if file_enriched.size < self.size_limit else self.size_limit
-            file_bytes = self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
+            file_bytes = await self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
 
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
         return should_run
@@ -184,7 +184,7 @@ rule Windows_Unattended_Answer_File {
         # Return True if any credential is present and not a placeholder
         return any(cred for cred in credentials if cred and not is_placeholder(cred))
 
-    def _analyze_sysprep(self, file_path: str, file_enriched) -> EnrichmentResult | None:
+    async def _analyze_sysprep(self, file_path: str, file_enriched) -> EnrichmentResult | None:
         """Analyze sysprep config file and generate enrichment result.
 
         Args:
@@ -248,7 +248,7 @@ rule Windows_Unattended_Answer_File {
                 tmp_display_file.write(display)
                 tmp_display_file.flush()
 
-                object_id = self.storage.upload_file(tmp_display_file.name)
+                object_id = await self.storage.upload_file(tmp_display_file.name)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -282,10 +282,10 @@ rule Windows_Unattended_Answer_File {
 
             # Use provided file_path if available, otherwise download
             if file_path:
-                return self._analyze_sysprep(file_path, file_enriched)
+                return await self._analyze_sysprep(file_path, file_enriched)
             else:
-                with self.storage.download(file_enriched.object_id) as temp_file:
-                    return self._analyze_sysprep(temp_file.name, file_enriched)
+                async with self.storage.download(file_enriched.object_id) as temp_file:
+                    return await self._analyze_sysprep(temp_file.name, file_enriched)
 
         except Exception:
             logger.exception(message="Error processing sysprep config file")

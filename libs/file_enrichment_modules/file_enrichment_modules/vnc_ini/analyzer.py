@@ -126,7 +126,7 @@ class VncParser(EnrichmentModule):
                     decrypted.append(password)
         return decrypted
 
-    def _analyze_vnc_config(self, file_path: str, file_enriched) -> EnrichmentResult | None:
+    async def _analyze_vnc_config(self, file_path: str, file_enriched) -> EnrichmentResult | None:
         """Analyze VNC config file and generate enrichment result.
 
         Args:
@@ -193,7 +193,7 @@ class VncParser(EnrichmentModule):
                 tmp_display_file.write(display)
                 tmp_display_file.flush()
 
-                object_id = self.storage.upload_file(tmp_display_file.name)
+                object_id = await self.storage.upload_file(tmp_display_file.name)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -227,10 +227,10 @@ class VncParser(EnrichmentModule):
 
             # Use provided file_path if available, otherwise download
             if file_path:
-                return self._analyze_vnc_config(file_path, file_enriched)
+                return await self._analyze_vnc_config(file_path, file_enriched)
             else:
-                with self.storage.download(file_enriched.object_id) as temp_file:
-                    return self._analyze_vnc_config(temp_file.name, file_enriched)
+                async with self.storage.download(file_enriched.object_id) as temp_file:
+                    return await self._analyze_vnc_config(temp_file.name, file_enriched)
 
         except Exception:
             logger.exception(message="Error processing VNC config file")

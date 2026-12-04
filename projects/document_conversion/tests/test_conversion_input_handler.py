@@ -4,7 +4,7 @@ shares one S3 client, and runs off the event loop; a missing object is dropped."
 import sys
 import threading
 import types
-from contextlib import contextmanager
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -42,15 +42,12 @@ class _Storage:
         self.missing = missing
         self.downloads = []
 
-    @contextmanager
-    def _temp(self):
-        yield SimpleNamespace(name="/tmp/downloaded")
-
-    def download(self, object_id):
+    @asynccontextmanager
+    async def download(self, object_id):
         self.downloads.append(object_id)
         if self.missing:
             raise S3Error(code="NoSuchKey", message="gone", resource="r", request_id="", host_id="", response=None)  # pyright: ignore[reportArgumentType]
-        return self._temp()
+        yield SimpleNamespace(name="/tmp/downloaded")
 
 
 @pytest.fixture
@@ -60,17 +57,19 @@ def storage(monkeypatch):
     return s
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("magic", ["Composite Document File V2 Document, Security: 1", "CDFV2 Encrypted"])
-def test_encrypted_magic_is_only_a_hint(storage, monkeypatch, magic):
+async def test_encrypted_magic_is_only_a_hint(storage, monkeypatch, magic):
     # "Security: 1" is an editable summary property: the file is opened to decide (audit #82)
     monkeypatch.setattr(handler, "check_office_encryption", lambda path: False)
     monkeypatch.setattr(handler, "check_rms_protected", lambda path: False)
-    assert handler.is_encrypted_file(_file(magic)) is False
+    assert await handler.is_encrypted_file(_file(magic)) is False
     assert len(storage.downloads) == 1
     monkeypatch.setattr(handler, "check_office_encryption", lambda path: True)
-    assert handler.is_encrypted_file(_file(magic)) is True
+    assert await handler.is_encrypted_file(_file(magic)) is True
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "magic",
     [
@@ -80,32 +79,35 @@ def test_encrypted_magic_is_only_a_hint(storage, monkeypatch, magic):
         "7-zip archive data",
     ],
 )
-def test_files_that_cannot_be_protected_are_not_downloaded(storage, magic):
-    assert handler.is_encrypted_file(_file(magic)) is False
+async def test_files_that_cannot_be_protected_are_not_downloaded(storage, magic):
+    assert await handler.is_encrypted_file(_file(magic)) is False
     assert storage.downloads == []
 
 
-def test_pdf_is_downloaded_and_checked(storage, monkeypatch):
+@pytest.mark.asyncio
+async def test_pdf_is_downloaded_and_checked(storage, monkeypatch):
     monkeypatch.setattr(handler, "is_pdf_encrypted", lambda path: True)
     f = _file("PDF document, version 1.7")
-    assert handler.is_encrypted_file(f) is True
+    assert await handler.is_encrypted_file(f) is True
     assert storage.downloads == [f.object_id]
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("magic", ["Microsoft Word 2007+", "Zip archive data, at least v2.0 to extract", ""])
-def test_office_zip_and_unknown_types_are_checked(storage, monkeypatch, magic):
+async def test_office_zip_and_unknown_types_are_checked(storage, monkeypatch, magic):
     checked = []
     monkeypatch.setattr(handler, "check_office_encryption", lambda path: checked.append("office") or False)
     monkeypatch.setattr(handler, "check_rms_protected", lambda path: checked.append("rms") or True)
-    assert handler.is_encrypted_file(_file(magic)) is True
+    assert await handler.is_encrypted_file(_file(magic)) is True
     assert checked == ["office", "rms"]
     assert len(storage.downloads) == 1
 
 
-def test_missing_object_raises_no_such_key(monkeypatch):
+@pytest.mark.asyncio
+async def test_missing_object_raises_no_such_key(monkeypatch):
     monkeypatch.setattr(handler, "_storage", lambda: _Storage(missing=True))
     with pytest.raises(S3Error) as e:
-        handler.is_encrypted_file(_file("PDF document"))
+        await handler.is_encrypted_file(_file("PDF document"))
     assert e.value.code == "NoSuchKey"
 
 
@@ -132,8 +134,9 @@ def start(monkeypatch):
 @pytest.mark.asyncio
 async def test_handler_checks_off_the_event_loop_and_starts_the_workflow(monkeypatch, start):
     seen = []
-    monkeypatch.setattr(handler, "is_encrypted_file", lambda f: seen.append(threading.current_thread()) or False)
-    f = _file("ELF 64-bit")
+    monkeypatch.setattr(handler, "_storage", lambda: _Storage())
+    monkeypatch.setattr(handler, "is_pdf_encrypted", lambda path: seen.append(threading.current_thread()) or False)
+    f = _file("PDF document, version 1.7")
     await handler.conversion_input_subscription_handler(SimpleNamespace(data=f))  # pyright: ignore[reportArgumentType]
     assert seen and seen[0] is not threading.main_thread()
     start.assert_awaited_once_with(f, strings_only=False)
@@ -141,7 +144,7 @@ async def test_handler_checks_off_the_event_loop_and_starts_the_workflow(monkeyp
 
 @pytest.mark.asyncio
 async def test_encrypted_files_still_get_strings(monkeypatch, start):
-    monkeypatch.setattr(handler, "is_encrypted_file", lambda f: True)
+    monkeypatch.setattr(handler, "is_encrypted_file", AsyncMock(return_value=True))
     f = _file("CDFV2 Encrypted")
     await handler.conversion_input_subscription_handler(SimpleNamespace(data=f))  # pyright: ignore[reportArgumentType]
     start.assert_awaited_once_with(f, strings_only=True)
@@ -149,7 +152,7 @@ async def test_encrypted_files_still_get_strings(monkeypatch, start):
 
 @pytest.mark.asyncio
 async def test_protected_containers_are_skipped(monkeypatch, start):
-    monkeypatch.setattr(handler, "is_encrypted_file", lambda f: True)
+    monkeypatch.setattr(handler, "is_encrypted_file", AsyncMock(return_value=True))
     monkeypatch.setattr(handler, "has_conversion_work", lambda f: True)
     f = _file("Zip archive data")
     f.is_container = True
@@ -232,7 +235,9 @@ def test_a_container_tika_can_read_has_conversion_work(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_handler_skips_archives_without_checking_or_starting(monkeypatch, start):
-    monkeypatch.setattr(handler, "is_encrypted_file", lambda f: pytest.fail("no encryption check expected"))
+    monkeypatch.setattr(
+        handler, "is_encrypted_file", AsyncMock(side_effect=AssertionError("no encryption check expected"))
+    )
     f = _file("Zip archive data", "application/zip", "bundle.zip", is_container=True)
     await handler.conversion_input_subscription_handler(SimpleNamespace(data=f))  # pyright: ignore[reportArgumentType]
     start.assert_not_awaited()

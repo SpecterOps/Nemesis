@@ -209,7 +209,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
                 masterkey_file = MasterKeyFile.from_file(file_path)
             else:
                 # Download the file and parse it
-                with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id) as temp_file:
                     masterkey_file = MasterKeyFile.from_file(temp_file.name)
 
             # Policy bit 2: a system (LSA-protected) masterkey, decrypted with DPAPI_SYSTEM from SYSTEM/SECURITY

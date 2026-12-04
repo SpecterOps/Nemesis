@@ -89,7 +89,7 @@ rule has_dpapi_blob
         else:
             # Fallback to downloading the file itself
             num_bytes = file_enriched.size if file_enriched.size < self.size_limit else self.size_limit
-            file_bytes = self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
+            file_bytes = await self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
 
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
         return should_run
@@ -117,7 +117,7 @@ rule has_dpapi_blob
 
             else:
                 # Fallback to downloading the file itself
-                with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id) as temp_file:
                     carved_blobs = await carve_dpapi_blobs_from_file(
                         temp_file.name, file_enriched.object_id, self.max_blobs
                     )
@@ -200,7 +200,7 @@ rule has_dpapi_blob
                         )
 
                     tmp_csv.flush()
-                    csv_object_id = self.storage.upload_file(tmp_csv.name)
+                    csv_object_id = await self.storage.upload_file(tmp_csv.name)
 
                     transforms.append(
                         Transform(
@@ -243,7 +243,7 @@ rule has_dpapi_blob
                     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_md:
                         tmp_md.write("\n".join(report_lines))
                         tmp_md.flush()
-                        md_object_id = self.storage.upload_file(tmp_md.name)
+                        md_object_id = await self.storage.upload_file(tmp_md.name)
 
                         transforms.append(
                             Transform(

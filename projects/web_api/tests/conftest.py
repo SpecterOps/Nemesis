@@ -5,7 +5,7 @@ to real services (Dapr, S3 storage, PostgreSQL) during import.
 """
 
 from contextlib import asynccontextmanager
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -52,15 +52,24 @@ async def noop_lifespan(app):
     yield
 
 
+async def async_chunks(*chunks: bytes):
+    """What storage.download_stream returns: an async iterator of byte chunks."""
+    for chunk in chunks:
+        yield chunk
+
+
 @pytest.fixture
 def mock_storage():
-    """Provide the mocked storage instance with sensible defaults for download tests."""
-    mock = MagicMock()
+    """Provide the mocked storage instance with sensible defaults for download tests.
+
+    Every StorageS3 method is a coroutine (AsyncMock) except download_stream, an async generator function.
+    """
+    mock = AsyncMock()
     mock.check_file_exists.return_value = True
     stats = MagicMock()
     stats.size = 10 * 1024 * 1024  # 10MB
     mock.get_object_stats.return_value = stats
-    mock.download_stream.return_value = iter([b"streaming-data"])
+    mock.download_stream = MagicMock(side_effect=lambda *_args, **_kwargs: async_chunks(b"streaming-data"))
     mock.download_bytes.return_value = b"\x00" * 100
 
     with patch("web_api.main.storage", mock):

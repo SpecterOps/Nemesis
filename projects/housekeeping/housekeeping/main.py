@@ -106,7 +106,7 @@ async def get_transform_object_map(object_ids: list[UUID]) -> dict[UUID, list[UU
         return None
 
 
-def delete_expired_objects_from_storage(
+async def delete_expired_objects_from_storage(
     expired_object_ids: list[UUID], transform_map: dict[UUID, list[UUID]]
 ) -> tuple[list[UUID], list[UUID]]:
     """
@@ -119,7 +119,7 @@ def delete_expired_objects_from_storage(
     if storage is None:
         raise RuntimeError("Storage not initialized")
     all_object_ids = list(dict.fromkeys(expired_object_ids + [t for ts in transform_map.values() for t in ts]))
-    removed = storage.delete_objects_with_status(all_object_ids)
+    removed = await storage.delete_objects_with_status(all_object_ids)
     deletable: list[UUID] = []
     kept: list[UUID] = []
     for object_id in expired_object_ids:
@@ -504,8 +504,8 @@ async def run_cleanup_job(expiration_date: datetime | None = None):
                         count=sum(len(t) for t in transform_map.values()),
                         round=round_num,
                     )
-                    deletable_object_ids, kept_object_ids = await asyncio.to_thread(
-                        delete_expired_objects_from_storage, expired_object_ids, transform_map
+                    deletable_object_ids, kept_object_ids = await delete_expired_objects_from_storage(
+                        expired_object_ids, transform_map
                     )
                     logger.info(
                         "Deleted objects from data lake",
@@ -578,7 +578,7 @@ async def run_cleanup_job(expiration_date: datetime | None = None):
             # "all": also remove objects no database row points to any more (e.g. from failed deletes in earlier
             # versions, or uploads whose processing never recorded them). Only in this mode: an ordinary run can't
             # tell an orphan from a file still waiting in the processing queue.
-            swept, sweep_failed = await asyncio.to_thread(storage.delete_objects_modified_before, job_started)
+            swept, sweep_failed = await storage.delete_objects_modified_before(job_started)
             logger.info("Swept remaining storage objects", deleted=swept, failed=sweep_failed)
 
         logger.info("Cleanup completed!")

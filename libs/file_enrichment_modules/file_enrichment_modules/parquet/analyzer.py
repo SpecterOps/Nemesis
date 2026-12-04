@@ -151,7 +151,7 @@ class ParquetFileParser(EnrichmentModule):
                 return f"stopped after {rows_written} rows (row limit {MAX_CSV_ROWS}, cell limit {MAX_CSV_CELLS})"
         return None
 
-    def _analyze_parquet(self, file_path: str, file_enriched) -> EnrichmentResult | None:
+    async def _analyze_parquet(self, file_path: str, file_enriched) -> EnrichmentResult | None:
         """Analyze Parquet file and generate enrichment result.
 
         Args:
@@ -233,7 +233,7 @@ class ParquetFileParser(EnrichmentModule):
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="") as tmp_csv:
                     truncated = self._write_csv(data_file, header, tmp_csv)
                     tmp_csv.flush()
-                    csv_id = self.storage.upload_file(tmp_csv.name)
+                    csv_id = await self.storage.upload_file(tmp_csv.name)
 
                     transforms.append(
                         Transform(
@@ -260,7 +260,7 @@ class ParquetFileParser(EnrichmentModule):
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_report:
                 tmp_report.write("\n".join(report_lines))
                 tmp_report.flush()
-                report_id = self.storage.upload_file(tmp_report.name)
+                report_id = await self.storage.upload_file(tmp_report.name)
 
                 transforms.insert(
                     0,
@@ -297,10 +297,10 @@ class ParquetFileParser(EnrichmentModule):
 
             # Use provided file_path if available, otherwise download
             if file_path:
-                return self._analyze_parquet(file_path, file_enriched)
+                return await self._analyze_parquet(file_path, file_enriched)
             else:
-                with self.storage.download(file_enriched.object_id) as temp_file:
-                    return self._analyze_parquet(temp_file.name, file_enriched)
+                async with self.storage.download(file_enriched.object_id) as temp_file:
+                    return await self._analyze_parquet(temp_file.name, file_enriched)
 
         except Exception:
             logger.exception(message="Error processing Parquet file")

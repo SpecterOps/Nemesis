@@ -162,7 +162,7 @@ class SqliteParser(EnrichmentModule):
                 tmp_display_file.write(display)
                 tmp_display_file.flush()
 
-                object_id = self.storage.upload_file(tmp_display_file.name)
+                object_id = await self.storage.upload_file(tmp_display_file.name)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -198,7 +198,7 @@ class SqliteParser(EnrichmentModule):
             if file_path:
                 return await self._analyze_sqlite_database(file_path, file_enriched)
             else:
-                with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id) as temp_file:
                     return await self._analyze_sqlite_database(temp_file.name, file_enriched)
 
         except Exception:

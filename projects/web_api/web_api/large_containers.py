@@ -1,3 +1,5 @@
+import asyncio
+import concurrent.futures
 import json
 import ntpath
 import os
@@ -5,6 +7,7 @@ import posixpath
 import re
 import shutil
 import tempfile
+import threading
 import zipfile
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -56,9 +59,18 @@ REQUIRED_CONTAINER_METADATA_FIELDS = ("agent_id", "project")
 # Chunk size used when copying extracted file content to temp files
 EXTRACT_CHUNK_SIZE = 1024 * 1024
 
+# Extracted members uploaded and published at once. The extraction thread writes the next member's temp file while
+# these upload and waits while all are busy, so at most this many temp files (plus the one being written) exist.
+MAX_PARALLEL_MEMBER_UPLOADS = 4
+
 
 class ContainerMetadataError(ValueError):
     """Raised when container metadata is invalid (wrong type, missing, or too long)."""
+
+
+class ExtractionCancelled(BaseException):
+    """Stops the extraction thread once the coroutine waiting for it was cancelled (a BaseException, so the
+    per-member `except Exception` handlers don't swallow it)."""
 
 
 class ContainerExtractionError(Exception):
@@ -183,6 +195,8 @@ class ContainerProgress:
 
     def __init__(self):
         self._progress: dict[UUID, dict[str, Any]] = {}
+        # Members of one container are published from several threads at once
+        self._lock = threading.Lock()
 
     def initialize(self, container_id: UUID, total_files: int, total_bytes: int):
         """Initialize progress tracking for a container"""
@@ -197,11 +211,12 @@ class ContainerProgress:
 
     def update_file_progress(self, container_id: UUID, filename: str, file_size: int):
         """Update progress for a processed file"""
-        if container_id in self._progress:
-            progress = self._progress[container_id]
-            progress["processed_files"] += 1
-            progress["processed_bytes"] += file_size
-            progress["current_file"] = filename
+        with self._lock:
+            progress = self._progress.get(container_id)
+            if progress is not None:
+                progress["processed_files"] += 1
+                progress["processed_bytes"] += file_size
+                progress["current_file"] = filename
 
     def get_progress(self, container_id: UUID) -> dict[str, Any] | None:
         """Get current progress for a container"""
@@ -232,6 +247,17 @@ class BaseContainerExtractor:
         self.file_metadata: dict[str, Any] | None = None
         self.file_filter = FilePathFilter()
         self.filter_stats = {"files_processed": 0, "files_skipped_by_filter": 0, "files_skipped_by_error": 0}
+        # Counted from the extraction thread and from the member uploads at the same time
+        self._stats_lock = threading.Lock()
+        # Hand-off from the extraction thread to the event loop running extract_and_process
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._slots = threading.BoundedSemaphore(MAX_PARALLEL_MEMBER_UPLOADS)
+        self._abort = threading.Event()
+        self._pending: list[concurrent.futures.Future[bool]] = []
+
+    def _count(self, stat: str) -> None:
+        with self._stats_lock:
+            self.filter_stats[stat] += 1
 
     def set_container_info(self, container_id: UUID, file_metadata: dict[str, Any]):
         """Set container processing information.
@@ -290,7 +316,7 @@ class BaseContainerExtractor:
         should_include = self.file_filter.should_include_file(file_path)
 
         if not should_include and record_skip:
-            self.filter_stats["files_skipped_by_filter"] += 1
+            self._count("files_skipped_by_filter")
 
         return should_include
 
@@ -338,7 +364,7 @@ class BaseContainerExtractor:
 
         # Update progress and stats
         self.progress_tracker.update_file_progress(self.container_id, os.path.basename(real_path), file_size)
-        self.filter_stats["files_processed"] += 1
+        self._count("files_processed")
 
         logger.info(
             "Published file message for extracted file",
@@ -347,49 +373,127 @@ class BaseContainerExtractor:
             path=real_path,
         )
 
-    def _upload_and_publish(
+    async def extract_and_process(self, container_file_path: Path) -> int:
+        """Extract the container and store each member; returns the number of files uploaded and published.
+
+        Reading the container (zipfile / pytsk3) blocks, so it runs on a worker thread that writes each member to a
+        temp file and hands it to this event loop, where up to MAX_PARALLEL_MEMBER_UPLOADS members are uploaded and
+        published at once while extraction carries on.
+        """
+        self._loop = asyncio.get_running_loop()
+        self._abort.clear()
+        self._pending = []
+        try:
+            await asyncio.to_thread(self._extract, container_file_path)
+        except Exception:
+            # Extraction failed part way: members already handed off are still stored (and their temp files removed)
+            await self._wait_for_members()
+            raise
+        except BaseException:
+            # Cancelled: stop the extraction thread at its next member and drop the members not stored yet
+            self._abort.set()
+            for future in self._pending:
+                future.cancel()
+            raise
+        stored = await self._wait_for_members()
+
+        logger.info("Container extraction completed", container_id=self.container_id, stats=self.get_processing_stats())
+        return stored
+
+    async def _wait_for_members(self) -> int:
+        """Wait for every member handed off so far; returns how many were stored."""
+        pending, self._pending = self._pending, []
+        return sum(await asyncio.gather(*(asyncio.wrap_future(future) for future in pending)))
+
+    def _extract_member(
         self, write_content: Callable[[IO[bytes]], None], real_path: str, details: dict[str, Any] | None = None
     ) -> None:
-        """Write content to a temp file, upload it, and publish the file message.
-
-        The temp file is always removed. If publishing fails after the upload succeeded, the
-        uploaded object is deleted (best-effort) so it is not orphaned in storage.
+        """(extraction thread) Write one member to a temp file and hand it to the event loop to upload and publish
+        (_store_member, which owns the temp file from then on). Waits while MAX_PARALLEL_MEMBER_UPLOADS are in flight.
         """
         temp_path: str | None = None
         try:
             with tempfile.NamedTemporaryFile(delete=False) as temp_extracted:
                 temp_path = temp_extracted.name
                 write_content(temp_extracted)
-                temp_extracted.flush()
+            self._hand_off(temp_path, real_path, details)
+        except BaseException:
+            if temp_path is not None:
+                _remove_temp_file(temp_path)
+            raise
 
-            object_id = self.storage.upload_file(temp_path)
+    def _hand_off(self, temp_path: str, real_path: str, details: dict[str, Any] | None) -> None:
+        loop = self._loop
+        if loop is None:
+            raise RuntimeError("members are only handed off while extract_and_process runs")
+        while not self._slots.acquire(timeout=0.5):
+            if self._abort.is_set():
+                raise ExtractionCancelled
+        if self._abort.is_set():
+            self._slots.release()
+            raise ExtractionCancelled
+        try:
+            future = asyncio.run_coroutine_threadsafe(self._store_member(temp_path, real_path, details), loop)
+        except BaseException:
+            self._slots.release()
+            raise
 
+        def done(future: concurrent.futures.Future[bool]) -> None:
+            self._slots.release()
+            if future.cancelled():  # possibly before _store_member started, so its cleanup never ran
+                _remove_temp_file(temp_path)
+
+        future.add_done_callback(done)
+        self._pending.append(future)
+
+    async def _store_member(self, temp_path: str, real_path: str, details: dict[str, Any] | None) -> bool:
+        """(event loop) Upload one extracted member and publish its file message; False (counted as an error) if
+        either fails. The temp file is always removed. If publishing fails after the upload succeeded, the uploaded
+        object is deleted (best-effort) so it is not orphaned in storage.
+        """
+        temp_removed = False
+        try:
+            object_id = await self.storage.upload_file(temp_path)
+            temp_removed = True  # by _publish_and_remove, whatever happens (one thread hop for both)
             try:
-                self.publish_file_message(temp_path, object_id, real_path, details)
+                await asyncio.to_thread(self._publish_and_remove, temp_path, object_id, real_path, details)
             except Exception:
                 try:
-                    self.storage.delete_object(object_id)
+                    deleted = await self.storage.delete_object(object_id)
+                except Exception as delete_error:
+                    deleted, error = False, str(delete_error)
+                else:
+                    error = None
+                if deleted:
                     logger.info(
                         "Deleted uploaded object after publish failure",
                         container_id=self.container_id,
                         object_id=object_id,
                     )
-                except Exception as delete_error:
+                else:
                     logger.warning(
                         "Failed to delete orphaned object after publish failure",
                         container_id=self.container_id,
                         object_id=object_id,
-                        error=str(delete_error),
+                        error=error,
                     )
                 raise
+            return True
+        except Exception as e:
+            logger.warning(f"Error processing file {real_path}: {e}")
+            self._count("files_skipped_by_error")
+            return False
         finally:
-            if temp_path is not None:
-                try:
-                    os.unlink(temp_path)
-                except FileNotFoundError:
-                    pass
-                except Exception as cleanup_error:
-                    logger.warning(f"Error removing temporary file {temp_path}: {cleanup_error}")
+            if not temp_removed:
+                await asyncio.to_thread(_remove_temp_file, temp_path)
+
+    def _publish_and_remove(
+        self, temp_path: str, object_id: UUID, real_path: str, details: dict[str, Any] | None
+    ) -> None:
+        try:
+            self.publish_file_message(temp_path, object_id, real_path, details)
+        finally:
+            _remove_temp_file(temp_path)
 
     def get_processing_stats(self) -> dict:
         """Get processing statistics including filter stats"""
@@ -398,13 +502,22 @@ class BaseContainerExtractor:
             "filter_config": self.file_filter.get_filter_stats() if self.file_filter else {"filters_enabled": False},
         }
 
-    def extract_and_process(self, container_file_path: Path) -> int:
-        """Extract container and process files sequentially. Returns number of files processed."""
-        raise NotImplementedError("Subclasses must implement extract_and_process")
+    def _extract(self, container_file_path: Path) -> None:
+        """(extraction thread) Read the container and pass each member to _extract_member."""
+        raise NotImplementedError("Subclasses must implement _extract")
 
     def estimate_container_contents(self, container_file_path: Path) -> tuple[int, int]:
         """Estimate number of files and total size. Returns (file_count, total_size)."""
         raise NotImplementedError("Subclasses must implement estimate_container_contents")
+
+
+def _remove_temp_file(path: str) -> None:
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except Exception as cleanup_error:
+        logger.warning(f"Error removing temporary file {path}: {cleanup_error}")
 
 
 class FilePathFilter:
@@ -572,11 +685,10 @@ class ZipContainerExtractor(BaseContainerExtractor):
             logger.warning(f"Error estimating ZIP contents: {e}")
             return 0, 0
 
-    def extract_and_process(self, container_file_path: Path) -> int:
+    def _extract(self, container_file_path: Path) -> None:
         """Extract ZIP file and process each file individually with filtering"""
         if self.file_metadata is None:
             raise RuntimeError("file_metadata must be set via set_container_info before extraction")
-        processed_count = 0
         zip_times_assumed_utc = 0
 
         try:
@@ -588,12 +700,12 @@ class ZipContainerExtractor(BaseContainerExtractor):
                     # Security checks
                     if info.filename.startswith("/") or ".." in info.filename:
                         logger.warning(f"Skipping unsafe path: {info.filename}")
-                        self.filter_stats["files_skipped_by_error"] += 1
+                        self._count("files_skipped_by_error")
                         continue
 
                     if len(os.path.basename(info.filename)) > 255:
                         logger.warning(f"Skipping filename too long: {info.filename}")
-                        self.filter_stats["files_skipped_by_error"] += 1
+                        self._count("files_skipped_by_error")
                         continue
 
                     # Apply file filters
@@ -607,13 +719,12 @@ class ZipContainerExtractor(BaseContainerExtractor):
                                 shutil.copyfileobj(src, dest, EXTRACT_CHUNK_SIZE)
 
                         real_path = self.container_member_path(info.filename)
-                        self._upload_and_publish(write_member, real_path, zip_member_details(info))
-                        processed_count += 1
+                        self._extract_member(write_member, real_path, zip_member_details(info))
                         zip_times_assumed_utc += 1
 
                     except Exception as e:
                         logger.warning(f"Error processing file {info.filename}: {e}")
-                        self.filter_stats["files_skipped_by_error"] += 1
+                        self._count("files_skipped_by_error")
 
         except zipfile.BadZipFile as e:
             logger.exception(f"Error extracting ZIP file: {e}")
@@ -630,12 +741,6 @@ class ZipContainerExtractor(BaseContainerExtractor):
                 container_id=str(self.container_id),
                 files=zip_times_assumed_utc,
             )
-
-        # Log final statistics
-        stats = self.get_processing_stats()
-        logger.info("Container extraction completed", container_id=self.container_id, stats=stats)
-
-        return processed_count
 
 
 class DDImageContainerExtractor(BaseContainerExtractor):
@@ -790,7 +895,7 @@ class DDImageContainerExtractor(BaseContainerExtractor):
             logger.warning(f"Error estimating DD image contents: {e}")
             return 0, 0
 
-    def extract_and_process(self, container_file_path: Path) -> int:
+    def _extract(self, container_file_path: Path) -> None:
         """Extract DD image and process each file individually with filtering.
 
         Raises ContainerExtractionError if no filesystem in the image can be opened or read,
@@ -798,7 +903,6 @@ class DDImageContainerExtractor(BaseContainerExtractor):
         """
         if self.file_metadata is None:
             raise RuntimeError("file_metadata must be set via set_container_info before extraction")
-        processed_count = 0
 
         try:
             # Open the image file directly
@@ -812,33 +916,25 @@ class DDImageContainerExtractor(BaseContainerExtractor):
         readable_filesystems = 0
         for prefix, fs_info in filesystems:
             try:
-                processed_count += self._process_filesystem(fs_info, img_info, prefix)
+                self._process_filesystem(fs_info, img_info, prefix)
                 readable_filesystems += 1
             except ContainerExtractionError as e:
                 logger.exception(str(e), container_id=self.container_id, partition=prefix or None)
-                self.filter_stats["files_skipped_by_error"] += 1
-
-        # Log final statistics
-        stats = self.get_processing_stats()
-        logger.info("Container extraction completed", container_id=self.container_id, stats=stats)
+                self._count("files_skipped_by_error")
 
         if readable_filesystems == 0:
             raise ContainerExtractionError("Could not read the root directory of any filesystem in the disk image")
 
-        return processed_count
-
-    def _process_filesystem(self, fs_info: pytsk3.FS_Info, img_info: pytsk3.Img_Info, path_prefix: str = "") -> int:
+    def _process_filesystem(self, fs_info: pytsk3.FS_Info, img_info: pytsk3.Img_Info, path_prefix: str = "") -> None:
         """Process files from a parsed filesystem.
 
         Raises ContainerExtractionError if the root directory cannot be opened.
         """
         if self.file_metadata is None:
             raise RuntimeError("file_metadata must be set via set_container_info before processing")
-        processed_count = 0
 
         def process_directory(directory, path=""):
             """Recursively process files in directory"""
-            nonlocal processed_count
 
             for entry in directory:
                 # Skip . and .. entries
@@ -867,12 +963,12 @@ class DDImageContainerExtractor(BaseContainerExtractor):
                         # Security checks
                         if file_path.startswith("/") or ".." in file_path:
                             logger.warning(f"Skipping unsafe path: {file_path}")
-                            self.filter_stats["files_skipped_by_error"] += 1
+                            self._count("files_skipped_by_error")
                             continue
 
                         if len(os.path.basename(filename)) > 255:
                             logger.warning(f"Skipping filename too long: {file_path}")
-                            self.filter_stats["files_skipped_by_error"] += 1
+                            self._count("files_skipped_by_error")
                             continue
 
                         # Apply file filters
@@ -898,16 +994,15 @@ class DDImageContainerExtractor(BaseContainerExtractor):
 
                             member_path = posixpath.join(path_prefix, file_path) if path_prefix else file_path
                             real_path = self.container_member_path(member_path)
-                            self._upload_and_publish(write_entry, real_path, tsk_meta_details(entry.info.meta))
-                            processed_count += 1
+                            self._extract_member(write_entry, real_path, tsk_meta_details(entry.info.meta))
 
                         except Exception as e:
                             logger.warning(f"Error processing file {file_path}: {e}")
-                            self.filter_stats["files_skipped_by_error"] += 1
+                            self._count("files_skipped_by_error")
 
                 except Exception as e:
                     logger.warning(f"Error processing entry: {e}")
-                    self.filter_stats["files_skipped_by_error"] += 1
+                    self._count("files_skipped_by_error")
 
         # Start processing from root
         try:
@@ -916,8 +1011,6 @@ class DDImageContainerExtractor(BaseContainerExtractor):
             raise ContainerExtractionError(f"Error opening root directory: {e}") from e
 
         process_directory(root_dir)
-
-        return processed_count
 
 
 class LargeContainerProcessor:
@@ -1262,8 +1355,11 @@ class LargeContainerProcessor:
 
         return None
 
-    def process_container_from_path(self, container_id: UUID, file_path: Path, metadata: dict) -> dict[str, Any]:
+    async def process_container_from_path(self, container_id: UUID, file_path: Path, metadata: dict) -> dict[str, Any]:
         """Process a container file from a filesystem path.
+
+        Container reads and database updates run on worker threads; the extracted members are uploaded from the
+        calling event loop.
 
         The returned dict has `success` = True only when at least one file was extracted and no
         file/filesystem errors occurred. Callers must not delete the source container unless
@@ -1276,7 +1372,9 @@ class LargeContainerProcessor:
         record_created = False
         try:
             # Detect container type
-            container_type = self.detect_container_type(metadata.get("filename", file_path.name), file_path)
+            container_type = await asyncio.to_thread(
+                self.detect_container_type, metadata.get("filename", file_path.name), file_path
+            )
 
             if not container_type:
                 raise HTTPException(status_code=400, detail="Unsupported container type")
@@ -1284,16 +1382,20 @@ class LargeContainerProcessor:
             # Get appropriate extractor
             extractor_class = self.extractors[container_type]
 
-            with DaprClient() as dapr_client:
+            # Connecting may wait for the sidecar, so off the loop; publishing happens on worker threads too
+            dapr_client = await asyncio.to_thread(DaprClient)
+            try:
                 extractor = extractor_class(self.storage, dapr_client, self.progress_tracker)
                 extractor.set_container_info(container_id, metadata)
 
                 # Estimate contents for progress tracking and create database record
-                file_count, total_size = extractor.estimate_container_contents(file_path)
+                file_count, total_size = await asyncio.to_thread(extractor.estimate_container_contents, file_path)
 
                 logger.debug(f"Estimated container contents: {file_count} files, {total_size} bytes")
 
-                self.create_container_record(container_id, container_type, metadata, file_count, total_size)
+                await asyncio.to_thread(
+                    self.create_container_record, container_id, container_type, metadata, file_count, total_size
+                )
                 record_created = True
 
                 # Initialize in-memory progress tracking
@@ -1303,10 +1405,10 @@ class LargeContainerProcessor:
                 self.progress_tracker.set_container_info(container_id, {"container_id": container_id})
 
                 # Update status to EXTRACTING before starting extraction
-                self.update_container_status(container_id, ContainerStatus.EXTRACTING)
+                await asyncio.to_thread(self.update_container_status, container_id, ContainerStatus.EXTRACTING)
 
                 # Process the container
-                processed_files = extractor.extract_and_process(file_path)
+                processed_files = await extractor.extract_and_process(file_path)
 
                 # Update extraction completion in database with final counts
                 progress = self.progress_tracker.get_progress(container_id)
@@ -1326,7 +1428,9 @@ class LargeContainerProcessor:
                         processed_files=processed_files,
                         processed_bytes=processed_bytes,
                     )
-                    self.update_container_extraction_progress(container_id, processed_files, processed_bytes)
+                    await asyncio.to_thread(
+                        self.update_container_extraction_progress, container_id, processed_files, processed_bytes
+                    )
                 else:
                     logger.error(
                         "Progress tracker returned None, cannot update extraction counts",
@@ -1334,7 +1438,7 @@ class LargeContainerProcessor:
                         processed_files=processed_files,
                     )
                     # Still try to update status to extracted even if we don't have byte counts
-                    self.update_container_status(container_id, ContainerStatus.EXTRACTED)
+                    await asyncio.to_thread(self.update_container_status, container_id, ContainerStatus.EXTRACTED)
 
                 stats = extractor.get_processing_stats()
                 files_with_errors = stats.get("files_skipped_by_error", 0)
@@ -1353,7 +1457,7 @@ class LargeContainerProcessor:
                         processed_files=processed_files,
                         error_message=error_message,
                     )
-                    self.record_container_error_message(container_id, error_message)
+                    await asyncio.to_thread(self.record_container_error_message, container_id, error_message)
 
                 return {
                     "container_id": container_id,
@@ -1367,11 +1471,13 @@ class LargeContainerProcessor:
                     "success": success,
                     "error_message": error_message,
                 }
+            finally:
+                await asyncio.to_thread(dapr_client.close)
 
         except Exception as e:
             logger.exception(f"Error processing container {container_id}: {e}")
             if record_created:
-                self.mark_container_failed(container_id, str(e))
+                await asyncio.to_thread(self.mark_container_failed, container_id, str(e))
             raise
 
     def get_container_progress(self, container_id: UUID) -> dict[str, Any]:

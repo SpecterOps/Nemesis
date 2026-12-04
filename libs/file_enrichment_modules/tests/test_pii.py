@@ -5,6 +5,7 @@ Presidio's engine is replaced by a regex fake that, like spaCy, refuses texts ov
 
 import re
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -30,27 +31,28 @@ class FakeEngine:
 def analyzer(monkeypatch):
     a = PIIAnalyzer.__new__(PIIAnalyzer)
     a.size_limit = 10_000_000
-    a.storage = SimpleNamespace(upload_file=lambda path: uuid4())
+    a.storage = SimpleNamespace(upload_file=AsyncMock(side_effect=lambda path: uuid4()))
     engine = FakeEngine()
     monkeypatch.setattr(a, "_get_analyzer", lambda: engine)
     return a, engine
 
 
-def analyze(analyzer, tmp_path, content: str):
+async def analyze(analyzer, tmp_path, content: str):
     path = tmp_path / "data.txt"
     path.write_text(content)
-    return analyzer._analyze_pii(str(path), SimpleNamespace(file_name="data.txt", object_id=uuid4()))
+    return await analyzer._analyze_pii(str(path), SimpleNamespace(file_name="data.txt", object_id=uuid4()))
 
 
 def offsets(result) -> list[int]:
     return [m["offset"] for m in result.results["pii_detected"]["Social Security Number"]]
 
 
-def test_file_over_one_million_characters_is_analyzed(analyzer, tmp_path):
+@pytest.mark.asyncio
+async def test_file_over_one_million_characters_is_analyzed(analyzer, tmp_path):
     a, engine = analyzer
     filler = "x" * 99 + "\n"
     content = filler * 15_000 + "ssn 123-45-6789\n" + filler * 15_000 + "ssn 987-65-4321\n"
-    result = analyze(a, tmp_path, content)
+    result = await analyze(a, tmp_path, content)
     assert len(content) > 3_000_000
     found = offsets(result)
     assert found == [content.index("123-45-6789"), content.index("987-65-4321")]
@@ -58,35 +60,39 @@ def test_file_over_one_million_characters_is_analyzed(analyzer, tmp_path):
     assert result.findings[0].finding_name == "pii_detected"
 
 
-def test_value_on_chunk_boundary_reported_once(analyzer, tmp_path, monkeypatch):
+@pytest.mark.asyncio
+async def test_value_on_chunk_boundary_reported_once(analyzer, tmp_path, monkeypatch):
     a, _ = analyzer
     monkeypatch.setattr(pii_module, "PII_CHUNK_CHARS", 1000)
     monkeypatch.setattr(pii_module, "PII_CHUNK_OVERLAP_CHARS", 100)
     # No line breaks, so chunks are cut mid-text; place SSNs across every possible boundary position
     content = "".join(f"{'y' * 37} 123-45-{i:04d} " for i in range(300))
-    result = analyze(a, tmp_path, content)
+    result = await analyze(a, tmp_path, content)
     expected = [m.start() for m in SSN.finditer(content)]
     assert offsets(result) == expected
 
 
-def test_no_pii_no_finding(analyzer, tmp_path):
+@pytest.mark.asyncio
+async def test_no_pii_no_finding(analyzer, tmp_path):
     a, _ = analyzer
-    result = analyze(a, tmp_path, "nothing here\n" * 10)
+    result = await analyze(a, tmp_path, "nothing here\n" * 10)
     assert not result.findings
 
 
-def test_invalid_utf8_does_not_fail(analyzer, tmp_path):
+@pytest.mark.asyncio
+async def test_invalid_utf8_does_not_fail(analyzer, tmp_path):
     a, _ = analyzer
     path = tmp_path / "bin.txt"
     path.write_bytes(b"\xff\xfe ssn 123-45-6789 \x80")
-    result = a._analyze_pii(str(path), SimpleNamespace(file_name="bin.txt", object_id=uuid4()))
+    result = await a._analyze_pii(str(path), SimpleNamespace(file_name="bin.txt", object_id=uuid4()))
     assert offsets(result) == [5]  # offsets are into the decoded text
 
 
-def test_size_limit_respected(analyzer, tmp_path):
+@pytest.mark.asyncio
+async def test_size_limit_respected(analyzer, tmp_path):
     a, engine = analyzer
     a.size_limit = 50
-    result = analyze(a, tmp_path, "a" * 60 + " 123-45-6789")
+    result = await analyze(a, tmp_path, "a" * 60 + " 123-45-6789")
     assert not result.findings
     assert sum(engine.lengths) == 50
 

@@ -317,7 +317,7 @@ class LsassDumpParser(EnrichmentModule):
                 tmp_display_file.write(display)
                 tmp_display_file.flush()
 
-                object_id = self.storage.upload_file(tmp_display_file.name)
+                object_id = await self.storage.upload_file(tmp_display_file.name)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -343,7 +343,7 @@ class LsassDumpParser(EnrichmentModule):
             return await self._analyze_lsass_dump_file(file_path, file_enriched)
         else:
             # Download the file to a temporary location
-            with self.storage.download(file_enriched.object_id) as temp_file:
+            async with self.storage.download(file_enriched.object_id) as temp_file:
                 return await self._analyze_lsass_dump_file(temp_file.name, file_enriched)
 
 

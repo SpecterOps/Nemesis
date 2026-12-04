@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import web_api.main as main
@@ -17,7 +17,7 @@ def reset_health_cache(monkeypatch):
 @pytest.fixture
 def checks(monkeypatch):
     db = MagicMock()
-    s3 = MagicMock()
+    s3 = AsyncMock()
     monkeypatch.setattr(main, "_check_database", db)
     monkeypatch.setattr(main, "_check_storage", s3)
     return db, s3
@@ -37,7 +37,11 @@ class TestSystemHealth:
 
     def test_degraded_on_storage_timeout(self, client, monkeypatch, checks):
         monkeypatch.setattr(main, "HEALTH_CHECK_TIMEOUT", 0.05)
-        checks[1].side_effect = lambda: time.sleep(0.3)
+
+        async def slow():
+            await asyncio.sleep(0.3)
+
+        checks[1].side_effect = slow
         start = time.monotonic()
         response = client.get("/system/health")
         assert time.monotonic() - start < 0.3
@@ -56,9 +60,14 @@ class TestSystemHealth:
         checks[1].assert_not_called()
 
     def test_storage_check_missing_bucket_raises(self, mock_storage):
-        mock_storage.minio_client.bucket_exists.return_value = False
+        mock_storage.bucket_exists.return_value = False
         with pytest.raises(RuntimeError):
-            main._check_storage()
+            asyncio.run(main._check_storage())
+
+    def test_storage_check_existing_bucket_passes(self, mock_storage):
+        mock_storage.bucket_exists.return_value = True
+        asyncio.run(main._check_storage())
+        mock_storage.bucket_exists.assert_awaited_once_with()
 
     def test_database_check_uses_pool_timeout(self, monkeypatch):
         pool = MagicMock()
@@ -121,7 +130,7 @@ class TestExternalStoreStartupCheck:
 
     def test_skipped_for_the_bundled_seaweedfs(self, monkeypatch):
         monkeypatch.delenv("STORAGE_BACKEND", raising=False)
-        check = MagicMock()
+        check = AsyncMock()
         monkeypatch.setattr(main, "_check_storage", check)
         assert asyncio.run(main.report_storage_at_startup()) is True
         check.assert_not_called()
@@ -129,7 +138,7 @@ class TestExternalStoreStartupCheck:
     def test_reachable_store(self, monkeypatch):
         monkeypatch.setenv("STORAGE_BACKEND", "s3")
         monkeypatch.setenv("S3_ENDPOINT", "https://s3.us-east-1.amazonaws.com")
-        monkeypatch.setattr(main, "_check_storage", lambda: None)
+        monkeypatch.setattr(main, "_check_storage", AsyncMock(return_value=None))
         assert asyncio.run(main.report_storage_at_startup()) is True
 
     def test_missing_bucket_is_logged_with_the_settings(self, monkeypatch):
@@ -137,7 +146,7 @@ class TestExternalStoreStartupCheck:
         monkeypatch.setenv("S3_ENDPOINT", "http://10.0.0.5:9000")
         monkeypatch.setenv("S3_BUCKET", "nemesis")
 
-        def missing():
+        async def missing():
             raise RuntimeError("Bucket 'nemesis' does not exist")
 
         logged = []

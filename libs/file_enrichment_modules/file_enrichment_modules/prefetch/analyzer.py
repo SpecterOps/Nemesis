@@ -78,7 +78,7 @@ rule Windows_Prefetch_File
             with open(file_path, "rb") as f:
                 file_bytes = f.read(min(file_enriched.size, 1000))
         else:
-            file_bytes = self.storage.download_bytes(object_id, length=min(file_enriched.size, 1000))
+            file_bytes = await self.storage.download_bytes(object_id, length=min(file_enriched.size, 1000))
 
         return len(self.yara_rule.scan(file_bytes).matching_rules) > 0
 
@@ -153,7 +153,7 @@ rule Windows_Prefetch_File
                 times.append(ts.isoformat())
         return times
 
-    def _analyze_prefetch_file(self, file_path: str, file_enriched) -> EnrichmentResult | None:
+    async def _analyze_prefetch_file(self, file_path: str, file_enriched) -> EnrichmentResult | None:
         """Analyze prefetch file and generate enrichment result."""
         result = EnrichmentResult(module_name=self.name, dependencies=self.dependencies)
 
@@ -215,7 +215,7 @@ rule Windows_Prefetch_File
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False) as tmp:
                 tmp.write("\n".join(report_lines))
                 tmp.flush()
-                report_id = self.storage.upload_file(tmp.name)
+                report_id = await self.storage.upload_file(tmp.name)
 
             result.transforms.append(
                 Transform(
@@ -243,10 +243,10 @@ rule Windows_Prefetch_File
             file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
 
             if file_path:
-                return self._analyze_prefetch_file(file_path, file_enriched)
+                return await self._analyze_prefetch_file(file_path, file_enriched)
             else:
-                with self.storage.download(object_id) as temp_file:
-                    return self._analyze_prefetch_file(temp_file.name, file_enriched)
+                async with self.storage.download(object_id) as temp_file:
+                    return await self._analyze_prefetch_file(temp_file.name, file_enriched)
 
         except Exception:
             logger.exception(message="Error in prefetch analyzer")

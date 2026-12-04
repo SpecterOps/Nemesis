@@ -101,7 +101,9 @@ def modules(monkeypatch, tmp_path):
     path.write_bytes(b"MZ")
     temp_file = MagicMock()
     temp_file.name = str(path)
-    monkeypatch.setattr(global_vars, "storage", SimpleNamespace(download_async=AsyncMock(return_value=temp_file)))
+    download = MagicMock()  # the `async with storage.download(...)` context manager
+    download.__aenter__.return_value = temp_file
+    monkeypatch.setattr(global_vars, "storage", SimpleNamespace(download=MagicMock(return_value=download)))
 
     tracking = SimpleNamespace(record_module_outcome=AsyncMock(), mark_module_started=AsyncMock())
     monkeypatch.setattr(enrichment_modules, "record_module_outcome", tracking.record_module_outcome)
@@ -111,7 +113,9 @@ def modules(monkeypatch, tmp_path):
     monkeypatch.setattr(
         enrichment_modules, "store_enrichment_results", AsyncMock(side_effect=lambda o, m, r: stored.append(m))
     )
-    loaded_state = SimpleNamespace(loaded=loaded, stored=stored, tracking=tracking, temp_file=temp_file)
+    loaded_state = SimpleNamespace(
+        loaded=loaded, stored=stored, tracking=tracking, temp_file=temp_file, download=download
+    )
     return loaded_state
 
 
@@ -134,7 +138,7 @@ async def test_selected_module_is_the_only_one_run(modules, monkeypatch):
     assert modules.loaded["yara"].processed == 0
     modules.tracking.mark_module_started.assert_awaited_once_with("file_enrichment.bulk-test", "pe")
     modules.tracking.record_module_outcome.assert_awaited_once_with("file_enrichment.bulk-test", "pe", success=["pe"])
-    modules.temp_file.__exit__.assert_called_once()  # the download is cleaned up
+    modules.download.__aexit__.assert_awaited_once()  # the download is cleaned up
 
 
 @pytest.mark.asyncio
@@ -155,7 +159,7 @@ async def test_unknown_module_fails_the_activity(modules, monkeypatch):
     with pytest.raises(ValueError, match="Unknown enrichment module\\(s\\): nope"):
         await _run_activity(monkeypatch, {"object_id": OBJECT_ID, "modules": ["nope", "pe"]})
     assert modules.stored == []
-    global_vars.storage.download_async.assert_not_awaited()
+    global_vars.storage.download.assert_not_called()
 
 
 @pytest.mark.asyncio

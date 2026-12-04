@@ -1,5 +1,7 @@
 """Basic file analysis activity."""
 
+import asyncio
+import hashlib
 import json
 import pathlib
 import posixpath
@@ -51,9 +53,10 @@ async def get_basic_analysis(ctx: WorkflowActivityContext, file_dict: dict) -> N
 
     logger.info("Executing activity: get_basic_analysis", object_id=object_id)
 
-    with await global_vars.storage.download_async(object_id) as file:
-        file_enriched_dict = process_basic_analysis(file.name, file_dict)
-        await save_file_enriched_to_db(file_enriched_dict)
+    async with global_vars.storage.download(object_id) as file:
+        # Hashing and libmagic read the whole file: off the service loop
+        file_enriched_dict = await asyncio.to_thread(process_basic_analysis, file.name, file_dict)
+    await save_file_enriched_to_db(file_enriched_dict)
 
 
 def parse_timestamp(ts):
@@ -86,11 +89,7 @@ def process_basic_analysis(temp_file_path: str, file_dict: dict) -> dict:
         "file_name": posixpath.basename(path),
         "extension": get_file_extension(path, object_id=as_uuid(file_dict.get("object_id"))),
         "size": pathlib.Path(temp_file_path).stat().st_size,
-        "hashes": {
-            "md5": helpers.calculate_file_hash(temp_file_path, "md5"),
-            "sha1": helpers.calculate_file_hash(temp_file_path, "sha1"),
-            "sha256": helpers.calculate_file_hash(temp_file_path, "sha256"),
-        },
+        "hashes": file_hashes(temp_file_path),
         "magic_type": magic.from_file(temp_file_path),
         "mime_type": mime_type,
         "is_plaintext": is_plaintext,
@@ -103,6 +102,20 @@ def process_basic_analysis(temp_file_path: str, file_dict: dict) -> dict:
     }
 
     return file_enriched
+
+
+_HASH_CHUNK = 1 << 20
+
+
+def file_hashes(path: str) -> dict[str, str]:
+    """md5, sha1 and sha256 of the file in one read. Large pieces let hashlib release the GIL for most of the work
+    (with 4 KB reads, concurrent analyses spend more CPU contending for the GIL than hashing)."""
+    hashers = {"md5": hashlib.md5(), "sha1": hashlib.sha1(), "sha256": hashlib.sha256()}
+    with open(path, "rb") as f:
+        while chunk := f.read(_HASH_CHUNK):
+            for hasher in hashers.values():
+                hasher.update(chunk)
+    return {name: hasher.hexdigest() for name, hasher in hashers.items()}
 
 
 async def save_file_enriched_to_db(file_enriched: dict) -> None:

@@ -185,7 +185,7 @@ class OfficeAnalyzer(EnrichmentModule):
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_display_file:
                     tmp_display_file.write(macro_text)
                     tmp_display_file.flush()
-                    object_id = self.storage.upload_file(tmp_display_file.name)
+                    object_id = await self.storage.upload_file(tmp_display_file.name)
 
                     displayable_parsed = Transform(
                         type="extracted_macros",
@@ -223,7 +223,7 @@ class OfficeAnalyzer(EnrichmentModule):
             if file_path:
                 return await self._analyze_office_document(file_path, file_enriched)
             else:
-                with self.storage.download(file_enriched.object_id) as file:
+                async with self.storage.download(file_enriched.object_id) as file:
                     return await self._analyze_office_document(file.name, file_enriched)
 
         except Exception:

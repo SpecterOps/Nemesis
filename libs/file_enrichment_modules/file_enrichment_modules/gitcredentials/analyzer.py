@@ -90,7 +90,7 @@ class GitCredentialsParser(EnrichmentModule):
 
         return summary
 
-    def _analyze_gitcredentials(self, file_path: str, file_enriched) -> EnrichmentResult | None:
+    async def _analyze_gitcredentials(self, file_path: str, file_enriched) -> EnrichmentResult | None:
         """Analyze Git credentials file and generate enrichment result.
 
         Args:
@@ -147,7 +147,7 @@ class GitCredentialsParser(EnrichmentModule):
                     tmp_display_file.write(display)
                     tmp_display_file.flush()
 
-                    object_id = self.storage.upload_file(tmp_display_file.name)
+                    object_id = await self.storage.upload_file(tmp_display_file.name)
 
                     displayable_parsed = Transform(
                         type="displayable_parsed",
@@ -181,10 +181,10 @@ class GitCredentialsParser(EnrichmentModule):
 
             # Use provided file_path if available, otherwise download
             if file_path:
-                return self._analyze_gitcredentials(file_path, file_enriched)
+                return await self._analyze_gitcredentials(file_path, file_enriched)
             else:
-                with self.storage.download(file_enriched.object_id) as temp_file:
-                    return self._analyze_gitcredentials(temp_file.name, file_enriched)
+                async with self.storage.download(file_enriched.object_id) as temp_file:
+                    return await self._analyze_gitcredentials(temp_file.name, file_enriched)
 
         except Exception:
             logger.exception(message="Error processing Git credentials file")

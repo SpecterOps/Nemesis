@@ -294,7 +294,9 @@ def activity(monkeypatch, tmp_path):
     path.write_bytes(b"MZ")
     temp_file = MagicMock()
     temp_file.name = str(path)
-    monkeypatch.setattr(global_vars, "storage", SimpleNamespace(download_async=AsyncMock(return_value=temp_file)))
+    download = MagicMock()  # the `async with storage.download(...)` context manager
+    download.__aenter__.return_value = temp_file
+    monkeypatch.setattr(global_vars, "storage", SimpleNamespace(download=MagicMock(return_value=download)))
     monkeypatch.setattr(global_vars, "asyncpg_pool", None)
     record = AsyncMock()
     mark = AsyncMock()
@@ -322,7 +324,9 @@ def activity(monkeypatch, tmp_path):
             await _wait_until(lambda: runner.stuck == 0)
             await runner.aclose()
 
-    return SimpleNamespace(run=run, record=record, mark=mark, earlier=earlier, stored=stored, temp_file=temp_file)
+    return SimpleNamespace(
+        run=run, record=record, mark=mark, earlier=earlier, stored=stored, temp_file=temp_file, download=download
+    )
 
 
 @pytest.mark.asyncio
@@ -349,7 +353,7 @@ async def test_timed_out_module_is_reported_and_the_others_still_run(activity):
     assert activity.stored == ["yara", "pe"]
     failure = next(c for c in activity.record.await_args_list if c.args[1:] == ("evtx",))
     assert failure.kwargs == {"failure": ["evtx:evtx.process timed out after 0.2s"]}
-    activity.temp_file.__exit__.assert_called_once()
+    activity.download.__aexit__.assert_awaited_once()
 
 
 @pytest.mark.asyncio

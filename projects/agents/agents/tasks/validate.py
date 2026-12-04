@@ -1,5 +1,7 @@
 """Validation agent for security findings using Pydantic AI."""
 
+import asyncio
+
 import structlog
 from agents.base_agent import BaseAgent
 from agents.logger import set_agent_metadata
@@ -67,7 +69,7 @@ with this information (i.e., the risk). If it's not a true_positive omit this co
             logger.warning("Error managing prompt, using default", agent_name=self.name, error=str(e))
             return self.system_prompt
 
-    def execute(self, ctx: WorkflowActivityContext, activity_input: dict) -> dict:
+    async def execute(self, ctx: WorkflowActivityContext, activity_input: dict) -> dict:
         """Validate a security finding."""
         file_path = activity_input.get("file_path", "")
         object_id = activity_input.get("object_id", "")
@@ -98,7 +100,7 @@ with this information (i.e., the risk). If it's not a true_positive omit this co
             )
 
             # Get the current prompt from database or default
-            current_prompt = self.get_prompt()
+            current_prompt = await asyncio.to_thread(self.get_prompt)  # sync psycopg
 
             agent = Agent(
                 model=model,
@@ -115,7 +117,7 @@ with this information (i.e., the risk). If it's not a true_positive omit this co
 **Finding Summary:**
 {summary}"""
 
-            result = agent.run_sync(prompt)
+            result = await agent.run(prompt)
             logger.debug(
                 "Finding LLM validation completed",
                 file_path=file_path,
@@ -145,7 +147,7 @@ with this information (i.e., the risk). If it's not a true_positive omit this co
             }
 
 
-def validate_finding(ctx: WorkflowActivityContext, activity_input: dict) -> dict:
+async def validate_finding(ctx: WorkflowActivityContext, activity_input: dict) -> dict:
     """Wrapper function to maintain compatibility with existing workflow calls."""
     agent = ValidationAgent()
-    return agent.execute(ctx, activity_input)
+    return await agent.execute(ctx, activity_input)

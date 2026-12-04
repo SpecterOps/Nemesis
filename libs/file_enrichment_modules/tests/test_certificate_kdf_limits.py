@@ -374,13 +374,25 @@ class TestCertificateAnalyzerLimits:
             file_name="cert_with_san.pem", magic_type="PEM certificate", size=100, object_id=uuid4()
         )
         analyzer = get_analyzer()
-        analyzer.storage.upload_file.return_value = uuid4()
+        analyzer.storage.upload_file = AsyncMock(return_value=uuid4())
         with patch.object(analyzer_module, "get_file_enriched_async", AsyncMock(return_value=file_enriched)):
             result = await analyzer.process(uuid4(), os.path.join(FIXTURES_DIR, "cert_with_san.pem"))
         assert result is not None
         assert len(result.results["certificates"]) == 1
         assert result.transforms[0].type == "displayable_parsed"
         assert [f.finding_name for f in result.findings] == ["private_key_recovered"]
+
+    @pytest.mark.asyncio
+    async def test_process_returns_none_when_upload_fails(self):
+        file_enriched = SimpleNamespace(
+            file_name="cert_with_san.pem", magic_type="PEM certificate", size=100, object_id=uuid4()
+        )
+        analyzer = get_analyzer()
+        analyzer.storage.upload_file = AsyncMock(side_effect=OSError("storage unreachable"))
+        with patch.object(analyzer_module, "get_file_enriched_async", AsyncMock(return_value=file_enriched)):
+            result = await analyzer.process(uuid4(), os.path.join(FIXTURES_DIR, "cert_with_san.pem"))
+        assert result is None
+        analyzer.storage.upload_file.assert_awaited_once()
 
     def test_worker_entry_point_honours_extension_override(self, tmp_path):
         with open(os.path.join(FIXTURES_DIR, "cert_with_san.pfx"), "rb") as f:

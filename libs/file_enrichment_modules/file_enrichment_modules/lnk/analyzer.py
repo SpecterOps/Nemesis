@@ -90,7 +90,7 @@ class LnkParser(EnrichmentModule):
         file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
         return "ms windows shortcut" in file_enriched.magic_type.lower()
 
-    def _analyze_lnk(self, file_path: str, file_enriched) -> EnrichmentResult | None:
+    async def _analyze_lnk(self, file_path: str, file_enriched) -> EnrichmentResult | None:
         """Analyze LNK file and generate enrichment result.
 
         Args:
@@ -113,7 +113,7 @@ class LnkParser(EnrichmentModule):
                 tmp_display_file.write(display)
                 tmp_display_file.flush()
 
-                object_id = self.storage.upload_file(tmp_display_file.name)
+                object_id = await self.storage.upload_file(tmp_display_file.name)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -148,10 +148,10 @@ class LnkParser(EnrichmentModule):
 
             # Use provided file_path if available, otherwise download
             if file_path:
-                return self._analyze_lnk(file_path, file_enriched)
+                return await self._analyze_lnk(file_path, file_enriched)
             else:
-                with self.storage.download(file_enriched.object_id) as temp_file:
-                    return self._analyze_lnk(temp_file.name, file_enriched)
+                async with self.storage.download(file_enriched.object_id) as temp_file:
+                    return await self._analyze_lnk(temp_file.name, file_enriched)
 
         except Exception:
             logger.exception(message="Error processing file", file_object_id=object_id)

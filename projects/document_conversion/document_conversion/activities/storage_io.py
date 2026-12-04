@@ -1,27 +1,13 @@
-"""File and object storage I/O for activities, kept off the shared event loop (StorageS3 is synchronous)."""
+"""Streaming a downloaded file to an HTTP service without reading it on the shared event loop."""
 
 import asyncio
 import mimetypes
 import os
 import re
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping
-from contextlib import asynccontextmanager
-from typing import Any, BinaryIO
-from uuid import UUID
+from collections.abc import AsyncIterator, Mapping
+from typing import BinaryIO
 
 UPLOAD_CHUNK_SIZE = 1 << 20
-
-
-@asynccontextmanager
-async def downloaded(storage: Any, object_id: UUID) -> AsyncGenerator[Any]:
-    """`storage.download(object_id)` as an async context manager: the download, and deleting the temp file after
-    (tens of milliseconds for a file of a few hundred MB), run on a thread."""
-    download = await asyncio.to_thread(storage.download, object_id)
-    temp_file = download.__enter__()
-    try:
-        yield temp_file
-    finally:
-        await asyncio.to_thread(download.__exit__, None, None, None)
 
 
 def _open_binary(path: str) -> BinaryIO:

@@ -8,6 +8,7 @@ import shutil
 import time
 import urllib.parse
 import uuid
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path as PathLib
@@ -453,7 +454,7 @@ async def upload_file(
             file_metadata.expiration = expiration_dt
             logger.debug("Set default expiration", expiration=file_metadata.expiration.isoformat())
 
-        object_id = await asyncio.to_thread(storage.upload_uploadfile, file)
+        object_id = await storage.upload_uploadfile(file)
         logger.info("File uploaded to datalake", object_id=object_id)
 
         try:
@@ -482,7 +483,7 @@ async def upload_file(
 async def _delete_orphaned_object(object_id: UUID) -> None:
     """Best-effort removal of an uploaded object whose submission failed."""
     try:
-        await asyncio.to_thread(storage.delete_object, object_id)
+        await storage.delete_object(object_id)
         logger.info("Deleted orphaned object after failed submission", object_id=object_id)
     except Exception:
         logger.exception("Failed to delete orphaned object", object_id=object_id)
@@ -503,10 +504,10 @@ async def download_file(
     length: int = Query(0, ge=0, description="Number of bytes to read (0 = entire file)"),
 ):
     try:
-        if not await asyncio.to_thread(storage.check_file_exists, object_id):
+        if not await storage.check_file_exists(object_id):
             raise HTTPException(status_code=404, detail=f"File {object_id} not found")
 
-        file_data = await asyncio.to_thread(storage.get_object_stats, object_id)
+        file_data = await storage.get_object_stats(object_id)
 
         if not file_data:
             raise HTTPException(status_code=404, detail=f"File data for {object_id} not retrieved")
@@ -543,7 +544,7 @@ async def download_file(
             headers["Content-Disposition"] = f'attachment; filename="{object_id}"'
 
         if is_range_request:
-            data = await asyncio.to_thread(storage.download_bytes, object_id, offset, length)
+            data = await storage.download_bytes(object_id, offset, length)
             headers["Content-Length"] = str(len(data))
             return Response(content=data, headers=headers, media_type=headers["Content-Type"])
 
@@ -574,9 +575,9 @@ async def view_file_as_image(
     object_id: UUID = Path(..., description="Unique identifier of the file to show"),
 ):
     try:
-        if not await asyncio.to_thread(storage.check_file_exists, object_id):
+        if not await storage.check_file_exists(object_id):
             raise HTTPException(status_code=404, detail=f"File {object_id} not found")
-        file_data = await asyncio.to_thread(storage.get_object_stats, object_id)
+        file_data = await storage.get_object_stats(object_id)
         if not file_data or not file_data.size:
             raise HTTPException(status_code=404, detail=f"File data for {object_id} not retrieved")
         if file_data.size > DOWNLOAD_SIZE_LIMIT_MB * 1024 * 1024:
@@ -585,9 +586,7 @@ async def view_file_as_image(
                 detail=f"File too large to show. Maximum size is {DOWNLOAD_SIZE_LIMIT_MB}MB.",
             )
 
-        head = await asyncio.to_thread(
-            storage.download_bytes, object_id, 0, min(image_preview.SNIFF_BYTES, file_data.size)
-        )
+        head = await storage.download_bytes(object_id, 0, min(image_preview.SNIFF_BYTES, file_data.size))
         content_type = image_preview.preview_content_type(head, request.headers.get("sec-fetch-dest"))
         headers = {**image_preview.PREVIEW_HEADERS, "Content-Type": content_type}
         return StreamingResponse(storage.download_stream(object_id), headers=headers, media_type=content_type)
@@ -668,12 +667,9 @@ async def submit_container(
             processing_metadata["content_type"] = file.content_type
             processing_metadata["size"] = file.size
 
-            # Process the container from file path (sync extraction + DB + S3 work, so keep it off the event loop)
-            result = await asyncio.to_thread(
-                container_processor.process_container_from_path,
-                container_id,
-                PathLib(temp_file_path),
-                processing_metadata,
+            # Process the container from file path (zip/disk-image reads and DB work run on threads, uploads on the loop)
+            result = await container_processor.process_container_from_path(
+                container_id, PathLib(temp_file_path), processing_metadata
             )
 
             logger.info("Container extraction + file submission completed", container_id=container_id, result=result)
@@ -1190,7 +1186,7 @@ async def run_enrichment(
     validate_enrichment_name(enrichment_name)
     try:
         # First verify the file exists in our storage
-        if not await asyncio.to_thread(storage.check_file_exists, request.object_id):
+        if not await storage.check_file_exists(request.object_id):
             raise HTTPException(status_code=404, detail=f"File {request.object_id} not found")
 
         # Forward the request to the enrichment service
@@ -1560,8 +1556,8 @@ def _check_database() -> None:
         conn.execute("SELECT 1")
 
 
-def _check_storage() -> None:
-    if not storage.minio_client.bucket_exists(storage.bucket_name):
+async def _check_storage() -> None:
+    if not await storage.bucket_exists():
         raise RuntimeError(f"Bucket '{storage.bucket_name}' does not exist")
 
 
@@ -1572,7 +1568,7 @@ async def report_storage_at_startup() -> bool:
     if settings.storage_backend != "s3":
         return True
     try:
-        await asyncio.wait_for(asyncio.to_thread(_check_storage), timeout=30)
+        await asyncio.wait_for(_check_storage(), timeout=30)
     except Exception as e:
         logger.exception(
             "The external object store isn't usable: check S3_ENDPOINT, S3_BUCKET (it must already exist), S3_REGION, "
@@ -1586,9 +1582,9 @@ async def report_storage_at_startup() -> bool:
     return True
 
 
-async def _run_health_check(name: str, check) -> str:
+async def _run_health_check(name: str, check: Callable[[], Awaitable[object]]) -> str:
     try:
-        await asyncio.wait_for(asyncio.to_thread(check), timeout=HEALTH_CHECK_TIMEOUT)
+        await asyncio.wait_for(check(), timeout=HEALTH_CHECK_TIMEOUT)
         return "ok"
     except TimeoutError:
         logger.warning("Health check timed out", dependency=name)
@@ -1613,8 +1609,8 @@ async def healthcheck():
         return _health_cache[1]
 
     db_result, storage_result = await asyncio.gather(
-        _run_health_check("database", _check_database),
-        _run_health_check("storage", _check_storage),
+        _run_health_check("database", lambda: asyncio.to_thread(_check_database)),
+        _run_health_check("storage", lambda: _check_storage()),
     )
     checks = {"database": db_result, "storage": storage_result}
     result = {"status": "healthy" if all(v == "ok" for v in checks.values()) else "degraded", "checks": checks}
@@ -2051,7 +2047,7 @@ async def submit_file(file_data: FileModel) -> uuid.UUID:
     Returns a submission ID.
     """
     try:
-        if not await asyncio.to_thread(storage.check_file_exists, file_data.object_id):
+        if not await storage.check_file_exists(file_data.object_id):
             logger.error("File doesn't exist", object_id=file_data.object_id)
             raise HTTPException(status_code=400, detail=f"File {file_data.object_id} doesn't exist")
 

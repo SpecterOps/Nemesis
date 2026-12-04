@@ -7,6 +7,7 @@ import json
 import tempfile
 import uuid
 import zipfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import UUID
 
@@ -53,16 +54,26 @@ class FakePool:
 
 
 class FakeStorage:
+    """StorageS3's async API: the download is a temp file deleted when the block exits; `fail` raises like S3."""
+
     def __init__(self):
         self.objects: dict[UUID, bytes] = {}
+        self.downloaded: list[str] = []
+        self.fail: set[str] = set()
 
-    def download(self, file_uuid, delete=True):
-        f = tempfile.NamedTemporaryFile()  # noqa: SIM115 - returned to the caller, like StorageS3.download
-        f.write(self.objects.get(file_uuid, b"MZ binary"))
-        f.flush()
-        return f
+    @asynccontextmanager
+    async def download(self, file_uuid):
+        if "download" in self.fail:
+            raise ConnectionError("s3 down")
+        with tempfile.NamedTemporaryFile() as f:
+            f.write(self.objects.get(file_uuid, b"MZ binary"))
+            f.flush()
+            self.downloaded.append(f.name)
+            yield f
 
-    def upload_file(self, file_path):
+    async def upload_file(self, file_path):
+        if "upload" in self.fail:
+            raise ConnectionError("s3 down")
         object_id = uuid.uuid4()
         self.objects[object_id] = Path(file_path).read_bytes()
         return object_id
@@ -413,3 +424,23 @@ async def test_no_enabled_store_is_recorded_as_no_lookups(store):
 async def test_a_found_pdb_records_no_lookups(store):
     run, _, _ = make()
     assert (await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))).symbols.lookups is None
+
+
+@pytest.mark.asyncio
+async def test_the_binary_is_copied_and_the_download_deleted(store):
+    run, storage, backend = make()
+    storage.objects[OID] = b"MZ the binary"
+    await run.run(DecompileRequest(object_id=OID, decompiler="kuna", resolve_symbols=False))
+    ((binary, _),) = backend.calls
+    assert binary.name == "Gadget_Lib.dll"
+    assert storage.downloaded and not any(Path(p).exists() for p in storage.downloaded)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["download", "upload"])
+async def test_a_storage_failure_raises_for_redelivery(store, step):
+    run, storage, backend = make()
+    storage.fail.add(step)
+    with pytest.raises(ConnectionError):
+        await run.run(DecompileRequest(object_id=OID, decompiler="kuna"))
+    assert bool(backend.calls) == (step == "upload")  # a failed download never reaches the backend

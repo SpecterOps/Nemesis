@@ -158,7 +158,7 @@ class TestSubmitContainer:
     def test_temp_path_ignores_client_filename_and_path_is_normalized(self, client, temp_container_dir, monkeypatch):
         seen = {}
 
-        def fake_process(container_id, file_path: Path, metadata):
+        async def fake_process(container_id, file_path: Path, metadata):
             seen["path"] = file_path
             seen["exists"] = file_path.exists()
             seen["content"] = file_path.read_bytes()
@@ -191,7 +191,7 @@ class TestSubmitContainer:
         process.assert_not_called()
 
     def test_temp_file_removed_when_processing_fails(self, client, temp_container_dir, monkeypatch):
-        def boom(*args):
+        async def boom(*args):
             raise RuntimeError("extract failed")
 
         monkeypatch.setattr(main.container_processor, "process_container_from_path", boom)
@@ -202,7 +202,7 @@ class TestSubmitContainer:
     def test_progress_cleaned_up_after_extraction(self, client, temp_container_dir, monkeypatch):
         tracker = main.container_processor.progress_tracker
 
-        def fake_process(container_id, file_path, metadata):
+        async def fake_process(container_id, file_path, metadata):
             tracker.initialize(container_id, 1, 1)
             fake_process.cid = container_id
             return {"estimated_files": 1, "estimated_size": 1}
@@ -292,7 +292,7 @@ class TestContainerProgressEviction:
 
 class TestSubmitContainerErrorMapping:
     def test_metadata_error_returns_400(self, client, temp_container_dir, monkeypatch):
-        def bad_metadata(*args):
+        async def bad_metadata(*args):
             raise main.ContainerMetadataError("Container metadata field 'project' is required")
 
         monkeypatch.setattr(main.container_processor, "process_container_from_path", bad_metadata)
@@ -302,7 +302,7 @@ class TestSubmitContainerErrorMapping:
         assert list(temp_container_dir.iterdir()) == []
 
     def test_extraction_error_returns_422(self, client, temp_container_dir, monkeypatch):
-        def unreadable(*args):
+        async def unreadable(*args):
             raise main.ContainerExtractionError("Could not read ZIP file: bad header")
 
         monkeypatch.setattr(main.container_processor, "process_container_from_path", unreadable)
@@ -315,12 +315,14 @@ class TestSubmitContainerErrorMapping:
         monkeypatch.setattr(
             main.container_processor,
             "process_container_from_path",
-            lambda *a: {
-                "estimated_files": 3,
-                "estimated_size": 30,
-                "success": False,
-                "error_message": "2 file(s)/filesystem(s) failed to extract",
-            },
+            AsyncMock(
+                return_value={
+                    "estimated_files": 3,
+                    "estimated_size": 30,
+                    "success": False,
+                    "error_message": "2 file(s)/filesystem(s) failed to extract",
+                }
+            ),
         )
         response = _post_container(client)
         assert response.status_code == 200
@@ -334,7 +336,7 @@ class TestSubmitContainerErrorMapping:
         monkeypatch.setattr(
             main.container_processor,
             "process_container_from_path",
-            lambda *a: {"estimated_files": 1, "estimated_size": 1, "success": True, "error_message": None},
+            AsyncMock(return_value={"estimated_files": 1, "estimated_size": 1, "success": True, "error_message": None}),
         )
         body = _post_container(client).json()
         assert body["message"] == "Files extracted from container and processing initiated"
@@ -344,7 +346,7 @@ class TestSubmitContainerErrorMapping:
     def test_uri_path_left_unchanged(self, client, temp_container_dir, monkeypatch):
         seen = {}
 
-        def fake_process(cid, path, metadata):
+        async def fake_process(cid, path, metadata):
             seen.update(metadata)
             return {"estimated_files": 0, "estimated_size": 0}
 

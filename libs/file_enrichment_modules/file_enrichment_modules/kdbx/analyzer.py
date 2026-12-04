@@ -336,7 +336,7 @@ class KDBXAnalyzer(EnrichmentModule):
             return keepass_format(file_path) is not None
         return "keepass" in (file_enriched.magic_type or "").lower()
 
-    def _analyze_kdbx(self, file_path: str, file_enriched) -> EnrichmentResult | None:
+    async def _analyze_kdbx(self, file_path: str, file_enriched) -> EnrichmentResult | None:
         """Analyze KDBX file and generate enrichment result.
 
         Args:
@@ -398,7 +398,7 @@ class KDBXAnalyzer(EnrichmentModule):
                 tmp_display_file.write(summary_markdown)
                 tmp_display_file.flush()
 
-                object_id = self.storage.upload_file(tmp_display_file.name)
+                object_id = await self.storage.upload_file(tmp_display_file.name)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -431,10 +431,10 @@ class KDBXAnalyzer(EnrichmentModule):
 
             # Use provided file_path if available, otherwise download
             if file_path:
-                return self._analyze_kdbx(file_path, file_enriched)
+                return await self._analyze_kdbx(file_path, file_enriched)
             else:
-                with self.storage.download(file_enriched.object_id) as file:
-                    return self._analyze_kdbx(file.name, file_enriched)
+                async with self.storage.download(file_enriched.object_id) as file:
+                    return await self._analyze_kdbx(file.name, file_enriched)
 
         except Exception:
             logger.exception(message="Error processing KDBX file")

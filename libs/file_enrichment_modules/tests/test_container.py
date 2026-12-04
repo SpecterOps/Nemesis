@@ -214,7 +214,8 @@ class TestAnalyzeContainerReport:
         """Create a MockRecord wrapping FileEnrichedFactory output."""
         return MockRecord(factory_method(object_id="test-uuid", **kwargs))
 
-    def test_7z_report_generation(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_7z_report_generation(self, tmp_path):
         """Test _analyze_container generates a correct markdown report for 7z."""
         archive_path = str(tmp_path / "test.7z")
         src_file = tmp_path / "hello.txt"
@@ -226,7 +227,7 @@ class TestAnalyzeContainerReport:
 
         harness = ModuleTestHarness()
         module = harness.create_module_sync(ContainerAnalyzer)
-        result = module._analyze_container(archive_path, file_enriched)
+        result = await module._analyze_container(archive_path, file_enriched)
 
         assert result is not None
         assert result.module_name == "container_analyzer"
@@ -238,7 +239,8 @@ class TestAnalyzeContainerReport:
         assert transform.metadata["default_display"] is True
         assert transform.metadata["file_name"] == "test.7z_contents.md"
 
-    def test_zip_report_generation(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_zip_report_generation(self, tmp_path):
         """Test _analyze_container generates a correct report for ZIP."""
         archive_path = str(tmp_path / "test.zip")
         with zipfile.ZipFile(archive_path, "w") as zf:
@@ -249,13 +251,14 @@ class TestAnalyzeContainerReport:
 
         harness = ModuleTestHarness()
         module = harness.create_module_sync(ContainerAnalyzer)
-        result = module._analyze_container(archive_path, file_enriched)
+        result = await module._analyze_container(archive_path, file_enriched)
 
         assert result is not None
         assert len(result.transforms) == 1
         assert result.transforms[0].metadata["file_name"] == "test.zip_contents.md"
 
-    def test_unsupported_format_returns_none(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_unsupported_format_returns_none(self, tmp_path):
         """Test _analyze_container returns None for unsupported formats."""
         fake_path = str(tmp_path / "not_an_archive.bin")
         with open(fake_path, "wb") as f:
@@ -264,10 +267,11 @@ class TestAnalyzeContainerReport:
         file_enriched = self._make_file_enriched(FileEnrichedFactory.create_7z_file, file_name="not_an_archive.bin")
 
         module = ModuleTestHarness().create_module_sync(ContainerAnalyzer)
-        result = module._analyze_container(fake_path, file_enriched)
+        result = await module._analyze_container(fake_path, file_enriched)
         assert result is None
 
-    def test_git_repo_detection(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_git_repo_detection(self, tmp_path):
         """Test _analyze_container detects .git/config entries in archives."""
         archive_path = str(tmp_path / "repo.zip")
         with zipfile.ZipFile(archive_path, "w") as zf:
@@ -278,12 +282,13 @@ class TestAnalyzeContainerReport:
 
         harness = ModuleTestHarness()
         module = harness.create_module_sync(ContainerAnalyzer)
-        result = module._analyze_container(archive_path, file_enriched)
+        result = await module._analyze_container(archive_path, file_enriched)
 
         assert result is not None
         assert len(result.transforms) == 1
 
-    def test_pipe_characters_in_filenames(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_pipe_characters_in_filenames(self, tmp_path):
         """Test _analyze_container escapes pipe characters in filenames for markdown tables."""
         archive_path = str(tmp_path / "pipes.zip")
         with zipfile.ZipFile(archive_path, "w") as zf:
@@ -292,7 +297,7 @@ class TestAnalyzeContainerReport:
         file_enriched = self._make_file_enriched(FileEnrichedFactory.create_zip_file, file_name="pipes.zip")
 
         module = ModuleTestHarness().create_module_sync(ContainerAnalyzer)
-        result = module._analyze_container(archive_path, file_enriched)
+        result = await module._analyze_container(archive_path, file_enriched)
 
         assert result is not None
         assert len(result.transforms) == 1

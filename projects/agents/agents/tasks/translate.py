@@ -1,30 +1,19 @@
 """Text translation agent using Pydantic AI."""
 
-import tempfile
-from uuid import UUID
+import asyncio
 
-import psycopg
 import structlog
 from agents.base_agent import BaseAgent
 from agents.logger import set_agent_metadata
 from agents.model_manager import ModelManager
 from agents.prompt_manager import PromptManager
 from agents.schemas import TranslationResponse
-from agents.settings import TaskSettings
+from agents.task_io import get_storage, read_text_content, store_markdown_transform
 from common.db import get_postgres_connection_str
-from common.helpers import as_uuid, jsonb_dumps
-from common.settings import load_settings
-from common.state_helpers import get_file_enriched
-from common.storage import StorageS3
+from common.helpers import as_uuid
 from dapr.ext.workflow.workflow_activity_context import WorkflowActivityContext
 from pydantic_ai import Agent
 from pydantic_ai.settings import ModelSettings
-
-
-def _max_text_bytes() -> int:
-    """AGENT_MAX_TEXT_BYTES: a large file is read only up to this many bytes (a ranged read)."""
-    return load_settings(TaskSettings).agent_max_text_bytes
-
 
 logger = structlog.get_logger(__name__)
 
@@ -41,47 +30,8 @@ class TextTranslator(BaseAgent):
         self.has_prompt = True
         self.llm_temperature = 0.3
         self.system_prompt = """You are a document translation assistant. Translate the provided text to the specified target language. Preserve the original formatting, structure, and meaning as much as possible. If the document contains multiple languages, translate all text to the target language. Use markdown formatting where appropriate."""
-        self.storage = StorageS3()
+        self.storage = get_storage()
         self.postgres_connection_url = get_postgres_connection_str()
-
-    def _get_text_content(self, object_id: UUID) -> str:
-        """Get text content from file or extracted_text transform."""
-        try:
-            file_enriched = get_file_enriched(object_id)
-
-            if file_enriched.is_plaintext:
-                try:
-                    file_bytes = self.storage.download_bytes(object_id, length=_max_text_bytes())
-                    return file_bytes.decode("utf-8", errors="replace")
-                except Exception as e:
-                    logger.warning(f"Failed to decode plaintext file content: {e}")
-
-            # Look for extracted_text transform
-            with psycopg.connect(self.postgres_connection_url) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        SELECT transform_object_id
-                        FROM transforms
-                        WHERE object_id = %s AND type = 'extracted_text'
-                        LIMIT 1
-                        """,
-                        (object_id,),
-                    )
-                    result = cur.fetchone()
-                    transform_object_id = result[0] if result else None
-            if transform_object_id:
-                try:
-                    transform_bytes = self.storage.download_bytes(transform_object_id, length=_max_text_bytes())
-                    return transform_bytes.decode("utf-8", errors="replace")
-                except Exception as e:
-                    logger.exception(f"Failed to get extracted text transform content: {e}")
-
-            return ""
-
-        except Exception as e:
-            logger.exception(f"Error getting text content: {e}")
-            return ""
 
     def get_prompt(self) -> str:
         """Get the text translation prompt from database or use default."""
@@ -109,7 +59,7 @@ class TextTranslator(BaseAgent):
             logger.warning("Error managing prompt, using default", agent_name=self.name, error=str(e))
             return self.system_prompt
 
-    def execute(self, ctx: WorkflowActivityContext, activity_input: dict) -> dict:
+    async def execute(self, ctx: WorkflowActivityContext, activity_input: dict) -> dict:
         """Translate text content in the given file to the specified target language."""
         object_id = as_uuid(activity_input.get("object_id"))
         target_language = activity_input.get("target_language", "English")
@@ -132,12 +82,12 @@ class TextTranslator(BaseAgent):
             )
 
             # Get text content
-            text_content = self._get_text_content(object_id)
+            text_content = await read_text_content(self.storage, self.postgres_connection_url, object_id)
             if not text_content:
                 return {"success": False, "error": "No text content found to translate"}
 
             # Get the current prompt from database or default
-            current_prompt = self.get_prompt()
+            current_prompt = await asyncio.to_thread(self.get_prompt)  # sync psycopg
 
             agent = Agent(
                 model=model,
@@ -150,7 +100,7 @@ class TextTranslator(BaseAgent):
 
             prompt = f"Please translate this text to {target_language}. If the document contains multiple languages, translate all text to {target_language}:\n\n{text_content}"
 
-            result = agent.run_sync(prompt)
+            result = await agent.run(prompt)
             logger.debug(
                 "Text translation LLM analysis completed",
                 object_id=object_id,
@@ -162,35 +112,19 @@ class TextTranslator(BaseAgent):
 
             translated_text = result.output.translated_text
 
-            # Store the translation as a file
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_translation:
-                tmp_translation.write(translated_text)
-                tmp_translation.flush()
-                translation_id = self.storage.upload_file(tmp_translation.name)
-
-            # Add transform to database
-            with psycopg.connect(self.postgres_connection_url) as conn:
-                with conn.cursor() as cur:
-                    metadata = {
-                        "file_name": f"translation_{target_language.lower().replace(' ', '_')}.md",
-                        "display_type_in_dashboard": "markdown",
-                        "display_title": f"Translation ({target_language})",
-                        "default_display": True,
-                    }
-
-                    cur.execute(
-                        """
-                        INSERT INTO transforms (object_id, type, transform_object_id, metadata)
-                        VALUES (%s, %s, %s, %s)
-                        """,
-                        (
-                            object_id,
-                            "text_translation",
-                            translation_id,
-                            jsonb_dumps(metadata, column="transforms.metadata", object_id=object_id),
-                        ),
-                    )
-                conn.commit()
+            translation_id = await store_markdown_transform(
+                self.storage,
+                self.postgres_connection_url,
+                object_id,
+                "text_translation",
+                translated_text,
+                {
+                    "file_name": f"translation_{target_language.lower().replace(' ', '_')}.md",
+                    "display_type_in_dashboard": "markdown",
+                    "display_title": f"Translation ({target_language})",
+                    "default_display": True,
+                },
+            )
 
             logger.debug("Text translation completed", object_id=object_id, target_language=target_language)
             return {"success": True, "transform_id": translation_id}
@@ -200,7 +134,7 @@ class TextTranslator(BaseAgent):
             return {"success": False, "error": str(e)}
 
 
-def translate_text(ctx: WorkflowActivityContext, activity_input: dict) -> dict:
+async def translate_text(ctx: WorkflowActivityContext, activity_input: dict) -> dict:
     """Wrapper function to maintain compatibility with existing workflow calls."""
     agent = TextTranslator()
-    return agent.execute(ctx, activity_input)
+    return await agent.execute(ctx, activity_input)

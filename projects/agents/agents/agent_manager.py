@@ -1,5 +1,6 @@
 """Agent manager for dynamic loading and registration of agents."""
 
+import asyncio
 import importlib
 import inspect
 from pathlib import Path
@@ -18,6 +19,8 @@ class AgentManager:
         self.agents: dict[str, type[BaseAgent]] = {}
         self.agent_instances: dict[str, BaseAgent] = {}
         self.tasks_dir = Path(__file__).parent / "tasks"
+        # The app's (FastAPI) event loop: workflow activities run their agent there, see get_wrapper_function
+        self.app_loop: asyncio.AbstractEventLoop | None = None
 
     def discover_agents(self) -> dict[str, type[BaseAgent]]:
         """Dynamically discover and load all agent classes from the tasks directory."""
@@ -113,9 +116,15 @@ class AgentManager:
     def get_wrapper_function(self, agent_key: str):
         """Get the wrapper function for an agent to maintain compatibility."""
 
-        def wrapper_function(ctx, activity_input: dict) -> dict:
+        async def wrapper_function(ctx, activity_input: dict) -> dict:
+            # Dapr awaits async activities on its worker's own event loop, but the agents share loop-bound
+            # resources with the app (the model's httpx client), so the run happens on the app loop.
             agent = self.get_agent_instance(agent_key)
-            return agent.execute(ctx, activity_input)
+            if self.app_loop is None or self.app_loop is asyncio.get_running_loop():
+                return await agent.execute(ctx, activity_input)
+            # Cancelling this await (worker shutdown) also cancels the run on the app loop
+            future = asyncio.run_coroutine_threadsafe(agent.execute(ctx, activity_input), self.app_loop)
+            return await asyncio.wrap_future(future)
 
         wrapper_function.__name__ = f"{agent_key}_wrapper"
         return wrapper_function

@@ -2,7 +2,7 @@
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import housekeeping.main as hk
 import pytest
@@ -77,7 +77,7 @@ def conn(monkeypatch):
 
 @pytest.fixture
 def storage(monkeypatch):
-    fake = MagicMock()
+    fake = AsyncMock()
     fake.delete_objects_with_status.side_effect = lambda ids: set(ids)
     fake.delete_objects_modified_before.return_value = (0, 0)
     monkeypatch.setattr(hk, "storage", fake)
@@ -89,18 +89,40 @@ def storage(monkeypatch):
 # --- #199: storage first, database rows only for objects that are gone ---
 
 
-def test_rows_deleted_only_when_object_and_transforms_are_gone(storage):
+@pytest.mark.asyncio
+async def test_rows_deleted_only_when_object_and_transforms_are_gone(storage):
     storage.delete_objects_with_status.side_effect = lambda ids: set(ids) - {"t-b"}
-    deletable, kept = hk.delete_expired_objects_from_storage(["a", "b", "c"], {"a": ["t-a"], "b": ["t-b"]})
+    deletable, kept = await hk.delete_expired_objects_from_storage(["a", "b", "c"], {"a": ["t-a"], "b": ["t-b"]})
     assert deletable == ["a", "c"]
     assert kept == ["b"]  # its transform object failed, so its rows (and transform row) must stay
     assert set(storage.delete_objects_with_status.call_args.args[0]) == {"a", "b", "c", "t-a", "t-b"}
 
 
-def test_failed_file_object_keeps_its_rows(storage):
+@pytest.mark.asyncio
+async def test_failed_file_object_keeps_its_rows(storage):
     storage.delete_objects_with_status.side_effect = lambda ids: set()
-    deletable, kept = hk.delete_expired_objects_from_storage(["a"], {})
+    deletable, kept = await hk.delete_expired_objects_from_storage(["a"], {})
     assert (deletable, kept) == ([], ["a"])
+
+
+@pytest.mark.asyncio
+async def test_storage_error_keeps_all_rows(conn, storage, monkeypatch):
+    monkeypatch.setattr(hk, "get_expired_object_ids", AsyncMock(return_value=["a"]))
+    monkeypatch.setattr(hk, "get_transform_object_map", AsyncMock(return_value={}))
+    storage.delete_objects_with_status.side_effect = ConnectionError("s3 down")
+    deleted = AsyncMock(return_value=True)
+    monkeypatch.setattr(hk, "delete_database_entries", deleted)
+
+    await hk.run_cleanup_job()  # logged, not raised
+
+    deleted.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_storage_delete_requires_initialized_storage(monkeypatch):
+    monkeypatch.setattr(hk, "storage", None)
+    with pytest.raises(RuntimeError):
+        await hk.delete_expired_objects_from_storage(["a"], {})
 
 
 @pytest.mark.asyncio
@@ -132,7 +154,7 @@ async def test_cleanup_job_deletes_rows_only_for_removed_objects(conn, storage, 
     await hk.run_cleanup_job()
 
     deleted.assert_awaited_once_with(["a"])
-    storage.delete_objects_modified_before.assert_not_called()  # no sweep outside "all"
+    storage.delete_objects_modified_before.assert_not_awaited()  # no sweep outside "all"
 
 
 @pytest.mark.asyncio
@@ -144,7 +166,7 @@ async def test_cleanup_job_skips_file_deletion_when_transform_lookup_fails(conn,
 
     await hk.run_cleanup_job()
 
-    storage.delete_objects_with_status.assert_not_called()
+    storage.delete_objects_with_status.assert_not_awaited()
     deleted.assert_awaited_once_with([])
 
 
@@ -162,6 +184,7 @@ async def test_all_cleanup_sweeps_objects_written_before_the_job(conn, storage, 
     monkeypatch.setattr(hk, "get_expired_object_ids", AsyncMock(return_value=[]))
     before = datetime.now(UTC)
     await hk.run_cleanup_job(hk.EXPIRE_ALL)
+    storage.delete_objects_modified_before.assert_awaited_once()
     cutoff = storage.delete_objects_modified_before.call_args.args[0]
     assert before <= cutoff <= datetime.now(UTC)
     # every table family is cleared in "all" mode

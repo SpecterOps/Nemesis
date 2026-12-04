@@ -95,7 +95,7 @@ rule CCache_File {
                 file_bytes = f.read(num_bytes)
         else:
             num_bytes = min(file_enriched.size, self.size_limit)
-            file_bytes = self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
+            file_bytes = await self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
 
         return len(self.yara_rule.scan(file_bytes).matching_rules) > 0
 
@@ -129,7 +129,7 @@ rule CCache_File {
         except (OSError, ValueError):
             return True
 
-    def _analyze_ccache_file(self, file_path: str, file_enriched) -> EnrichmentResult | None:
+    async def _analyze_ccache_file(self, file_path: str, file_enriched) -> EnrichmentResult | None:
         """Analyze ccache file and extract credential information."""
         result = EnrichmentResult(module_name=self.name, dependencies=self.dependencies)
         transforms = []
@@ -218,7 +218,7 @@ rule CCache_File {
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False) as tmp_report:
                 tmp_report.write("\n".join(report_lines))
                 tmp_report.flush()
-                report_id = self.storage.upload_file(tmp_report.name)
+                report_id = await self.storage.upload_file(tmp_report.name)
 
                 transforms.append(
                     Transform(
@@ -306,7 +306,7 @@ rule CCache_File {
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False) as tmp_error:
                 tmp_error.write("\n".join(error_report))
                 tmp_error.flush()
-                error_id = self.storage.upload_file(tmp_error.name)
+                error_id = await self.storage.upload_file(tmp_error.name)
 
                 transforms.append(
                     Transform(
@@ -329,10 +329,10 @@ rule CCache_File {
             file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
 
             if file_path:
-                return self._analyze_ccache_file(file_path, file_enriched)
+                return await self._analyze_ccache_file(file_path, file_enriched)
             else:
-                with self.storage.download(file_enriched.object_id) as temp_file:
-                    return self._analyze_ccache_file(temp_file.name, file_enriched)
+                async with self.storage.download(file_enriched.object_id) as temp_file:
+                    return await self._analyze_ccache_file(temp_file.name, file_enriched)
 
         except Exception:
             logger.exception(message="Error in ccache analyzer")

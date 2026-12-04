@@ -3,6 +3,7 @@
 from uuid import UUID
 
 import pytest
+from conftest import async_chunks
 from web_api import image_preview
 from web_api.image_preview import SVG_TYPE, TEXT_TYPE, preview_content_type, raster_type
 
@@ -47,7 +48,7 @@ def test_non_raster_is_svg_only_for_img_and_text_otherwise(head):
 def _stored(mock_storage, content: bytes):
     mock_storage.get_object_stats.return_value.size = len(content)
     mock_storage.download_bytes.side_effect = lambda _oid, off, n: content[off : off + n]
-    mock_storage.download_stream.return_value = iter([content])
+    mock_storage.download_stream.side_effect = lambda *_args: async_chunks(content)
 
 
 def test_svg_is_an_image_for_img_requests(client, mock_storage):

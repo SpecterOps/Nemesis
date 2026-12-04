@@ -115,7 +115,7 @@ class CngFileAnalyzer(EnrichmentModule):
             with open(file_path, "rb") as f:
                 file_bytes = f.read()
         else:
-            file_bytes = self.storage.download_bytes(file_enriched.object_id)
+            file_bytes = await self.storage.download_bytes(file_enriched.object_id)
 
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
         return should_run
@@ -139,7 +139,7 @@ class CngFileAnalyzer(EnrichmentModule):
                 with open(file_path, "rb") as f:
                     cng_file = parse_cng_stream(f)
             else:
-                with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id) as temp_file:
                     with open(temp_file.name, "rb") as f:
                         cng_file = parse_cng_stream(f)
 

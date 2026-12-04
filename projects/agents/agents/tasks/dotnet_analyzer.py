@@ -4,14 +4,12 @@ Author: @dreadnode
 License: None
 """
 
+import asyncio
 import sys
-import tempfile
 import typing as t
 from dataclasses import dataclass
 from pathlib import Path
-from uuid import UUID
 
-import psycopg
 import structlog
 from agents.base_agent import BaseAgent
 from agents.logger import set_agent_metadata
@@ -19,14 +17,16 @@ from agents.model_manager import ModelManager
 from agents.prompt_manager import PromptManager
 from agents.schemas import DotNetAnalysisResponse
 from agents.settings import TaskSettings
+from agents.task_io import get_storage, store_markdown_transform
 from common.db import get_postgres_connection_str
-from common.helpers import as_uuid, jsonb_dumps
+from common.helpers import as_uuid
+from common.models import FileEnriched
 from common.settings import load_settings
 from common.state_helpers import get_file_enriched
-from common.storage import StorageS3
 from dapr.ext.workflow.workflow_activity_context import WorkflowActivityContext
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.models import Model
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import UsageLimits
 from pythonnet import load
@@ -341,90 +341,121 @@ Use the available tools systematically to analyze the assembly:
 3. Decompile suspicious methods for detailed analysis
 
 Provide analysis in markdown format with actionable security findings."""
-        self.storage = StorageS3()
-        self.dotnet_analyzer = None  # Will be set during execution
+        self.storage = get_storage()
         self.postgres_connection_url = get_postgres_connection_str()
 
-    def decompile_module(self, ctx: RunContext) -> str:
+    # Tools: the assembly under analysis is the run's deps, so concurrent runs never share it (and one Agent serves
+    # them all, see _build_agent). They are sync, so pydantic-ai runs them in a worker thread: the .NET decompiler
+    # never blocks the event loop.
+
+    @staticmethod
+    def decompile_module(ctx: RunContext[DotnetReversing]) -> str:
         """Decompile the entire module and return the decompiled code as a string."""
-        if not self.dotnet_analyzer:
-            return "Error: .NET analyzer not initialized"
-        return self.dotnet_analyzer.decompile_module()
+        return ctx.deps.decompile_module()
 
-    def decompile_type(self, ctx: RunContext, type_name: t.Annotated[str, "The specific type to decompile"]) -> str:
+    @staticmethod
+    def decompile_type(
+        ctx: RunContext[DotnetReversing], type_name: t.Annotated[str, "The specific type to decompile"]
+    ) -> str:
         """Decompile a specific type and return the decompiled code as a string."""
-        if not self.dotnet_analyzer:
-            return "Error: .NET analyzer not initialized"
-        return self.dotnet_analyzer.decompile_type(type_name)
+        return ctx.deps.decompile_type(type_name)
 
+    @staticmethod
     def decompile_methods(
-        self, ctx: RunContext, method_names: t.Annotated[list[str], "List of methods to decompile"]
+        ctx: RunContext[DotnetReversing], method_names: t.Annotated[list[str], "List of methods to decompile"]
     ) -> dict[str, str]:
         """Decompile specific methods and return a dictionary with method names as keys and decompiled code as values."""
-        if not self.dotnet_analyzer:
-            return {"error": ".NET analyzer not initialized"}
-        return self.dotnet_analyzer.decompile_methods(method_names)
+        return ctx.deps.decompile_methods(method_names)
 
-    def list_namespaces(self, ctx: RunContext) -> list[str]:
+    @staticmethod
+    def list_namespaces(ctx: RunContext[DotnetReversing]) -> list[str]:
         """List all namespaces in the assembly."""
-        if not self.dotnet_analyzer:
-            logger.error("TOOL ERROR: .NET analyzer not initialized")
-            return ["Error: .NET analyzer not initialized"]
-        result = self.dotnet_analyzer.list_namespaces()
-        return result
+        return ctx.deps.list_namespaces()
 
+    @staticmethod
     def list_types_in_namespace(
-        self, ctx: RunContext, namespace: t.Annotated[str, "The namespace to list types from"]
+        ctx: RunContext[DotnetReversing], namespace: t.Annotated[str, "The namespace to list types from"]
     ) -> list[str]:
         """List all types in the specified namespace."""
-        if not self.dotnet_analyzer:
-            return ["Error: .NET analyzer not initialized"]
-        return self.dotnet_analyzer.list_types_in_namespace(namespace)
+        return ctx.deps.list_types_in_namespace(namespace)
 
-    def list_methods_in_type(self, ctx: RunContext, type_name: t.Annotated[str, "The full type name"]) -> list[str]:
+    @staticmethod
+    def list_methods_in_type(
+        ctx: RunContext[DotnetReversing], type_name: t.Annotated[str, "The full type name"]
+    ) -> list[str]:
         """List all methods in the specified type."""
-        if not self.dotnet_analyzer:
-            return ["Error: .NET analyzer not initialized"]
-        return self.dotnet_analyzer.list_methods_in_type(type_name)
+        return ctx.deps.list_methods_in_type(type_name)
 
-    def list_types(self, ctx: RunContext) -> list[str]:
+    @staticmethod
+    def list_types(ctx: RunContext[DotnetReversing]) -> list[str]:
         """List all types in the assembly and return their full names."""
-        if not self.dotnet_analyzer:
-            logger.error("TOOL ERROR: .NET analyzer not initialized")
-            return ["Error: .NET analyzer not initialized"]
-        result = self.dotnet_analyzer.list_types()
-        return result
+        return ctx.deps.list_types()
 
-    def list_methods(self, ctx: RunContext) -> list[str]:
+    @staticmethod
+    def list_methods(ctx: RunContext[DotnetReversing]) -> list[str]:
         """List all methods in the assembly and return their full names."""
-        if not self.dotnet_analyzer:
-            return ["Error: .NET analyzer not initialized"]
-        return self.dotnet_analyzer.list_methods()
+        return ctx.deps.list_methods()
 
+    @staticmethod
     def search_for_references(
-        self, ctx: RunContext, search: t.Annotated[str, "A flexible search string used to check called function names"]
+        ctx: RunContext[DotnetReversing],
+        search: t.Annotated[str, "A flexible search string used to check called function names"],
     ) -> list[str]:
         """Locate all methods inside the assembly that reference the search string. This can be used to locate uses of a specific function or method anywhere in the assembly."""
-        if not self.dotnet_analyzer:
-            return ["Error: .NET analyzer not initialized"]
-        return self.dotnet_analyzer.search_for_references(search)
+        return ctx.deps.search_for_references(search)
 
+    @staticmethod
     def get_call_flows_to_method(
-        self, ctx: RunContext, method_name: t.Annotated[str, "Target method name"], max_depth: int = 10
+        ctx: RunContext[DotnetReversing], method_name: t.Annotated[str, "Target method name"], max_depth: int = 10
     ) -> list[list[str]]:
         """Find all unique call flows to the target method and return a nested list of method names representing the call paths."""
-        if not self.dotnet_analyzer:
-            return [["Error: .NET analyzer not initialized"]]
-        return self.dotnet_analyzer.get_call_flows_to_method(method_name, max_depth)
+        return ctx.deps.get_call_flows_to_method(method_name, max_depth)
 
-    def _is_dotnet_file(self, object_id: UUID) -> bool:
+    # (id(model), system prompt, temperature) -> (model, agent); the model is kept to check the id was not reused
+    _agents: t.ClassVar[dict[tuple[int, str, float], tuple[Model, Agent[DotnetReversing, DotNetAnalysisResponse]]]] = {}
+
+    @classmethod
+    def _build_agent(
+        cls, model: Model, system_prompt: str, temperature: float
+    ) -> Agent[DotnetReversing, DotNetAnalysisResponse]:
+        """The analysis Agent, built once per (model, prompt, temperature): registering ten tools builds their schemas,
+        ~5 ms of CPU on the event loop that would otherwise be paid on every run. (Models are unhashable dataclasses,
+        hence the id key.)"""
+        key = (id(model), system_prompt, temperature)
+        cached = cls._agents.get(key)
+        if cached is not None and cached[0] is model:
+            return cached[1]
+        agent = Agent(
+            model=model,
+            deps_type=DotnetReversing,
+            system_prompt=system_prompt,
+            output_type=DotNetAnalysisResponse,
+            capabilities=ModelManager.instrumentation_capabilities(),
+            retries=3,
+            model_settings=ModelSettings(
+                temperature=temperature,
+                max_tokens=16384,  # Allow for detailed analysis output
+            ),
+        )
+        agent.tool(cls.decompile_module)
+        agent.tool(cls.decompile_type)
+        agent.tool(cls.decompile_methods)
+        agent.tool(cls.list_namespaces)
+        agent.tool(cls.list_types_in_namespace)
+        agent.tool(cls.list_methods_in_type)
+        agent.tool(cls.list_types)
+        agent.tool(cls.list_methods)
+        agent.tool(cls.search_for_references)
+        agent.tool(cls.get_call_flows_to_method)
+        if len(cls._agents) >= 8:  # a prompt edit or model reset leaves the old entries unused
+            cls._agents.clear()
+        cls._agents[key] = (model, agent)
+        return agent
+
+    @staticmethod
+    def _is_dotnet_file(file_enriched: FileEnriched) -> bool:
         """Check if the file is a .NET assembly."""
-        try:
-            file_enriched = get_file_enriched(object_id)
-            return "mono/.net assembly" in file_enriched.magic_type.lower()
-        except Exception as e:
-            logger.exception(f"Error checking if file is .NET assembly: {e}")
-            return False
+        return "mono/.net assembly" in file_enriched.magic_type.lower()
 
     def get_prompt(self) -> str:
         """Get the .NET analysis prompt from database or use default."""
@@ -452,14 +483,19 @@ Provide analysis in markdown format with actionable security findings."""
             logger.warning("Error managing prompt, using default", agent_name=self.name, error=str(e))
             return self.system_prompt
 
-    def execute(self, ctx: WorkflowActivityContext, activity_input: dict) -> dict:
+    async def execute(self, ctx: WorkflowActivityContext, activity_input: dict) -> dict:
         """Analyze .NET assembly content in the given file using interactive tools."""
         object_id = as_uuid(activity_input.get("object_id"))
 
         logger.debug(".NET analysis activity started", object_id=object_id)
 
-        # Check if this is a .NET file
-        if not self._is_dotnet_file(object_id):
+        # Check if this is a .NET file (common's lookup is sync psycopg: keep it off the loop)
+        try:
+            file_enriched = await asyncio.to_thread(get_file_enriched, object_id)
+        except Exception as e:
+            logger.exception(f"Error checking if file is .NET assembly: {e}")
+            return {"success": False, "error": "File is not a .NET assembly"}
+        if not self._is_dotnet_file(file_enriched):
             return {"success": False, "error": "File is not a .NET assembly"}
 
         model = ModelManager.get_model()
@@ -477,38 +513,14 @@ Provide analysis in markdown format with actionable security findings."""
             )
 
             # Download the file to a temporary location for analysis
-            file_enriched = get_file_enriched(object_id)
-            with self.storage.download(object_id) as temp_file:
-                # Initialize the dotnet analyzer for use by tools
-                self.dotnet_analyzer = DotnetReversing.from_file(temp_file.name)
+            async with self.storage.download(object_id) as temp_file:
+                # The assembly the tools work on
+                assembly = DotnetReversing.from_file(temp_file.name)
 
                 # Get the current prompt from database or default
-                current_prompt = self.get_prompt()
+                current_prompt = await asyncio.to_thread(self.get_prompt)  # sync psycopg
 
-                # Create agent with tools
-                agent = Agent(
-                    model=model,
-                    system_prompt=current_prompt,
-                    output_type=DotNetAnalysisResponse,
-                    capabilities=ModelManager.instrumentation_capabilities(),
-                    retries=3,
-                    model_settings=ModelSettings(
-                        temperature=self.llm_temperature,
-                        max_tokens=16384,  # Allow for detailed analysis output
-                    ),
-                )
-
-                # Add tools to the agent
-                agent.tool(self.decompile_module)
-                agent.tool(self.decompile_type)
-                agent.tool(self.decompile_methods)
-                agent.tool(self.list_namespaces)
-                agent.tool(self.list_types_in_namespace)
-                agent.tool(self.list_methods_in_type)
-                agent.tool(self.list_types)
-                agent.tool(self.list_methods)
-                agent.tool(self.search_for_references)
-                agent.tool(self.get_call_flows_to_method)
+                agent = self._build_agent(model, current_prompt, self.llm_temperature)
 
                 prompt = f"""<task>
 Analyze this .NET assembly for security vulnerabilities. Focus on:
@@ -526,8 +538,9 @@ Prioritize findings by exploitability and business impact.
 </files>"""
 
                 try:
-                    result = agent.run_sync(
+                    result = await agent.run(
                         prompt,
+                        deps=assembly,
                         usage_limits=UsageLimits(
                             request_limit=self.request_limit, total_tokens_limit=self.total_tokens_limit
                         ),
@@ -545,45 +558,30 @@ Prioritize findings by exploitability and business impact.
 
                 analysis = result.output.analysis
 
-                # Store the analysis as a file
-                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_analysis:
-                    tmp_analysis.write(analysis)
-                    tmp_analysis.flush()
-                    analysis_id = self.storage.upload_file(tmp_analysis.name)
+            # Store the analysis as a file and add the transform to the database
+            analysis_id = await store_markdown_transform(
+                self.storage,
+                self.postgres_connection_url,
+                object_id,
+                "dotnet_analysis",
+                analysis,
+                {
+                    "file_name": "dotnet_analysis.md",
+                    "display_type_in_dashboard": "markdown",
+                    "display_title": ".NET Assembly Analysis",
+                    "default_display": True,
+                },
+            )
 
-                # Add transform to database
-                with psycopg.connect(self.postgres_connection_url) as conn:
-                    with conn.cursor() as cur:
-                        metadata = {
-                            "file_name": "dotnet_analysis.md",
-                            "display_type_in_dashboard": "markdown",
-                            "display_title": ".NET Assembly Analysis",
-                            "default_display": True,
-                        }
-
-                        cur.execute(
-                            """
-                            INSERT INTO transforms (object_id, type, transform_object_id, metadata)
-                            VALUES (%s, %s, %s, %s)
-                            """,
-                            (
-                                object_id,
-                                "dotnet_analysis",
-                                analysis_id,
-                                jsonb_dumps(metadata, column="transforms.metadata", object_id=object_id),
-                            ),
-                        )
-                    conn.commit()
-
-                logger.debug(".NET analysis completed", object_id=object_id)
-                return {"success": True, "transform_id": analysis_id}
+            logger.debug(".NET analysis completed", object_id=object_id)
+            return {"success": True, "transform_id": analysis_id}
 
         except Exception as e:
             logger.exception(".NET analysis failed", object_id=object_id, error=str(e))
             return {"success": False, "error": str(e)}
 
 
-def analyze_dotnet_assembly(ctx: WorkflowActivityContext, activity_input: dict) -> dict:
+async def analyze_dotnet_assembly(ctx: WorkflowActivityContext, activity_input: dict) -> dict:
     """Wrapper function to maintain compatibility with existing workflow calls."""
     agent = DotNetAnalyzer()
-    return agent.execute(ctx, activity_input)
+    return await agent.execute(ctx, activity_input)

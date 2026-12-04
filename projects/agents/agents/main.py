@@ -16,6 +16,7 @@ from agents.phoenix_cost_sync import sync_pricing_to_phoenix
 from agents.prompt_manager import PromptManager
 from agents.schemas import TriageCategory, TriageRequest, TriageResult
 from agents.settings import PhoenixSettings, Settings, TaskSettings, get_settings
+from agents.task_io import get_storage
 from agents.tasks.credential_analyzer import analyze_credentials
 from agents.tasks.dotnet_analyzer import analyze_dotnet_assembly
 from agents.tasks.summarizer import summarize_text
@@ -100,8 +101,12 @@ async def lifespan(app: FastAPI):
         PromptManager.initialize()
         logger.info("PromptManager initialized")
 
-        # Load and register agents
+        # The storage client reads its S3 credentials from Dapr (blocking): once, here, not on a task's first run
+        get_storage()
+
+        # Load and register agents; their workflow activities run on this loop
         agent_manager.load_agents()
+        agent_manager.app_loop = asyncio.get_running_loop()
         agent_manager.register_activities(workflow_runtime)
         logger.info("Agent manager initialized and activities registered")
 
@@ -567,7 +572,7 @@ async def _run_summarization_task(object_id: UUID):
     """Background task for text summarization."""
     try:
         mock_ctx = _mock_activity_ctx()
-        result = await asyncio.to_thread(summarize_text, mock_ctx, {"object_id": object_id})
+        result = await summarize_text(mock_ctx, {"object_id": object_id})
         logger.info("Text summarization completed", object_id=object_id, success=result.get("success"))
     except Exception:
         logger.exception(message="Error in background text summarization", object_id=object_id)
@@ -604,7 +609,7 @@ async def run_credential_analysis(request: dict):
 
         # Run in background task - don't wait for completion
         _spawn_background(
-            asyncio.to_thread(analyze_credentials, mock_ctx, {"object_id": object_id}),
+            analyze_credentials(mock_ctx, {"object_id": object_id}),
             name=f"llm_credential_analysis:{object_id}",
         )
 
@@ -628,7 +633,7 @@ async def run_dotnet_analysis(request: dict):
 
         # Run in background task - don't wait for completion
         _spawn_background(
-            asyncio.to_thread(analyze_dotnet_assembly, mock_ctx, {"object_id": object_id}),
+            analyze_dotnet_assembly(mock_ctx, {"object_id": object_id}),
             name=f"dotnet_analysis:{object_id}",
         )
 
@@ -654,7 +659,7 @@ async def run_translation(request: dict):
 
         # Run in background task - don't wait for completion
         _spawn_background(
-            asyncio.to_thread(translate_text, mock_ctx, {"object_id": object_id, "target_language": target_language}),
+            translate_text(mock_ctx, {"object_id": object_id, "target_language": target_language}),
             name=f"translate:{object_id}",
         )
 
@@ -666,7 +671,7 @@ async def run_translation(request: dict):
 
 
 @app.post("/agents/report_generator")
-def run_report_generator(request: dict):
+async def run_report_generator(request: dict):
     """Generate LLM-based risk assessment report."""
     try:
         report_data = request.get("report_data")
@@ -682,7 +687,7 @@ def run_report_generator(request: dict):
 
         from agents.tasks.reporting_agent import generate_report
 
-        result = generate_report(
+        result = await generate_report(
             mock_ctx,
             {
                 "report_data": report_data,

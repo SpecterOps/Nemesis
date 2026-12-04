@@ -13,7 +13,6 @@ from common.state_helpers import get_file_enriched_async
 from common.storage import StorageS3
 from common.workflows.setup import workflow_activity
 from dapr.ext.workflow.workflow_activity_context import WorkflowActivityContext
-from document_conversion.activities.storage_io import downloaded
 
 logger = get_logger(__name__)
 
@@ -34,13 +33,13 @@ async def extract_strings(ctx: WorkflowActivityContext, file_input: dict) -> dic
         if file_enriched.is_container:
             return None
 
-        async with downloaded(storage, file_enriched.object_id) as temp_file:
+        async with storage.download(file_enriched.object_id) as temp_file:
             # Temp file for the strings output, removed when closed
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".txt") as tmp_file:
                 # Stream strings directly to temp file with filtering
                 await extract_all_strings(temp_file.name, tmp_file, min_len=5)
 
-                uploaded = await asyncio.to_thread(_upload_strings, tmp_file)
+                uploaded = await _upload_strings(tmp_file)
                 if uploaded is None:
                     logger.info("Temporary strings file is empty", object_id=file_enriched.object_id)
                     return None
@@ -85,14 +84,19 @@ async def extract_strings(ctx: WorkflowActivityContext, file_input: dict) -> dic
         raise
 
 
-def _upload_strings(tmp_file) -> UUID | None:
-    """Upload the strings output, or return None when it is empty. Blocking."""
+async def _upload_strings(tmp_file) -> UUID | None:
+    """Upload the strings output, or return None when it is empty."""
+    if await asyncio.to_thread(_flushed_size, tmp_file) == 0:
+        return None
+    return await storage.upload_file(tmp_file.name)
+
+
+def _flushed_size(tmp_file) -> int:
+    """The size of the file once its write buffer is flushed. Blocking."""
     # The size check and the upload read the file by path: without a flush, output still in the write
     # buffer (up to 8 KB) was missing - small outputs looked empty and larger ones lost their end
     tmp_file.flush()
-    if os.path.getsize(tmp_file.name) == 0:
-        return None
-    return storage.upload_file(tmp_file.name)
+    return os.path.getsize(tmp_file.name)
 
 
 _READ_CHUNK = 1024 * 1024

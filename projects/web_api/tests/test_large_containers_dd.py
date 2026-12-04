@@ -4,10 +4,11 @@ Uses tiny FAT12 images built in-memory so real pytsk3 parsing (FS_Info / Volume_
 exercised. Storage (S3) and Dapr are mocked.
 """
 
+import asyncio
 import os
 import struct
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 import pytest
@@ -117,7 +118,8 @@ def storage():
             uploaded.append((path, f.read()))
         return UUID(int=len(uploaded))
 
-    s.upload_file.side_effect = _upload
+    s.upload_file = AsyncMock(side_effect=_upload)
+    s.delete_object = AsyncMock(return_value=True)
     s.uploaded = uploaded
     return s
 
@@ -156,7 +158,7 @@ def test_bare_filesystem_image_extracts_files(tmp_path, storage, dapr):
 
     extractor = make_extractor(storage, dapr)
     count, _size = extractor.estimate_container_contents(img)
-    processed = extractor.extract_and_process(img)
+    processed = asyncio.run(extractor.extract_and_process(img))
 
     assert processed == count
     assert user_files(published_paths(dapr)) == ["case1/A.BIN", "case1/HELLO.TXT"]
@@ -174,7 +176,7 @@ def test_partitioned_image_single_partition_has_no_prefix(tmp_path, storage, dap
 
     extractor = make_extractor(storage, dapr)
     count, _ = extractor.estimate_container_contents(img)
-    processed = extractor.extract_and_process(img)
+    processed = asyncio.run(extractor.extract_and_process(img))
 
     assert count > 0
     assert processed == count
@@ -186,7 +188,7 @@ def test_partitioned_image_multiple_partitions_prefixed(tmp_path, storage, dapr)
     img.write_bytes(build_mbr_image([{"one.txt": b"first"}, None, {"two.txt": b"second"}]))
 
     extractor = make_extractor(storage, dapr)
-    processed = extractor.extract_and_process(img)
+    processed = asyncio.run(extractor.extract_and_process(img))
 
     paths = user_files(published_paths(dapr))
     assert processed >= 2
@@ -203,7 +205,7 @@ def test_filter_skips_not_double_counted(tmp_path, storage, dapr):
 
     extractor = make_extractor(storage, dapr, file_filters={"pattern_type": "regex", "exclude": [r"\.log$"]})
     extractor.estimate_container_contents(img)
-    extractor.extract_and_process(img)
+    asyncio.run(extractor.extract_and_process(img))
 
     assert user_files(published_paths(dapr)) == ["case1/KEEP.TXT"]
     # SKIP.LOG counted once (not once in the estimate and again during extraction)
@@ -215,7 +217,7 @@ def test_windows_container_path_is_normalized(tmp_path, storage, dapr):
     img.write_bytes(build_fat12({"hello.txt": b"hello"}))
 
     extractor = make_extractor(storage, dapr, path="C:\\Evidence\\disk.dd")
-    extractor.extract_and_process(img)
+    asyncio.run(extractor.extract_and_process(img))
 
     assert "/C:/Evidence/HELLO.TXT" in published_paths(dapr)
 
@@ -230,7 +232,7 @@ def test_unreadable_image_raises_instead_of_returning_zero(tmp_path, storage, da
     extractor = make_extractor(storage, dapr)
     assert extractor.estimate_container_contents(img) == (0, 0)
     with pytest.raises(ContainerExtractionError):
-        extractor.extract_and_process(img)
+        asyncio.run(extractor.extract_and_process(img))
     storage.upload_file.assert_not_called()
 
 
@@ -240,7 +242,7 @@ def test_partition_table_without_readable_filesystem_raises(tmp_path, storage, d
 
     extractor = make_extractor(storage, dapr)
     with pytest.raises(ContainerExtractionError, match="No readable filesystem"):
-        extractor.extract_and_process(img)
+        asyncio.run(extractor.extract_and_process(img))
 
 
 def test_root_dir_failure_raises(storage, dapr):
@@ -252,7 +254,7 @@ def test_root_dir_failure_raises(storage, dapr):
         patch.object(DDImageContainerExtractor, "_open_filesystems", return_value=[("", fs)]),
         pytest.raises(ContainerExtractionError, match="root directory"),
     ):
-        extractor.extract_and_process(Path("/nonexistent.dd"))
+        asyncio.run(extractor.extract_and_process(Path("/nonexistent.dd")))
 
 
 def test_open_filesystems_skips_unallocated_partitions(storage, dapr):
@@ -291,7 +293,7 @@ def test_upload_failure_cleans_temp_file_and_counts_error(tmp_path, storage, dap
 
     storage.upload_file.side_effect = failing_upload
     extractor = make_extractor(storage, dapr)
-    processed = extractor.extract_and_process(img)
+    processed = asyncio.run(extractor.extract_and_process(img))
 
     assert processed == 0
     assert temp_paths
@@ -306,7 +308,7 @@ def test_publish_failure_deletes_uploaded_object(tmp_path, storage, dapr):
     dapr.publish_event.side_effect = RuntimeError("pubsub down")
 
     extractor = make_extractor(storage, dapr)
-    processed = extractor.extract_and_process(img)
+    processed = asyncio.run(extractor.extract_and_process(img))
 
     assert processed == 0
     deleted = sorted(c.args[0] for c in storage.delete_object.call_args_list)

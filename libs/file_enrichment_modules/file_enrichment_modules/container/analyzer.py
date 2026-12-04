@@ -65,7 +65,7 @@ class ContainerAnalyzer(EnrichmentModule):
         with tarfile.open(file_path) as tf:
             return [(member.name, member.size) for member in tf.getmembers() if member.isfile()]
 
-    def _analyze_container(self, file_path: str, file_enriched) -> EnrichmentResult | None:
+    async def _analyze_container(self, file_path: str, file_enriched) -> EnrichmentResult | None:
         """Analyze container file and generate enrichment result.
 
         Args:
@@ -125,7 +125,7 @@ class ContainerAnalyzer(EnrichmentModule):
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_report:
                 tmp_report.write("\n".join(report_lines))
                 tmp_report.flush()
-                transform_object_id = self.storage.upload_file(tmp_report.name)
+                transform_object_id = await self.storage.upload_file(tmp_report.name)
 
                 enrichment_result.transforms = [
                     Transform(
@@ -160,10 +160,10 @@ class ContainerAnalyzer(EnrichmentModule):
 
             # Use provided file_path if available, otherwise download
             if file_path:
-                return self._analyze_container(file_path, file_enriched)
+                return await self._analyze_container(file_path, file_enriched)
             else:
-                with self.storage.download(file_enriched.object_id) as temp_file:
-                    return self._analyze_container(temp_file.name, file_enriched)
+                async with self.storage.download(file_enriched.object_id) as temp_file:
+                    return await self._analyze_container(temp_file.name, file_enriched)
 
         except Exception:
             logger.exception(message="Error in container analyzer")

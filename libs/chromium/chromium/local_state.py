@@ -102,7 +102,7 @@ async def process_chromium_local_state(
             content = f.read()
     else:
         storage = StorageMinio()
-        with storage.download(file_enriched.object_id) as temp_file:
+        async with storage.download(file_enriched.object_id) as temp_file:
             with open(temp_file.name, encoding="utf-8") as f:  # noqa: ASYNC230
                 content = f.read()
 

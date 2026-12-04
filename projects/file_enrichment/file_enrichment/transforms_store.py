@@ -7,7 +7,6 @@ transform row records the module that made it, a module's new transforms replace
 the old files are deleted once nothing refers to them.
 """
 
-import asyncio
 from collections.abc import Iterable
 from uuid import UUID
 
@@ -127,7 +126,7 @@ async def delete_unused_transform_files(pool: asyncpg.Pool, storage, object_ids:
             async with pool.acquire() as conn:
                 if await conn.fetchval(_STILL_REFERENCED, object_id):
                     continue
-            await asyncio.to_thread(storage.delete_object, object_id)
+            await storage.delete_object(object_id)
             logger.debug("Deleted a replaced transform's file", transform_object_id=object_id)
         except Exception as e:
             logger.warning("Could not delete a replaced transform's file", transform_object_id=object_id, error=str(e))

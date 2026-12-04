@@ -79,7 +79,7 @@ rule Keytab_File
         else:
             # Fallback to downloading the file itself
             num_bytes = file_enriched.size if file_enriched.size < self.size_limit else self.size_limit
-            file_bytes = self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
+            file_bytes = await self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
 
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
         return should_run
@@ -237,7 +237,7 @@ rule Keytab_File
         """Parse a keytab file and extract key information."""
         return self._parse_keytab_manual(file_data)
 
-    def _analyze_keytab_file(self, file_path: str, file_enriched) -> EnrichmentResult | None:
+    async def _analyze_keytab_file(self, file_path: str, file_enriched) -> EnrichmentResult | None:
         """Analyze keytab file and generate enrichment result.
 
         Args:
@@ -313,7 +313,7 @@ rule Keytab_File
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_report:
                 tmp_report.write("\n".join(report_lines))
                 tmp_report.flush()
-                report_id = self.storage.upload_file(tmp_report.name)
+                report_id = await self.storage.upload_file(tmp_report.name)
 
                 transforms.append(
                     Transform(
@@ -398,7 +398,7 @@ rule Keytab_File
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_error:
                 tmp_error.write("\n".join(error_report))
                 tmp_error.flush()
-                error_id = self.storage.upload_file(tmp_error.name)
+                error_id = await self.storage.upload_file(tmp_error.name)
 
                 transforms.append(
                     Transform(
@@ -431,10 +431,10 @@ rule Keytab_File
 
             # Use provided file_path if available, otherwise download
             if file_path:
-                return self._analyze_keytab_file(file_path, file_enriched)
+                return await self._analyze_keytab_file(file_path, file_enriched)
             else:
-                with self.storage.download(file_enriched.object_id) as temp_file:
-                    return self._analyze_keytab_file(temp_file.name, file_enriched)
+                async with self.storage.download(file_enriched.object_id) as temp_file:
+                    return await self._analyze_keytab_file(temp_file.name, file_enriched)
 
         except Exception:
             logger.exception(message="Error in keytab analyzer")

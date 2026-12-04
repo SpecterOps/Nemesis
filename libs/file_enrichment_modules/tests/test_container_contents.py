@@ -243,12 +243,12 @@ class _FakeStorage:
         self.archive = archive
         self.uploaded = []
 
-    @contextlib.contextmanager
-    def download(self, _object_id):
+    @contextlib.asynccontextmanager
+    async def download(self, _object_id):
         with open(self.archive, "rb") as handle:
             yield handle
 
-    def upload_file(self, path):
+    async def upload_file(self, path):
         self.uploaded.append(path)
         return UUID(int=len(self.uploaded))
 

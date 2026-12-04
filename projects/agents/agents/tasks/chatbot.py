@@ -121,7 +121,7 @@ This order ensures you check the most relevant credential sources first before f
             logger.warning("Error managing prompt, using default", agent_name=self.name, error=str(e))
             return self.system_prompt
 
-    def execute(self, ctx, activity_input: dict) -> dict:
+    async def execute(self, ctx, activity_input: dict) -> dict:
         """
         Execute method required by BaseAgent.
 
@@ -390,7 +390,7 @@ This order ensures you check the most relevant credential sources first before f
             )
 
             # Get current prompt from database
-            current_prompt = self.get_prompt()
+            current_prompt = await asyncio.to_thread(self.get_prompt)  # sync psycopg
 
             # Build conversation history if enabled
             conversation = ""

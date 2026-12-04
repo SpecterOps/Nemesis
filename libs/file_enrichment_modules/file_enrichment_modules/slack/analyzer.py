@@ -75,7 +75,7 @@ rule Detect_Slack_RootState {
         else:
             # Fallback to downloading the file itself
             num_bytes = file_enriched.size if file_enriched.size < self.size_limit else self.size_limit
-            file_bytes = self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
+            file_bytes = await self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
 
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
         return should_run
@@ -89,7 +89,7 @@ rule Detect_Slack_RootState {
                 return ""
         return ""
 
-    def _analyze_slack_root_state(self, file_path: str, file_enriched) -> EnrichmentResult | None:
+    async def _analyze_slack_root_state(self, file_path: str, file_enriched) -> EnrichmentResult | None:
         """Analyze Slack root-state.json file and generate enrichment result.
 
         Args:
@@ -132,7 +132,7 @@ rule Detect_Slack_RootState {
                     writer.writerow([workspace["domain"], workspace["id"], workspace["name"], workspace["url"]])
 
                 tmp_workspaces_csv.flush()
-                workspaces_csv_id = self.storage.upload_file(tmp_workspaces_csv.name)
+                workspaces_csv_id = await self.storage.upload_file(tmp_workspaces_csv.name)
 
                 transforms.append(
                     Transform(
@@ -204,7 +204,7 @@ rule Detect_Slack_RootState {
                     )
 
                 tmp_downloads_csv.flush()
-                downloads_csv_id = self.storage.upload_file(tmp_downloads_csv.name)
+                downloads_csv_id = await self.storage.upload_file(tmp_downloads_csv.name)
 
                 transforms.append(
                     Transform(
@@ -239,10 +239,10 @@ rule Detect_Slack_RootState {
 
             # Use provided file_path if available, otherwise download
             if file_path:
-                return self._analyze_slack_root_state(file_path, file_enriched)
+                return await self._analyze_slack_root_state(file_path, file_enriched)
             else:
-                with self.storage.download(file_enriched.object_id) as temp_file:
-                    return self._analyze_slack_root_state(temp_file.name, file_enriched)
+                async with self.storage.download(file_enriched.object_id) as temp_file:
+                    return await self._analyze_slack_root_state(temp_file.name, file_enriched)
 
         except Exception:
             logger.exception(message="Error processing Slack root-state.json file")

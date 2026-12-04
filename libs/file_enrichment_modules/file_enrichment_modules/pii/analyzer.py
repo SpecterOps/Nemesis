@@ -165,7 +165,7 @@ class PIIAnalyzer(EnrichmentModule):
 
         return summary
 
-    def _analyze_pii(self, file_path: str, file_enriched) -> EnrichmentResult | None:
+    async def _analyze_pii(self, file_path: str, file_enriched) -> EnrichmentResult | None:
         """Analyze file for PII using Presidio and generate enrichment result.
 
         Args:
@@ -258,7 +258,7 @@ class PIIAnalyzer(EnrichmentModule):
                     tmp_display_file.write(display)
                     tmp_display_file.flush()
 
-                    object_id = self.storage.upload_file(tmp_display_file.name)
+                    object_id = await self.storage.upload_file(tmp_display_file.name)
 
                     displayable_parsed = Transform(
                         type="displayable_parsed",
@@ -292,10 +292,10 @@ class PIIAnalyzer(EnrichmentModule):
 
             # Use provided file_path if available, otherwise download
             if file_path:
-                return self._analyze_pii(file_path, file_enriched)
+                return await self._analyze_pii(file_path, file_enriched)
             else:
-                with self.storage.download(file_enriched.object_id) as temp_file:
-                    return self._analyze_pii(temp_file.name, file_enriched)
+                async with self.storage.download(file_enriched.object_id) as temp_file:
+                    return await self._analyze_pii(temp_file.name, file_enriched)
 
         except Exception:
             logger.exception(message="Error processing file for PII detection")

@@ -2,6 +2,7 @@
 
 import asyncio
 import tempfile
+from contextlib import asynccontextmanager
 from email.parser import BytesParser
 from email.policy import HTTP
 from types import SimpleNamespace
@@ -17,20 +18,21 @@ with patch("common.storage.StorageS3", MagicMock()):
 
 
 class _Storage:
-    """download() writes the source into a real NamedTemporaryFile (as StorageS3 does); upload() records the bytes."""
+    """download() yields the source in a real NamedTemporaryFile, deleted after (as StorageS3 does); upload() records the bytes."""
 
     def __init__(self, source: bytes, temp_dir: str):
         self.source = source
         self.temp_dir = temp_dir
         self.uploaded: list[bytes] = []
 
-    def download(self, object_id):
-        tmp = tempfile.NamedTemporaryFile(dir=self.temp_dir)  # noqa: SIM115 - returned to the caller, like StorageS3.download
-        tmp.write(self.source)
-        tmp.flush()
-        return tmp
+    @asynccontextmanager
+    async def download(self, object_id):
+        with tempfile.NamedTemporaryFile(dir=self.temp_dir) as tmp:
+            tmp.write(self.source)
+            tmp.flush()
+            yield tmp
 
-    def upload(self, data: bytes):
+    async def upload(self, data: bytes):
         self.uploaded.append(data)
         return uuid4()
 

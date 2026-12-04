@@ -1,6 +1,5 @@
 """PDF conversion activities."""
 
-import asyncio
 import os
 
 import document_conversion.global_vars as global_vars
@@ -14,7 +13,7 @@ from common.state_helpers import get_file_enriched_async
 from common.storage import StorageS3
 from common.workflows.setup import workflow_activity
 from dapr.ext.workflow.workflow_activity_context import WorkflowActivityContext
-from document_conversion.activities.storage_io import downloaded, multipart_file_upload
+from document_conversion.activities.storage_io import multipart_file_upload
 
 logger = get_logger(__name__)
 
@@ -48,7 +47,7 @@ async def convert_to_pdf(ctx: WorkflowActivityContext, file_input: dict) -> dict
             ".xlw",
         ]
 
-        async with downloaded(storage, file_enriched.object_id) as temp_file:
+        async with storage.download(file_enriched.object_id) as temp_file:
             # Gotenberg picks the converter by the file name's extension (`extension` includes the dot)
             filename = f"{os.path.basename(temp_file.name)}{file_enriched.extension or ''}"
             form_headers, body = await multipart_file_upload(
@@ -62,7 +61,7 @@ async def convert_to_pdf(ctx: WorkflowActivityContext, file_input: dict) -> dict
                 )
 
         if response.status_code == 200:
-            object_id = await asyncio.to_thread(storage.upload, response.content)
+            object_id = await storage.upload(response.content)
 
             transform = Transform(
                 type="converted_pdf",

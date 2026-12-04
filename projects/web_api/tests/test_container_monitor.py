@@ -4,7 +4,7 @@ LargeContainerProcessor is mocked; no Dapr/S3/PostgreSQL calls are made.
 """
 
 from queue import Queue
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from web_api import container_monitor
@@ -106,6 +106,7 @@ def monitor(tmp_path):
     mon.failed_path = tmp_path / "failed"
     mon.container_queue = Queue()
     mon.processor = MagicMock()
+    mon.processor.process_container_from_path = AsyncMock()
     mon.observer = None
     mon.processing_thread = None
     mon.running = True

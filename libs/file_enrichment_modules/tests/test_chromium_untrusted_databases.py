@@ -1,5 +1,6 @@
 """Collected Chromium databases are untrusted: a VIEW posing as a table must not stall the parsers."""
 
+import contextlib
 import sqlite3
 import time
 from types import SimpleNamespace
@@ -183,22 +184,23 @@ async def test_empty_cookies_table_inserts_nothing(tmp_path):
 
 
 class FakeStorage:
-    """Stands in for StorageMinio: download() returns a self-deleting temp copy, like the real one."""
+    """Stands in for StorageMinio: download() yields a temp copy and deletes it on exit, like the real one."""
 
     def __init__(self, source_path):
         self.source_path = source_path
         self.downloaded = []
 
-    def download(self, object_id):
+    @contextlib.asynccontextmanager
+    async def download(self, object_id):
         import shutil
         import tempfile
 
-        temp = tempfile.NamedTemporaryFile(delete=True)  # noqa: SIM115 - the caller closes it, as with StorageMinio
-        with open(self.source_path, "rb") as src:
-            shutil.copyfileobj(src, temp)
-        temp.flush()
-        self.downloaded.append(temp.name)
-        return temp
+        with tempfile.NamedTemporaryFile(delete=True) as temp:
+            with open(self.source_path, "rb") as src:
+                shutil.copyfileobj(src, temp)
+            temp.flush()
+            self.downloaded.append(temp.name)
+            yield temp
 
 
 async def run_downloaded(module, process, db, *extra):

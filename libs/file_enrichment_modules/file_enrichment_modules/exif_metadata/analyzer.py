@@ -322,7 +322,7 @@ class ExifMetadataExtractor(EnrichmentModule):
         magic_lower = file_enriched.magic_type.lower()
         return any(fmt in magic_lower for fmt in ["jpeg", "tiff", "image"])
 
-    def _analyze_exif(self, file_path: str, file_enriched) -> EnrichmentResult | None:
+    async def _analyze_exif(self, file_path: str, file_enriched) -> EnrichmentResult | None:
         """Analyze EXIF metadata and generate enrichment result.
 
         Args:
@@ -352,7 +352,7 @@ class ExifMetadataExtractor(EnrichmentModule):
                 tmp_display_file.write(display)
                 tmp_display_file.flush()
 
-                object_id = self.storage.upload_file(tmp_display_file.name)
+                object_id = await self.storage.upload_file(tmp_display_file.name)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -388,10 +388,10 @@ class ExifMetadataExtractor(EnrichmentModule):
 
             # Use provided file_path if available, otherwise download
             if file_path:
-                return self._analyze_exif(file_path, file_enriched)
+                return await self._analyze_exif(file_path, file_enriched)
             else:
-                with self.storage.download(file_enriched.object_id) as temp_file:
-                    return self._analyze_exif(temp_file.name, file_enriched)
+                async with self.storage.download(file_enriched.object_id) as temp_file:
+                    return await self._analyze_exif(temp_file.name, file_enriched)
 
         except Exception:
             logger.exception(message="Error processing file", file_object_id=object_id)

@@ -290,7 +290,7 @@ class {ModuleName}Analyzer(EnrichmentModule):
         # TODO: Implement detection logic
         return False
 
-    def _analyze_file(self, file_path: str, file_enriched) -> EnrichmentResult | None:
+    async def _analyze_file(self, file_path: str, file_enriched) -> EnrichmentResult | None:
         """Analyze the file and extract data."""
         result = EnrichmentResult(module_name=self.name, dependencies=self.dependencies)
 
@@ -312,10 +312,10 @@ class {ModuleName}Analyzer(EnrichmentModule):
             file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
 
             if file_path:
-                return self._analyze_file(file_path, file_enriched)
+                return await self._analyze_file(file_path, file_enriched)
             else:
-                with self.storage.download(object_id) as temp_file:
-                    return self._analyze_file(temp_file.name, file_enriched)
+                async with self.storage.download(object_id) as temp_file:
+                    return await self._analyze_file(temp_file.name, file_enriched)
 
         except Exception:
             logger.exception(message="Error in process()")

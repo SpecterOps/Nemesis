@@ -3,7 +3,7 @@
 import io
 import shutil
 import subprocess
-from contextlib import contextmanager
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -80,13 +80,16 @@ class _Storage:
         self.source = source
         self.uploaded: list[str] = []
         self.upload_paths: list[str] = []
+        self.fail_upload = False
 
-    @contextmanager
-    def download(self, object_id):
+    @asynccontextmanager
+    async def download(self, object_id):
         yield SimpleNamespace(name=str(self.source))
 
-    def upload_file(self, path):
+    async def upload_file(self, path):
         self.upload_paths.append(path)
+        if self.fail_upload:
+            raise ConnectionError("s3 down")
         with open(path, encoding="utf-8") as f:
             self.uploaded.append(f.read())
         return uuid4()
@@ -108,8 +111,9 @@ def activity(monkeypatch, tmp_path):
         es, "get_file_enriched_async", AsyncMock(return_value=SimpleNamespace(object_id=uuid4(), is_container=False))
     )
 
-    async def run(source):
+    async def run(source, fail_upload=False):
         storage = _Storage(source)
+        storage.fail_upload = fail_upload
         monkeypatch.setattr(es, "storage", storage)
         monkeypatch.setattr(wf_setup, "workflow_loop", asyncio.get_running_loop())
         ctx = SimpleNamespace(workflow_id="document_conversion.test")
@@ -148,3 +152,15 @@ async def test_file_without_strings_uploads_nothing_and_cleans_up(activity, tmp_
     assert result is None
     assert storage.uploaded == []
     assert leftovers == []
+
+
+@pytest.mark.asyncio
+async def test_upload_failure_raises_records_it_and_cleans_up(activity, tmp_path):
+    source = tmp_path / "small.bin"
+    source.write_bytes(b"\x00\x01hello strings world\x00")
+    with pytest.raises(ConnectionError):
+        await activity(source, fail_upload=True)
+    es.global_vars.tracking_service.update_enrichment_results.assert_awaited_once_with(
+        instance_id="document_conversion.test", failure_list=["extract_strings:s3 down"]
+    )
+    assert list((tmp_path / "tmp").iterdir()) == []

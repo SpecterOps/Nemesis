@@ -3,16 +3,20 @@
 Storage (S3), Dapr and PostgreSQL are mocked.
 """
 
+import asyncio
 import json
 import os
+import tempfile
 import zipfile
 from datetime import UTC, date, datetime, timedelta
-from unittest.mock import MagicMock, patch
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 import pytest
 from web_api.large_containers import (
     DEFAULT_EXPIRATION_DAYS,
+    MAX_PARALLEL_MEMBER_UPLOADS,
     ContainerExtractionError,
     ContainerMetadataError,
     ContainerProgress,
@@ -216,7 +220,8 @@ def storage():
             uploaded.append((path, f.read()))
         return UUID(int=len(uploaded))
 
-    s.upload_file.side_effect = _upload
+    s.upload_file = AsyncMock(side_effect=_upload)
+    s.delete_object = AsyncMock(return_value=True)
     s.uploaded = uploaded
     return s
 
@@ -233,7 +238,7 @@ def _zip_extractor(storage, dapr, **meta):
 def test_zip_extracts_and_publishes_normalized_paths(zip_path, storage):
     dapr = MagicMock()
     extractor = _zip_extractor(storage, dapr)
-    processed = extractor.extract_and_process(zip_path)
+    processed = asyncio.run(extractor.extract_and_process(zip_path))
 
     assert processed == 3
     messages = [json.loads(c.kwargs["data"]) for c in dapr.publish_event.call_args_list]
@@ -247,7 +252,7 @@ def test_zip_extracts_and_publishes_normalized_paths(zip_path, storage):
 def test_zip_filter_skips_counted_once(zip_path, storage):
     extractor = _zip_extractor(storage, MagicMock(), file_filters={"pattern_type": "glob", "exclude": ["*.log"]})
     count, _ = extractor.estimate_container_contents(zip_path)
-    processed = extractor.extract_and_process(zip_path)
+    processed = asyncio.run(extractor.extract_and_process(zip_path))
 
     assert count == processed == 2
     assert extractor.filter_stats["files_skipped_by_filter"] == 1
@@ -258,7 +263,7 @@ def test_zip_publish_failure_deletes_uploaded_objects(zip_path, storage):
     dapr.publish_event.side_effect = RuntimeError("pubsub down")
     extractor = _zip_extractor(storage, dapr)
 
-    processed = extractor.extract_and_process(zip_path)
+    processed = asyncio.run(extractor.extract_and_process(zip_path))
 
     assert processed == 0
     assert extractor.filter_stats["files_skipped_by_error"] == 3
@@ -272,7 +277,7 @@ def test_zip_publish_failure_with_delete_failure_is_logged_not_raised(zip_path, 
     storage.delete_object.side_effect = RuntimeError("s3 down")
     extractor = _zip_extractor(storage, dapr)
 
-    assert extractor.extract_and_process(zip_path) == 0
+    assert asyncio.run(extractor.extract_and_process(zip_path)) == 0
     assert extractor.filter_stats["files_skipped_by_error"] == 3
     assert all(not os.path.exists(p) for p, _ in storage.uploaded)
 
@@ -288,7 +293,7 @@ def test_zip_upload_failure_removes_temp_file(zip_path, storage):
     dapr = MagicMock()
     extractor = _zip_extractor(storage, dapr)
 
-    assert extractor.extract_and_process(zip_path) == 0
+    assert asyncio.run(extractor.extract_and_process(zip_path)) == 0
     assert len(temp_paths) == 3
     assert all(not os.path.exists(p) for p in temp_paths)
     dapr.publish_event.assert_not_called()
@@ -300,7 +305,102 @@ def test_bad_zip_raises_extraction_error(tmp_path, storage):
     p.write_bytes(b"not a zip")
     extractor = _zip_extractor(storage, MagicMock())
     with pytest.raises(ContainerExtractionError):
-        extractor.extract_and_process(p)
+        asyncio.run(extractor.extract_and_process(p))
+
+
+# --- extraction thread -> event loop hand-off ----------------------------------------------
+
+
+@pytest.fixture
+def many_zip(tmp_path):
+    p = tmp_path / "many.zip"
+    with zipfile.ZipFile(p, "w") as z:
+        for i in range(12):
+            z.writestr(f"f{i:02}.txt", f"member {i}".encode())
+    return p
+
+
+def test_members_upload_in_parallel_up_to_the_limit(many_zip):
+    """Uploads overlap (extraction does not wait for each one) but never exceed MAX_PARALLEL_MEMBER_UPLOADS."""
+    active = peak = 0
+    uploaded: list[bytes] = []
+
+    async def slow_upload(path):
+        nonlocal active, peak
+        with open(path, "rb") as f:
+            uploaded.append(f.read())
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.02)
+        active -= 1
+        return UUID(int=len(uploaded))
+
+    storage = MagicMock()
+    storage.upload_file = AsyncMock(side_effect=slow_upload)
+    dapr = MagicMock()
+    extractor = _zip_extractor(storage, dapr)
+
+    assert asyncio.run(extractor.extract_and_process(many_zip)) == 12
+    assert 1 < peak <= MAX_PARALLEL_MEMBER_UPLOADS
+    assert sorted(uploaded) == sorted(f"member {i}".encode() for i in range(12))
+    assert dapr.publish_event.call_count == 12
+    assert extractor.filter_stats["files_processed"] == 12
+    progress = extractor.progress_tracker.get_progress(CID)
+    assert progress["processed_files"] == 12
+    assert progress["processed_bytes"] == sum(len(f"member {i}") for i in range(12))
+
+
+def test_extraction_failure_part_way_still_stores_handed_off_members(storage):
+    """Members handed off before the container read fails are uploaded and cleaned up before the error is raised."""
+
+    class Failing(ZipContainerExtractor):
+        def _extract(self, container_file_path):
+            for name in ("a", "b"):
+                self._extract_member(lambda dest, name=name: dest.write(name.encode()), f"/loot/{name}")
+            raise ContainerExtractionError("truncated image")
+
+    dapr = MagicMock()
+    extractor = _zip_extractor(storage, dapr)
+    extractor.__class__ = Failing
+    with pytest.raises(ContainerExtractionError):
+        asyncio.run(extractor.extract_and_process(Path("/unused")))
+    assert sorted(c for _, c in storage.uploaded) == [b"a", b"b"]
+    assert dapr.publish_event.call_count == 2
+    assert all(not os.path.exists(p) for p, _ in storage.uploaded)
+
+
+def test_cancelled_extraction_stops_the_thread_and_removes_temp_files(many_zip, tmp_path, monkeypatch):
+    """A cancelled request stops extraction at the next member; no temp file is left behind."""
+    temp_dir = tmp_path / "tmp"
+    temp_dir.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_dir))
+    uploads_started = 0
+    slots_full = asyncio.Event()
+
+    async def hanging_upload(path):
+        nonlocal uploads_started
+        uploads_started += 1
+        if uploads_started == MAX_PARALLEL_MEMBER_UPLOADS:
+            slots_full.set()
+        await asyncio.sleep(60)
+
+    storage = MagicMock()
+    storage.upload_file = AsyncMock(side_effect=hanging_upload)
+    dapr = MagicMock()
+    extractor = _zip_extractor(storage, dapr)
+
+    async def run():
+        task = asyncio.create_task(extractor.extract_and_process(many_zip))
+        await slots_full.wait()
+        await asyncio.sleep(0.05)  # the thread has written the next member and waits for a slot
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())  # returns once the extraction thread has stopped (the default executor is joined)
+    assert uploads_started == MAX_PARALLEL_MEMBER_UPLOADS  # the thread stopped instead of writing all 12 members
+    assert list(temp_dir.iterdir()) == []
+    dapr.publish_event.assert_not_called()
 
 
 # --- LargeContainerProcessor -------------------------------------------------------------
@@ -334,7 +434,7 @@ def _meta(**kw):
 
 
 def test_process_container_success(processor, mock_dapr, zip_path):
-    result = processor.process_container_from_path(CID, zip_path, _meta())
+    result = asyncio.run(processor.process_container_from_path(CID, zip_path, _meta()))
     assert result["success"] is True
     assert result["processed_files"] == 3
     assert result["error_message"] is None
@@ -343,8 +443,10 @@ def test_process_container_success(processor, mock_dapr, zip_path):
 
 
 def test_process_container_zero_files_is_not_success(processor, mock_dapr, zip_path):
-    result = processor.process_container_from_path(
-        CID, zip_path, _meta(file_filters={"pattern_type": "glob", "include": ["*.nomatch"]})
+    result = asyncio.run(
+        processor.process_container_from_path(
+            CID, zip_path, _meta(file_filters={"pattern_type": "glob", "include": ["*.nomatch"]})
+        )
     )
     assert result["success"] is False
     assert result["processed_files"] == 0
@@ -354,7 +456,7 @@ def test_process_container_zero_files_is_not_success(processor, mock_dapr, zip_p
 
 def test_process_container_file_errors_is_not_success(processor, mock_dapr, zip_path, storage):
     storage.upload_file.side_effect = ConnectionError("s3 down")
-    result = processor.process_container_from_path(CID, zip_path, _meta())
+    result = asyncio.run(processor.process_container_from_path(CID, zip_path, _meta()))
     assert result["success"] is False
     assert result["files_skipped_by_error"] == 3
     assert result["status"] == ContainerStatus.EXTRACTED
@@ -364,14 +466,14 @@ def test_process_container_extraction_error_marks_failed_and_raises(processor, m
     bad = tmp_path / "bad.zip"
     bad.write_bytes(b"garbage")
     with pytest.raises(ContainerExtractionError):
-        processor.process_container_from_path(CID, bad, _meta())
+        asyncio.run(processor.process_container_from_path(CID, bad, _meta()))
     processor.mark_container_failed.assert_called_once()
     assert processor.mark_container_failed.call_args.args[0] == CID
 
 
 def test_process_container_bad_metadata_raises_before_record(processor, mock_dapr, zip_path):
     with pytest.raises(ContainerMetadataError):
-        processor.process_container_from_path(CID, zip_path, _meta(project={"bad": 1}))
+        asyncio.run(processor.process_container_from_path(CID, zip_path, _meta(project={"bad": 1})))
     processor.create_container_record.assert_not_called()
     processor.mark_container_failed.assert_not_called()
 

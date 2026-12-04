@@ -1,10 +1,11 @@
 """Files extracted from large containers carry their times and ownership from the archive or disk image."""
 
+import asyncio
 import json
 import zipfile
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
 import pytest
@@ -19,7 +20,8 @@ CID = UUID(int=0xC1D)
 def storage():
     s = MagicMock()
     counter = iter(range(1, 1000))
-    s.upload_file.side_effect = lambda _path: UUID(int=next(counter))
+    s.upload_file = AsyncMock(side_effect=lambda _path: UUID(int=next(counter)))
+    s.delete_object = AsyncMock(return_value=True)
     return s
 
 
@@ -50,7 +52,7 @@ def test_zip_members_carry_modification_time_and_unix_mode(tmp_path, storage, lo
         zf.writestr(unix, b"alpha")
         zf.writestr(zipfile.ZipInfo("b.txt", date_time=(2023, 1, 2, 3, 4, 6)), b"bravo")
     dapr = MagicMock()
-    assert extractor(storage, dapr).extract_and_process(path) == 2
+    assert asyncio.run(extractor(storage, dapr).extract_and_process(path)) == 2
 
     published = messages(dapr)
     a, b = published["/loot/docs/a.txt"], published["/loot/b.txt"]

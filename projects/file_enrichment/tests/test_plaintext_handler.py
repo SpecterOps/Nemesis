@@ -2,7 +2,7 @@
 
 import asyncio
 import io
-from contextlib import contextmanager
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -118,14 +118,11 @@ def activity_env(monkeypatch, tmp_path):
     path.write_bytes(b"\xef\xbb\xbfhello \xff world")  # UTF-8 BOM followed by an invalid byte
     storage = MagicMock()
 
-    @contextmanager
-    def download(_object_id):
+    @asynccontextmanager
+    async def download(_object_id):
         yield SimpleNamespace(name=str(path))
 
-    async def download_async(object_id):
-        return download(object_id)
-
-    storage.download_async = download_async
+    storage.download = download
     monkeypatch.setattr(global_vars, "storage", storage)
 
     tracking = SimpleNamespace(update_enrichment_results=AsyncMock())

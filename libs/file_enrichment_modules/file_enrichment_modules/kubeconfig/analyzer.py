@@ -118,7 +118,7 @@ rule Detect_Kubeconfig {
             with open(file_path, "rb") as f:
                 file_bytes = f.read(file_enriched.size)
         else:
-            file_bytes = self.storage.download_bytes(file_enriched.object_id, length=file_enriched.size)
+            file_bytes = await self.storage.download_bytes(file_enriched.object_id, length=file_enriched.size)
 
         # Must be plaintext; a UTF-16 file (BOM) may not have been classified as such
         if not file_enriched.is_plaintext and not file_bytes.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
@@ -443,7 +443,7 @@ rule Detect_Kubeconfig {
 
         return summary
 
-    def _analyze_kubeconfig(self, file_path: str, file_enriched) -> EnrichmentResult | None:
+    async def _analyze_kubeconfig(self, file_path: str, file_enriched) -> EnrichmentResult | None:
         """Analyze kubeconfig file and generate enrichment result.
 
         Args:
@@ -623,7 +623,7 @@ rule Detect_Kubeconfig {
                 tmp_display_file.write(display)
                 tmp_display_file.flush()
 
-                display_object_id = self.storage.upload_file(tmp_display_file.name)
+                display_object_id = await self.storage.upload_file(tmp_display_file.name)
 
                 displayable_parsed = Transform(
                     type="displayable_parsed",
@@ -657,10 +657,10 @@ rule Detect_Kubeconfig {
 
             # Use provided file_path if available, otherwise download
             if file_path:
-                return self._analyze_kubeconfig(file_path, file_enriched)
+                return await self._analyze_kubeconfig(file_path, file_enriched)
             else:
-                with self.storage.download(file_enriched.object_id) as temp_file:
-                    return self._analyze_kubeconfig(temp_file.name, file_enriched)
+                async with self.storage.download(file_enriched.object_id) as temp_file:
+                    return await self._analyze_kubeconfig(temp_file.name, file_enriched)
 
         except Exception:
             logger.exception(message="Error processing kubeconfig file")

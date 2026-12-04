@@ -2,6 +2,7 @@
 
 import asyncio
 import tempfile
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -18,14 +19,18 @@ class _Storage:
         self.source = source
         self.temp_dir = temp_dir
         self.uploaded: list[bytes] = []
+        self.fail_upload = False
 
-    def download(self, object_id):
-        tmp = tempfile.NamedTemporaryFile(dir=self.temp_dir)  # noqa: SIM115 - returned to the caller, like StorageS3.download
-        tmp.write(self.source)
-        tmp.flush()
-        return tmp
+    @asynccontextmanager
+    async def download(self, object_id):
+        with tempfile.NamedTemporaryFile(dir=self.temp_dir) as tmp:
+            tmp.write(self.source)
+            tmp.flush()
+            yield tmp
 
-    def upload(self, data: bytes):
+    async def upload(self, data: bytes):
+        if self.fail_upload:
+            raise ConnectionError("s3 down")
         self.uploaded.append(data)
         return uuid4()
 
@@ -53,11 +58,12 @@ def run(monkeypatch, tmp_path):
     monkeypatch.setattr(et.global_vars, "tracking_service", tracking)
     monkeypatch.setattr(et.java, "File", lambda path: path, raising=False)
 
-    async def go(source: bytes, tika: _Tika):
+    async def go(source: bytes, tika: _Tika, fail_upload: bool = False):
         monkeypatch.setattr(et, "tika_instance", tika)
         file_enriched = SimpleNamespace(object_id=uuid4(), mime_type="text/html")
         monkeypatch.setattr(et, "get_file_enriched_async", AsyncMock(return_value=file_enriched))
         storage = _Storage(source, str(temp_dir))
+        storage.fail_upload = fail_upload
         monkeypatch.setattr(et, "storage", storage)
         monkeypatch.setattr(wf_setup, "workflow_loop", asyncio.get_running_loop())
         result = await et.extract_text()(SimpleNamespace(workflow_id="wf"), {"object_id": str(uuid4())})
@@ -85,3 +91,14 @@ async def test_tika_failure_records_it_stores_nothing_and_cleans_up(run):
     assert storage.uploaded == []
     tracking.update_enrichment_results.assert_awaited_once_with(instance_id="wf", failure_list=["extract_tika_text"])
     assert leftovers == []
+
+
+@pytest.mark.asyncio
+async def test_upload_failure_raises_records_it_and_cleans_up(run, tmp_path):
+    with pytest.raises(ConnectionError):
+        await run(b"<html>text</html>", _Tika(), fail_upload=True)
+    tracking = et.global_vars.tracking_service
+    tracking.update_enrichment_results.assert_awaited_once_with(
+        instance_id="wf", failure_list=["extract_tika_text:s3 down"]
+    )
+    assert list((tmp_path / "tmp").iterdir()) == []

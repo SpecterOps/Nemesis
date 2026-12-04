@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pyarrow as pa
@@ -55,8 +56,8 @@ async def run(path: Path):
     async with harness.create_module(ParquetFileParser) as module:
         original = module.storage.upload_file
 
-        def capture(file_path):
-            object_id = original(file_path)
+        async def capture(file_path):
+            object_id = await original(file_path)
             uploads[str(object_id)] = Path(file_path).read_bytes()
             return object_id
 
@@ -251,7 +252,8 @@ def test_decoded_size_matches_expanded_dictionary():
     assert parquet_analyzer._decoded_size(batch) == 3 + 5 + 3 + 0 + 3 + values.indices.nbytes
 
 
-def test_sample_never_reads_whole_row_group(tmp_path, monkeypatch):
+@pytest.mark.asyncio
+async def test_sample_never_reads_whole_row_group(tmp_path, monkeypatch):
     path = write_parquet(tmp_path / "s.parquet", pa.table({"v": [1, 2, 3]}))
 
     def forbidden(*_args, **_kwargs):
@@ -263,5 +265,5 @@ def test_sample_never_reads_whole_row_group(tmp_path, monkeypatch):
     module = ParquetFileParser.__new__(ParquetFileParser)
     module.name, module.dependencies = "parquet_file_parser", []
     uploaded = {}
-    module.storage = type("S", (), {"upload_file": lambda self, p: uploaded.setdefault(p, uuid4())})()
-    assert module._analyze_parquet(str(path), file_enriched) is not None
+    module.storage = SimpleNamespace(upload_file=AsyncMock(side_effect=lambda p: uploaded.setdefault(p, uuid4())))
+    assert await module._analyze_parquet(str(path), file_enriched) is not None

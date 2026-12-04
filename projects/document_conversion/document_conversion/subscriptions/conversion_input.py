@@ -83,24 +83,27 @@ def check_rms_protected(file_path: str) -> bool:
         return False
 
 
-def is_encrypted_file(file_data: FileEnriched):
+async def is_encrypted_file(file_data: FileEnriched) -> bool:
     """Whether the file is encrypted or RMS protected: from the magic type, else by opening PDFs and Office files.
 
-    Blocking (S3 download and parsing): call it from a worker thread. Raises S3Error (NoSuchKey) if the object is gone.
-    The magic type only decides whether the file is worth opening.
+    Raises S3Error (NoSuchKey) if the object is gone. The magic type only decides whether the file is worth opening.
     """
     # The magic type is only a hint: "Security: 1" comes from the document's editable summary properties, so a
     # plain document can claim it (audit #82). Protection is decided by opening the file.
     if not _may_be_protected(file_data.magic_type):
         return False
 
-    with _storage().download(file_data.object_id) as temp_file:
-        if "pdf document" in file_data.magic_type.lower():
-            return is_pdf_encrypted(temp_file.name)
-        else:
-            if check_office_encryption(temp_file.name) or check_rms_protected(temp_file.name):
-                return True
-    return False
+    # The first call constructs the client, which reads the S3 secrets from Dapr (blocking)
+    storage = await asyncio.to_thread(_storage)
+    async with storage.download(file_data.object_id) as temp_file:
+        return await asyncio.to_thread(_is_protected, temp_file.name, file_data.magic_type)
+
+
+def _is_protected(path: str, magic_type: str) -> bool:
+    """Open the downloaded PDF or Office file and check for encryption or RMS protection. Blocking."""
+    if "pdf document" in magic_type.lower():
+        return bool(is_pdf_encrypted(path))
+    return bool(check_office_encryption(path) or check_rms_protected(path))
 
 
 async def conversion_input_subscription_handler(event: CloudEvent[FileEnriched]):
@@ -122,7 +125,7 @@ async def conversion_input_subscription_handler(event: CloudEvent[FileEnriched])
 
         # An encrypted or protected document has no text to extract or PDF to render, but its raw bytes still get
         # strings (and so Titus): nothing a document claims about itself turns every step off (audit #82)
-        strings_only = await asyncio.to_thread(is_encrypted_file, file_enriched)
+        strings_only = await is_encrypted_file(file_enriched)
         if strings_only:
             if file_enriched.is_container:
                 logger.warning(

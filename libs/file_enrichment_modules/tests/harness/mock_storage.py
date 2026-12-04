@@ -4,6 +4,8 @@ import os
 import shutil
 import tempfile
 import uuid
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
 
 from .ids import label_key
 
@@ -11,7 +13,7 @@ from .ids import label_key
 class MockStorageS3:
     """Mock implementation of StorageS3 for testing without S3 storage.
 
-    Provides the same interface as the real StorageS3 but stores files
+    Provides the same (async) interface as the real StorageS3 but stores files
     locally in a temporary directory.
 
     Usage:
@@ -20,13 +22,13 @@ class MockStorageS3:
         # Register a local file to be downloadable by object_id
         storage.register_file("uuid-1234", "/path/to/local/file.bin")
 
-        # Download returns a temp file handle
-        with storage.download("uuid-1234") as f:
+        # Download yields a temp file handle, deleted on exit
+        async with storage.download("uuid-1234") as f:
             content = f.read()
 
         # Upload returns a UUID
-        new_id = storage.upload(b"some bytes")
-        new_id = storage.upload_file("/path/to/file")
+        new_id = await storage.upload(b"some bytes")
+        new_id = await storage.upload_file("/path/to/file")
     """
 
     def __init__(self, data_download_dir: str | None = None):
@@ -53,7 +55,20 @@ class MockStorageS3:
             raise FileNotFoundError(f"Cannot register non-existent file: {local_path}")
         self._registered_files[label_key(object_id)] = local_path
 
-    def download(self, file_uuid: str, delete: bool = True) -> tempfile._TemporaryFileWrapper:
+    @asynccontextmanager
+    async def download(self, file_uuid: str) -> AsyncGenerator[tempfile._TemporaryFileWrapper]:
+        """The file in a temporary file for the duration of the `async with` block, like StorageS3.download."""
+        temp_file = self._download(file_uuid, delete=True)
+        try:
+            yield temp_file
+        finally:
+            temp_file.close()
+
+    async def download_tempfile(self, file_uuid: str, delete: bool = True) -> tempfile._TemporaryFileWrapper:
+        """A temporary file the caller owns, like StorageS3.download_tempfile."""
+        return self._download(file_uuid, delete)
+
+    def _download(self, file_uuid: str, delete: bool = True) -> tempfile._TemporaryFileWrapper:
         """Download a file by UUID, returning a temporary file handle.
 
         Args:
@@ -68,7 +83,7 @@ class MockStorageS3:
             source_path = self._registered_files[label_key(file_uuid)]
         elif label_key(file_uuid) in self._uploaded_files:
             # Create temp file from uploaded bytes
-            temp_file = tempfile.NamedTemporaryFile(  # noqa: SIM115 - returned to the caller, like StorageS3.download
+            temp_file = tempfile.NamedTemporaryFile(  # noqa: SIM115 - returned to the caller, like StorageS3.download_tempfile
                 dir=self.data_download_dir,
                 delete=delete,
             )
@@ -82,22 +97,14 @@ class MockStorageS3:
             raise FileNotFoundError(f"No file registered for UUID: {file_uuid}")
 
         # Copy the file to a temporary location
-        temp_file = tempfile.NamedTemporaryFile(  # noqa: SIM115 - returned to the caller, like StorageS3.download
+        temp_file = tempfile.NamedTemporaryFile(  # noqa: SIM115 - returned to the caller, like StorageS3.download_tempfile
             dir=self.data_download_dir,
             delete=delete,
         )
         shutil.copyfile(source_path, temp_file.name)
         return temp_file
 
-    async def download_async(self, file_uuid: str, delete: bool = True) -> tempfile._TemporaryFileWrapper:
-        """Async variant of download(), matching StorageS3.download_async."""
-        return self.download(file_uuid, delete)
-
-    async def download_bytes_async(self, file_uuid: str, offset: int = 0, length: int = 0) -> bytes:
-        """Async variant of download_bytes(), matching StorageS3.download_bytes_async."""
-        return self.download_bytes(file_uuid, offset, length)
-
-    def download_bytes(self, file_uuid: str, offset: int = 0, length: int = 0) -> bytes:
+    async def download_bytes(self, file_uuid: str, offset: int = 0, length: int = 0) -> bytes:
         """Download raw bytes from a file.
 
         Args:
@@ -130,7 +137,7 @@ class MockStorageS3:
                 return f.read(length)
             return f.read()
 
-    def download_stream(self, file_uuid: str, chunk_size: int = 1024 * 1024):
+    async def download_stream(self, file_uuid: str, chunk_size: int = 1024 * 1024) -> AsyncIterator[bytes]:
         """Stream a file in chunks.
 
         Args:
@@ -160,7 +167,7 @@ class MockStorageS3:
                     break
                 yield chunk
 
-    def upload_file(self, file_path: str) -> uuid.UUID:
+    async def upload_file(self, file_path: str) -> uuid.UUID:
         """Upload a file and return its UUID.
 
         Args:
@@ -173,7 +180,7 @@ class MockStorageS3:
         self._upload_paths[str(file_uuid)] = file_path
         return file_uuid
 
-    def upload(self, data: bytes) -> uuid.UUID:
+    async def upload(self, data: bytes) -> uuid.UUID:
         """Upload raw bytes and return their UUID.
 
         Args:
@@ -186,7 +193,7 @@ class MockStorageS3:
         self._uploaded_files[str(file_uuid)] = data
         return file_uuid
 
-    def check_file_exists(self, object_name: str) -> bool:
+    async def check_file_exists(self, object_name: str) -> bool:
         """Check if a file exists in storage.
 
         Args:
@@ -201,7 +208,7 @@ class MockStorageS3:
             or label_key(object_name) in self._upload_paths
         )
 
-    def get_object_stats(self, object_name: str) -> dict:
+    async def get_object_stats(self, object_name: str) -> dict:
         """Get stats about an object (mock implementation).
 
         Args:
@@ -222,7 +229,7 @@ class MockStorageS3:
 
         return {"size": os.path.getsize(path)}
 
-    def delete_object(self, object_id: str) -> bool:
+    async def delete_object(self, object_id: str) -> bool:
         """Delete an object from mock storage.
 
         Args:

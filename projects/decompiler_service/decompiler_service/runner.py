@@ -19,6 +19,7 @@ import shutil
 import tempfile
 import time
 import zipfile
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -52,8 +53,8 @@ PE_MODULE = "pe"  # the pe enrichment module's key: its results carry "codeview"
 
 
 class Storage(Protocol):
-    def download(self, file_uuid: UUID, delete: bool = True) -> Any: ...
-    def upload_file(self, file_path: str) -> UUID: ...
+    def download(self, file_uuid: UUID) -> AbstractAsyncContextManager[Any]: ...
+    async def upload_file(self, file_path: str) -> UUID: ...
 
 
 @dataclass(frozen=True)
@@ -128,7 +129,7 @@ class Runner:
             first_phase = "symbols" if fmt == "pe" and request.resolve_symbols else "decompiling"
             async with Heartbeat(self.pool, request, DecompilationProgress(phase=first_phase)) as heartbeat:
                 binary = workdir / file_name
-                await asyncio.to_thread(self._download, request.object_id, binary)
+                await self._download(request.object_id, binary)
 
                 pdb_path, symbols_info = await self._symbols(request, fmt, workdir)
 
@@ -143,8 +144,7 @@ class Runner:
                     logger.warning("Decompilation failed", decompiler=name, object_id=request.object_id, error=str(e))
                     return await self._failed(request, file_name, str(e), e.log, workdir, symbols_info, options)
                 heartbeat.update(DecompilationProgress(phase="finalizing"))
-                archive = await asyncio.to_thread(
-                    self._upload_archive,
+                archive = await self._upload_archive(
                     backend,
                     output.files,
                     out_dir,
@@ -164,12 +164,9 @@ class Runner:
                 derived_files=[DerivedFile(object_id=archive.object_id, path_suffix=archive.metadata.file_name)],
             )
 
-    def _download(self, object_id: UUID, dest: Path) -> None:
-        temp = self.storage.download(object_id)
-        try:
-            shutil.copyfile(temp.name, dest)
-        finally:
-            temp.close()
+    async def _download(self, object_id: UUID, dest: Path) -> None:
+        async with self.storage.download(object_id) as temp:
+            await asyncio.to_thread(shutil.copyfile, temp.name, dest)
 
     async def _symbols(
         self, request: DecompileRequest, fmt: BinaryFormat, workdir: Path
@@ -200,7 +197,7 @@ class Runner:
         path = await asyncio.to_thread(self.pdb_cache.put, codeview, resolved.path, resolved.store)
         return path, base.model_copy(update={"store": resolved.store})
 
-    def _upload_archive(
+    async def _upload_archive(
         self,
         backend: DecompilerBackend,
         files: list[OutputFile],
@@ -212,12 +209,10 @@ class Runner:
     ) -> DecompilerTransform:
         """The decompiled project as one zip (`<name>.<backend>/` with the .c/.h/.asm and README.md)."""
         archive = out_dir.parent / f"{file_name}.{backend.name}.zip"
-        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
-            for output in files:
-                zf.write(output.path, f"{file_name}.{backend.name}/{output.path.name}")
+        await asyncio.to_thread(_write_zip, archive, files, f"{file_name}.{backend.name}")
         return DecompilerTransform(
             type="decompilation",
-            object_id=self.storage.upload_file(str(archive)),
+            object_id=await self.storage.upload_file(str(archive)),
             metadata=DecompilationMetadata(
                 decompiler=backend.name,
                 status="completed",
@@ -243,7 +238,7 @@ class Runner:
         """A failed run: one `decompilation` transform with the run log."""
         log_path = workdir / f"{file_name}.{request.decompiler}.log"
         log_path.write_text(f"Decompilation with {request.decompiler} failed: {error}\n\n{log}", encoding="utf-8")
-        object_id = await asyncio.to_thread(self.storage.upload_file, str(log_path))
+        object_id = await self.storage.upload_file(str(log_path))
         transforms = [
             DecompilerTransform(
                 type="decompilation",
@@ -269,3 +264,10 @@ class Runner:
             symbols=symbols_info,
             transforms=transforms,
         )
+
+
+def _write_zip(archive: Path, files: list[OutputFile], folder: str) -> None:
+    """Zip the outputs under `folder/` (compressing a large project takes a while). Blocking."""
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+        for output in files:
+            zf.write(output.path, f"{folder}/{output.path.name}")

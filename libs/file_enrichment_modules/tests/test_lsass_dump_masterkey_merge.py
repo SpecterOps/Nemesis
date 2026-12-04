@@ -104,7 +104,7 @@ async def test_lsass_dump_with_conflicting_masterkey_produces_a_finding():
     }
     async with DpapiManager(storage_backend="memory", auto_decrypt=False) as manager:
         module = make_module(manager)
-        module.storage.upload_file.return_value = uuid4()
+        module.storage.upload_file = AsyncMock(return_value=uuid4())
         with patch.object(module, "_parse_lsass_dump", AsyncMock(return_value=parsed)):
             result = await module._analyze_lsass_dump_file("/nonexistent", file_enriched)
 

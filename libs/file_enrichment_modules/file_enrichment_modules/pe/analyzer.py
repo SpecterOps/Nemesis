@@ -582,7 +582,7 @@ rule python_packed_executable
                 file_bytes = f.read(num_bytes)
         else:
             # Fallback to downloading the file itself
-            file_bytes = self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
+            file_bytes = await self.storage.download_bytes(file_enriched.object_id, length=num_bytes)
 
         should_run = len(self.yara_rule.scan(file_bytes).matching_rules) > 0
         return should_run
@@ -707,7 +707,7 @@ rule python_packed_executable
                 return enrichment_result
 
             # Upload zip to storage
-            zip_object_id = self.storage.upload_file(zip_path)
+            zip_object_id = await self.storage.upload_file(zip_path)
 
             # Create transform
             transform = Transform(
@@ -792,7 +792,7 @@ rule python_packed_executable
                 result = await self._try_python_unpack(file_path, file_enriched, result)
                 return result
             else:
-                with self.storage.download(file_enriched.object_id) as file:
+                async with self.storage.download(file_enriched.object_id) as file:
                     result = self._analyze_pe(file.name, file_enriched)
                     # Check for Python packing and unpack
                     result = await self._try_python_unpack(file.name, file_enriched, result)

@@ -69,8 +69,8 @@ def capture_uploads(harness) -> dict[str, str]:
     captured: dict[str, str] = {}
     original = harness.storage.upload_file
 
-    def upload_file(file_path):
-        object_id = original(file_path)
+    async def upload_file(file_path):
+        object_id = await original(file_path)
         captured[str(object_id)] = Path(file_path).read_text(encoding="utf-8")
         return object_id
 

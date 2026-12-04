@@ -1,7 +1,7 @@
 """Chromium Login Data file parsing and database operations."""
 
 import sqlite3
-from contextlib import ExitStack
+from contextlib import AsyncExitStack
 from uuid import UUID
 
 import asyncpg
@@ -76,11 +76,11 @@ async def process_chromium_logins(
     logger.debug("[process_chromium_logins]", username=username, browser=browser)
 
     # Get database file. A download must stay open until parsing is done: the temp file is deleted on close.
-    with ExitStack() as stack:
+    async with AsyncExitStack() as stack:
         if file_path:
             db_path = file_path
         else:
-            db_path = stack.enter_context(StorageMinio().download(file_enriched.object_id)).name
+            db_path = (await stack.enter_async_context(StorageMinio().download(file_enriched.object_id))).name
 
         if is_sqlite3(db_path) is False:
             logger.warning(

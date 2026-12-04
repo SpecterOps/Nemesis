@@ -5,7 +5,7 @@ Opt-in: NEMESIS_TEST_POSTGRES_DSN (see tests/test_findings_idempotent_postgres.p
 
 import os
 import uuid
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import asyncpg
 import pytest
@@ -35,7 +35,7 @@ async def add_file(pool, object_id):
 @pytest_asyncio.fixture
 async def env(monkeypatch):
     pool = await asyncpg.create_pool(DSN, min_size=1, max_size=4)
-    storage = MagicMock()
+    storage = MagicMock(delete_object=AsyncMock())
     monkeypatch.setattr(global_vars, "asyncpg_pool", pool)
     monkeypatch.setattr(global_vars, "storage", storage)
     object_id = uuid.uuid4()
@@ -70,7 +70,7 @@ async def test_rerun_replaces_the_modules_transforms_and_deletes_the_old_file(en
     await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", first))
     await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", second))  # replay / re-run
     assert await transform_ids(pool, object_id) == {second}
-    storage.delete_object.assert_called_once_with(first)
+    storage.delete_object.assert_awaited_once_with(first)
 
 
 @pytest.mark.asyncio
@@ -92,7 +92,7 @@ async def test_same_output_kept_and_files_still_in_use_are_not_deleted(env):
     await add_file(pool, published)  # this output was also submitted as a file of its own
     await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", kept))
     assert await transform_ids(pool, object_id) == {kept}
-    storage.delete_object.assert_not_called()
+    storage.delete_object.assert_not_awaited()
 
 
 @pytest.mark.asyncio

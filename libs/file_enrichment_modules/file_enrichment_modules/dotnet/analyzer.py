@@ -162,7 +162,7 @@ class DotNetAnalyzer(EnrichmentModule):
             if file_path:
                 enrichment.results = {"parsed": parse_dotnet_assembly(file_path)}
             else:
-                with self.storage.download(file_enriched.object_id) as temp_file:
+                async with self.storage.download(file_enriched.object_id) as temp_file:
                     enrichment.results = {"parsed": parse_dotnet_assembly(temp_file.name)}
 
             return enrichment

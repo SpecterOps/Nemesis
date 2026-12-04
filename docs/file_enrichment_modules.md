@@ -214,7 +214,7 @@ rule target_file {
             with open(file_path, "rb") as f:
                 file_bytes = f.read(num_bytes)
         else:
-            file_bytes = self.storage.download_bytes(object_id, length=num_bytes)
+            file_bytes = await self.storage.download_bytes(object_id, length=num_bytes)
 
         return len(self.yara_rule.scan(file_bytes).matching_rules) > 0
 ```
@@ -234,7 +234,7 @@ async def should_process(self, object_id: str, file_path: str | None = None) -> 
         return True
 
     # Method 2: YARA verification (slower but more accurate)
-    file_bytes = self.storage.download_bytes(object_id, length=1000)
+    file_bytes = await self.storage.download_bytes(object_id, length=1000)
     return len(self.yara_rule.scan(file_bytes).matching_rules) > 0
 ```
 
@@ -343,7 +343,7 @@ import tempfile
 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp:
     tmp.write("# Analysis Report\n...")
     tmp.flush()
-    transform_id = self.storage.upload_file(tmp.name)
+    transform_id = await self.storage.upload_file(tmp.name)
 
 transform = Transform(
     type="analysis_report",
@@ -369,7 +369,7 @@ with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_display_file
     tmp_display_file.write(display)
     tmp_display_file.flush()
 
-    object_id = self.storage.upload_file(tmp_display_file.name)
+    object_id = await self.storage.upload_file(tmp_display_file.name)
 
     displayable_parsed = Transform(
         type="displayable_parsed",
@@ -454,6 +454,8 @@ async def process(self, object_id: str, file_path: str | None = None):
 
 ### Reading File Contents
 
+Storage calls are coroutines (they run the S3 client on a thread pool): `await` them, and use `async with` for downloads, which deletes the temporary file when the block ends.
+
 ```python
 # Option 1: Use provided file_path (preferred for performance)
 if file_path:
@@ -461,12 +463,12 @@ if file_path:
         content = f.read()
 else:
     # Option 2: Download from storage
-    with self.storage.download(object_id) as temp_file:
+    async with self.storage.download(object_id) as temp_file:
         with open(temp_file.name, "rb") as f:
             content = f.read()
 
 # Option 3: Read specific bytes (for detection)
-header_bytes = self.storage.download_bytes(object_id, length=1000)
+header_bytes = await self.storage.download_bytes(object_id, length=1000)
 ```
 
 ### Standard Process Pattern
@@ -477,16 +479,16 @@ async def process(self, object_id: str, file_path: str | None = None) -> Enrichm
         file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
 
         if file_path:
-            return self._analyze_file(file_path, file_enriched)
+            return await self._analyze_file(file_path, file_enriched)
         else:
-            with self.storage.download(object_id) as temp_file:
-                return self._analyze_file(temp_file.name, file_enriched)
+            async with self.storage.download(object_id) as temp_file:
+                return await self._analyze_file(temp_file.name, file_enriched)
 
     except Exception:
         logger.exception(message="Error in process()", object_id=object_id)
         return None
 
-def _analyze_file(self, file_path: str, file_enriched) -> EnrichmentResult | None:
+async def _analyze_file(self, file_path: str, file_enriched) -> EnrichmentResult | None:
     """Actual analysis logic (sync method)."""
     result = EnrichmentResult(module_name=self.name)
     # ... analysis code ...

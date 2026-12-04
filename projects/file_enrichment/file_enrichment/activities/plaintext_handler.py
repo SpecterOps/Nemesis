@@ -56,7 +56,7 @@ async def handle_file_if_plaintext(ctx: WorkflowActivityContext, activity_input)
     # if the file is plaintext, make sure we index it
     if file_enriched.is_plaintext:
         try:
-            with await global_vars.storage.download_async(object_id) as tmp_file:
+            async with global_vars.storage.download(object_id) as tmp_file:
                 async with _SPLIT_SLOTS:
                     chunks = await asyncio.to_thread(_read_plaintext_chunks, tmp_file.name, PLAINTEXT_CHUNK_MAX_BYTES)
             await _store_plaintext_chunks(object_id, chunks)

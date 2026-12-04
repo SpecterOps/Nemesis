@@ -526,7 +526,7 @@ class ContainerExtractor:
                 return False
 
             # Process the file
-            object_id = self.storage.upload_file(extracted_file_path)
+            object_id = await self.storage.upload_file(extracted_file_path)
             nesting_level = (file_enriched.nesting_level or 0) + 1
 
             member_path = pathlib.PurePath(os.path.relpath(extracted_file_path, tmp_dir)).as_posix()
@@ -572,7 +572,7 @@ class ContainerExtractor:
             return
 
         try:
-            with self.storage.download(file_enriched.object_id) as temp_file:
+            async with self.storage.download(file_enriched.object_id) as temp_file:
                 archive_size = estimate_container_size(temp_file.name, self.extracted_archive_size_limit)
 
                 if not self.should_extract_archive(archive_size):

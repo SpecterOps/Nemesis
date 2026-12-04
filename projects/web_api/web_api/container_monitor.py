@@ -358,9 +358,17 @@ class ContainerMonitor:
         self._move_to_folder(file_path, self.failed_path)
 
     def _process_containers(self):
-        """Background thread function to process containers one at a time"""
-        logger.info("Container processing thread started")
+        """Background thread function to process containers one at a time.
 
+        The thread runs its own event loop for the extraction (its uploads are coroutines), so a large container never
+        competes with requests on the API's loop.
+        """
+        logger.info("Container processing thread started")
+        with asyncio.Runner() as runner:
+            self._process_queue(runner)
+        logger.info("Container processing thread stopped")
+
+    def _process_queue(self, runner: asyncio.Runner):
         while self.running:
             try:
                 # Get next container from queue (blocking with timeout)
@@ -397,7 +405,9 @@ class ContainerMonitor:
                     )
 
                     # Process the container
-                    result = self.processor.process_container_from_path(container_id, file_path, processing_metadata)
+                    result = runner.run(
+                        self.processor.process_container_from_path(container_id, file_path, processing_metadata)
+                    )
 
                     logger.info(
                         f"Container processing completed: {file_path}", container_id=container_id, result=result
@@ -430,8 +440,6 @@ class ContainerMonitor:
 
             except Exception as e:
                 logger.exception(f"Unexpected error in container processing thread: {e}")
-
-        logger.info("Container processing thread stopped")
 
     def _scan_existing_files(self):
         """Scan for existing container files on startup"""

@@ -31,13 +31,10 @@ def calculate_file_hash(file_path: str, hash_type: str) -> str:
     if not hash_func:
         raise ValueError(f"Unsupported hash type: {hash_type}")
 
-    hasher = hash_func()
+    # file_digest reads in large pieces and hashes with the GIL released: small reads made concurrent hashing on
+    # threads (enrichment modules, analysis offloaded with to_thread) spend most of its CPU contending for the GIL
     with open(file_path, "rb") as f:
-        # Read the file in chunks to handle large files efficiently
-        for chunk in iter(lambda: f.read(4096), b""):
-            hasher.update(chunk)
-
-    return hasher.hexdigest()
+        return hashlib.file_digest(f, hash_func).hexdigest()
 
 
 def can_convert_to_pdf(file_path: str) -> bool:

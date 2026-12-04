@@ -1,5 +1,6 @@
 """Reporting agent for generating LLM-based risk assessments and synthesis reports."""
 
+import asyncio
 import json
 
 import structlog
@@ -104,7 +105,7 @@ Be concise, factual, and focus on risk impact rather than detection methods."""
             logger.warning("Error managing prompt, using default", agent_name=self.name, error=str(e))
             return self.system_prompt
 
-    def execute(self, ctx: WorkflowActivityContext, activity_input: dict) -> dict:
+    async def execute(self, ctx: WorkflowActivityContext, activity_input: dict) -> dict:
         """Generate risk assessment report based on provided statistics."""
         report_data = activity_input.get("report_data", {})
         report_type = activity_input.get("report_type", "source")
@@ -128,7 +129,7 @@ Be concise, factual, and focus on risk impact rather than detection methods."""
             )
 
             # Get the current prompt from database or default
-            current_prompt = self.get_prompt()
+            current_prompt = await asyncio.to_thread(self.get_prompt)  # sync psycopg
 
             agent = Agent(
                 model=model,
@@ -158,7 +159,7 @@ Be concise, factual, and focus on risk impact rather than detection methods."""
                 # Truncate the prompt to fit within token limit
                 analysis_prompt = analysis_prompt[: max_tokens * 4]
 
-            result = agent.run_sync(analysis_prompt)
+            result = await agent.run(analysis_prompt)
 
             logger.debug(
                 "Report synthesis completed",
@@ -249,7 +250,7 @@ Please analyze the following system-wide data and provide a comprehensive risk a
         return prompt
 
 
-def generate_report(ctx: WorkflowActivityContext, activity_input: dict) -> dict:
+async def generate_report(ctx: WorkflowActivityContext, activity_input: dict) -> dict:
     """Wrapper function to maintain compatibility with existing workflow calls."""
     agent = ReportingAgent()
-    return agent.execute(ctx, activity_input)
+    return await agent.execute(ctx, activity_input)

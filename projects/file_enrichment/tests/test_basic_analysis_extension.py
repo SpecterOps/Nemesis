@@ -1,15 +1,23 @@
 """Over-long suffixes and file names don't fail the files_enriched insert (audit #78)."""
 
+import asyncio
+import hashlib
 import os
 import re
+import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
 from common import data_issues
+from common.workflows import setup as wf_setup
 
 with patch("common.storage.StorageS3", MagicMock()):
+    from file_enrichment import global_vars
+    from file_enrichment.activities import basic_analysis
     from file_enrichment.activities.basic_analysis import process_basic_analysis
 
 
@@ -78,3 +86,76 @@ async def test_long_file_name_inserts_into_postgres():
         await conn.execute("DELETE FROM files_enriched WHERE object_id = $1", object_id)
     finally:
         await conn.close()
+
+
+# --- the activity ---
+
+
+@pytest.fixture
+def activity_env(monkeypatch, tmp_path):
+    """get_basic_analysis on this loop with mocked tracking and DB, and a storage whose download is a real file."""
+    sample = tmp_path / "sample.txt"
+    sample.write_text("hello world\n")
+    env = SimpleNamespace(downloads=[], closed=[], analysis_threads=[], fail_download=False)
+
+    @asynccontextmanager
+    async def download(object_id):
+        env.downloads.append(object_id)
+        if env.fail_download:
+            raise ConnectionError("s3 down")
+        yield SimpleNamespace(name=str(sample))
+        env.closed.append(object_id)
+
+    def analysis(path, file_dict):
+        env.analysis_threads.append(threading.current_thread())
+        return process_basic_analysis(path, file_dict)
+
+    monkeypatch.setattr(global_vars, "storage", SimpleNamespace(download=download))
+    monkeypatch.setattr(global_vars, "tracking_service", SimpleNamespace(update_status=AsyncMock()))
+    monkeypatch.setattr(basic_analysis, "process_basic_analysis", analysis)
+    env.save = AsyncMock()
+    monkeypatch.setattr(basic_analysis, "save_file_enriched_to_db", env.save)
+
+    async def run(object_id):
+        monkeypatch.setattr(wf_setup, "workflow_loop", asyncio.get_running_loop())
+        ctx = SimpleNamespace(workflow_id="wf-basic")
+        return await basic_analysis.get_basic_analysis()(ctx, {"object_id": str(object_id), "path": "/loot/a.txt"})
+
+    env.run = run
+    return env
+
+
+@pytest.mark.asyncio
+async def test_activity_analyses_the_download_off_the_loop_and_saves(activity_env):
+    object_id = uuid4()
+    await activity_env.run(object_id)
+    assert activity_env.downloads == [object_id] and activity_env.closed == [object_id]
+    assert activity_env.analysis_threads and activity_env.analysis_threads[0] is not threading.main_thread()
+    saved = activity_env.save.await_args.args[0]
+    assert saved["file_name"] == "a.txt" and saved["extension"] == ".txt" and saved["size"] == 12
+
+
+@pytest.mark.asyncio
+async def test_activity_download_failure_raises_and_saves_nothing(activity_env):
+    activity_env.fail_download = True
+    with pytest.raises(ConnectionError):
+        await activity_env.run(uuid4())
+    activity_env.save.assert_not_awaited()
+    assert activity_env.analysis_threads == []
+
+
+@pytest.mark.parametrize("size", [0, 5, (1 << 20) + 7])
+def test_file_hashes_match_hashlib(tmp_path, size):
+    sample = tmp_path / "sample"
+    data = os.urandom(size)
+    sample.write_bytes(data)
+    assert basic_analysis.file_hashes(str(sample)) == {
+        "md5": hashlib.md5(data).hexdigest(),
+        "sha1": hashlib.sha1(data).hexdigest(),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+
+
+def test_file_hashes_missing_file_raises(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        basic_analysis.file_hashes(str(tmp_path / "gone"))
