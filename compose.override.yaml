@@ -93,16 +93,13 @@ services:
       context: ./projects/frontend/
       dockerfile: Dockerfile
       target: dev
-    command: >
-      sh -c "
-        if [ -f /version.json ]; then cp /version.json /app/public/version.json; fi &&
-        cd /app &&
-        npm run dev
-      "
+    # vite.config.js serves /version.json from the mounted file, so nothing is written into the source tree
+    command: ["npm", "run", "dev"]
+    working_dir: /app
     volumes:
       - ./projects/frontend/index.html:/app/index.html:ro
       - ./projects/frontend/package.json:/app/package.json:ro
-      - ./projects/frontend/public:/app/public
+      - ./projects/frontend/public:/app/public:ro
       - ./projects/frontend/src:/app/src:ro
       - ./projects/frontend/vite.config.js:/app/vite.config.js:ro
       - ./version.json:/version.json:ro

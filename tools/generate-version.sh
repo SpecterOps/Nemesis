@@ -8,7 +8,8 @@ BUILD_SOURCE="${2:-local}"
 # Get git information
 GIT_SHA=$(git rev-parse HEAD 2>/dev/null || echo "unknown")
 GIT_SHA_SHORT=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
-GIT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")
+# CI checks out a detached HEAD, so it passes the branch name in NEMESIS_GIT_BRANCH
+GIT_BRANCH=${NEMESIS_GIT_BRANCH:-$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")}
 GIT_TAG=$(git describe --tags --exact-match 2>/dev/null || echo "")
 GIT_DIRTY=$(git diff --quiet 2>/dev/null || echo "true")
 

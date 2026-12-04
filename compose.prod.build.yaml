@@ -56,6 +56,9 @@ services:
       context: ./projects/frontend/
       dockerfile: Dockerfile
       target: prod
+      args:
+        # tools/generate-version.sh's output, set by the nemesis CLI and tools/nemesis-ctl.sh (empty: a placeholder)
+        VERSION_JSON: ${NEMESIS_VERSION_JSON:-}
 
   jupyter:
     image: !reset null

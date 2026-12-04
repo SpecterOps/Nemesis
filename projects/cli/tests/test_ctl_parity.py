@@ -199,7 +199,7 @@ def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, mask_log
             "rc": rc,
             "calls": mask_secrets(log.read_text(), mask_logins),
             "env": mask_secrets(env_file.read_text()) if env_file.exists() else None,
-            "version": (checkout / "projects" / "frontend" / "public" / "version.json").exists(),
+            "version": (checkout / "version.json").exists(),
         }
     return results["bash"], results["python"]
 

@@ -231,7 +231,21 @@ def test_start_uses_config_build_and_phoenix(checkout, calls):
     argv, env = calls[-1]
     assert argv[-3:] == ["up", "--build", "-d"] and "compose.prod.build.yaml" in argv
     assert env["PHOENIX_ENABLED"] == "false"
-    assert (checkout / "projects" / "frontend" / "public" / "version.json").read_text() == "{}"
+    # version.json reaches the frontend image as a build arg; nothing is copied into the source tree
+    assert env["NEMESIS_VERSION_JSON"] == "{}"
+    assert not (checkout / "projects" / "frontend" / "public" / "version.json").exists()
+
+
+def test_dev_start_writes_version_json_only_at_the_repo_root(checkout, calls):
+    """Dev mounts the repo-root version.json (served by vite.config.js); a copy under projects/ would be written by
+    the root-run dev container's bind mount and block the next start."""
+    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
+    (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
+    result = invoke("start", "dev", "--project-dir", str(checkout))
+    assert result.exit_code == 0, result.output
+    assert (checkout / "version.json").read_text() == "{}"
+    assert not (checkout / "projects" / "frontend" / "public" / "version.json").exists()
+    assert calls[-1][1]["NEMESIS_VERSION_JSON"] == "{}"
 
 
 def test_dry_run_runs_nothing_and_writes_nothing(checkout, calls):

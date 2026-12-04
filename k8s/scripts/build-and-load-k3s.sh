@@ -104,7 +104,12 @@ build_service() {
     fi
 
     log "Building $name -> $tag"
-    docker build -t "$tag" -f "$dockerfile" "$context"
+    local args=()
+    # The frontend writes version.json from this build arg (empty: a placeholder)
+    if [[ "$name" == "frontend" && -f "$REPO_ROOT/version.json" ]]; then
+        args=(--build-arg "VERSION_JSON=$(cat "$REPO_ROOT/version.json")")
+    fi
+    docker build ${args[@]+"${args[@]}"} -t "$tag" -f "$dockerfile" "$context"
 
     import_image "$tag"
 }

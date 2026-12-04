@@ -6,7 +6,6 @@ and checks they make the same calls and leave the same .env.
 
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 import time
@@ -296,9 +295,10 @@ class Controller:
         self.echo("Generating version information...")
         version = self.project_dir / "version.json"
         self._check([str(self.project_dir / "tools" / "generate-version.sh"), str(version), "local"])
-        # Prod images bake it in at build time (dev mounts the repo-root copy)
-        if not self.dry_run:
-            shutil.copyfile(version, self.project_dir / "projects" / "frontend" / "public" / "version.json")
+        # Dev mounts this repo-root file; prod builds get it as the frontend's VERSION_JSON build arg
+        # (compose.prod.build.yaml). Nothing is copied into projects/: the dev container would leave root-owned files.
+        if version.is_file():
+            self.environ["NEMESIS_VERSION_JSON"] = version.read_text()
 
     def _replicas_file(self) -> Path:
         return sizing.override_path(self.project_dir, self.environ)
