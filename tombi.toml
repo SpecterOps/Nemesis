@@ -1,0 +1,3 @@
+# TOML linting and formatting (tools/lint.sh runs `uvx tombi format` and `uvx tombi lint`)
+[format.rules]
+indent-width = 4

@@ -6,38 +6,38 @@ readme = "README.md"
 requires-python = ">=3.13,<3.14"
 
 dependencies = [
-    "fastapi>=0.136.1,<0.137.0",
-    "uvicorn>=0.34.0,<0.35.0",
-    "dapr[fastapi,workflow]==1.19.0",
-    "structlog>=25.1.0,<26.0.0",
-    "pydantic>=2.10.4,<3.0.0",
-    "typing-extensions>=4.12.2,<5.0.0",
-    "minio>=7.2.14,<8.0.0",
-    "common",
-    "jpype1>=1.5.2,<2.0.0",
-    "requests>=2.32.3,<3.0.0",
-    "httpx>=0.28.1,<0.29.0",
-    "psycopg[pool]>=3.2.9,<4.0.0",
-    "olefile>=0.47,<0.48",
-    "msoffcrypto-tool>=5.4.2,<6.0.0",
-    "protobuf>=6.33.5,<7.0.0",
     "asyncpg>=0.30.0,<0.31.0",
+    "common",
+    "dapr[fastapi,workflow]==1.19.0",
+    "fastapi>=0.136.1,<0.137.0",
+    "httpx>=0.28.1,<0.29.0",
+    "jpype1>=1.5.2,<2.0.0",
+    "minio>=7.2.14,<8.0.0",
+    "msoffcrypto-tool>=5.4.2,<6.0.0",
+    "olefile>=0.47,<0.48",
+    "protobuf>=6.33.5,<7.0.0",
+    "psycopg[pool]>=3.2.9,<4.0.0",
+    "pydantic>=2.10.4,<3.0.0",
     "pymupdf>=1.26.6,<2.0.0",
     "pytest>=9.0.3",
-]
-
-[dependency-groups]
-dev = [
-    "ruff>=0.9.2",
-    "pytest>=8.4.2",
-    "pytest-asyncio>=1.2.0",
-    "watchfiles>=1.0.0",
-    "ty>=1.1",
-    "pyyaml>=6.0.2,<7.0.0",
+    "requests>=2.32.3,<3.0.0",
+    "structlog>=25.1.0,<26.0.0",
+    "typing-extensions>=4.12.2,<5.0.0",
+    "uvicorn>=0.34.0,<0.35.0",
 ]
 
 [project.scripts]
 document_conversion = "document_conversion.controller:app"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.4.2",
+    "pytest-asyncio>=1.2.0",
+    "pyyaml>=6.0.2,<7.0.0",
+    "ruff>=0.9.2",
+    "ty>=1.1",
+    "watchfiles>=1.0.0",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -45,9 +45,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["document_conversion"]
-
-[tool.uv.sources]
-common = { path = "../../libs/common", editable = true }
 
 [tool.ty.rules]
 # Opt-in rules (off by default) that catch real bugs
@@ -69,3 +66,6 @@ python-platform = "linux"
 
 [tool.ty.src]
 include = ["document_conversion"]
+
+[tool.uv.sources]
+common = { path = "../../libs/common", editable = true }

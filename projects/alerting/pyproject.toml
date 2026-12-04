@@ -6,30 +6,30 @@ readme = "README.md"
 requires-python = ">=3.13,<3.14"
 
 dependencies = [
-    "fastapi>=0.136.1,<0.137.0",
-    "uvicorn>=0.34.0,<0.35.0",
-    "dapr[fastapi]==1.19.0",
-    "structlog>=25.1.0,<26.0.0",
-    "pydantic>=2.10.4,<3.0.0",
-    "typing-extensions>=4.12.2,<5.0.0",
+    "aiohttp>=3.13.3,<4.0.0",
     "apprise>=1.9.2,<2.0.0",
     "common",
+    "dapr[fastapi]==1.19.0",
+    "fastapi>=0.136.1,<0.137.0",
     "gql>=3.5.0,<4.0.0",
-    "websockets>=14.2,<15.0",
+    "pydantic>=2.10.4,<3.0.0",
+    "pytest>=9.0.3",
     "requests>=2.32.5,<3.0.0",
     "requests-toolbelt>=1.0.0,<2.0.0",
-    "aiohttp>=3.13.3,<4.0.0",
-    "pytest>=9.0.3",
+    "structlog>=25.1.0,<26.0.0",
+    "typing-extensions>=4.12.2,<5.0.0",
+    "uvicorn>=0.34.0,<0.35.0",
+    "websockets>=14.2,<15.0",
 ]
 
 [dependency-groups]
 dev = [
-    "ruff>=0.9.2",
     "pytest>=8.4.2",
     "pytest-asyncio>=1.2.0",
-    "watchfiles>=1.0.0",
-    "ty>=1.1",
     "pyyaml>=6.0.2,<7.0.0",
+    "ruff>=0.9.2",
+    "ty>=1.1",
+    "watchfiles>=1.0.0",
 ]
 
 [build-system]
@@ -38,13 +38,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["alerting"]
-
-[tool.uv]
-# gql 3.5.x caps graphql-core <3.2.7; 3.2.12 fixes GHSA-r77w-qph3-7vf8 / GHSA-vj8h-fx38-h3vc
-override-dependencies = ["graphql-core>=3.2.12,<3.3"]
-
-[tool.uv.sources]
-common = { path = "../../libs/common", editable = true }
 
 [tool.ty.rules]
 # Opt-in rules (off by default) that catch real bugs
@@ -66,3 +59,10 @@ python-platform = "linux"
 
 [tool.ty.src]
 include = ["alerting"]
+
+[tool.uv]
+# gql 3.5.x caps graphql-core <3.2.7; 3.2.12 fixes GHSA-r77w-qph3-7vf8 / GHSA-vj8h-fx38-h3vc
+override-dependencies = ["graphql-core>=3.2.12,<3.3"]
+
+[tool.uv.sources]
+common = { path = "../../libs/common", editable = true }

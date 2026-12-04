@@ -1,15 +1,13 @@
 [project]
 name = "specterops-nemesis"
-# From the repo's release tags (v2.2.2 -> 2.2.2; later commits -> 2.2.3.devN+g<sha>); see [tool.hatch.version]
-dynamic = ["version"]
 description = "Command-line client for Nemesis: submit files, watch folders, sync C2 downloads, and run deployments"
 readme = "README.md"
+requires-python = ">=3.13"
 license = "BSD-3-Clause"
 license-files = ["LICENSE"]
 authors = [{ name = "SpecterOps" }]
 maintainers = [{ name = "SpecterOps" }]
-requires-python = ">=3.13"
-keywords = ["nemesis", "offensive-security", "red-team", "file-analysis", "mythic", "cobalt-strike", "outflank"]
+keywords = ["cobalt-strike", "file-analysis", "mythic", "nemesis", "offensive-security", "outflank", "red-team"]
 classifiers = [
     "Environment :: Console",
     "Intended Audience :: Information Technology",
@@ -19,45 +17,47 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Security",
 ]
+# From the repo's release tags (v2.2.2 -> 2.2.2; later commits -> 2.2.3.devN+g<sha>); see [tool.hatch.version]
+dynamic = ["version"]
 
 dependencies = [
     "aiohttp>=3.13.3,<4.0.0",
     "click>=8.1.8,<9.0.0",
-    "tqdm>=4.67.1,<5.0.0",
     "colorlog>=6.9.0,<7.0.0",
-    "mythic>=0.2.5,<0.3.0",
+    "cryptography>=50.0.2,<51",
     "gql>=3.5.0,<4.0.0",
-    "websockets>=11.0.3",
+    "httpx>=0.28.1,<0.29.0",
+    "mythic>=0.2.5,<0.3.0",
     "pydantic>=2.10.5,<3.0.0",
+    "pydantic-core>=2.41.5",
     "pydantic-settings>=2.7.1,<3.0.0",
     "pyyaml>=6.0.2,<7.0.0",
-    "httpx>=0.28.1,<0.29.0",
+    "tqdm>=4.67.1,<5.0.0",
     "watchdog>=6.0.0,<7.0.0",
-    "cryptography>=50.0.2,<51",
-    "pydantic-core>=2.41.5",
+    "websockets>=11.0.3",
 ]
 
-[dependency-groups]
-dev = [
-    "ruff>=0.9.2",
-    "pytest>=9.0.3",
-    "pytest-asyncio>=1.2.0",
-    "ty>=1.1",
-]
+[project.urls]
+Changelog = "https://github.com/SpecterOps/Nemesis/blob/main/CHANGELOG.md"
+Documentation = "https://specterops.github.io/Nemesis/cli/"
+Homepage = "https://github.com/SpecterOps/Nemesis"
+Issues = "https://github.com/SpecterOps/Nemesis/issues"
+Source = "https://github.com/SpecterOps/Nemesis/tree/main/projects/cli"
 
 [project.scripts]
 nemesis = "nemesis_cli.main:main"
 
-[project.urls]
-Homepage = "https://github.com/SpecterOps/Nemesis"
-Documentation = "https://specterops.github.io/Nemesis/cli/"
-Source = "https://github.com/SpecterOps/Nemesis/tree/main/projects/cli"
-Issues = "https://github.com/SpecterOps/Nemesis/issues"
-Changelog = "https://github.com/SpecterOps/Nemesis/blob/main/CHANGELOG.md"
+[dependency-groups]
+dev = [
+    "pytest>=9.0.3",
+    "pytest-asyncio>=1.2.0",
+    "ruff>=0.9.2",
+    "ty>=1.1",
+]
 
 [build-system]
 # hatchling 1.27 for PEP 639 license metadata (license = SPDX expression, license-files)
-requires = ["hatchling>=1.27", "hatch-vcs>=0.4"]
+requires = ["hatch-vcs>=0.4", "hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.hatch.version]
@@ -76,11 +76,6 @@ only-include = ["nemesis_cli", "hatch_build.py", "README.md", "LICENSE", "pyproj
 
 # The deployment bundle for `nemesis init` (hatch_build.py, nemesis_cli/ctl/bundle.py)
 [tool.hatch.build.hooks.custom]
-
-[tool.uv]
-# gql 3.5.x caps graphql-core <3.2.7; 3.2.12 fixes GHSA-r77w-qph3-7vf8 / GHSA-vj8h-fx38-h3vc
-override-dependencies = ["graphql-core>=3.2.12,<3.3"]
-
 
 [tool.ty.rules]
 # Opt-in rules (off by default) that catch real bugs
@@ -102,3 +97,7 @@ python-platform = "linux"
 
 [tool.ty.src]
 include = ["nemesis_cli"]
+
+[tool.uv]
+# gql 3.5.x caps graphql-core <3.2.7; 3.2.12 fixes GHSA-r77w-qph3-7vf8 / GHSA-vj8h-fx38-h3vc
+override-dependencies = ["graphql-core>=3.2.12,<3.3"]

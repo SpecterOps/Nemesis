@@ -65,6 +65,8 @@ uvx ruff format .
 cd projects/web_api && uvx ruff check . --fix
 ```
 
+TOML files are formatted and linted with [tombi](https://github.com/tombi-toml/tombi) (settings in `tombi.toml`): `uvx tombi format && uvx tombi lint . nemesis.toml.example`. `nemesis.toml.example` is only linted, to keep its hand-aligned comments; edit `EXAMPLE_CONFIG` in `projects/cli/nemesis_cli/ctl/config.py` and keep the two identical.
+
 ### Type Checking (ty)
 
 Each project configures [ty](https://github.com/astral-sh/ty) under `[tool.ty]` in its `pyproject.toml`. Suppress false positives with `# ty: ignore[rule-name]`. ty's `missing-direct-dependency` rule needs uv 0.12.3 or newer (`uv self update`): import only packages your project declares as dependencies.

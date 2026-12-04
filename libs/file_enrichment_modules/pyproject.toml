@@ -2,55 +2,55 @@
 name = "file_enrichment_modules"
 version = "0.1.0"
 description = "Modules Nemesis uses to enrich files"
-authors = [{name = "SpecterOps"}]
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
+authors = [{ name = "SpecterOps" }]
 
 dependencies = [
-    "structlog>=25.1.0,<26.0.0",
-    "impacket>=0.13.0,<0.14.0",
-    "pydantic>=2.10.5,<3.0.0",
-    "dnfile>=0.15.1,<0.16.0",
-    "yara-x>=1.0.1,<2.0.0",
-    "plyara>=2.2.7,<3.0.0",
+    "aiowinreg>=0.0.13",
     "asyncpg>=0.30.0,<0.31.0",
-    "common",
-    "nemesis_dpapi",
-    "file_linking",
     "chromium",
-    "lnkparse3>=1.5.0,<2.0.0",
+    "common",
+    "cryptography>=50.0.2",
     "dapr==1.19.0",
-    "pymupdf>=1.26.6,<2.0.0",
-    "presidio-analyzer>=2.2.358,<3.0.0",
-    "spacy>=3.8.3,<4.0.0",
-    "py7zr>=1.1.4,<2.0.0",
-    "libscca-python>=20240427",
-    "pypykatz>=0.6.11,<0.7.0",
-    "pyarrow>=26.0.1,<27.0.0",
-    "msoffcrypto-tool>=5.4.2,<6.0.0",
-    "oletools>=0.60.2,<0.61.0",
-    "regipy>=5.2.0,<6.0.0",
-    "pillow>=12.2.0",
+    "dnfile>=0.15.1,<0.16.0",
     "evtx>=0.11.0",
-    "pyasn1>=0.6.3",
+    "file_linking",
     "httpx>=0.28.1,<0.29.0",
-    "olefile>=0.47,<0.48",
+    "impacket>=0.13.0,<0.14.0",
+    "libscca-python>=20240427",
     "lief>=0.17.2,<0.18.0",
-    # The PE module runs pydecipher (in a subprocess) to unpack Python-packed executables
-    "pydecipher",
+    "lnkparse3>=1.5.0,<2.0.0",
+    "msoffcrypto-tool>=5.4.2,<6.0.0",
+    "nemesis_dpapi",
+    "olefile>=0.47,<0.48",
+    "oletools>=0.60.2,<0.61.0",
     # minikerberos (impacket/pypykatz) needs oscrypto; the PyPI release fails with OpenSSL 3
     "oscrypto",
-    "aiowinreg>=0.0.13",
-    "cryptography>=50.0.2",
+    "pillow>=12.2.0",
+    "plyara>=2.2.7,<3.0.0",
+    "presidio-analyzer>=2.2.358,<3.0.0",
+    "py7zr>=1.1.4,<2.0.0",
+    "pyarrow>=26.0.1,<27.0.0",
+    "pyasn1>=0.6.3",
     "pycryptodome>=3.23.0",
+    "pydantic>=2.10.5,<3.0.0",
+    # The PE module runs pydecipher (in a subprocess) to unpack Python-packed executables
+    "pydecipher",
+    "pymupdf>=1.26.6,<2.0.0",
+    "pypykatz>=0.6.11,<0.7.0",
     "pyyaml>=6.0.3",
+    "regipy>=5.2.0,<6.0.0",
+    "spacy>=3.8.3,<4.0.0",
+    "structlog>=25.1.0,<26.0.0",
+    "yara-x>=1.0.1,<2.0.0",
 ]
 
 [dependency-groups]
 dev = [
-    "ruff>=0.9.2",
     "pytest>=9.0.3",
     "pytest-asyncio>=1.2.0",
+    "ruff>=0.9.2",
     "ty>=1.1",
 ]
 
@@ -61,20 +61,9 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["file_enrichment_modules"]
 
-[tool.uv]
-constraint-dependencies = ["pyasn1>=0.6.3"]
-
-[tool.uv.sources]
-common = { path = "../common", editable = true }
-nemesis_dpapi = { path = "../nemesis_dpapi", editable = true }
-file_linking = { path = "../file_linking", editable = true }
-chromium = { path = "../chromium", editable = true }
-pydecipher = { git = "https://github.com/HarmJ0y/pydecipher.git" }
-oscrypto = { git = "https://github.com/wbond/oscrypto.git", rev = "d5f3437" }
-
 [tool.pytest.ini_options]
-asyncio_default_fixture_loop_scope = "function"
 addopts = "--ignore=tests/integration"
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.ty.rules]
 # Opt-in rules (off by default) that catch real bugs
@@ -110,3 +99,14 @@ missing-attribute = "ignore"
 missing-union-attribute = "ignore"
 invalid-argument-type = "ignore"
 possibly-unresolved-reference = "ignore"
+
+[tool.uv]
+constraint-dependencies = ["pyasn1>=0.6.3"]
+
+[tool.uv.sources]
+common = { path = "../common", editable = true }
+nemesis_dpapi = { path = "../nemesis_dpapi", editable = true }
+file_linking = { path = "../file_linking", editable = true }
+chromium = { path = "../chromium", editable = true }
+pydecipher = { git = "https://github.com/HarmJ0y/pydecipher.git" }
+oscrypto = { git = "https://github.com/wbond/oscrypto.git", rev = "d5f3437" }

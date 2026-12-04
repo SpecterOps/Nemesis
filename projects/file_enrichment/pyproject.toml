@@ -6,36 +6,35 @@ readme = "README.md"
 requires-python = ">=3.13,<3.14"
 
 dependencies = [
-    # Only what the service code imports itself; the enrichment modules' parsers come with file_enrichment_modules
+    "aiohttp>=3.14.5,<4.0.0",
+    "asyncpg>=0.30.0,<0.31.0",
+    "chromium",  # Only what the service code imports itself; the enrichment modules' parsers come with file_enrichment_modules
     "common",
-    "chromium",
-    "nemesis_dpapi",
-    "file_linking",
-    "file_enrichment_modules",
+    "dapr[fastapi,workflow]==1.19.0",
     "fastapi>=0.136.1,<0.137.0",
-    "uvicorn>=0.37.0,<0.38.0",
+    "file_enrichment_modules",
+    "file_linking",
+    "grpcio>=1.85.3,<2.0.0",
+    "nemesis_dpapi",
+    "opentelemetry-api>=1.45.2,<2.0.0",
+    "opentelemetry-instrumentation>=0.66b2",
+    "opentelemetry-sdk>=1.45.2,<2.0.0",
+    "prometheus-client>=0.22.0,<1.0.0",
+    "protobuf>=6.33.5,<7.0.0",
+    "pycryptodome>=3.23.0,<4.0.0",
     "pydantic>=2.10.4,<3.0.0",
     "python-magic>=0.4.27,<0.5.0",
-    "dapr[fastapi,workflow]==1.19.0",
-    "protobuf>=6.33.5,<7.0.0",
-    "grpcio>=1.85.3,<2.0.0",
-    "asyncpg>=0.30.0,<0.31.0",
-    "aiohttp>=3.14.5,<4.0.0",
-    "prometheus-client>=0.22.0,<1.0.0",
-    "pycryptodome>=3.23.0,<4.0.0",
-    "opentelemetry-api>=1.45.2,<2.0.0",
-    "opentelemetry-sdk>=1.45.2,<2.0.0",
-    "opentelemetry-instrumentation>=0.66b2",
+    "uvicorn>=0.37.0,<0.38.0",
 ]
 
 [dependency-groups]
 dev = [
-    "ruff>=0.9.2",
     "pytest>=9.0.3",
     "pytest-asyncio>=1.1.0",
-    "watchfiles>=1.0.0",
-    "ty>=1.1",
     "pyyaml>=6.0.2,<7.0.0",
+    "ruff>=0.9.2",
+    "ty>=1.1",
+    "watchfiles>=1.0.0",
 ]
 
 [build-system]
@@ -44,13 +43,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["file_enrichment"]
-
-[tool.uv.sources]
-common = { path = "../../libs/common", editable = true }
-chromium = { path = "../../libs/chromium", editable = true }
-nemesis_dpapi = { path = "../../libs/nemesis_dpapi", editable = true }
-file_linking = { path = "../../libs/file_linking", editable = true }
-file_enrichment_modules = { path = "../../libs/file_enrichment_modules", editable = true }
 
 [tool.pytest.ini_options]
 asyncio_default_fixture_loop_scope = "function"
@@ -75,3 +67,10 @@ python-platform = "linux"
 
 [tool.ty.src]
 include = ["file_enrichment"]
+
+[tool.uv.sources]
+common = { path = "../../libs/common", editable = true }
+chromium = { path = "../../libs/chromium", editable = true }
+nemesis_dpapi = { path = "../../libs/nemesis_dpapi", editable = true }
+file_linking = { path = "../../libs/file_linking", editable = true }
+file_enrichment_modules = { path = "../../libs/file_enrichment_modules", editable = true }

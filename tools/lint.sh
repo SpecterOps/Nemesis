@@ -42,6 +42,13 @@ echo ""
 echo "Running ruff format..."
 uvx ruff format .
 
+# TOML (settings in tombi.toml). nemesis.toml.example is linted but not formatted: tombi would undo the comment
+# alignment that keeps it readable (it is generated from EXAMPLE_CONFIG in projects/cli/nemesis_cli/ctl/config.py)
+echo ""
+echo "Running tombi format and lint..."
+uvx tombi format
+uvx tombi lint . nemesis.toml.example
+
 # Projects opt into type checking with a [tool.ty] section in pyproject.toml
 TY_PROJECTS=$(grep -l '^\[tool\.ty' "$BASE_DIR"/projects/*/pyproject.toml "$BASE_DIR"/libs/*/pyproject.toml 2>/dev/null | xargs -n1 dirname)
 

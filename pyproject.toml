@@ -1,5 +1,4 @@
 [tool.ruff]
-
 exclude = [
     ".bzr",
     ".direnv",
@@ -38,35 +37,35 @@ unfixable = ["B"]
 
 dummy-variable-rgx = "^(_+|(_+[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 extend-select = [
-    "I", # isort, added per instructions in the VS code extension (https://marketplace.visualstudio.com/items?itemName=charliermarsh.ruff)
+    "I",  # isort, added per instructions in the VS code extension (https://marketplace.visualstudio.com/items?itemName=charliermarsh.ruff)
 ]
 
 select = [
-    "E",     # pycodestyle errors
-    "W",     # pycodestyle warnings
-    "F",     # pyflakes
-    "I",     # isort
-    "C",     # flake8-comprehensions
-    "B",     # flake8-bugbear
-    "UP",    # pyupgrade
-    "NPY",   # numpy-specific rules
-    "A",     # flake8-builtins
-    "TC001", # Move application-only imports into TYPE_CHECKING block
-    "TC002", # Move third-party imports into TYPE_CHECKING block
-    "TC003", # Move standard library imports into TYPE_CHECKING block
+    "E",  # pycodestyle errors
+    "W",  # pycodestyle warnings
+    "F",  # pyflakes
+    "I",  # isort
+    "C",  # flake8-comprehensions
+    "B",  # flake8-bugbear
+    "UP",  # pyupgrade
+    "NPY",  # numpy-specific rules
+    "A",  # flake8-builtins
+    "TC001",  # Move application-only imports into TYPE_CHECKING block
+    "TC002",  # Move third-party imports into TYPE_CHECKING block
+    "TC003",  # Move standard library imports into TYPE_CHECKING block
     # Bug-catching rules beyond the defaults
-    "PLE",     # pylint errors (e.g. bare raise outside an except)
-    "DTZ",     # naive datetimes
-    "ASYNC",   # blocking calls inside async functions
-    "ISC",     # implicit string concatenation (missing commas)
-    "T10",     # leftover debugger calls
-    "PIE",     # unnecessary/duplicate code (e.g. duplicate enum values)
+    "PLE",  # pylint errors (e.g. bare raise outside an except)
+    "DTZ",  # naive datetimes
+    "ASYNC",  # blocking calls inside async functions
+    "ISC",  # implicit string concatenation (missing commas)
+    "T10",  # leftover debugger calls
+    "PIE",  # unnecessary/duplicate code (e.g. duplicate enum values)
     "RUF006",  # asyncio task without a stored reference can be garbage-collected
     "RUF043",  # pytest.raises(match=) pattern with unescaped regex metacharacters
     "SIM115",  # file opened without a context manager
-    "PLW1510", # subprocess.run without check=
+    "PLW1510",  # subprocess.run without check=
     "RET503",  # missing explicit return in a function that returns a value
-    "PT017",   # assert on the exception inside an except block
+    "PT017",  # assert on the exception inside an except block
     "TRY400",  # logging.error inside except drops the traceback; use logging.exception
 ]
 ignore = [
@@ -76,12 +75,6 @@ ignore = [
     "W191",  # indentation contains tabs
     "F722",  # syntax error in forward annotation
 ]
-
-[tool.ruff.format]
-quote-style = "double"
-indent-style = "space"
-skip-magic-trailing-comma = false
-line-ending = "auto"
 
 [tool.ruff.lint.per-file-ignores]
 # Jupyter injects the config object `c` when it executes this file
@@ -95,7 +88,12 @@ line-ending = "auto"
 "**/tests/**" = ["ASYNC230", "ASYNC240"]
 "libs/nemesis_dpapi/examples/**" = ["ASYNC230", "ASYNC240"]
 
-
 # TODO: Enable this later and address problems
-#[tool.ruff.lint.mccabe]
-#max-complexity = 20
+# [tool.ruff.lint.mccabe]
+# max-complexity = 20
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+line-ending = "auto"

@@ -2,46 +2,46 @@
 name = "web_api"
 version = "0.1.0"
 description = "The frontend API for Nemesis"
-authors = [{name = "SpecterOps"}]
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
+authors = [{ name = "SpecterOps" }]
 
 dependencies = [
-    "fastapi[all]>=0.136.1,<0.137.0",
-    "structlog>=25.1.0,<26.0.0",
-    "dapr[fastapi]==1.19.0",
-    "pydantic>=2.10.4,<3.0.0",
-    "uvicorn>=0.34.0,<0.35.0",
-    "python-multipart>=0.0.26,<0.1.0",
-    "minio>=7.2.14,<8.0.0",
-    "common",
-    "nemesis_dpapi",
-    "tomli>=2.2.1,<3.0.0",
-    "asyncpg>=0.30.0,<0.31.0",
-    "requests>=2.32.3,<3.0.0",
-    "psycopg[pool]>=3.2.9,<4.0.0",
-    "pytsk3>=20250312",
-    "watchdog>=6.0.0,<7.0.0",
-    "pyyaml>=6.0.2,<7.0.0",
-    "jinja2>=3.1.6,<4.0.0",
-    "httpx>=0.28.1,<0.29.0",
-    "pyasn1>=0.6.3",
-    "pytest>=9.0.3",
-    "nh3>=0.3.8",
-    "markdown-it-py>=4.0.0",
-    "prometheus-client>=0.22.0,<1.0.0",
     "aiohttp>=3.14.5",
+    "asyncpg>=0.30.0,<0.31.0",
+    "common",
+    "dapr[fastapi]==1.19.0",
+    "fastapi[all]>=0.136.1,<0.137.0",
+    "httpx>=0.28.1,<0.29.0",
+    "jinja2>=3.1.6,<4.0.0",
+    "markdown-it-py>=4.0.0",
     "markupsafe>=3.0.3",
+    "minio>=7.2.14,<8.0.0",
+    "nemesis_dpapi",
+    "nh3>=0.3.8",
+    "prometheus-client>=0.22.0,<1.0.0",
     "psycopg-pool>=3.3.0",
+    "psycopg[pool]>=3.2.9,<4.0.0",
+    "pyasn1>=0.6.3",
+    "pydantic>=2.10.4,<3.0.0",
+    "pytest>=9.0.3",
+    "python-multipart>=0.0.26,<0.1.0",
+    "pytsk3>=20250312",
+    "pyyaml>=6.0.2,<7.0.0",
+    "requests>=2.32.3,<3.0.0",
     "starlette>=1.10.0",
+    "structlog>=25.1.0,<26.0.0",
+    "tomli>=2.2.1,<3.0.0",
+    "uvicorn>=0.34.0,<0.35.0",
+    "watchdog>=6.0.0,<7.0.0",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=8.4.2",
     "pytest-asyncio>=1.2.0",
-    "watchfiles>=1.0.0",
     "ty>=1.1",
+    "watchfiles>=1.0.0",
 ]
 
 [build-system]
@@ -50,13 +50,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["web_api"]
-
-[tool.uv]
-constraint-dependencies = ["pyasn1>=0.6.3"]
-
-[tool.uv.sources]
-common = { path = "../../libs/common", editable = true }
-nemesis_dpapi = { path = "../../libs/nemesis_dpapi", editable = true }
 
 [tool.ty.rules]
 # Opt-in rules (off by default) that catch real bugs
@@ -82,3 +75,10 @@ allowed-unresolved-imports = ["pytsk3"]
 
 [tool.ty.src]
 include = ["web_api"]
+
+[tool.uv]
+constraint-dependencies = ["pyasn1>=0.6.3"]
+
+[tool.uv.sources]
+common = { path = "../../libs/common", editable = true }
+nemesis_dpapi = { path = "../../libs/nemesis_dpapi", editable = true }
