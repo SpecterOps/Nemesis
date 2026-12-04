@@ -426,9 +426,9 @@ const DocumentSearch = () => {
             <div key={result.object_id} className="bg-white dark:bg-dark-secondary rounded-lg shadow p-4">
               <div className="flex items-start gap-3">
                 <FileText className="w-4 h-5 text-gray-400 dark:text-gray-500 mt-1" />
-                <div className="flex-1">
+                <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 mb-1">
-                    <h3 className="text-lg font-medium text-blue-600 dark:text-blue-400">
+                    <h3 className="text-lg font-medium text-blue-600 dark:text-blue-400 min-w-0 break-all">
                       <button
                         type="button"
                         onClick={() => navigate(`/files/${result.object_id}`, {
@@ -443,13 +443,13 @@ const DocumentSearch = () => {
                       {result.file_type}
                     </span>
                   </div>
-                  <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">
+                  <p className="text-sm text-gray-600 dark:text-gray-400 mb-2 break-all">
                     {result.file_path}
                   </p>
                   <pre className="bg-gray-300 dark:bg-gray-800 p-3 rounded-lg text-sm font-mono whitespace-pre-wrap break-all text-gray-800 dark:text-gray-200 transition-colors">
                     {highlightMatchedText(result.content_preview, debouncedQuery)}
                   </pre>
-                  <div className="mt-2 flex items-center gap-4 text-sm text-gray-500 dark:text-gray-400">
+                  <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-gray-500 dark:text-gray-400">
                     <span>Source: {result.source || 'Unknown'}</span>
                     <span>Agent ID: {result.agent_id}</span>
                     <span>

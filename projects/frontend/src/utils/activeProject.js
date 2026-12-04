@@ -6,13 +6,24 @@ export const ACTIVE_PROJECT_HEADER = 'X-Nemesis-Project';
 
 let active = '';
 const listeners = new Set();
+// Settled once the signed-in user's projects have loaded and the active project is known (it may be '': none)
+let markKnown;
+const known = new Promise((resolve) => {
+  markKnown = resolve;
+});
 
 export function getActiveProject() {
   return active;
 }
 
+/** The active project, once it is known: a connection that names it must not be opened before then. */
+export function whenActiveProjectKnown() {
+  return known.then(() => active);
+}
+
 /** @param {string} project '' for none */
 export function setActiveProject(project) {
+  markKnown();
   if (project === active) return;
   active = project;
   listeners.forEach((listener) => listener(project));

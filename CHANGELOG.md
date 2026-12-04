@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - User accounts with sign-in, roles and permissions: built-in Operator, Manager and Admin roles plus custom roles ([docs](docs/authentication.md))
 - Projects with assigned members; a user sees only their projects' data, in the UI, the API and GraphQL
 - A `default` project in a new deployment; the web interface works in one active project at a time (chosen on the Dashboard), and every page, the chatbot included, shows only its data; a link to a file in another project offers to switch
+- The web interface fits phones and tablets: a slide-out menu, tables that scroll sideways and wrapping toolbars
 - Single sign-on with any OpenID Connect provider, with optional group-to-role mapping; a development Keycloak in `infra/keycloak`
 - API tokens (optionally limited to projects) and service accounts for the CLI, C2 connectors and scripts
 - Optional acceptance of access tokens issued by the identity provider (`OIDC_ACCEPT_ACCESS_TOKENS`)

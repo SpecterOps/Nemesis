@@ -5,7 +5,7 @@
 import { createClient } from 'graphql-ws';
 
 import { apiFetch } from './api.js';
-import { ACTIVE_PROJECT_HEADER, getActiveProject, onActiveProjectChange, projectHeaderValue } from './activeProject.js';
+import { ACTIVE_PROJECT_HEADER, onActiveProjectChange, projectHeaderValue, whenActiveProjectKnown } from './activeProject.js';
 import { getToken, onSessionChange } from './session.js';
 
 /**
@@ -30,6 +30,8 @@ export async function hasuraQuery(query, variables = {}, { signal } = {}) {
 }
 
 let sharedWsClient = null;
+// The active project the open (or last) socket was opened with; undefined before the first one
+let connectedWith;
 
 /**
  * The one graphql-ws client of the app: every subscription shares its socket. graphql-ws is lazy by default: the
@@ -43,10 +45,12 @@ export function getHasuraWsClient() {
   if (!sharedWsClient) {
     sharedWsClient = createClient({
       url: `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/hasura/v1/graphql`,
-      connectionParams: () => {
+      // Waits for the active project: a socket opened without it would show every project until it reopened
+      connectionParams: async () => {
+        const project = await whenActiveProjectKnown();
+        connectedWith = project;
         const token = getToken();
         if (!token) return {};
-        const project = getActiveProject();
         return {
           headers: {
             Authorization: `Bearer ${token}`,
@@ -58,8 +62,10 @@ export function getHasuraWsClient() {
       shouldRetry: () => getToken() !== null,
     });
     onSessionChange(() => sharedWsClient.terminate());
-    // The project is fixed for as long as the socket is open, like the identity
-    onActiveProjectChange(() => sharedWsClient.terminate());
+    // The project is fixed for as long as the socket is open, like the identity: reopen it for another one
+    onActiveProjectChange((project) => {
+      if (connectedWith !== undefined && project !== connectedWith) sharedWsClient.terminate();
+    });
   }
   return sharedWsClient;
 }

@@ -12,10 +12,12 @@ import {
   Globe,
   HelpCircle,
   LayoutDashboard,
+  Menu,
   Search,
   Settings,
   Siren,
-  Upload
+  Upload,
+  X
 } from 'lucide-react';
 import { Fragment, lazy, Suspense, useEffect, useState } from 'react';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
@@ -55,11 +57,33 @@ const YaraRulesManager = lazy(() => import('./components/Yara/YaraManager'));
 import logoDark from './img/nemesis_logo_dark.png';
 import logoLight from './img/nemesis_logo_light.png';
 
-const Sidebar = ({ onCollapse }) => {
-  const [isCollapsed, setIsCollapsed] = useState(() => {
+// Phones and narrow windows: the sidebar becomes a drawer over the page (Tailwind's md breakpoint)
+const NARROW_QUERY = '(max-width: 767px)';
+const useIsNarrow = () => {
+  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW_QUERY).matches);
+  useEffect(() => {
+    const query = window.matchMedia(NARROW_QUERY);
+    const onChange = () => setNarrow(query.matches);
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
+  return narrow;
+};
+
+const Logo = () => (
+  <>
+    <img src={logoLight} alt="Nemesis Logo" className="h-full w-auto object-contain dark:hidden" />
+    <img src={logoDark} alt="Nemesis Logo" className="h-full w-auto object-contain hidden dark:block" />
+  </>
+);
+
+// NARROW: shown as a drawer, always with labels; ONCLOSE closes it (after navigating, too)
+const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
+  const [storedCollapsed, setIsCollapsed] = useState(() => {
     const savedState = localStorage.getItem('sidebarCollapsed');
     return savedState ? JSON.parse(savedState) : false;
   });
+  const isCollapsed = storedCollapsed && !narrow;
   const [findingsCount, setFindingsCount] = useState(0);
   const [litellmAvailable, setLitellmAvailable] = useState(false);
   const { can } = useAuth();
@@ -153,7 +177,7 @@ const Sidebar = ({ onCollapse }) => {
   }, [canReadFindings]);
 
   const toggleCollapse = () => {
-    const newState = !isCollapsed;
+    const newState = !storedCollapsed;
     setIsCollapsed(newState);
     localStorage.setItem('sidebarCollapsed', JSON.stringify(newState));
     onCollapse?.(newState);
@@ -196,6 +220,7 @@ const Sidebar = ({ onCollapse }) => {
     const handleClick = (e) => {
       e.preventDefault();
       navigate(item.path);
+      onClose?.();
     };
 
     const labelContent = isFindingsItem
@@ -265,24 +290,17 @@ const Sidebar = ({ onCollapse }) => {
       <div className={`${isCollapsed ? 'px-2 py-4' : 'p-4'} shrink-0 border-b dark:border-gray-700 flex items-center justify-between`}>
         {!isCollapsed && (
           <div className="h-8 flex items-center flex-1">
-            <img
-              src={logoLight}
-              alt="Nemesis Logo"
-              className="h-full w-auto object-contain dark:hidden"
-            />
-            <img
-              src={logoDark}
-              alt="Nemesis Logo"
-              className="h-full w-auto object-contain hidden dark:block"
-            />
+            <Logo />
           </div>
         )}
         <button
-          onClick={toggleCollapse}
+          onClick={narrow ? onClose : toggleCollapse}
           className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors"
-          aria-label={isCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+          aria-label={narrow ? 'Close menu' : isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         >
-          {isCollapsed ? (
+          {narrow ? (
+            <X className="w-5 h-5 text-gray-600 dark:text-gray-400" />
+          ) : isCollapsed ? (
             <ChevronRight className="w-5 h-5 text-gray-600 dark:text-gray-400" />
           ) : (
             <ChevronLeft className="w-5 h-5 text-gray-600 dark:text-gray-400" />
@@ -338,6 +356,16 @@ const Shell = () => {
     return savedState ? JSON.parse(savedState) : false;
   });
   const { user, can } = useAuth();
+  const narrow = useIsNarrow();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const menuOpen = narrow && drawerOpen;
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onKey = (e) => e.key === 'Escape' && setDrawerOpen(false);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [menuOpen]);
 
   return (
     <UserProvider>
@@ -345,12 +373,31 @@ const Shell = () => {
         <Router>
           <div className="min-h-screen bg-gray-100 dark:bg-dark-primary transition-colors">
             <div className="flex">
-              <div className={`fixed inset-y-0 transition-all duration-300 ease-in-out z-[60] ${sidebarCollapsed ? 'w-14' : 'w-48'
-                }`}>
-                <Sidebar onCollapse={setSidebarCollapsed} />
+              {menuOpen && (
+                <div className="fixed inset-0 z-[55] bg-black/40" aria-hidden="true" onClick={() => setDrawerOpen(false)} />
+              )}
+              <div
+                className={`fixed inset-y-0 left-0 transition-all duration-300 ease-in-out z-[60] ${narrow ? `w-60 ${menuOpen ? 'translate-x-0 shadow-xl' : '-translate-x-full'}` : sidebarCollapsed ? 'w-14' : 'w-48'}`}
+                inert={narrow && !menuOpen ? '' : undefined}
+              >
+                <Sidebar onCollapse={setSidebarCollapsed} narrow={narrow} onClose={() => setDrawerOpen(false)} />
               </div>
-              <div className={`flex-1 min-w-0 transition-all duration-300 ease-in-out ${sidebarCollapsed ? 'ml-14' : 'ml-48'
+              <div className={`flex-1 min-w-0 transition-all duration-300 ease-in-out ${narrow ? 'ml-0' : sidebarCollapsed ? 'ml-14' : 'ml-48'
                 }`}>
+                {narrow && (
+                  <header className="sticky top-0 z-50 flex items-center gap-2 h-12 px-2 bg-white dark:bg-dark-secondary border-b dark:border-gray-700">
+                    <button
+                      type="button"
+                      onClick={() => setDrawerOpen(true)}
+                      className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800"
+                      aria-label="Open menu"
+                      aria-expanded={menuOpen}
+                    >
+                      <Menu className="w-5 h-5 text-gray-700 dark:text-gray-300" />
+                    </button>
+                    <div className="h-6 flex items-center"><Logo /></div>
+                  </header>
+                )}
                 <main className="p-2">
                   {can('system:Read') && <StorageWarningBanner />}
                   {user.permissions.length === 0 && (

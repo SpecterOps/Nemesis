@@ -269,7 +269,7 @@ const AlertsSection = () => {
 
             <div className="space-y-4">
               {/* Row 1: Minimum Severity and LLM Triage Values */}
-              <div className="grid grid-cols-2 gap-4 items-end">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
                 {/* Minimum Severity */}
                 <div>
                   <label htmlFor="minimum_severity" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
@@ -297,7 +297,7 @@ const AlertsSection = () => {
                   <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
                     When LLM functionality is enabled, only alert on findings with these triage values
                   </p>
-                  <div className="flex gap-4" role="group" aria-labelledby="llm_triage_values_label">
+                  <div className="flex flex-wrap gap-x-4 gap-y-2" role="group" aria-labelledby="llm_triage_values_label">
                     <label className="flex items-center space-x-2">
                       <input
                         type="checkbox"
@@ -345,7 +345,7 @@ const AlertsSection = () => {
               </div>
 
               {/* Row 2: Category Included and Excluded */}
-              <div className="grid grid-cols-2 gap-4 items-end">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
                 {/* Category Included */}
                 <div>
                   <label htmlFor="category_included" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
@@ -390,7 +390,7 @@ const AlertsSection = () => {
               </div>
 
               {/* Row 3: File Path Regex Included and Excluded */}
-              <div className="grid grid-cols-2 gap-4 items-end">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
                 {/* File Path Included Regex */}
                 <div>
                   <label htmlFor="file_path_included_regex" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">

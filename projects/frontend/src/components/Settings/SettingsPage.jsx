@@ -87,8 +87,8 @@ const SettingsPage = () => {
   const go = (id) => navigate(`/settings/${id}`);
 
   return (
-    <div className="max-w-7xl mx-auto px-4 py-6 md:flex md:gap-6">
-      <nav aria-label="Settings" className="md:w-56 shrink-0 mb-4 md:mb-0">
+    <div className="max-w-7xl mx-auto px-4 py-6 lg:flex lg:gap-6">
+      <nav aria-label="Settings" className="lg:w-56 shrink-0 mb-4 lg:mb-0">
         <div className="relative mb-3">
           <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" aria-hidden="true" />
           <input
@@ -109,7 +109,7 @@ const SettingsPage = () => {
           aria-label="Settings section"
           value={active.id}
           onChange={(e) => go(e.target.value)}
-          className={`${inputClass} md:hidden`}
+          className={`${inputClass} lg:hidden`}
         >
           {groups.map((group) => (
             <optgroup key={group} label={group}>
@@ -119,7 +119,7 @@ const SettingsPage = () => {
           {!listed.includes(active) && <option value={active.id}>{active.title}</option>}
         </select>
 
-        <div className="hidden md:block space-y-4">
+        <div className="hidden lg:block space-y-4">
           {groups.map((group) => (
             <div key={group}>
               <h2 className="px-3 mb-1 text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">{group}</h2>

@@ -1596,13 +1596,14 @@ const FileViewer = () => {
 
   return (
     <div className="space-y-1">
-      <div className="rounded-lg bg-blue-50 dark:bg-blue-900/20 border dark:border-gray-700 p-1">
+      {/* Keyboard shortcuts mean nothing on a phone */}
+      <div className="hidden md:block rounded-lg bg-blue-50 dark:bg-blue-900/20 border dark:border-gray-700 p-1">
         <p className="text-sm text-blue-600 dark:text-blue-400">
           Use ← to return to file list, ] and [ to switch to the next or previous view, and &apos;f&apos; to jump to findings (if present)
         </p>
       </div>
       <div className="flex justify-between items-center min-w-0">
-        <div className="flex items-center gap-4 min-w-0">
+        <div className="flex flex-col items-start sm:flex-row sm:items-center gap-1 sm:gap-4 min-w-0">
           <button
             type="button"
             onClick={handleBackClick}
@@ -1629,7 +1630,7 @@ const FileViewer = () => {
       <div ref={fileContentRef} id="file-content-section">
         <Card className="bg-white dark:bg-dark-secondary shadow-lg transition-colors">
           <CardHeader className="pb-1 pt-1">
-            <div className="flex items-center gap-3 py-3">
+            <div className="flex flex-wrap items-center gap-3 py-3">
               <CardTitle className="text-gray-900 dark:text-gray-100">File Content</CardTitle>
               <button
                 onClick={handleDownload}

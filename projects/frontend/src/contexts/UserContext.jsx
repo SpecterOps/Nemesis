@@ -25,8 +25,11 @@ export const UserProvider = ({ children }) => {
   const [projects, setProjects] = useState(/** @type {any[] | null} */ (null));
   const [storedProject, setStoredProject] = useState(() => readStored('project') || '');
   const project = currentProject(storedProject, projects);
-  // Before any page's effects run, so their first requests already name it
-  useLayoutEffect(() => setActiveProject(project), [project]);
+  // Once the projects have loaded, and before any page's effects run, so their first requests already name it
+  const loaded = projects !== null;
+  useLayoutEffect(() => {
+    if (loaded) setActiveProject(project);
+  }, [loaded, project]);
 
   const reloadProjects = useCallback(async () => {
     try {

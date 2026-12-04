@@ -7,7 +7,7 @@ import Dialog from '@/components/ui/dialog';
 import { useUser } from '@/contexts/UserContext';
 
 const Row = ({ title, hint, htmlFor = undefined, children }) => (
-  <div className="flex flex-col sm:flex-row sm:items-start gap-2 sm:gap-6 py-4 first:pt-0 last:pb-0">
+  <div className="flex flex-col xl:flex-row xl:items-start gap-2 xl:gap-6 py-4 first:pt-0 last:pb-0">
     <div className="sm:w-64 shrink-0">
       {htmlFor ? <label htmlFor={htmlFor} className={labelClass}>{title}</label> : <p className={labelClass}>{title}</p>}
       <p className="text-xs text-gray-500 dark:text-gray-400">{hint}</p>

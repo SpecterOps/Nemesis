@@ -505,9 +505,9 @@ const FindingsList = () => {
   }
 
   return (
-    <div className="bg-white dark:bg-dark-secondary rounded-lg shadow flex flex-col h-[calc(100vh-1rem)]">
+    <div className="bg-white dark:bg-dark-secondary rounded-lg shadow flex flex-col h-[calc(100dvh-4rem)] md:h-[calc(100vh-1rem)]">
       {/* Triage mode indicator */}
-      <div className="p-1 bg-blue-50 dark:bg-blue-900/20 border-b dark:border-gray-700">
+      <div className={`${isTriageMode ? '' : 'hidden md:block '}p-1 bg-blue-50 dark:bg-blue-900/20 border-b dark:border-gray-700`}>
         <p className="text-sm text-blue-600 dark:text-blue-400">
           {isTriageMode
             ? 'Triage Mode Active: ↑↓ to navigate (PgUp/PgDn to jump), → to view details. Select multiple with Shift + ↑↓, hitting space, or Ctrl+A (press again to select all results). Clear selection with ESC. Triage selected results with 1, 2, or 3 keys.'

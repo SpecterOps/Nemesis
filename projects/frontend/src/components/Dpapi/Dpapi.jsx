@@ -24,7 +24,7 @@ const Dpapi = () => {
       {/* Tab Headers */}
       <div className="border-b dark:border-gray-700">
         <div className="flex justify-between items-center px-6 py-3">
-          <nav className="-mb-px flex space-x-8">
+          <nav className="-mb-px flex space-x-8 overflow-x-auto overflow-y-hidden whitespace-nowrap">
             {tabs.map((tab) => (
               <button
                 key={tab.id}

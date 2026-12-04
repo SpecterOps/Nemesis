@@ -168,7 +168,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
   const note = blocked.length ? `no row can match: ${blocked.join('; ')}` : undefined;
 
   return (
-    <div className="flex flex-col h-[calc(100vh-110px)] min-h-[320px]">
+    <div className="flex flex-col h-[calc(100dvh-158px)] md:h-[calc(100vh-110px)] min-h-[320px]">
       {error && (
         <div className="p-2 m-2 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2" role="alert">
           <AlertTriangle className="w-5 h-5 text-red-500 dark:text-red-400" />

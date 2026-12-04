@@ -515,7 +515,7 @@ const FileList = () => {
     || !!filters.tag || filters.viewState !== 'all' || filters.onlyWithFindings;
 
   return (
-    <div className="bg-white dark:bg-dark-secondary rounded-lg shadow flex flex-col h-[calc(100vh-1rem)]">
+    <div className="bg-white dark:bg-dark-secondary rounded-lg shadow flex flex-col h-[calc(100dvh-4rem)] md:h-[calc(100vh-1rem)]">
       {isTriageMode && (
         <div className="p-1 bg-blue-50 dark:bg-blue-900/20 border-b dark:border-gray-700">
           <p className="text-sm text-blue-600 dark:text-blue-400">
@@ -669,72 +669,101 @@ const FileList = () => {
         </div>
       </div>
 
-      {/* Headers */}
-      <div className="flex border-b dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
-        {isTriageMode && <CheckHeaderCell />}
-        <SortableHeader
-          column="agent_id"
-          currentSort={sortColumn}
-          currentDirection={sortDirection}
-          onSort={handleSort}
-          className="flex-shrink-0 w-32"
-        >
-          Agent ID
-        </SortableHeader>
-        <SortableHeader
-          column="source"
-          currentSort={sortColumn}
-          currentDirection={sortDirection}
-          onSort={handleSort}
-          className="flex-shrink-0 w-40"
-        >
-          Source
-        </SortableHeader>
-        <SortableHeader
-          column="size"
-          currentSort={sortColumn}
-          currentDirection={sortDirection}
-          onSort={handleSort}
-          className="flex-shrink-0 w-24"
-        >
-          Size
-        </SortableHeader>
-        <SortableHeader
-          column="timestamp"
-          currentSort={sortColumn}
-          currentDirection={sortDirection}
-          onSort={handleSort}
-          className="flex-shrink-0 w-44"
-        >
-          Time Uploaded
-        </SortableHeader>
-        <SortableHeader
-          column="magic_type"
-          currentSort={sortColumn}
-          currentDirection={sortDirection}
-          onSort={handleSort}
-          className="flex-shrink-0 w-48"
-        >
-          Magic Type
-        </SortableHeader>
-        <SortableHeader
-          column="findings"
-          currentSort={sortColumn}
-          currentDirection={sortDirection}
-          onSort={handleSort}
-          className="flex-shrink-0 w-12 justify-center"
-        >
-          Findings
-        </SortableHeader>
-        <SortableHeader
-          column="path"
-          currentSort={sortColumn}
-          currentDirection={sortDirection}
-          onSort={handleSort}
-          className="flex-grow px-4"
-        >
-          Path
-        </SortableHeader>
+      {/* Headers and rows scroll sideways together on narrow screens */}
+      <div className={`flex flex-col min-h-0 overflow-x-auto ${!error && files.length > 0 ? 'flex-1' : ''}`}>
+        <div className="flex flex-col flex-1 min-h-0 min-w-[56rem]">
+          {/* Headers */}
+          <div className="flex border-b dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
+            {isTriageMode && <CheckHeaderCell />}
+            <SortableHeader
+              column="agent_id"
+              currentSort={sortColumn}
+              currentDirection={sortDirection}
+              onSort={handleSort}
+              className="flex-shrink-0 w-32"
+            >
+              Agent ID
+            </SortableHeader>
+            <SortableHeader
+              column="source"
+              currentSort={sortColumn}
+              currentDirection={sortDirection}
+              onSort={handleSort}
+              className="flex-shrink-0 w-40"
+            >
+              Source
+            </SortableHeader>
+            <SortableHeader
+              column="size"
+              currentSort={sortColumn}
+              currentDirection={sortDirection}
+              onSort={handleSort}
+              className="flex-shrink-0 w-24"
+            >
+              Size
+            </SortableHeader>
+            <SortableHeader
+              column="timestamp"
+              currentSort={sortColumn}
+              currentDirection={sortDirection}
+              onSort={handleSort}
+              className="flex-shrink-0 w-44"
+            >
+              Time Uploaded
+            </SortableHeader>
+            <SortableHeader
+              column="magic_type"
+              currentSort={sortColumn}
+              currentDirection={sortDirection}
+              onSort={handleSort}
+              className="flex-shrink-0 w-48"
+            >
+              Magic Type
+            </SortableHeader>
+            <SortableHeader
+              column="findings"
+              currentSort={sortColumn}
+              currentDirection={sortDirection}
+              onSort={handleSort}
+              className="flex-shrink-0 w-12 justify-center"
+            >
+              Findings
+            </SortableHeader>
+            <SortableHeader
+              column="path"
+              currentSort={sortColumn}
+              currentDirection={sortDirection}
+              onSort={handleSort}
+              className="flex-grow px-4"
+            >
+              Path
+            </SortableHeader>
+          </div>
+
+          {/* Current page of files */}
+          {!error && files.length > 0 && (
+            <div
+              ref={containerRef}
+              className={`${list.keyboardNav ? 'kbd-nav ' : ''}flex-1 min-h-0 overflow-auto transition-opacity ${isFetching && nav.current.loading ? 'opacity-60' : ''}`}
+            >
+              <div className="min-w-full">
+                {files.map((file, index) => (
+                  <Row
+                    key={file.object_id}
+                    file={file}
+                    index={index}
+                    isTriageMode={isTriageMode}
+                    isSelected={isTriageMode && index === selectedIndex && rowsPage === page}
+                    isChecked={isTriageMode && (allSelected || selectedFiles.has(file.object_id))}
+                    onRowClick={handleRowClick}
+                    username={username}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+        </div>
       </div>
 
       {/* Error state */}
@@ -798,29 +827,6 @@ const FileList = () => {
               <span>Show All Files</span>
             </Link>
           )}
-        </div>
-      )}
-
-      {/* Current page of files */}
-      {!error && files.length > 0 && (
-        <div
-          ref={containerRef}
-          className={`${list.keyboardNav ? 'kbd-nav ' : ''}flex-1 min-h-0 overflow-auto transition-opacity ${isFetching && nav.current.loading ? 'opacity-60' : ''}`}
-        >
-          <div className="min-w-full">
-            {files.map((file, index) => (
-              <Row
-                key={file.object_id}
-                file={file}
-                index={index}
-                isTriageMode={isTriageMode}
-                isSelected={isTriageMode && index === selectedIndex && rowsPage === page}
-                isChecked={isTriageMode && (allSelected || selectedFiles.has(file.object_id))}
-                onRowClick={handleRowClick}
-                username={username}
-              />
-            ))}
-          </div>
         </div>
       )}
 

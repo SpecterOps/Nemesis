@@ -99,7 +99,7 @@ const ReportingPage = () => {
   return (
     <div className="p-6 space-y-6">
       {/* Header */}
-      <div className="flex justify-between items-center">
+      <div className="flex flex-wrap gap-3 justify-between items-center">
         <div>
           <h1 className="text-3xl font-bold text-gray-800 dark:text-white">Reporting & Risk Assessment</h1>
           <p className="text-gray-600 dark:text-gray-400 mt-1">
@@ -172,9 +172,9 @@ const ReportingPage = () => {
       {/* Sources Table */}
       <div className="bg-white dark:bg-dark-secondary rounded-lg shadow">
         <div className="p-4 border-b dark:border-gray-700">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap gap-2 items-center justify-between">
             <h2 className="text-xl font-semibold text-gray-800 dark:text-gray-200">Sources</h2>
-            <div className="flex items-center space-x-2">
+            <div className="flex items-center space-x-2 min-w-0">
               <Search className="w-5 h-5 text-gray-400" />
               <input
                 type="text"
@@ -184,7 +184,7 @@ const ReportingPage = () => {
                   setSearchTerm(e.target.value);
                   setPage(0);
                 }}
-                className="px-3 py-2 border dark:border-gray-600 rounded-lg bg-white dark:bg-dark-primary text-gray-800 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="min-w-0 px-3 py-2 border dark:border-gray-600 rounded-lg bg-white dark:bg-dark-primary text-gray-800 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
           </div>

@@ -164,7 +164,7 @@ const SystemReportPage = () => {
   return (
     <div className="p-6 space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap gap-3 items-center justify-between">
         <div className="flex items-center space-x-4">
           <button
             onClick={() => navigate('/reporting')}
@@ -177,7 +177,7 @@ const SystemReportPage = () => {
             <p className="text-gray-600 dark:text-gray-400 mt-1">Comprehensive analysis across all sources</p>
           </div>
         </div>
-        <div className="flex items-center space-x-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={handleGenerateAIReport}
             disabled={llmLoading}
