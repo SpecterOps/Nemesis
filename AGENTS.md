@@ -57,7 +57,7 @@ cd projects/web_api && uv sync
 
 ### Package Management
 
-For adding, upgrading, or removing packages, use the `$managing-packages` skill.
+For adding, upgrading, or removing packages, use the `managing-packages` skill (`.claude/skills/managing-packages.md`).
 
 ### Linting & Formatting (Ruff)
 
@@ -72,6 +72,8 @@ uvx ruff format .
 # Check specific project
 cd projects/web_api && uvx ruff check . --fix
 ```
+
+TOML files are formatted and linted with [tombi](https://github.com/tombi-toml/tombi) (settings in `tombi.toml`): `uvx tombi format && uvx tombi lint . nemesis.toml.example`. `nemesis.toml.example` is only linted, to keep its hand-aligned comments; edit `EXAMPLE_CONFIG` in `projects/cli/nemesis_cli/ctl/config.py` and keep the two identical.
 
 ### Type Checking (ty)
 
@@ -182,11 +184,12 @@ infra/              # Infrastructure configuration
 
 New file enrichment modules go in `libs/file_enrichment_modules/`. Each module implements a standard interface for detecting applicable files and extracting data.
 
-## Codex Skills
+## Skills
 
-Repo-local Codex skills live under `.codex/skills/`.
-- Use `$enrichment-module-builder <file type description>` to run the guided module workflow for new modules.
-- Use `$managing-packages <task>` when adding, upgrading, removing, or syncing Python dependencies.
+Repo-local skills live under `.claude/skills/`.
+- `enrichment-module-builder`: the guided workflow for new enrichment modules.
+- `managing-packages`: adding, upgrading, removing, or syncing Python dependencies.
+- `addressing-dependabot`: working through Dependabot alerts.
 
 ## Coding Style & Naming Conventions
 - Python version target is 3.13 (`>=3.13,<3.14` in project manifests).
@@ -197,18 +200,19 @@ Repo-local Codex skills live under `.codex/skills/`.
 ## Commit Guidelines
 - Match existing commit style: short, imperative subjects like `fix docs`, `bump deps`, `linting, lint+test scripts`; optional issue/PR refs (for example `(#100)`).
 
-### Kubernetes (k3d) Deployment
+### Kubernetes (k3d / k3s) Deployment
 
 See [k8s/README.md](./k8s/README.md) and [docs/kubernetes.md](./docs/kubernetes.md) for full documentation.
 
 ```bash
-# Setup cluster (k3d + Traefik + Dapr + KEDA via Helm)
-./k8s/scripts/setup-cluster.sh
+# Setup cluster — choose one:
+./k8s/scripts/setup-cluster-k3d.sh   # k3d (k3s-in-Docker, local dev)
+./k8s/scripts/setup-cluster-k3s.sh   # k3s (native, VMs/bare-metal)
 
 # Deploy with pre-built images
 ./k8s/scripts/deploy.sh install
 
-# Build locally and deploy
+# Build locally and deploy (k3d only)
 ./k8s/scripts/deploy.sh install --build
 
 # Check status
@@ -217,8 +221,9 @@ See [k8s/README.md](./k8s/README.md) and [docs/kubernetes.md](./docs/kubernetes.
 # Verify deployment
 ./k8s/scripts/verify.sh
 
-# Teardown
-./k8s/scripts/teardown-cluster.sh
+# Teardown — match the setup method used:
+./k8s/scripts/teardown-cluster-k3d.sh   # k3d
+./k8s/scripts/teardown-cluster-k3s.sh   # k3s
 ```
 
 Helm chart is at `k8s/helm/nemesis/`. Configuration in `values.yaml`. KEDA autoscales `file-enrichment` and `document-conversion` based on RabbitMQ queue depth.
