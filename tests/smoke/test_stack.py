@@ -55,7 +55,7 @@ def test_zip_with_encrypted_members_extracts_only_plain_members(nemesis, project
     assert fe["is_container"], f"zip not recognized as a container: mime={fe['mime_type']} magic={fe['magic_type']}"
 
     response = nemesis.run_enrichment("container_contents", zip_id)
-    assert response.get("status") == "success", f"container_contents did not run: {response}"
+    assert response.get("status") == "started", f"container_contents did not start: {response}"
 
     expected = {name.rsplit("/", 1)[-1] for name in plain}
     children = wait_for(
@@ -78,7 +78,7 @@ def test_nested_zips_stop_at_max_nesting_level(nemesis, project):
     current, _ = _upload_and_wait(nemesis, project, data, "level0.zip")
     for level in range(MAX_NESTING):
         response = nemesis.run_enrichment("container_contents", current)
-        assert response.get("status") == "success", f"extraction at level {level} did not run: {response}"
+        assert response.get("status") == "started", f"extraction at level {level} did not start: {response}"
         child_name = f"level{level + 1}.zip"
         child = wait_for(
             lambda cur=current, name=child_name: next(

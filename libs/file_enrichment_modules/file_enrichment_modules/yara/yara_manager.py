@@ -85,20 +85,27 @@ class YaraRuleManager:
         await self.load_db_rules()
 
     def _get_scanner(self) -> yara_x.Scanner | None:
-        """Get or create thread-local scanner instance."""
-        if not hasattr(self._thread_local, "scanner"):
-            if self._compiled_rules:
-                self._thread_local.scanner = yara_x.Scanner(self._compiled_rules)
-                self._thread_local.scanner.set_timeout(60)
-                self._thread_local.scanner.max_matches_per_pattern(YARA_MAX_MATCHES_PER_PATTERN)
-            else:
-                return None
+        """Get or create this thread's scanner for the current rules.
+
+        Scanners are per thread (a yara_x.Scanner is not thread safe), and a reload runs on whichever thread handles
+        the notification, so each thread rebuilds its scanner when the compiled rules it was made from are replaced:
+        clearing only the reloading thread's scanner left the module worker threads scanning with the old rules."""
+        rules = self._compiled_rules
+        if not rules:
+            return None
+        if getattr(self._thread_local, "rules", None) is not rules:
+            scanner = yara_x.Scanner(rules)
+            scanner.set_timeout(60)
+            scanner.max_matches_per_pattern(YARA_MAX_MATCHES_PER_PATTERN)
+            self._thread_local.scanner = scanner
+            self._thread_local.rules = rules
         return self._thread_local.scanner
 
     def _clear_scanner(self):
-        """Clear the thread-local scanner if it exists."""
-        if hasattr(self._thread_local, "scanner"):
-            delattr(self._thread_local, "scanner")
+        """Drop this thread's scanner; other threads rebuild theirs when they see the rules change (_get_scanner)."""
+        for attr in ("scanner", "rules"):
+            if hasattr(self._thread_local, attr):
+                delattr(self._thread_local, attr)
 
     async def _process_disk_rules(self):
         """Load Yara rules from disk and insert into database if they don't exist."""

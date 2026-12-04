@@ -295,3 +295,44 @@ async def test_disk_rules_validated_per_file(tmp_path, monkeypatch):
     inserted = {call.args[1]: call.args[3] for call in conn.execute.call_args_list}
     assert set(inserted) == {"is_pe", "pe_with_marker", "plain_marker", "ok2"}
     assert inserted["pe_with_marker"] == f"{tmp_path}/helpers.yar"
+
+
+# --- a reload reaches every thread's scanner ---
+
+
+def test_a_reload_on_one_thread_reaches_scanners_cached_on_other_threads():
+    """Module workers scan on their own threads; the reload runs on the service loop's thread. A worker's cached
+    scanner must pick up the new rules instead of scanning with the old ones until the service restarts."""
+    import threading
+
+    from file_enrichment_modules.yara import yara_manager
+
+    manager = yara_manager.YaraRuleManager()
+    manager._compiled_rules = yara_x.compile('rule old_rule { strings: $a = "OLD" condition: $a }')
+    request, reply = threading.Event(), {}
+    done = threading.Event()
+
+    def worker():
+        reply["first"] = {r.identifier for r in manager.match(b"OLD NEW")}  # caches this thread's scanner
+        done.set()
+        request.wait(5)
+        reply["second"] = {r.identifier for r in manager.match(b"OLD NEW")}
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    done.wait(5)
+    # the reload, on this (another) thread: new compiled rules, and only this thread's scanner is cleared
+    manager._compiled_rules = yara_x.compile('rule new_rule { strings: $a = "NEW" condition: $a }')
+    manager._clear_scanner()
+    request.set()
+    thread.join(5)
+    assert reply == {"first": {"old_rule"}, "second": {"new_rule"}}
+
+
+def test_no_rules_means_no_scanner_and_no_matches():
+    from file_enrichment_modules.yara import yara_manager
+
+    manager = yara_manager.YaraRuleManager()
+    manager._compiled_rules = None
+    assert manager._get_scanner() is None
+    assert manager.match(b"anything") == []
