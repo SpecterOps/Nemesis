@@ -65,7 +65,6 @@ export const ProfileSection = () => {
         </dt>
         <dd>
           <ActiveProjectSelect id="profile-active-project" className={`${inputClass} max-w-xs`} />
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Every page shows this project&apos;s data, and new data goes to it.</p>
         </dd>
       </dl>
     </Panel>

@@ -163,6 +163,27 @@ const HelpPage = () => {
 
   return (
     <div className="max-w-2xl mx-auto">
+      <Card className="mb-2 bg-white dark:bg-dark-secondary">
+        <CardContent className="pt-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <h3 className="font-semibold text-gray-900 dark:text-white">Online Documentation</h3>
+              <p className="text-sm text-gray-500 dark:text-gray-400">
+                Guides for setting up, configuring and using Nemesis
+              </p>
+            </div>
+            <a
+              href="https://specterops.github.io/Nemesis/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center px-4 py-2 text-sm font-medium text-white bg-gray-900 hover:bg-gray-800 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-gray-200 rounded-md transition-colors"
+            >
+              Open Documentation
+            </a>
+          </div>
+        </CardContent>
+      </Card>
+
       <div className="grid gap-6">
         <Card className="bg-white dark:bg-dark-secondary">
           <CardHeader className="pt-2 pb-2">

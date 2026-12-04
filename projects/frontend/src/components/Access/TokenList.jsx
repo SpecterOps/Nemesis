@@ -1,9 +1,17 @@
 import { useState } from 'react';
 
-import { useUser } from '@/contexts/UserContext';
+import ProjectMultiSelect from '@/components/shared/ProjectMultiSelect';
 import { apiJson } from '@/utils/api';
 
 import { Button, cellClass, ErrorNote, formatDate, headClass, inputClass, labelClass, useAction, useConfirm, useRows } from './shared';
+
+/** The default expiry: three months from today, as the date input's YYYY-MM-DD in this browser's time zone. */
+const defaultExpiry = () => {
+  const d = new Date();
+  d.setMonth(d.getMonth() + 3);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
 
 /**
  * API tokens at `path` ('/api/tokens' for your own, '/api/users/{id}/tokens' for a service account): list, create
@@ -12,10 +20,9 @@ import { Button, cellClass, ErrorNote, formatDate, headClass, inputClass, labelC
  */
 const TokenList = ({ path }) => {
   const tokens = useRows(path);
-  const { projects } = useUser();
   const [name, setName] = useState('');
   const [limit, setLimit] = useState(/** @type {string[]} */ ([]));
-  const [expires, setExpires] = useState('');
+  const [expires, setExpires] = useState(defaultExpiry);
   const [created, setCreated] = useState(/** @type {{ name: string, token: string } | null} */ (null));
   const action = useAction();
   const confirm = useConfirm();
@@ -33,7 +40,7 @@ const TokenList = ({ path }) => {
     if (ok) {
       setName('');
       setLimit([]);
-      setExpires('');
+      setExpires(defaultExpiry());
     }
   };
 
@@ -75,16 +82,13 @@ const TokenList = ({ path }) => {
         </div>
         <div className="flex-1 min-w-40">
           <label htmlFor={`token-projects-${path}`} className={labelClass}>Limit to projects (optional)</label>
-          <select
+          <ProjectMultiSelect
             id={`token-projects-${path}`}
-            multiple
-            size={Math.min(4, Math.max(2, projects.length))}
             value={limit}
-            onChange={(e) => setLimit(Array.from(e.target.selectedOptions, (o) => o.value))}
+            onChange={setLimit}
+            emptyLabel="All of the owner’s projects"
             className={inputClass}
-          >
-            {projects.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
-          </select>
+          />
         </div>
         <div>
           <label htmlFor={`token-expires-${path}`} className={labelClass}>Expires (optional)</label>
