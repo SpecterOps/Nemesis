@@ -64,16 +64,16 @@ For adding, upgrading, or removing packages, use the `managing-packages` skill (
 Run linting/formatting after each fix/change.
 ```bash
 # Check all Python code (configured in root pyproject.toml)
-uvx ruff check . --fix
+uvx ruff@0.17.6 check . --fix
 
 # Format code
-uvx ruff format .
+uvx ruff@0.17.6 format .
 
 # Check specific project
-cd projects/web_api && uvx ruff check . --fix
+cd projects/web_api && uvx ruff@0.17.6 check . --fix
 ```
 
-TOML files are formatted and linted with [tombi](https://github.com/tombi-toml/tombi) (settings in `tombi.toml`): `uvx tombi format && uvx tombi lint . nemesis.toml.example`. `nemesis.toml.example` is only linted, to keep its hand-aligned comments; edit `EXAMPLE_CONFIG` in `projects/cli/nemesis_cli/ctl/config.py` and keep the two identical.
+TOML files are formatted and linted with [tombi](https://github.com/tombi-toml/tombi) (settings in `tombi.toml`): `uvx tombi@1.11.4 format && uvx tombi@1.11.4 lint . nemesis.toml.example`. `nemesis.toml.example` is only linted, to keep its hand-aligned comments; edit `EXAMPLE_CONFIG` in `projects/cli/nemesis_cli/ctl/config.py` and keep the two identical.
 
 ### Type Checking (ty)
 

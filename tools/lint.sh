@@ -13,6 +13,11 @@ if [ -n "$VIRTUAL_ENV" ]; then
     unset VIRTUAL_ENV
 fi
 
+# Pinned so this script, CI and every developer get the same results; bump both here and in AGENTS.md (the ruff
+# floor in pyproject.toml's [tool.ruff] required-version, and the projects' dev groups, should follow)
+RUFF_VERSION=0.17.6
+TOMBI_VERSION=1.11.4
+
 # Check that ruff is available via uvx
 if ! command -v uvx &> /dev/null; then
     echo "Error: 'uvx' not found. Install uv first:"
@@ -20,10 +25,10 @@ if ! command -v uvx &> /dev/null; then
     exit 1
 fi
 
-if ! uvx ruff version &> /dev/null; then
+if ! uvx "ruff@$RUFF_VERSION" version &> /dev/null; then
     echo "Error: 'ruff' could not be run via uvx."
-    echo "  Try: uvx ruff version"
-    echo "  Or install ruff directly: uv tool install ruff@latest"
+    echo "  Try: uvx ruff@$RUFF_VERSION version"
+    echo "  Or install ruff directly: uv tool install ruff@$RUFF_VERSION"
     exit 1
 fi
 
@@ -36,18 +41,18 @@ if [ "$(printf '%s\n' 0.12.3 "$UV_VERSION" | sort -V | head -n1)" != "0.12.3" ];
 fi
 
 echo "Running ruff check with --fix..."
-uvx ruff check . --fix
+uvx "ruff@$RUFF_VERSION" check . --fix
 
 echo ""
 echo "Running ruff format..."
-uvx ruff format .
+uvx "ruff@$RUFF_VERSION" format .
 
 # TOML (settings in tombi.toml). nemesis.toml.example is linted but not formatted: tombi would undo the comment
 # alignment that keeps it readable (it is generated from EXAMPLE_CONFIG in projects/cli/nemesis_cli/ctl/config.py)
 echo ""
 echo "Running tombi format and lint..."
-uvx tombi format
-uvx tombi lint . nemesis.toml.example
+uvx "tombi@$TOMBI_VERSION" format
+uvx "tombi@$TOMBI_VERSION" lint . nemesis.toml.example
 
 # Projects opt into type checking with a [tool.ty] section in pyproject.toml
 TY_PROJECTS=$(grep -l '^\[tool\.ty' "$BASE_DIR"/projects/*/pyproject.toml "$BASE_DIR"/libs/*/pyproject.toml 2>/dev/null | xargs -n1 dirname)

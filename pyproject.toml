@@ -1,4 +1,6 @@
 [tool.ruff]
+# The version tools/lint.sh pins; older ruff disagrees on formatting and rules
+required-version = ">=0.17.6"
 exclude = [
     ".bzr",
     ".direnv",

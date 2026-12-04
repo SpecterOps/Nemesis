@@ -228,7 +228,7 @@ Note that the Titus container may need rebuilding: `docker compose build titus-s
 ### Lint
 
 ```bash
-cd "$(git rev-parse --show-toplevel)" && uvx ruff check . --fix && uvx ruff format .
+cd "$(git rev-parse --show-toplevel)" && uvx ruff@0.17.6 check . --fix && uvx ruff@0.17.6 format .
 ```
 
 ### Tests

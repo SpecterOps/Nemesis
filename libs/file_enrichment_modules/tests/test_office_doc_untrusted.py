@@ -473,8 +473,10 @@ class TestShouldProcess:
             "Microsoft PowerPoint 2007+",
             "Microsoft OOXML",
             "CDFV2 Encrypted",
-            "Composite Document File V2 Document, Little Endian, Os: Windows, Version 10.0, Code page: 1252, "
-            "Name of Creating Application: Microsoft Office Word, Number of Pages: 1",
+            (
+                "Composite Document File V2 Document, Little Endian, Os: Windows, Version 10.0, Code page: 1252, "
+                "Name of Creating Application: Microsoft Office Word, Number of Pages: 1"
+            ),
             "Composite Document File V2 Document, Little Endian, Name of Creating Application: Microsoft Excel",
         ],
     )
@@ -487,8 +489,10 @@ class TestShouldProcess:
         [
             "Keepass password database 2.x KDBX",
             "Keepass password database 1.x KDB, 3 groups, 5 entries",
-            "Composite Document File V2 Document, Little Endian, Os: Windows, Security: 0, "
-            "Code page: 1252, Title: Installation Database, MSI Installer",
+            (
+                "Composite Document File V2 Document, Little Endian, Os: Windows, Security: 0, "
+                "Code page: 1252, Title: Installation Database, MSI Installer"
+            ),
             "CDFV2 Microsoft Outlook Message",
             "Zip archive data, at least v2.0 to extract",
             "PDF document, version 1.7, wordlist inside",

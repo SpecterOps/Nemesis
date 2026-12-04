@@ -27,11 +27,13 @@ def masterkey_conflict_finding(origin_name: str, object_id: UUID, conflicts: lis
     lines = [
         "# Conflicting DPAPI masterkey data",
         "",
-        "This file supplied masterkey data that disagrees with what Nemesis already stores for the same masterkey "
-        "GUID in this project. The stored value was kept. One of the sources is corrupted or was planted (for "
-        "example a masterkey file whose domain backup section wraps a chosen key, which anyone with the domain "
-        "backup public key can build). A plaintext verified with a user credential or DPAPI_SYSTEM replaces an "
-        "unverified one automatically.",
+        (
+            "This file supplied masterkey data that disagrees with what Nemesis already stores for the same masterkey "
+            "GUID in this project. The stored value was kept. One of the sources is corrupted or was planted (for "
+            "example a masterkey file whose domain backup section wraps a chosen key, which anyone with the domain "
+            "backup public key can build). A plaintext verified with a user credential or DPAPI_SYSTEM replaces an "
+            "unverified one automatically."
+        ),
         "",
     ]
     for conflict in conflicts:

@@ -44,12 +44,14 @@ The `analyzer.py` file must export a `create_enrichment_module()` factory functi
 from common.models import EnrichmentResult
 from file_enrichment_modules.module_loader import EnrichmentModule
 
+
 class MyAnalyzer(EnrichmentModule):
     name: str = "my_analyzer"
     dependencies: list[str] = []
 
     def __init__(self):
         from common.storage import StorageS3
+
         self.storage = StorageS3()
         self.asyncpg_pool = None  # Injected at runtime
         self.workflows = ["default"]
@@ -61,6 +63,7 @@ class MyAnalyzer(EnrichmentModule):
     async def process(self, object_id: str, file_path: str | None = None) -> EnrichmentResult | None:
         # Analyze the file and return results
         ...
+
 
 def create_enrichment_module() -> EnrichmentModule:
     return MyAnalyzer()
@@ -101,10 +104,11 @@ from typing import Protocol
 import asyncpg
 from common.models import EnrichmentResult
 
+
 class EnrichmentModule(Protocol):
-    name: str                           # Unique module identifier
-    dependencies: list[str]             # Other modules this depends on
-    asyncpg_pool: asyncpg.Pool | None   # Database pool (injected at runtime)
+    name: str  # Unique module identifier
+    dependencies: list[str]  # Other modules this depends on
+    asyncpg_pool: asyncpg.Pool | None  # Database pool (injected at runtime)
 
     async def should_process(self, object_id: str, file_path: str | None = None) -> bool:
         """Determine if this module should process the given file.
@@ -179,10 +183,7 @@ async def should_process(self, object_id: str, file_path: str | None = None) -> 
     file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
 
     # Check filename + plaintext
-    return file_enriched.is_plaintext and file_enriched.file_name.lower() in [
-        ".git-credentials",
-        ".gitcredentials"
-    ]
+    return file_enriched.is_plaintext and file_enriched.file_name.lower() in [".git-credentials", ".gitcredentials"]
 ```
 
 **Example modules:** `gitcredentials`, `filezilla`
@@ -193,6 +194,7 @@ Best for: Files with distinctive binary signatures or content patterns
 
 ```python
 import yara_x
+
 
 class MyAnalyzer(EnrichmentModule):
     def __init__(self):
@@ -262,10 +264,10 @@ from common.models import EnrichmentResult, Finding, Transform
 
 result = EnrichmentResult(
     module_name=self.name,
-    results={"parsed_data": {...}},      # Raw parsed data (stored in DB)
-    findings=[...],                       # Security findings
-    transforms=[...],                     # Derived files
-    dependencies=self.dependencies,       # Module dependencies
+    results={"parsed_data": {...}},  # Raw parsed data (stored in DB)
+    findings=[...],  # Security findings
+    transforms=[...],  # Derived files
+    dependencies=self.dependencies,  # Module dependencies
 )
 ```
 
@@ -290,10 +292,7 @@ from common.models import Finding, FindingCategory, FindingOrigin, FileObject
 
 # Create display data (shown in UI)
 summary_markdown = "# Credentials Found\n\n* Username: admin\n* Password: ..."
-display_data = FileObject(
-    type="finding_summary",
-    metadata={"summary": summary_markdown}
-)
+display_data = FileObject(type="finding_summary", metadata={"summary": summary_markdown})
 
 finding = Finding(
     category=FindingCategory.CREDENTIAL,
@@ -303,7 +302,7 @@ finding = Finding(
     object_id=file_enriched.object_id,
     severity=7,
     raw_data={"credentials": [...]},  # Structured data
-    data=[display_data],               # Display objects
+    data=[display_data],  # Display objects
 )
 
 result.findings.append(finding)
@@ -351,8 +350,8 @@ transform = Transform(
     metadata={
         "file_name": f"{file_enriched.file_name}_analysis.md",
         "display_type_in_dashboard": "markdown",  # or "monaco", "hex"
-        "default_display": True,                   # Show by default
-        "offer_as_download": False,                # Allow download
+        "default_display": True,  # Show by default
+        "offer_as_download": False,  # Allow download
     },
 )
 
@@ -377,7 +376,7 @@ with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_display_file
         metadata={
             "file_name": f"{file_enriched.file_name}.txt",
             "display_type_in_dashboard": "monaco",
-            "default_display": True
+            "default_display": True,
         },
     )
 enrichment_result.transforms = [displayable_parsed]
@@ -389,12 +388,9 @@ From `file_enrichment_modules/dotnet/analyzer.py`:
 
 ```python
 decompilation = Transform(
-    type = "decompilation",
-    object_id = service_results["decompilation"]["object_id"],
-    metadata = {
-        "file_name" : f"{file_enriched.file_name}.zip",
-        "offer_as_download" : True
-    }
+    type="decompilation",
+    object_id=service_results["decompilation"]["object_id"],
+    metadata={"file_name": f"{file_enriched.file_name}.zip", "offer_as_download": True},
 )
 enrichment_result.transforms = [decompilation]
 ```
@@ -408,14 +404,14 @@ enrichment_result.transforms = [decompilation]
 ```python
 from common.models import FindingCategory
 
-FindingCategory.CREDENTIAL       # Usernames, passwords, tokens, API keys
-FindingCategory.EXTRACTED_HASH   # Password hashes, encryption keys
-FindingCategory.EXTRACTED_DATA   # Parsed configuration, metadata
-FindingCategory.VULNERABILITY    # Security misconfigurations, weaknesses
-FindingCategory.YARA_MATCH       # YARA rule matches
-FindingCategory.PII              # Personal identifiable information
-FindingCategory.MISC             # Other security findings
-FindingCategory.INFORMATIONAL    # Low-priority info
+FindingCategory.CREDENTIAL  # Usernames, passwords, tokens, API keys
+FindingCategory.EXTRACTED_HASH  # Password hashes, encryption keys
+FindingCategory.EXTRACTED_DATA  # Parsed configuration, metadata
+FindingCategory.VULNERABILITY  # Security misconfigurations, weaknesses
+FindingCategory.YARA_MATCH  # YARA rule matches
+FindingCategory.PII  # Personal identifiable information
+FindingCategory.MISC  # Other security findings
+FindingCategory.INFORMATIONAL  # Low-priority info
 ```
 
 ### Severity Scale (0-10)
@@ -436,6 +432,7 @@ FindingCategory.INFORMATIONAL    # Low-priority info
 
 ```python
 from common.state_helpers import get_file_enriched_async
+
 
 async def process(self, object_id: str, file_path: str | None = None):
     file_enriched = await get_file_enriched_async(object_id, self.asyncpg_pool)
@@ -488,6 +485,7 @@ async def process(self, object_id: str, file_path: str | None = None) -> Enrichm
         logger.exception(message="Error in process()", object_id=object_id)
         return None
 
+
 async def _analyze_file(self, file_path: str, file_enriched) -> EnrichmentResult | None:
     """Actual analysis logic (sync method)."""
     result = EnrichmentResult(module_name=self.name)
@@ -508,6 +506,7 @@ import pytest
 from tests.harness import ModuleTestHarness, FileEnrichedFactory
 from file_enrichment_modules.my_module.analyzer import MyAnalyzer
 
+
 @pytest.mark.asyncio
 async def test_should_process_target_file():
     harness = ModuleTestHarness()
@@ -522,6 +521,7 @@ async def test_should_process_target_file():
     # Test the module
     async with harness.create_module(MyAnalyzer) as module:
         assert await module.should_process("test-uuid") is True
+
 
 @pytest.mark.asyncio
 async def test_process_extracts_data():
