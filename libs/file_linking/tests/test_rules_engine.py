@@ -576,8 +576,8 @@ class TestPlaceholderResolutionIntegration:
         assert engine.db_service.get_placeholder_entries.call_count == 2
         engine.db_service.update_file_listing_path.assert_called_once()
         call_args = engine.db_service.update_file_listing_path.call_args
-        assert call_args[0][1] == placeholder_path  # old path
-        assert call_args[0][2] == "/C:/Users/john.doe/AppData/Roaming/file.txt"  # new path
+        assert call_args[0][2] == placeholder_path  # old path
+        assert call_args[0][3] == "/C:/Users/john.doe/AppData/Roaming/file.txt"  # new path
 
     async def test_backward_resolution_real_file_first_placeholder_later(self, engine):
         """Test backward resolution: real file exists, placeholder path created."""
@@ -665,8 +665,8 @@ linked_files:
         # Verify resolution occurred
         engine.db_service.update_file_listing_path.assert_called_once()
         call_args = engine.db_service.update_file_listing_path.call_args
-        assert "john.doe" in call_args[0][2]
-        assert "S-1-5-21-" in call_args[0][2]
+        assert "john.doe" in call_args[0][3]
+        assert "S-1-5-21-" in call_args[0][3]
 
     async def test_username_placeholder_resolution(self, engine):
         """Test USERNAME placeholder resolution."""
@@ -689,7 +689,7 @@ linked_files:
 
         engine.db_service.update_file_listing_path.assert_called_once()
         call_args = engine.db_service.update_file_listing_path.call_args
-        assert call_args[0][2] == real_path
+        assert call_args[0][3] == real_path
 
     async def test_sid_placeholder_resolution(self, engine):
         """Test SID placeholder resolution."""
@@ -714,7 +714,7 @@ linked_files:
 
         engine.db_service.update_file_listing_path.assert_called_once()
         call_args = engine.db_service.update_file_listing_path.call_args
-        assert "S-1-5-18" in call_args[0][2]
+        assert "S-1-5-18" in call_args[0][3]
 
     async def test_both_placeholders_same_path(self, engine):
         """Test multiple placeholders in the same path."""
@@ -742,7 +742,7 @@ linked_files:
 
         engine.db_service.update_file_listing_path.assert_called_once()
         call_args = engine.db_service.update_file_listing_path.call_args
-        resolved_path = call_args[0][2]
+        resolved_path = call_args[0][3]
         assert "bob.jones" in resolved_path
         assert "S-1-5-21-" in resolved_path
 
@@ -816,4 +816,4 @@ linked_files:
         await engine.apply_linking_rules(file_enriched)
 
         # Verify query was called with correct source
-        engine.db_service.get_placeholder_entries.assert_called_with("source-2")
+        engine.db_service.get_placeholder_entries.assert_called_with(file_enriched.project, "source-2")

@@ -1,3 +1,5 @@
+import { apiFetch, downloadFile, openTextInNewTab } from '@/utils/api';
+import { getHasuraWsClient } from '@/utils/hasura';
 import MarkdownRenderer from '@/components/shared/MarkdownRenderer';
 import {
   Card,
@@ -9,7 +11,6 @@ import Dialog from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useUser } from '@/contexts/UserContext';
 import { cachedFetch } from '@/utils/fileCache';
-import { createClient } from 'graphql-ws';
 import { Archive, ArrowLeft, Database, Download, Eye, File, FileText, Image } from 'lucide-react';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -59,13 +60,6 @@ const transformsSignature = (updatedAt, transforms) =>
   `${updatedAt}|${(transforms || []).map(t => `${t.transform_object_id}:${t.type}`).sort().join(',')}`;
 
 const recordedViews = new Map();
-
-const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-const wsUrl = `${wsProtocol}//${window.location.host}/hasura/v1/graphql`;
-
-const wsClient = createClient({
-  url: wsUrl,
-});
 
 const createHexView = (data, maxSize = MAX_VIEW_SIZE) => {
   const bytes = new Uint8Array(data.slice(0, maxSize));
@@ -280,7 +274,7 @@ const FileViewer = () => {
   useEffect(() => {
     const checkLiteLLMAvailability = async () => {
       try {
-        const response = await fetch('/api/system/available-services');
+        const response = await apiFetch('/api/system/available-services');
         if (response.ok) {
           const data = await response.json();
           setIsLiteLLMAvailable(data.services?.includes('/llm') || false);
@@ -303,10 +297,9 @@ const FileViewer = () => {
 
       const mutation = {
         query: `
-          mutation InsertFileView($object_id: uuid!, $username: String!) {
+          mutation InsertFileView($object_id: uuid!) {
             insert_files_view_history_one(object: {
               object_id: $object_id,
-              username: $username,
               automated: false
             }) {
               id
@@ -315,8 +308,7 @@ const FileViewer = () => {
           }
         `,
         variables: {
-          object_id: objectId,
-          username: username
+          object_id: objectId
         }
       };
 
@@ -324,7 +316,7 @@ const FileViewer = () => {
         // Set the recorded flag before making the request
         recordedViews.set(objectId, true);
 
-        const response = await fetch('/hasura/v1/graphql', {
+        const response = await apiFetch('/hasura/v1/graphql', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -387,7 +379,7 @@ const FileViewer = () => {
     let unsubscribe;
 
     (async () => {
-      unsubscribe = wsClient.subscribe(
+      unsubscribe = getHasuraWsClient().subscribe(
         subscription,
         {
           next: (/** @type {{ data?: any }} */ { data }) => {
@@ -415,7 +407,7 @@ const FileViewer = () => {
               // This is simpler than trying to maintain sync
               const refetchData = async () => {
                 try {
-                  const response = await fetch('/hasura/v1/graphql', {
+                  const response = await apiFetch('/hasura/v1/graphql', {
                     method: 'POST',
                     headers: {
                       'Content-Type': 'application/json',
@@ -735,7 +727,7 @@ const FileViewer = () => {
     enrichmentFetchedRef.current[enrichmentId] = true;
     setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { loading: true } }));
     try {
-      const response = await fetch('/hasura/v1/graphql', {
+      const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -905,7 +897,7 @@ const FileViewer = () => {
           variables: { objectId }
         };
 
-        const response = await fetch('/hasura/v1/graphql', {
+        const response = await apiFetch('/hasura/v1/graphql', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1347,7 +1339,7 @@ const FileViewer = () => {
 
   const handleDownload = async () => {
     // Handle the "Download" button action
-    const response = await fetch(`/api/files/${fileData.object_id}`);
+    const response = await apiFetch(`/api/files/${fileData.object_id}`);
     const blob = await response.blob();
     const url = window.URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1365,7 +1357,7 @@ const FileViewer = () => {
     containerAbortRef.current = controller;
     setContainerAnalysis({ state: 'running' });
     try {
-      const response = await fetch(`/api/enrichments/container_contents`, {
+      const response = await apiFetch(`/api/enrichments/container_contents`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ object_id: fileData.object_id }),
@@ -1409,7 +1401,7 @@ const FileViewer = () => {
       }
 
       // Fire-and-forget: don't await the response since analysis runs in background
-      fetch(`/api/agents/text_summarizer`, {
+      apiFetch(`/api/agents/text_summarizer`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'
@@ -1453,7 +1445,7 @@ const FileViewer = () => {
       console.error("objectIdToAnalyze", objectIdToAnalyze);
 
       // Fire-and-forget: don't await the response since analysis runs in background
-      fetch(`/api/agents/llm_credential_analysis`, {
+      apiFetch(`/api/agents/llm_credential_analysis`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'
@@ -1491,7 +1483,7 @@ const FileViewer = () => {
       setShowSuccessDialog(true);
 
       // Fire-and-forget: don't await the response since analysis runs in background
-      fetch(`/api/agents/dotnet_analysis`, {
+      apiFetch(`/api/agents/dotnet_analysis`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'
@@ -1534,7 +1526,7 @@ const FileViewer = () => {
       const objectIdToTranslate = fileData.object_id;
 
       // Fire-and-forget: don't await the response since translation runs in background
-      fetch(`/api/agents/translate`, {
+      apiFetch(`/api/agents/translate`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'
@@ -1723,7 +1715,7 @@ const FileViewer = () => {
 
                 <div className="ml-2 border-l border-gray-200 dark:border-gray-700 pl-2 flex flex-wrap gap-2">
                   <button
-                    onClick={() => window.open(`/api/files/${fileData?.object_id}?raw=True`, '_blank')}
+                    onClick={() => openTextInNewTab(`/api/files/${fileData?.object_id}?raw=True`).catch((e) => console.error('Could not show the raw file:', e))}
                     className="inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 h-9 text-sm font-medium text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
                   >
                     <Eye className="w-4 h-4 mr-2" />
@@ -1744,11 +1736,10 @@ const FileViewer = () => {
                             window.location.href = `/files/${transform.transform_object_id}`;
                           } else {
                             // Download other file types
-                            const a = document.createElement('a');
-                            a.href = `/api/files/${transform.transform_object_id}?name=${transform.metadata.file_name}`;
-                            document.body.appendChild(a);
-                            a.click();
-                            document.body.removeChild(a);
+                            downloadFile(
+                              `/api/files/${transform.transform_object_id}?name=${encodeURIComponent(transform.metadata.file_name)}`,
+                              transform.metadata.file_name,
+                            ).catch((e) => console.error('Download failed:', e));
                           }
                         }}
                         className="inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 h-9 text-sm font-medium text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
@@ -1779,6 +1770,7 @@ const FileViewer = () => {
       <LinkedFilesSection
         filePath={fileData?.path}
         source={fileData?.source}
+        project={fileData?.project}
       />
 
       <EnrichmentStatusSection objectId={objectId} />

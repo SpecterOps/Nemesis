@@ -1,18 +1,6 @@
-import { createClient } from 'graphql-ws';
 import { useEffect, useRef } from 'react';
 
-// One shared websocket for the list pages' change signals
-let client = null;
-const getClient = () => {
-  if (!client) {
-    const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    client = createClient({
-      url: `${wsProtocol}//${window.location.host}/hasura/v1/graphql`,
-      lazy: true,
-    });
-  }
-  return client;
-};
+import { getHasuraWsClient } from '@/utils/hasura';
 
 /**
  * Subscribe to a few tiny aggregate queries (e.g. a table's max id / count) and call `onChange`
@@ -45,7 +33,7 @@ export const useChangeSignal = (queries, onChange, { debounceMs = 800, minInterv
     };
 
     const unsubscribers = queries.map((query, i) =>
-      getClient().subscribe(
+      getHasuraWsClient().subscribe(
         { query },
         {
           next: ({ data }) => {

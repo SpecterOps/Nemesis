@@ -30,7 +30,7 @@ spec:
             - containerPort: {{ .Values.jupyter.port }}
               name: http
           env:
-            # No HASURA_ADMIN_SECRET: notebooks use Hasura's limited operator role
+            # No HASURA_ADMIN_SECRET: notebooks query as a Nemesis user, with an API token the user pastes in
             - name: HASURA_GRAPHQL_URL
               value: "http://hasura:8080/v1/graphql"
             - name: JUPYTER_PASSWORD

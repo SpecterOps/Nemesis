@@ -61,7 +61,7 @@ def wired(monkeypatch):
         # 1: the file's magic type, 2: the placeholder upsert (RETURNING a row unless a live run exists), 3+: extra
         pool = FakePool([[(magic,)] if magic is not None else [], [(OID,)] if placeholder_added else [], *extra])
         pools[:] = [pool]
-        monkeypatch.setattr(main, "get_db_pool", lambda: pool)
+        monkeypatch.setattr(main, "user_db", lambda: pool)
         return pool
 
     use_db(PE)

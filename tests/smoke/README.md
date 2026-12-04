@@ -24,10 +24,11 @@ input is generated in `generators.py`: nothing is read from disk or downloaded.
 | `test_fake_github_token_yields_titus_finding` | Titus reports the token as a credential |
 | `test_dpapi_signature_at_end_of_file_does_not_hang` | A file ending in the DPAPI base64 signature finishes its workflow, with `dpapi_blob` run and not failed |
 
-Each test uses its own files in a project named `smoke-<timestamp>-<random>`, so tests are independent. A run takes
+Each test uses its own files in a project named `smoke-<timestamp>-<random>`, so tests are independent. The run
+creates that project and archives it when it ends (a project that holds data can't be deleted). A run takes
 about a minute, most of it the nested-archive test.
 
-The YARA test leaves its rule behind **disabled**: the Hasura role the UI uses (and these tests use) can insert and
+The YARA test leaves its rule behind **disabled**: through Hasura, users can insert and
 update YARA rules but not delete them. Delete `nemesis_smoke_*` rules from the Hasura console if they bother you.
 
 ## Running
@@ -43,27 +44,32 @@ PY=libs/file_enrichment_modules/.venv/bin/python
 ### Through Traefik (the normal way)
 
 ```bash
-NEMESIS_SMOKE_URL=https://localhost:7443 NEMESIS_USER=nemesis NEMESIS_PASSWORD='...' \
+NEMESIS_SMOKE_URL=https://localhost:7443 NEMESIS_API_TOKEN='nem_...' \
 NEMESIS_SMOKE_VERIFY_TLS=0 \
 $PY -m pytest tests/smoke -v
 ```
 
 `NEMESIS_SMOKE_VERIFY_TLS=0` accepts the default self-signed certificate.
 
+`NEMESIS_API_TOKEN` is an API token of an account with the Admin role, created in the web interface under
+**Account > API tokens** and not limited to projects: the suite creates its own project, uploads to it, runs
+enrichments, adds a YARA rule and reads the results through Hasura.
+
 ### Directly on the Docker network
 
-Talks to `web-api` and `hasura` without Traefik or credentials (Hasura then uses the UI's `operator` role). From a
+Talks to `web-api` and `hasura` without Traefik, with the same `NEMESIS_API_TOKEN`. From a
 container on the `nemesis_internal` network the defaults work:
 
 ```bash
-NEMESIS_SMOKE_MODE=direct NEMESIS_SMOKE_URL=http://web-api:8000 python -m pytest tests/smoke
+NEMESIS_SMOKE_MODE=direct NEMESIS_SMOKE_URL=http://web-api:8000 NEMESIS_API_TOKEN='nem_...' \
+python -m pytest tests/smoke
 ```
 
 On a Linux Docker host the containers' bridge addresses are reachable from the host too:
 
 ```bash
 ip() { docker inspect -f '{{(index .NetworkSettings.Networks "nemesis_internal").IPAddress}}' "$1"; }
-NEMESIS_SMOKE_MODE=direct \
+NEMESIS_SMOKE_MODE=direct NEMESIS_API_TOKEN='nem_...' \
 NEMESIS_SMOKE_URL=http://$(ip nemesis-web-api-1):8000 \
 NEMESIS_SMOKE_HASURA_URL=http://$(ip nemesis-hasura-1):8080/v1/graphql \
 $PY -m pytest tests/smoke -v
@@ -76,7 +82,7 @@ $PY -m pytest tests/smoke -v
 | `NEMESIS_SMOKE_URL` | (unset: tests skipped) | Traefik base URL, or the web-api root in direct mode |
 | `NEMESIS_SMOKE_MODE` | `traefik` | `traefik` (API under `/api`, Hasura under `/hasura`) or `direct` |
 | `NEMESIS_SMOKE_HASURA_URL` | derived from the mode | Hasura GraphQL endpoint |
-| `NEMESIS_USER` / `NEMESIS_PASSWORD` | `nemesis` / none | Basic auth for Traefik; omitted when no password is set |
+| `NEMESIS_API_TOKEN` | (required) | API token of an Admin account, not limited to projects |
 | `NEMESIS_SMOKE_VERIFY_TLS` | `1` | `0` to skip TLS verification |
 | `NEMESIS_SMOKE_TIMEOUT` | `180` | Seconds to wait for a workflow to finish |
 | `NEMESIS_SMOKE_ASYNC_TIMEOUT` | `120` | Seconds to wait for asynchronous results (extracted files, Titus findings) |

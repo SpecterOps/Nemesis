@@ -1,0 +1,26 @@
+# Development only: single sign-on against the development identity provider in infra/keyclock (see its README).
+# Nemesis starts the same without this file. To use it, start that provider first (its network must exist), then
+# add this file to the development environment's Compose files:
+#
+#   COMPOSE_FILE=compose.yaml:compose.override.yaml:compose.dev-idp.yaml nemesis start dev
+#
+# The provider is a container on this host, at a private address the egress proxy refuses. So web-api joins the
+# provider's network and connects to it directly (OIDC_PROXY_URL empty). That network is routed: with this file
+# web-api is no longer confined to the internal network. Never use it in production.
+services:
+  web-api:
+    networks: [internal, dev-idp]
+    environment:
+      - OIDC_ISSUER_URL=http://idp.nemesis.test:8180/realms/nemesis-dev
+      - OIDC_CLIENT_ID=nemesis
+      - OIDC_DISPLAY_NAME=Keycloak (dev)
+      - OIDC_PROXY_URL=
+      # The realm adds the audience nemesis-api to its access tokens: accept them as API credentials
+      - OIDC_ACCEPT_ACCESS_TOKENS=true
+      # The realm's groups; the first entry with a group the user is in gives the role
+      - 'OIDC_GROUP_ROLE_MAP={"nemesis-admins": "Admin", "nemesis-managers": "Manager", "nemesis-operators": "Operator"}'
+
+networks:
+  dev-idp:
+    name: nemesis-dev-idp_default
+    external: true

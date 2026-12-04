@@ -22,7 +22,7 @@ docker run ghcr.io/specterops/nemesis/cli
 ```
 You can then manually invoke it using `docker run`. For example, the following mounts a folder into the container and submits a file:
 ```bash
-docker run --rm --network host -v /tmp/:/data ghcr.io/specterops/nemesis/cli submit /data -r
+docker run --rm --network host -e NEMESIS_API_TOKEN -v /tmp/:/data ghcr.io/specterops/nemesis/cli submit /data -r --project my-project
 ```
 
 The helper scripts `./tools/submit.sh`, `./tools/monitor_folder.sh`, and `./tools/mythic_connect.sh` wrap the required docker syntax for ease of use and are highly recommended.
@@ -98,7 +98,7 @@ turned off (`--ignore-cert-errors` or `validate_https_certs: false`), the CA fil
 | `connect-mythic` | `nemesis.ca_file` in the config | `networking.ca_file` in the config |
 
 ```bash
-uv run python -m nemesis_cli submit /path/to/file --ca-file infra/traefik/certs/server.crt
+uv run python -m nemesis_cli submit /path/to/file --project my-project --ca-file infra/traefik/certs/server.crt
 
 # Docker helpers mount the file into the container for you
 NEMESIS_CA_FILE=infra/traefik/certs/server.crt ./tools/submit.sh /path/to/file
@@ -111,6 +111,28 @@ Config paths may use `~`; a missing file is rejected when the command starts. Wh
 does this for you through `NEMESIS_CA_FILE` and `MYTHIC_CA_FILE`, which override `nemesis.ca_file` and
 `networking.ca_file`.
 
+## Authentication
+
+`submit`, `monitor` and the connectors authenticate to Nemesis with an **API token** (`nem_...`), sent as a bearer
+token. A token acts as its owner, with the owner's current role and projects (see [authentication](authentication.md)).
+
+- **For yourself** (`submit`, `monitor`): in the web interface open **Account > API tokens** and create a token. Pass
+  it with `-t/--token`, or better, set `NEMESIS_API_TOKEN` so it stays off the command line and out of shell history.
+  `./tools/submit.sh` and `./tools/monitor_folder.sh` pass `NEMESIS_API_TOKEN` on to the container.
+- **For an unattended connector** (Mythic, Cobalt Strike, Outflank, Velociraptor): under **Access > Accounts** create a
+  service account, add it to the connector's project (**Access > Projects**), and create a token for it. Limit the
+  token to that project, so a leaked token reaches nothing else. Put it in the connector's config as
+  `nemesis.credential.token`.
+
+The project given with `--project` (or in a connector's config) must already exist in Nemesis, and the token must
+reach it: an upload to any other project is refused, and the command reports the server's reason. A token is shown
+once when it is created; revoke it on the same page.
+
+```bash
+export NEMESIS_API_TOKEN='nem_...'
+./tools/submit.sh /path/to/file --project my-project
+```
+
 ## File Submission
 
 Submit files to Nemesis for processing and enrichment.
@@ -121,30 +143,28 @@ The `./tools/submit.sh` script wraps the docker syntax automatically.
 
 **./tools/submit.sh (easiest option, preferred) :**
 ```bash
-# Submit a single file
-./tools/submit.sh /path/to/file
+# Submit a single file (NEMESIS_API_TOKEN holds the API token; the project must exist)
+./tools/submit.sh /path/to/file --project my-project
 
 # Submit multiple files
-./tools/submit.sh /path/to/file1 /path/to/file2
+./tools/submit.sh /path/to/file1 /path/to/file2 --project my-project
 
 # Submit directory
-./tools/submit.sh /path/to/directory/
+./tools/submit.sh /path/to/directory/ --project my-project
 
 # Submit directory recursively (-r or --recursive)
-./tools/submit.sh -r /path/to/directory/
+./tools/submit.sh -r /path/to/directory/ --project my-project
 
-# Submit directory, changing the Nemesis server (default is localhost) and credentials (user default n; the password
-# is the Nemesis login password, printed by `nemesis config show --secrets`; also read from NEMESIS_PASSWORD)
+# Submit directory, changing the Nemesis server (default is localhost) and passing the API token on the
+# command line instead of in NEMESIS_API_TOKEN
 ./tools/submit.sh /path/to/directory/ \
+  --project my-project \
   --host nemesis.example.com:7443 \
-  --username your-username \
-  --password your-password
+  --token nem_...
 
 # Submit files customizing various options and use debug logging
 ./tools/submit.sh submit /path/file1 /path/file2  \
   --host nemesis.example.com:7443 \
-  --username your-username \
-  --password your-password \
   --project my-project \
   --source host://HOST1 \
   --agent-id my-agent \
@@ -157,7 +177,7 @@ The `./tools/submit.sh` script wraps the docker syntax automatically.
 ```bash
 # Submit a single file w/ local env
 cd Nemesis/projects/cli
-uv run python -m nemesis_cli submit /data/file
+uv run python -m nemesis_cli submit /data/file --project my-project
 ```
 
 ### Options Reference
@@ -175,9 +195,11 @@ Options:
                          0.0.0.0:7443]
   -r, --recursive        Recursively process subdirectories
   -w, --workers INTEGER  Number of worker threads  [default: 10]
-  -u, --username TEXT    Basic auth username  [default: nemesis]
-  -p, --password TEXT    Nemesis login password (`nemesis config show --secrets` prints it)  [required]
-  --project TEXT         Project name for metadata  [default: assess-test]
+  -t, --token TEXT       Nemesis API token (nem_...): create one in the web
+                         interface under Account > API tokens  [env var:
+                         NEMESIS_API_TOKEN; required]
+  -j, --project TEXT     Project to submit to: it must exist and the token
+                         must reach it  [required]
   --source TEXT          Source name for metadata (e.g., 'host://HOST1')
   --agent-id TEXT        Agent ID for metadata  [default:
                          submitunknown_user@docker-desktop]
@@ -191,9 +213,8 @@ Options:
 | `--host`      | `0.0.0.0:7443`        | Nemesis host and port                                                   |
 | `--recursive` | `false`               | Process subdirectories                                                  |
 | `--workers`   | `10`                  | Number of upload threads                                                |
-| `--username`  | `nemesis`             | Basic auth username                                                     |
-| `--password`  | `$NEMESIS_PASSWORD`   | Basic auth password                                                     |
-| `--project`   | `assess-test`         | Project name for metadata                                               |
+| `--token`     | `$NEMESIS_API_TOKEN`  | Nemesis API token (required)                                            |
+| `--project`   | (required)            | Project to submit to: it must exist and the token must reach it         |
 | `--source`    | `unknown://unknown`   | Source name (e.g., 'host://HOST1' or 'https://domain.com') for metadata; see note below |
 | `--agent-id`  | `submit<user>@<host>` | Agent ID for metadata                                                   |
 | `--debug`     | `false`               | Enable debug logging                                                    |
@@ -225,47 +246,47 @@ The `./tools/monitor_folder.sh` script wraps the docker syntax automatically.
 
 **./tools/monitor_folder.sh (easiest option, preferred) :**
 ```bash
-# Monitor a directory for new files
-./tools/monitor_folder.sh /path/to/directory
+# Monitor a directory for new files (NEMESIS_API_TOKEN holds the API token; the project must exist)
+./tools/monitor_folder.sh /path/to/directory --project my-project
 
 # Monitor only for new files (skip existing files)
-./tools/monitor_folder.sh /path/to/directory --only-monitor
+./tools/monitor_folder.sh /path/to/directory --project my-project --only-monitor
 
 # Monitor a directory upload files to a Nemesis server
 ./tools/monitor_folder.sh /path/to/directory \
-  --host nemesis.example.com:7443 \
-  --username your-username \
-  --password your-password \
+  --project my-project \
+  --host nemesis.example.com:7443
 ```
 
 **docker:**
 ```bash
-# Monitor a directory
+# Monitor a directory (-e NEMESIS_API_TOKEN passes the API token from your shell)
 docker run \
   --rm -ti \
   --network host \
+  -e NEMESIS_API_TOKEN \
   -v /path/to/directory:/data/directory \
   ghcr.io/specterops/nemesis/cli \
-  monitor /data/directory
+  monitor /data/directory --project my-project
 
 # Monitor only for new files (skip existing)
 docker run \
   --rm -ti \
   --network host \
+  -e NEMESIS_API_TOKEN \
   -v /path/to/directory:/data/directory \
   ghcr.io/specterops/nemesis/cli \
-  monitor /data/directory --only-monitor
+  monitor /data/directory --project my-project --only-monitor
 
 # Monitor a directory with advanced configuration
 docker run \
   --rm -ti \
   --network host \
+  -e NEMESIS_API_TOKEN \
   -v /path/to/directory:/data/directory \
   ghcr.io/specterops/nemesis/cli \
   monitor /data/directory \
   --host nemesis.example.com:7443 \
-  --username your-username \
-  --password your-password \
   --project my-project \
   --source host://HOST1 \
   --agent-id my-agent \
@@ -286,9 +307,8 @@ uv run python -m nemesis_cli monitor /path/to/directory
 | Option           | Default                | Description                                                             |
 | ---------------- | ---------------------- | ----------------------------------------------------------------------- |
 | `--host`         | `0.0.0.0:7443`         | Nemesis host and port                                                   |
-| `--username`     | `nemesis`              | Basic auth username                                                     |
-| `--password`     | `$NEMESIS_PASSWORD`    | Basic auth password                                                     |
-| `--project`      | `assess-test`          | Project name for metadata                                               |
+| `--token`        | `$NEMESIS_API_TOKEN`   | Nemesis API token (required)                                            |
+| `--project`      | (required)             | Project to submit to: it must exist and the token must reach it         |
 | `--source`       | `unknown://unknown`    | Source name (e.g., 'host://HOST1' or 'https://domain.com') for metadata; see note below |
 | `--agent-id`     | `monitor<user>@<host>` | Agent ID for metadata                                                   |
 | `--workers`      | `10`                   | Number of upload threads for initial submission                         |
@@ -327,8 +347,8 @@ mythic:
 nemesis:
   url: "https://nemesis.local:7443/"
   credential:
-    username: "nemesis_user"
-    password: "nemesis_password"
+    # A Nemesis API token (see "Authentication" above); limit it to this connector's project
+    token: "nem_..."
   expiration_days: 100  # File retention period
   max_file_size: 1000000000  # 1GB limit
   # ca_file: "~/nemesis-ca.pem"  # Optional: trust only these CAs for Nemesis (default: system trust store)
@@ -417,8 +437,8 @@ validate_https_certs: true
 nemesis:
   url: "https://nemesis.example.com"
   credential:
-    username: "connector_bot"
-    password: "connector_password"
+    # A Nemesis API token (see "Authentication" above); limit it to this connector's project
+    token: "nem_..."
   expiration_days: 100
   max_file_size: 1000000000
   # ca_file: "~/nemesis-ca.pem"  # Optional: trust only these CAs for Nemesis (default: system trust store)
@@ -474,8 +494,8 @@ validate_https_certs: true
 nemesis:
   url: "https://nemesis.example.com"
   credential:
-    username: "connector_bot"
-    password: "connector_password"
+    # A Nemesis API token (see "Authentication" above); limit it to this connector's project
+    token: "nem_..."
   expiration_days: 100
   max_file_size: 1000000000
   # ca_file: "~/nemesis-ca.pem"  # Optional: trust only these CAs for Nemesis (default: system trust store)
@@ -559,9 +579,9 @@ Pass environment variables for dynamic configuration:
 ```bash
 docker run --rm \
   -e NEMESIS_HOST=nemesis.example.com \
-  -e NEMESIS_USER=myuser \
+  -e NEMESIS_API_TOKEN \
   ghcr.io/specterops/nemesis/cli \
-  submit /data/file --host $NEMESIS_HOST --username $NEMESIS_USER
+  submit /data/file --host $NEMESIS_HOST --project my-project
 ```
 
 ## Troubleshooting

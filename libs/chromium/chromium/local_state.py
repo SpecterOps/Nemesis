@@ -174,7 +174,12 @@ async def _add_user_masterkey_link(
         )
 
     await add_file_linking(
-        file_enriched.source, file_enriched.path, masterkey_path, "windows:user_masterkey", connection_pool=asyncpg_pool
+        file_enriched.project,
+        file_enriched.source,
+        file_enriched.path,
+        masterkey_path,
+        "windows:user_masterkey",
+        connection_pool=asyncpg_pool,
     )
 
 
@@ -302,6 +307,7 @@ async def _insert_state_keys(
 
             # add the masterkey file path (now that we know the key GUID) as a link/listing
             await add_file_linking(
+                file_enriched.project,
                 file_enriched.source,
                 file_enriched.path,
                 masterkey_path,
@@ -309,6 +315,7 @@ async def _insert_state_keys(
                 connection_pool=asyncpg_pool,
             )
             await add_file_linking(
+                file_enriched.project,
                 file_enriched.source,
                 file_enriched.path,
                 cng_system_private_key_path,

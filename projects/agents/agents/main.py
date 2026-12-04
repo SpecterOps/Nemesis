@@ -7,6 +7,7 @@ from typing import Any, cast
 from uuid import UUID
 
 import asyncpg
+import psycopg
 import structlog
 from agents.agent_manager import agent_manager
 from agents.finding_data import extract_summary_from_triage_request
@@ -22,6 +23,11 @@ from agents.tasks.dotnet_analyzer import analyze_dotnet_assembly
 from agents.tasks.summarizer import summarize_text
 from agents.tasks.translate import translate_text
 from agents.triage_text import fit_triage_text
+from common.auth.access import file_visible
+from common.auth.deps import Authenticator, bind_caller, public, require
+from common.auth.permissions import Permission
+from common.auth.principal import Principal
+from common.auth.tokens import AGENTS_AUDIENCE
 from common.db import get_postgres_connection_str
 from common.env_hints import warn_unknown_env
 from common.helpers import as_uuid, jsonable
@@ -33,7 +39,7 @@ from dapr.clients import DaprClient
 from dapr.ext.workflow import DaprWorkflowClient, DaprWorkflowContext, WorkflowRuntime
 from dapr.ext.workflow.logger.options import LoggerOptions
 from dapr.ext.workflow.workflow_activity_context import WorkflowActivityContext
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from gql import Client, gql
 from gql.transport.requests import RequestsHTTPTransport
 from gql.transport.websockets import WebsocketsTransport
@@ -47,6 +53,10 @@ db_pool = None
 workflow_client: DaprWorkflowClient | None = None
 
 litellm_model = "default"
+
+# Automated triage has no user behind it: its results are recorded under this service account (seeded in
+# infra/postgres/01-schema.sql)
+TRIAGE_AGENT_USERNAME = "triage-agent"
 
 workflow_runtime = WorkflowRuntime(logger_options=LoggerOptions(log_level=WORKFLOW_RUNTIME_LOG_LEVEL))
 
@@ -169,7 +179,32 @@ async def lifespan(app: FastAPI):
         logger.warning("Error during service shutdown", error=str(e))
 
 
-app = FastAPI(lifespan=lifespan)
+# Every route acts for a user: web-api sends, with each call, a short-lived token for the user whose request it is
+# carrying out (common.auth.store.mint_delegated_token). A call without one is refused, so reaching this service on
+# the internal network gives access to nothing; each route then checks that user's permissions and projects itself.
+authenticator = Authenticator(lambda: psycopg.connect(get_postgres_connection_str()), audience=AGENTS_AUDIENCE)
+
+app = FastAPI(lifespan=lifespan, dependencies=[Depends(authenticator), Depends(bind_caller)])
+
+RunsAgents = Depends(require(Permission.AGENTS_RUN))
+
+
+def _file_visible(principal: Principal, object_id: UUID) -> bool:
+    with psycopg.connect(get_postgres_connection_str()) as conn:
+        return file_visible(conn, principal, object_id)
+
+
+async def requested_file(request: dict, principal: Principal) -> UUID:
+    """The file a request names in `object_id`: 422 when it names none, 404 unless it is in one of the caller's
+    projects (the same answer as for a file that doesn't exist)."""
+    try:
+        object_id = as_uuid(request.get("object_id"))
+    except (TypeError, ValueError, AttributeError) as e:
+        raise HTTPException(status_code=422, detail="object_id must be a file's ID") from e
+    if not await asyncio.to_thread(_file_visible, principal, object_id):
+        raise HTTPException(status_code=404, detail=f"File {object_id} not found")
+    return object_id
+
 
 # Instrument FastAPI with OpenTelemetry if monitoring is enabled
 # dapr_app = DaprApp(app) # for pub/sub, if used
@@ -241,7 +276,7 @@ def insert_triage_result(ctx: WorkflowActivityContext, activity_input: dict):
         ) as session:
             variable_values = {
                 "finding_id": finding_id,
-                "username": "automatation_agent",
+                "username": TRIAGE_AGENT_USERNAME,
                 "value": triage_result["decision"],
                 "explanation": fit_triage_text(triage_result["explanation"], "explanation", finding_id),
                 "confidence": triage_result["confidence"],
@@ -485,7 +520,7 @@ async def handle_findings_subscription():
             await asyncio.sleep(5)
 
 
-@app.get("/agents/metadata")
+@app.get("/agents/metadata", dependencies=[RunsAgents])
 async def get_agents_metadata():
     """Get metadata for all available agents."""
     try:
@@ -497,7 +532,7 @@ async def get_agents_metadata():
         return {"agents": [], "total_count": 0, "error": str(e), "timestamp": datetime.now(UTC).isoformat()}
 
 
-@app.get("/agents/spend-data")
+@app.get("/agents/spend-data", dependencies=[Depends(require(Permission.SYSTEM_READ))])
 async def get_llm_spend_data():
     """Get LiteLLM spend and token usage data."""
     try:
@@ -579,13 +614,10 @@ async def _run_summarization_task(object_id: UUID):
 
 
 @app.post("/agents/text_summarizer")
-async def run_text_summarizer(request: dict):
+async def run_text_summarizer(request: dict, principal: Principal = RunsAgents):
     """Run text summarization on a file (async, non-blocking)."""
+    object_id = await requested_file(request, principal)
     try:
-        if not request.get("object_id"):
-            return {"success": False, "error": "object_id is required"}
-        object_id = as_uuid(request["object_id"])
-
         # Start background task
         _spawn_background(_run_summarization_task(object_id), name=f"text_summarizer:{object_id}")
 
@@ -597,13 +629,10 @@ async def run_text_summarizer(request: dict):
 
 
 @app.post("/agents/llm_credential_analysis")
-async def run_credential_analysis(request: dict):
+async def run_credential_analysis(request: dict, principal: Principal = RunsAgents):
     """Run credential analysis on a file (async, non-blocking)."""
+    object_id = await requested_file(request, principal)
     try:
-        if not request.get("object_id"):
-            return {"success": False, "error": "object_id is required"}
-        object_id = as_uuid(request["object_id"])
-
         # Create a mock workflow context for compatibility
         mock_ctx = _mock_activity_ctx()
 
@@ -621,13 +650,10 @@ async def run_credential_analysis(request: dict):
 
 
 @app.post("/agents/dotnet_analysis")
-async def run_dotnet_analysis(request: dict):
+async def run_dotnet_analysis(request: dict, principal: Principal = RunsAgents):
     """Run .NET assembly analysis on a file (async, non-blocking)."""
+    object_id = await requested_file(request, principal)
     try:
-        if not request.get("object_id"):
-            return {"success": False, "error": "object_id is required"}
-        object_id = as_uuid(request["object_id"])
-
         # Create a mock workflow context for compatibility
         mock_ctx = _mock_activity_ctx()
 
@@ -645,13 +671,10 @@ async def run_dotnet_analysis(request: dict):
 
 
 @app.post("/agents/translate")
-async def run_translation(request: dict):
+async def run_translation(request: dict, principal: Principal = RunsAgents):
     """Run text translation on a file (async, non-blocking)."""
+    object_id = await requested_file(request, principal)
     try:
-        if not request.get("object_id"):
-            return {"success": False, "error": "object_id is required"}
-        object_id = as_uuid(request["object_id"])
-
         target_language = request.get("target_language", "English")
 
         # Create a mock workflow context for compatibility
@@ -670,7 +693,8 @@ async def run_translation(request: dict):
         return {"success": False, "error": str(e)}
 
 
-@app.post("/agents/report_generator")
+# The report's data comes in the request: web-api gathered it as the caller, from the caller's projects
+@app.post("/agents/report_generator", dependencies=[Depends(require(Permission.REPORTS_READ))])
 async def run_report_generator(request: dict):
     """Generate LLM-based risk assessment report."""
     try:
@@ -704,8 +728,12 @@ async def run_report_generator(request: dict):
 
 
 @app.post("/agents/chatbot/stream")
-async def chatbot_stream_endpoint(request: dict):
+async def chatbot_stream_endpoint(request: dict, principal: Principal = Depends(require(Permission.CHATBOT_USE))):
     """Stream chatbot responses for interactive querying."""
+    # The chatbot's tools query every project (they are not filtered by caller), so it is only for callers who may
+    # see every project anyway
+    if not principal.all_projects or principal.token_projects is not None:
+        raise HTTPException(status_code=403, detail="The chatbot is only for users with access to every project")
     try:
         from agents.tasks.chatbot import ChatbotRequest, chatbot_stream
 
@@ -721,6 +749,7 @@ async def chatbot_stream_endpoint(request: dict):
 
 
 @app.api_route("/healthz", methods=["GET", "HEAD"])
+@public
 async def health_check():
     """Health check endpoint."""
     try:

@@ -1,3 +1,4 @@
+import { apiFetch } from '@/utils/api';
 import { useCallback, useEffect, useState, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { containsLike } from '@/utils/likePattern';
@@ -587,7 +588,7 @@ const Containers = () => {
         }
       `;
 
-      const response = await fetch('/hasura/v1/graphql', {
+      const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

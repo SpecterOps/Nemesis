@@ -30,7 +30,7 @@ def test_submit_main_warns_once(tmp_path, source, warned):
         patch.object(submit_module, "submit_files", return_value=True),
     ):
         submit_module.submit_main(
-            False, (str(target),), "h:1", False, 1, "u", "p", "proj", "agent", None, False, source=source
+            False, (str(target),), "h:1", False, 1, "nem_token", "proj", "agent", None, False, source=source
         )
     assert (UNKNOWN_SOURCE_WARNING in [c.args[0] for c in logger.warning.call_args_list]) is warned
 
@@ -42,5 +42,5 @@ def test_submit_main_warns_once(tmp_path, source, warned):
 def test_monitor_main_warns_once(_submit, _sleep, _observer, tmp_path, source, warned):
     logger = MagicMock()
     with patch("nemesis_cli.monitor.setup_logging", return_value=logger):
-        monitor_main(str(tmp_path), False, "h:1", "u", "p", "proj", "agent", True, 1, False, source)
+        monitor_main(str(tmp_path), False, "h:1", "nem_token", "proj", "agent", True, 1, False, source)
     assert (UNKNOWN_SOURCE_WARNING in [c.args[0] for c in logger.warning.call_args_list]) is warned

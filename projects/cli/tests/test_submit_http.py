@@ -49,6 +49,8 @@ class RecordingTransport(httpx.BaseTransport):
         item = self.responses.pop(0) if self.responses else 200
         if isinstance(item, Exception):
             raise item
+        if isinstance(item, tuple):  # (status, the server's JSON answer)
+            return httpx.Response(item[0], json=item[1])
         return httpx.Response(item, json={"object_id": "x"} if item == 200 else {"detail": "nope"})
 
 
@@ -152,19 +154,47 @@ def test_chunked_file_passes_through_seek_tell_and_eof(tmp_path):
 
 def test_multipart_carries_file_and_metadata(small_file, no_sleep):
     transport = RecordingTransport([200])
-    assert _upload(small_file, transport, auth=("u", "p"), project="proj", agent_id="agent")[0] is True
+    assert _upload(small_file, transport, token="nem_abc_secret", project="proj", agent_id="agent")[0] is True
     sent = transport.requests[0]
     assert b'name="file"; filename="small.bin"' in sent["head"]
     assert b'name="metadata"' in sent["head"]
     assert b'"project": "proj"' in sent["head"]
     assert b"hello nemesis" in sent["head"]
-    assert sent["authorization"].startswith("Basic ")
+    assert sent["authorization"] == "Bearer nem_abc_secret"
 
 
-def test_upload_without_credentials_sends_no_authorization(small_file, no_sleep):
+def test_upload_without_a_token_sends_no_authorization(small_file, no_sleep):
     transport = RecordingTransport([200])
-    assert _upload(small_file, transport, auth=None)[0] is True
+    assert _upload(small_file, transport, token=None)[0] is True
     assert transport.requests[0]["authorization"] is None
+
+
+PROJECT_REFUSAL = "Project 'other' does not exist or you are not assigned to it. A manager creates projects."
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ((403, {"detail": PROJECT_REFUSAL}), PROJECT_REFUSAL),
+        ((403, {"detail": "Missing permission: files:Upload"}), "Missing permission: files:Upload"),
+        ((409, {"detail": "Project 'old' is archived and takes no new data"}), "is archived"),
+        ((401, {"detail": "Authentication required"}), "the token was not accepted (wrong, expired or revoked)"),
+    ],
+)
+def test_refused_upload_reports_the_reason_and_is_not_retried(small_file, no_sleep, answer, expected):
+    transport = RecordingTransport([answer, 200])
+    success, error, sent = _upload(small_file, transport, token="nem_abc_secret", project="other")
+    assert (success, sent) == (False, 0)
+    assert f"HTTP {answer[0]}" in error and expected in error
+    # Refused, not broken: asked once, never slept for a retry
+    assert len(transport.requests) == 1
+    no_sleep.assert_not_called()
+
+
+def test_refusal_without_a_reason_reports_the_status(small_file, no_sleep):
+    transport = RecordingTransport([(403, ["not", "an", "object"])])
+    success, error, _ = _upload(small_file, transport, token="nem_abc_secret")
+    assert success is False and "HTTP 403" in error
 
 
 def test_container_uses_containers_endpoint(small_file, no_sleep):
@@ -338,7 +368,7 @@ def test_validate_auth_times_out(hanging_server):
         httpx.Client(transport=HttpTransport()) as client,
         patch.object(submit, "logger") as mock_logger,
     ):
-        assert validate_auth(client, HOST, ("u", "p"), timeout=httpx.Timeout(0.3)) is False
+        assert validate_auth(client, HOST, "nem_abc_secret", timeout=httpx.Timeout(0.3)) is False
     assert "Timed out" in mock_logger.exception.call_args.args[0]
 
 
@@ -355,7 +385,27 @@ def test_validate_auth_has_default_timeout():
 @pytest.mark.parametrize(("status", "expected"), [(200, True), (401, False), (403, False), (500, False)])
 def test_validate_auth_status(status, expected):
     with create_http_client(transport=RecordingTransport([status])) as client, patch.object(submit, "logger"):
-        assert validate_auth(client, HOST, ("u", "p")) is expected
+        assert validate_auth(client, HOST, "nem_abc_secret") is expected
+
+
+def test_validate_auth_asks_who_the_token_is(no_sleep):
+    transport = RecordingTransport([200])
+    with create_http_client(transport=transport) as client:
+        assert validate_auth(client, HOST, "nem_abc_secret") is True
+    # /auth/me answers any authenticated caller, whatever their role
+    assert transport.requests[0]["url"] == f"https://{HOST}/api/auth/me"
+    assert transport.requests[0]["authorization"] == "Bearer nem_abc_secret"
+
+
+def test_validate_auth_explains_a_refused_token():
+    with (
+        create_http_client(transport=RecordingTransport([401])) as client,
+        patch.object(submit, "logger") as mock_logger,
+    ):
+        assert validate_auth(client, HOST, "nem_wrong") is False
+    message = mock_logger.error.call_args.args[0]
+    assert "the token was not accepted (wrong, expired or revoked)" in message
+    assert "NEMESIS_API_TOKEN" in message and "nem_wrong" not in message
 
 
 # --- end to end through submit_files ---
@@ -374,7 +424,8 @@ def test_submit_files_end_to_end(tmp_path, no_sleep):
         return real_create(transport=transport, **kwargs)
 
     with patch.object(submit, "create_http_client", side_effect=create):
-        assert submit.submit_files(files, host="https://nemesis:7443/", workers=1) is True
+        assert submit.submit_files(files, host="https://nemesis:7443/", workers=1, token="nem_abc_secret") is True
     # 1 auth check + 3 uploads + 1 retry
     assert len(transport.requests) == 5
-    assert transport.requests[0]["url"] == f"https://{HOST}/api/system/info"
+    assert transport.requests[0]["url"] == f"https://{HOST}/api/auth/me"
+    assert {r["authorization"] for r in transport.requests} == {"Bearer nem_abc_secret"}

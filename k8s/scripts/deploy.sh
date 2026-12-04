@@ -77,7 +77,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# Sets LOGIN_SET (a helm --set-string argument) when a first install has no Nemesis login, which has no default:
+# Sets LOGIN_SET (a helm --set-string argument) when a first install has no infrastructure login, which has no default:
 # generates a password, passes its apr1 hash (bcrypt would cost ~50 ms of Traefik CPU per request) and keeps the
 # password in the nemesis-login secret. An installed login is kept (the chart reads it back), as is one given with
 # --set credentials.basicAuthUsers=... or in a --values file.
@@ -96,15 +96,17 @@ ensure_nemesis_login() {
     hash="$(printf '%s\n' "$password" | openssl passwd -apr1 -stdin)"
     LOGIN_SET="credentials.basicAuthUsers=nemesis:${hash}"
     if [[ "$DRY_RUN" == "true" ]]; then
-        log "Dry run: a first install generates the Nemesis login (user nemesis) and stores it in the nemesis-login secret"
+        log "Dry run: a first install generates the infrastructure login for the operations tools (user nemesis) and stores it in the nemesis-login secret"
         return 0
     fi
     # The password goes through a file descriptor, not the command line (visible in the process list)
     kubectl create secret generic nemesis-login --namespace "$NAMESPACE" \
         --from-literal=user=nemesis --from-file=password=<(printf '%s' "$password") \
         --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-    log "Generated the Nemesis login - user: nemesis  password: ${password}"
+    log "Generated the infrastructure login (Grafana, Jupyter, the Hasura console, ...) - user: nemesis  password: ${password}"
     log "  Read it again with: kubectl get secret nemesis-login -n ${NAMESPACE} -o jsonpath='{.data.password}' | base64 -d"
+    log "Sign in to Nemesis itself as the admin (user nemesis by default); its password, once installed:"
+    log "  kubectl get secret nemesis-secrets -n ${NAMESPACE} -o jsonpath='{.data.NEMESIS_PASSWORD}' | base64 -d"
 }
 
 do_install() {
@@ -173,7 +175,7 @@ do_install() {
         HELM_CMD+=(--set "$s")
     done
 
-    # The Nemesis login (no default): generated on a first install without one
+    # The infrastructure login (no default): generated on a first install without one
     ensure_nemesis_login
     if [[ -n "$LOGIN_SET" ]]; then
         HELM_CMD+=(--set-string "$LOGIN_SET")

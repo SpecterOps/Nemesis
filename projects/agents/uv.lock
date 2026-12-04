@@ -29,6 +29,7 @@ dependencies = [
     { name = "common" },
     { name = "dapr", extra = ["fastapi"] },
     { name = "fastapi" },
+    { name = "fastmcp-slim" },
     { name = "gql", extra = ["requests"] },
     { name = "httpx" },
     { name = "logfire" },
@@ -75,6 +76,7 @@ requires-dist = [
     { name = "common", editable = "../../libs/common" },
     { name = "dapr", extras = ["fastapi", "workflow"], specifier = "==1.19.0" },
     { name = "fastapi", specifier = ">=0.136.1,<0.137.0" },
+    { name = "fastmcp-slim", specifier = ">=3.4" },
     { name = "gql", extras = ["requests"], specifier = ">=3.5.3,<4.0.0" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "logfire", specifier = ">=4.3.3,<6.0.0" },
@@ -564,6 +566,7 @@ dependencies = [
     { name = "pydantic" },
     { name = "pydantic-core" },
     { name = "pydantic-settings" },
+    { name = "pyjwt", extra = ["crypto"] },
     { name = "pytest" },
     { name = "structlog" },
     { name = "urllib3" },
@@ -595,6 +598,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.10.5,<3.0.0" },
     { name = "pydantic-core", specifier = ">=2.41.5" },
     { name = "pydantic-settings", specifier = ">=2.16.3,<3" },
+    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "structlog", specifier = ">=25.1.0,<26.0.0" },
     { name = "urllib3", specifier = ">=2.8.0" },
@@ -602,6 +606,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "httpx", specifier = ">=0.29.0" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-asyncio", specifier = ">=1.5.0" },
     { name = "pyyaml", specifier = ">=6.0.2,<7.0.0" },

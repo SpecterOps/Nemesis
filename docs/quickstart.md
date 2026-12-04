@@ -37,7 +37,7 @@ Then review the values in the `.env` file with a text editor.
 
 (With the [`nemesis` CLI](cli.md) you never edit `.env`: `nemesis init` writes a `nemesis.toml` listing the same settings, with the same defaults, and keeps only the generated secrets in `.env`; `nemesis config show --secrets` prints them.)
 
-`.env` holds every setting Nemesis uses, each explained in the file. There are no hidden defaults: every setting in it must be set (the start script refuses to start without one, naming it), and its value is the one Nemesis uses. The Nemesis login is the user in `NEMESIS_USER` (`nemesis`) with the password in `NEMESIS_PASSWORD`.
+`.env` holds every setting Nemesis uses, each explained in the file. There are no hidden defaults: every setting in it must be set (the start script refuses to start without one, naming it), and its value is the one Nemesis uses. The first administrator account is the user in `NEMESIS_USER` (`nemesis`) with the password in `NEMESIS_PASSWORD`; see [Users, Roles and Access](authentication.md) for adding users, roles, projects and single sign-on.
 
 There are no default passwords either: the passwords and secrets in `env.example` (PostgreSQL, RabbitMQ, SeaweedFS, Hasura, the Nemesis login, the Dapr API token, ...) are `<32_CHAR_RANDOM_STRING>` placeholders, which `./tools/nemesis-ctl.sh` replaces with random values on the first start and saves in `.env`. Read them back from `.env` when you need one (e.g. `NEMESIS_PASSWORD` to log in, `RABBITMQ_PASSWORD` for the RabbitMQ UI).
 
@@ -69,15 +69,11 @@ If you'd like to install the monitoring services, jupyter notebooks, and/or LLM 
 
 ### Step 4: Access the Web Dashboard
 
-In a web browser, open `https://localhost:7443/` (or the URL Nemesis is hosted on) to access the main Nemesis web interface. Log in as `n` with the `NEMESIS_PASSWORD` from your `.env` file, which `nemesis-ctl.sh` generates on the first start (or your own `NEMESIS_USER`/`NEMESIS_PASSWORD`, or a user from `BASIC_AUTH_USERS`). Upon logging in, you will enter your username and project (this is saved in your browser cache and only needed once):
+In a web browser, open `https://localhost:7443/` (or the URL Nemesis is hosted on) and sign in on the Nemesis sign-in page as the first administrator: the user in `NEMESIS_USER` (`nemesis`) with the `NEMESIS_PASSWORD` from your `.env` file, which `nemesis-ctl.sh` generates on the first start.
 
-![Nemesis Username and Project](images/nemesis-dashboard-username-and-project.png)
+Data belongs to a project, and a project must exist before files are sent to it. Open **Access** on the lower left, create a project under **Projects**, and add the other users under **Accounts** (see [Users, Roles and Access](authentication.md)). The project you are working in is picked from a list on the **Settings** page and when uploading.
 
-If needed, you can change these values by clicking the **Settings** tab on the lower left:
-
-![Nemesis Settings](images/nemesis-dashboard-settings.png)
-
-After entering your information, you will then be shown the main Nemesis dashboard with processed file statistics and enrichment workflow information:
+You will then be shown the main Nemesis dashboard with processed file statistics and enrichment workflow information:
 
 ![dashboard](images/nemesis-dashboard.png)
 
@@ -98,7 +94,7 @@ See [Data Ingestion](./usage_guide.md#data-ingestion) for additional ways to ing
 
 ### Step 6: View Other Nemesis Services
 
-Click on the "Help" button on the bottom left to view the additionally exposed Nemesis services. Each route listed is a hyperlink to the service. For logins, refer to the environment variables set.
+Click on the "Help" button on the bottom left to view the additionally exposed Nemesis services. Each route listed is a hyperlink to the service. These tools are behind the [infrastructure login](authentication.md#the-infrastructure-login) (`NEMESIS_USER`/`NEMESIS_PASSWORD`, plus any `BASIC_AUTH_USERS`); for their own logins, refer to the environment variables set.
 
 **NOTE:** The monitoring services (Grafana, Jaeger, and Prometheus) will only be available if you started with them enabled (`--monitoring`).
 

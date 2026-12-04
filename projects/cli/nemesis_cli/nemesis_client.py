@@ -105,7 +105,8 @@ class NemesisClient:
     async def __aenter__(self) -> "NemesisClient":
         limits = httpx.Limits(max_connections=10, max_keepalive_connections=5)
         self._http = httpx.AsyncClient(
-            auth=(self.cfg.credential.username, self.cfg.credential.password),
+            # A Nemesis API token (nem_...): the server reads the caller, their role and projects from it
+            headers={"Authorization": f"Bearer {self.cfg.credential.token}"},
             verify=httpx_verify(self.verify_ssl, self.ca_file),
             timeout=httpx.Timeout(
                 self.connect_timeout, connect=self.connect_timeout, read=520.0, write=520.0, pool=self.connect_timeout

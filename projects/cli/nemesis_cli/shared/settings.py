@@ -209,6 +209,7 @@ CONTAINER_ONLY: dict[str, str] = {
         "HTTP clients' proxy (egress proxy)",
     ),
     "DAPR_API_TOKEN": "read per call by common.dapr_auth, never cached",
+    "APP_API_TOKEN": "what the Dapr sidecar presents to its app; read per call by common.auth.deps",
     "DAPR_LOG_LEVEL": "the Dapr sidecar's",
     "OMP_THREAD_LIMIT": "Tesseract (OCR) threads",
     "TIKA_USE_OCR": "selects the Tika config file",

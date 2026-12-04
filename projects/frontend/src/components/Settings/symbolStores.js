@@ -1,3 +1,4 @@
+import { apiFetch } from '../../utils/api.js';
 // Symbol stores (symbol_stores rows) on the Settings page: validation and the Hasura operations.
 // The same rules as common.models.SymbolStore and the table's CHECK constraints; auth_secret is write-only (the
 // operator role can set it but not read it; has_secret tells whether one is set).
@@ -98,7 +99,7 @@ export function storeHost(url) {
 }
 
 export async function hasura(query, variables = {}) {
-  const response = await fetch('/hasura/v1/graphql', {
+  const response = await apiFetch('/hasura/v1/graphql', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, variables }),

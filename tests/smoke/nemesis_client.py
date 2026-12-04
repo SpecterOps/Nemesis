@@ -2,10 +2,14 @@
 
 Two ways to reach a stack:
 - through Traefik (default): NEMESIS_SMOKE_URL=https://host:7443, the REST API under /api and Hasura under
-  /hasura/v1/graphql, with the Nemesis login (NEMESIS_USER / NEMESIS_PASSWORD) as HTTP basic auth;
+  /hasura/v1/graphql;
 - directly on the internal Docker network (NEMESIS_SMOKE_MODE=direct): NEMESIS_SMOKE_URL is the web-api root
-  (e.g. http://web-api:8000) and NEMESIS_SMOKE_HASURA_URL the Hasura endpoint (default http://hasura:8080/v1/graphql),
-  without credentials; Hasura then answers with its restricted `operator` role, like the UI does.
+  (e.g. http://web-api:8000) and NEMESIS_SMOKE_HASURA_URL the Hasura endpoint (default http://hasura:8080/v1/graphql).
+
+Either way every request carries a Nemesis API token (NEMESIS_API_TOKEN), as a bearer token: the REST API and Hasura
+both resolve the caller from it. The suite creates its own project, uploads, runs enrichments and adds a YARA rule, so
+the token's owner needs the Admin role (or a role with those permissions), and the token must not be limited to
+projects (such a token can neither create a project nor use GraphQL).
 """
 
 import json
@@ -24,7 +28,7 @@ TERMINAL_WORKFLOW_STATES = {"COMPLETED", "FAILED", "TIMEOUT"}
 class SmokeConfig:
     api_url: str
     hasura_url: str
-    auth: tuple[str, str] | None
+    token: str
     verify_tls: bool
     workflow_timeout: float
 
@@ -42,11 +46,12 @@ class SmokeConfig:
             hasura_url = os.getenv("NEMESIS_SMOKE_HASURA_URL", f"{base}/hasura/v1/graphql")
         else:
             raise ValueError(f"NEMESIS_SMOKE_MODE must be 'traefik' or 'direct', not {mode!r}")
-        password = os.getenv("NEMESIS_PASSWORD")
-        auth = (os.getenv("NEMESIS_USER", "nemesis"), password) if password else None
+        token = os.getenv("NEMESIS_API_TOKEN", "")
+        if not token:
+            raise ValueError("NEMESIS_API_TOKEN must hold a Nemesis API token (see tests/smoke/README.md)")
         verify = os.getenv("NEMESIS_SMOKE_VERIFY_TLS", "1").lower() not in ("0", "false", "no")
         timeout = float(os.getenv("NEMESIS_SMOKE_TIMEOUT", "180"))
-        return cls(api_url, hasura_url, auth, verify, timeout)
+        return cls(api_url, hasura_url, token, verify, timeout)
 
 
 class SmokeError(AssertionError):
@@ -69,7 +74,9 @@ def wait_for(check: Callable[[], Any], timeout: float, what: str, interval: floa
 class NemesisClient:
     def __init__(self, config: SmokeConfig):
         self.config = config
-        self.http = httpx.Client(auth=config.auth, verify=config.verify_tls, timeout=60.0)
+        self.http = httpx.Client(
+            headers={"Authorization": f"Bearer {config.token}"}, verify=config.verify_tls, timeout=60.0
+        )
 
     def close(self) -> None:
         self.http.close()
@@ -84,6 +91,14 @@ class NemesisClient:
 
     def health(self) -> dict:
         return self._api("GET", "/system/health").json()
+
+    def create_project(self, name: str) -> None:
+        """Data can only be submitted to a project that exists."""
+        self._api("POST", "/projects", json={"name": name, "description": "End-to-end smoke test run"})
+
+    def archive_project(self, name: str) -> None:
+        """A project that holds data can't be deleted; archived, it takes no more."""
+        self._api("PATCH", f"/projects/{name}", json={"archived": True})
 
     def upload(self, data: bytes, filename: str, project: str, path: str | None = None) -> str:
         metadata = {

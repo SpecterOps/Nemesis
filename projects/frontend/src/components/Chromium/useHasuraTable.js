@@ -1,3 +1,4 @@
+import { apiFetch } from '../../utils/api.js';
 import { useEffect, useRef, useState } from 'react';
 import { summarizeColumn } from '../FileViewer/tableModel.js';
 import {
@@ -15,7 +16,7 @@ const SUMMARY_TOP_N = 10;
 const SUMMARY_EXACT_DISTINCT = 100;
 
 export async function hasuraQuery(query, variables, signal) {
-  const response = await fetch('/hasura/v1/graphql', {
+  const response = await apiFetch('/hasura/v1/graphql', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

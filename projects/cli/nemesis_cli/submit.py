@@ -243,8 +243,7 @@ def submit_main(
     host: str,
     recursive: bool,
     workers: int,
-    username: str,
-    password: str,
+    token: str,
     project: str,
     agent_id: str,
     file_path: str,
@@ -279,8 +278,8 @@ def submit_main(
         # Change the API endpoint:
         main.py submit /etc/issue -h 10.0.0.1:8080
 
-        # Upload with basic auth:
-        main.py submit /etc/issue -u admin -p secret
+        # Authenticate with an API token (or set NEMESIS_API_TOKEN):
+        main.py submit /etc/issue --project ASSESS-123 --token nem_...
 
         # Upload to a server with a self-signed certificate (insecure):
         main.py submit /etc/issue --ignore-cert-errors
@@ -343,8 +342,7 @@ def submit_main(
             recursive=recursive,
             verbose=debug,
             workers=workers,
-            username=username,
-            password=password,
+            token=token,
             project=project,
             agent_id=agent_id,
             container=container,
@@ -371,9 +369,8 @@ def submit_files(
     recursive: bool = False,
     verbose: bool = False,
     workers: int = 5,
-    username: str = "nemesis",
-    password: str = "n",
-    project: str = "assess-test",
+    token: str | None = None,
+    project: str = "",
     agent_id: str = "submit.sh",
     container: bool = False,
     source: str | None = None,
@@ -408,8 +405,6 @@ def submit_files(
         if ca_file:
             logger.warning("Ignoring the CA file because certificate verification is disabled")
     tls_verify = httpx_verify(verify_ssl, ca_file)
-    auth = (username, password) if username and password else None
-
     # One client (connection pool) shared by the auth check and every upload thread
     with create_http_client(max_workers=workers, verify=tls_verify, timeout=timeout) as client:
         return _submit_with_client(
@@ -419,7 +414,7 @@ def submit_files(
             recursive,
             verbose,
             workers,
-            auth,
+            token,
             project,
             agent_id,
             container,
@@ -438,7 +433,7 @@ def _submit_with_client(
     recursive: bool,
     verbose: bool,
     workers: int,
-    auth: tuple[str, str] | None,
+    token: str | None,
     project: str,
     agent_id: str,
     container: bool,
@@ -449,7 +444,7 @@ def _submit_with_client(
     max_files: int | None,
 ) -> bool:
     # Validate authentication before starting uploads
-    if not validate_auth(client, host, auth):
+    if not validate_auth(client, host, token):
         return False
 
     # Total submissions = times (which now represents total, not additional)
@@ -513,7 +508,7 @@ def _submit_with_client(
                     error_queue,
                     stop_event,
                     verbose,
-                    auth,
+                    token,
                     project,
                     agent_id,
                     container,
@@ -591,25 +586,42 @@ def _tls_error_message(host_port: str, exc: BaseException) -> str:
     )
 
 
+def bearer_headers(token: str | None) -> dict[str, str]:
+    """The Authorization header for a Nemesis API token (nem_...); nothing without one."""
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
+def _error_detail(response: httpx.Response) -> str | None:
+    """The reason Nemesis gave for refusing a request (the `detail` of its JSON answer), if it gave one."""
+    try:
+        detail = response.json().get("detail")
+    except (ValueError, AttributeError):
+        return None
+    return detail if isinstance(detail, str) and detail else None
+
+
 def validate_auth(
     client: httpx.Client,
     host_port: str,
-    auth: tuple[str, str] | None = None,
+    token: str | None = None,
     timeout: httpx.Timeout = AUTH_CHECK_TIMEOUT,
 ) -> bool:
     """
-    Validate authentication credentials before starting uploads.
-    Returns True if auth is valid or not required, False otherwise (including when the server doesn't answer
-    within ``timeout``).
+    Check the API token before starting uploads.
+    Returns True if Nemesis accepts it, False otherwise (including when the server doesn't answer within
+    ``timeout``).
     """
     try:
-        # Try a GET request to /api/ endpoint to check auth
-        response = client.get(f"https://{host_port}/api/system/info", auth=auth, timeout=timeout)
+        # Answers any authenticated caller, whatever their role
+        response = client.get(f"https://{host_port}/api/auth/me", headers=bearer_headers(token), timeout=timeout)
         if response.status_code == 401:
-            logger.error("Authentication failed. Please check your credentials.")
+            logger.error(
+                "Authentication failed: the token was not accepted (wrong, expired or revoked). "
+                "Pass an API token with --token or NEMESIS_API_TOKEN."
+            )
             return False
         elif response.status_code == 403:
-            logger.error("Authorization failed. User does not have required permissions.")
+            logger.error(f"Authorization failed: {_error_detail(response) or 'the token may not do this'}")
             return False
         elif response.status_code >= 400:
             logger.error(f"Unexpected server error during auth check: {response.status_code}")
@@ -798,8 +810,8 @@ def upload_file(
     file_path: Path,
     host_port: str,
     client: httpx.Client,
-    auth: tuple[str, str] | None = None,
-    project: str = "assess-test",
+    token: str | None = None,
+    project: str = "",
     agent_id: str = "submit.sh",
     container: bool = False,
     source: str | None = None,
@@ -813,7 +825,8 @@ def upload_file(
     Upload one file, streaming it from disk (the multipart body is never built in memory).
 
     Connection errors, 429 and 5xx responses are retried, up to ``max_attempts`` tries in total, with exponential
-    backoff; the file is reopened for each try. Other errors (4xx, read/write timeouts, local file errors) are not
+    backoff; the file is reopened for each try. Other errors (4xx, such as a project the token can't
+    submit to; read/write timeouts, local file errors) are not
     retried. Returns (success, error_message, bytes_uploaded); error_message is None on success.
     """
     endpoint = "/api/containers" if container else "/api/files"
@@ -850,13 +863,7 @@ def upload_file(
                     ),
                     "metadata": (None, metadata_json, "application/json"),
                 }
-                # httpx's post() takes no auth=None; the shared client has no auth of its own, so its default
-                # means no Authorization header, the same as None
-                response = client.post(
-                    url,
-                    files=files,
-                    auth=auth if auth is not None else httpx.USE_CLIENT_DEFAULT,
-                )
+                response = client.post(url, files=files, headers=bearer_headers(token))
 
             if _is_retryable_status(response.status_code) and not last_try:
                 delay = _retry_delay(attempt, response)
@@ -876,6 +883,14 @@ def upload_file(
         except httpx.HTTPStatusError as e:
             # Response bodies are masked in debug output
             error_msg = f"Upload failed: {file_path} - HTTP {e.response.status_code}"
+            # Refused, not broken: the project doesn't exist, isn't the caller's or is archived, or the token lacks
+            # the permission. Nemesis says which, and trying again changes nothing.
+            if e.response.status_code in (401, 403, 409):
+                reason = _error_detail(e.response)
+                if e.response.status_code == 401:
+                    reason = "the token was not accepted (wrong, expired or revoked)"
+                if reason:
+                    return False, f"{error_msg}: {reason}", 0
             if logger.isEnabledFor(logging.DEBUG):
                 try:
                     response_body = e.response.text
@@ -915,8 +930,8 @@ def concurrent_worker(
     error_queue: Queue,
     stop_event: Event,
     verbose: bool,
-    auth: tuple[str, str] | None = None,
-    project: str = "assess-test",
+    token: str | None = None,
+    project: str = "",
     agent_id: str = "submit.sh",
     container: bool = False,
     source: str | None = None,
@@ -932,7 +947,7 @@ def concurrent_worker(
             break
 
         success, error, bytes_uploaded = upload_file(
-            file_path, host_port, client, auth, project, agent_id, container, source, file_filters, base_paths, folder
+            file_path, host_port, client, token, project, agent_id, container, source, file_filters, base_paths, folder
         )
         if success:
             tracker.add_success(file_path, bytes_uploaded)
@@ -960,8 +975,8 @@ def worker(
     error_queue: Queue,
     stop_event: Event,
     verbose: bool,
-    auth: tuple[str, str] | None = None,
-    project: str = "assess-test",
+    token: str | None = None,
+    project: str = "",
     agent_id: str = "submit.sh",
     container: bool = False,
     source: str | None = None,
@@ -977,7 +992,7 @@ def worker(
             break
 
         success, error, bytes_uploaded = upload_file(
-            file_path, host_port, client, auth, project, agent_id, container, source, file_filters, base_paths, folder
+            file_path, host_port, client, token, project, agent_id, container, source, file_filters, base_paths, folder
         )
         if success:
             tracker.add_success(file_path, bytes_uploaded)

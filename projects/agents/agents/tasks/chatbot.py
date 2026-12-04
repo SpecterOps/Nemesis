@@ -3,7 +3,9 @@
 import asyncio
 import os
 from collections.abc import AsyncGenerator
+from contextlib import AsyncExitStack
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -12,13 +14,14 @@ from agents.base_agent import BaseAgent
 from agents.logger import set_agent_metadata
 from agents.model_manager import ModelManager
 from agents.prompt_manager import PromptManager
-from agents.settings import ChatbotSettings
+from agents.settings import ChatbotSettings, ConnectorSettings
 from common.db import get_postgres_connection_str
 from common.log_safety import mask
 from common.settings import cached_settings, load_settings
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from fastmcp.client.transports import StreamableHttpTransport
+from pydantic import BaseModel, Field, SecretStr
 from pydantic_ai import Agent
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.settings import ModelSettings
@@ -41,6 +44,65 @@ class ChatMessage(BaseModel):
     content: str
 
 
+class Connection(BaseModel):
+    """One MCP server to use as the asking user: its tools are offered as <name>_<tool>."""
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
+    url: str
+    token: SecretStr  # the user's bearer token for that server: never logged
+
+
+CONNECTOR_CONNECT_TIMEOUT_SECONDS = 30.0
+CONNECTOR_READ_TIMEOUT_SECONDS = 120.0
+
+
+def _connector_http_client_factory(proxy: str | None):
+    """What makes the HTTP client for one connector's requests: through the connectors proxy when one is set (its
+    allow-list decides which hosts can be reached) and ignoring this process's own proxy settings.
+
+    The transport asks for redirects to be followed; the client is made not to. The MCP client follows a redirect
+    itself only when it stays on the connector's own origin, so the user's token is never sent anywhere else
+    (tests/test_chatbot_connections.py checks that against a real server)."""
+
+    def factory(**kwargs: Any) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            headers=kwargs.get("headers"),
+            auth=kwargs.get("auth"),
+            timeout=kwargs.get("timeout")
+            or httpx.Timeout(CONNECTOR_CONNECT_TIMEOUT_SECONDS, read=CONNECTOR_READ_TIMEOUT_SECONDS),
+            proxy=proxy,
+            trust_env=False,
+            follow_redirects=False,
+        )
+
+    return factory
+
+
+async def connection_toolsets(connections: list[Connection], stack: AsyncExitStack) -> list[Any]:
+    """A toolset per connection that can be reached, each opened on STACK (which closes them).
+
+    A server that is down or refuses the token must not take the chatbot's own tools with it: it is left out, and
+    the reason is logged.
+    """
+    factory = _connector_http_client_factory(cached_settings(ConnectorSettings).connectors_proxy_url or None)
+    toolsets = []
+    for connection in connections:
+        try:
+            # The transport is built here, not by MCPToolset from the URL: that is the way to choose the HTTP client
+            transport = StreamableHttpTransport(
+                connection.url,
+                auth=connection.token.get_secret_value(),  # sent as the bearer token
+                httpx_client_factory=factory,
+            )
+            toolset = MCPToolset(transport, id=f"connector-{connection.name}")
+            await stack.enter_async_context(toolset)
+        except Exception as e:
+            logger.warning("A connector can't be used for this request", connector=connection.name, error=mask(e))
+            continue
+        toolsets.append(toolset.prefixed(connection.name))
+    return toolsets
+
+
 class ChatbotRequest(BaseModel):
     """Request model for chatbot queries."""
 
@@ -48,6 +110,9 @@ class ChatbotRequest(BaseModel):
     history: list[ChatMessage] = []
     use_history: bool = True
     temperature: float = 0.7
+    # The asking user's own connections to other MCP servers. web-api fills this in from what the user has
+    # connected; it is never taken from the user's request.
+    connections: list[Connection] = []
 
 
 class ChatbotAgent(BaseAgent):
@@ -405,21 +470,30 @@ This order ensures you check the most relevant credential sources first before f
             # Connect to MCP HTTP server (genai-toolbox running on http://127.0.0.1:5000/mcp)
             mcp_server = MCPToolset("http://127.0.0.1:5000/mcp")
 
-            # Create agent with MCP tools
-            agent = Agent(
-                model=model,
-                system_prompt=current_prompt,
-                toolsets=[mcp_server],
-                capabilities=ModelManager.instrumentation_capabilities(),
-                retries=5,  # Increased from 2 to handle transient MCP tool failures
-                model_settings=ModelSettings(temperature=request.temperature),
-            )
+            async with AsyncExitStack() as connectors:
+                # The asking user's connectors, with that user's credentials
+                connector_toolsets = await connection_toolsets(request.connections, connectors)
 
-            logger.info("Starting chatbot stream", message=mask(request.message), temperature=request.temperature)
+                # Create agent with MCP tools
+                agent = Agent(
+                    model=model,
+                    system_prompt=current_prompt,
+                    toolsets=[mcp_server, *connector_toolsets],
+                    capabilities=ModelManager.instrumentation_capabilities(),
+                    retries=5,  # Increased from 2 to handle transient MCP tool failures
+                    model_settings=ModelSettings(temperature=request.temperature),
+                )
 
-            # When tools are involved, streaming doesn't work as expected
-            # Get the complete result and send it
-            result = await agent.run(conversation)
+                logger.info(
+                    "Starting chatbot stream",
+                    message=mask(request.message),
+                    temperature=request.temperature,
+                    connectors=[c.name for c in request.connections],
+                )
+
+                # When tools are involved, streaming doesn't work as expected
+                # Get the complete result and send it
+                result = await agent.run(conversation)
 
             # Log tool calls and their results with full details
             tool_calls = []

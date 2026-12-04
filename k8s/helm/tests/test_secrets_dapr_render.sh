@@ -74,7 +74,7 @@ secrets = find(full, "Secret", "nemesis-secrets")["stringData"]
 # --- #2: no public default credentials; generated ones are long and consistent everywhere ---
 for default in ("Qwerty12345", "chatbot_pass_change_me", "pass456", "admin123"):
     check(f"no {default} anywhere in the rendered chart", default not in text)
-GENERATED = ("POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY", "CHATBOT_DB_PASSWORD")
+GENERATED = ("POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY", "CHATBOT_DB_PASSWORD", "NEMESIS_SECRETS_KEY")
 for name in GENERATED:
     check(f"{name} is generated (48 random characters)", len(secrets[name]) == 48 and secrets[name].isalnum())
 check("generated credentials differ from each other", len({secrets[n] for n in GENERATED}) == len(GENERATED))

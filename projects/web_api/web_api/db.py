@@ -1,0 +1,50 @@
+"""web-api's database connections (synchronous psycopg; handlers use them from worker threads).
+
+Two pools, for two kinds of work:
+
+- user_db(): what a request handler uses for the caller's data. Its connections log in as `nemesis_api`
+  and see only the rows of the caller's projects (common.auth.scoped); a query made without naming a caller sees
+  nothing.
+- get_db_pool(): the database owner, which sees everything. Only for the service's own work, where there is no
+  caller's data to protect: accounts and sessions, startup, health checks, cleanup, the container monitor.
+"""
+
+from common.auth.deps import caller
+from common.auth.scoped import ScopedPool, scoped_connection_str
+from common.db import get_postgres_connection_str
+from psycopg import Connection
+from psycopg.rows import TupleRow
+from psycopg_pool import ConnectionPool
+from web_api.settings import get_settings
+
+_db_pool: ConnectionPool[Connection[TupleRow]] | None = None
+_scoped_pool: ConnectionPool[Connection[TupleRow]] | None = None
+
+
+def get_db_pool() -> ConnectionPool[Connection[TupleRow]]:
+    global _db_pool
+    if _db_pool is None:
+        _db_pool = ConnectionPool(get_postgres_connection_str(), min_size=1, max_size=5)
+    return _db_pool
+
+
+def _get_scoped_pool() -> ConnectionPool[Connection[TupleRow]]:
+    global _scoped_pool
+    if _scoped_pool is None:
+        password = get_settings().nemesis_api_db_password
+        if not password:
+            raise RuntimeError("NEMESIS_API_DB_PASSWORD is not set: web-api can't read data for its callers")
+        _scoped_pool = ConnectionPool(
+            scoped_connection_str(get_postgres_connection_str(), password), min_size=1, max_size=5
+        )
+    return _scoped_pool
+
+
+def user_db() -> ScopedPool:
+    """The database as the request's caller sees it: only the rows of their projects.
+
+    Raises LookupError where there is no signed-in caller (a public or internal route, a background task): such
+    code has no business reading a user's data and must say what it needs through get_db_pool() instead.
+    """
+    principal = caller()  # first: without a caller there is nothing to connect for
+    return ScopedPool(_get_scoped_pool(), principal)

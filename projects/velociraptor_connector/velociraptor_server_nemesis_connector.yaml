@@ -4,9 +4,11 @@ description: |
   and automatically forwards them to a Nemesis server using HTTP POST.
 
   Configure the parameters when adding this artifact under "Server Events"
-  (NemesisURL, NemesisUsername, NemesisPassword and Project are required).
-  The password is a parameter with no default, so it is not stored in the
-  artifact definition.
+  (NemesisURL, NemesisToken and Project are required). NemesisToken is a
+  Nemesis API token: create a service account in Nemesis, assign it to the
+  project, and create a token for it that is limited to that project. It is
+  a parameter with no default, so it is not stored in the artifact
+  definition.
 
   Every upload produces one output row: forwarded, failed after all retries,
   or skipped because it is larger than MaxSize.
@@ -17,14 +19,11 @@ parameters:
   - name: NemesisURL
     description: Nemesis URL reachable from the Velociraptor server, e.g. https://nemesis:7443
     default: ""
-  - name: NemesisUsername
-    description: Nemesis username
-    default: ""
-  - name: NemesisPassword
-    description: Nemesis password (no default; set it when enabling the artifact)
+  - name: NemesisToken
+    description: Nemesis API token, nem_... (no default; set it when enabling the artifact)
     default: ""
   - name: Project
-    description: Nemesis project name, e.g. INVESTIGATION-123
+    description: Nemesis project name, e.g. INVESTIGATION-123. It must exist in Nemesis and the token must reach it
     default: ""
   - name: AgentID
     description: Agent ID recorded in the Nemesis metadata
@@ -49,9 +48,9 @@ parameters:
 sources:
   - query: |
       -- Check if configuration is complete
-      LET IsConfigured = NemesisURL AND NemesisUsername AND NemesisPassword AND Project
+      LET IsConfigured = NemesisURL AND NemesisToken AND Project
 
-      LET AuthHeader = "Basic " + base64encode(string=NemesisUsername + ":" + NemesisPassword)
+      LET AuthHeader = "Bearer " + NemesisToken
 
       -- Nemesis records the origin of a file as host://<hostname>, like the other connectors
       LET SourceFor(ClientId) = "host://" + (client_info(client_id=ClientId).os_info.hostname || ClientId)
@@ -154,10 +153,10 @@ sources:
           SELECT
             "ERROR" AS Status,
             "CONFIGURATION REQUIRED" AS ClientId,
-            "Set the NemesisURL, NemesisUsername, NemesisPassword and Project parameters when adding this artifact under Server Events" AS UploadName,
+            "Set the NemesisURL, NemesisToken and Project parameters when adding this artifact under Server Events" AS UploadName,
             NemesisURL AS HTTPStatus,
-            format(format="Current values: URL=%s, Username=%s, Password=%s, Project=%s",
-                   args=[NemesisURL, NemesisUsername, if(condition=NemesisPassword, then="<set>", else="<not set>"), Project]) AS HTTPResponse
+            format(format="Current values: URL=%s, Token=%s, Project=%s",
+                   args=[NemesisURL, if(condition=NemesisToken, then="<set>", else="<not set>"), Project]) AS HTTPResponse
           FROM scope()
         }
       )

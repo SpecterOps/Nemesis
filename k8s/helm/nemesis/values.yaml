@@ -21,11 +21,18 @@ global:
 #   kubectl get secret nemesis-secrets -n <namespace> -o jsonpath='{.data.RABBITMQ_PASSWORD}' | base64 -d
 # Postgres and RabbitMQ keep the password they were first started with (in their volumes): don't change one later.
 credentials:
+  # The first administrator account. Nemesis rewrites it from these values at every start (an enabled Admin with
+  # this password), so it is always a way back in; create the other users in the web UI. Leave the password empty
+  # to generate one on install (kept across upgrades); read it back with
+  #   kubectl get secret nemesis-secrets -n <namespace> -o jsonpath='{.data.NEMESIS_PASSWORD}' | base64 -d
+  admin:
+    user: nemesis
+    password: ""
   postgres:
     user: nemesis
     password: ""
   rabbitmq:
-    # The RabbitMQ UI (/rabbitmq/, after the Nemesis login) logs in with this account
+    # The RabbitMQ UI (/rabbitmq/, after the infrastructure login) logs in with this account
     user: nemesis
     password: ""
   # The object store's keys. The bundled SeaweedFS: the secret key is generated when empty. An external store
@@ -35,6 +42,16 @@ credentials:
     secretKey: ""
   # Password of chatbot_readonly, the chatbot's (llm.enabled) read-only Postgres role
   chatbotDbPassword: ""
+  # Password of nemesis_api, the Postgres role web-api runs each request's queries as (it sees only the rows of the
+  # projects the signed-in user can access)
+  apiDbPassword: ""
+  # Key web-api encrypts the connectors' stored credentials with (tokens, client secrets). Leave empty to generate
+  # one on install (kept across upgrades). Never change it once connectors are set up: their credentials become
+  # unreadable and each one has to be connected again
+  secretsKey: ""
+  # Client secret of the single sign-on client (auth.oidc). Empty: a public client, which uses PKCE alone. Not
+  # generated: it is issued by the identity provider
+  oidcClientSecret: ""
   # Token the apps send to their Dapr sidecars (stored in the nemesis-dapr-api-token Secret)
   daprApiToken: ""
   hasura:
@@ -49,7 +66,8 @@ credentials:
     # Encrypts provider credentials LiteLLM stores in its database. Leave empty to generate one on install;
     # never change it after models are added in the LiteLLM UI.
     saltKey: ""
-  # The Nemesis login: comma-separated user:hash entries in htpasswd format. There is no default: left empty,
+  # The infrastructure login (the operations tools: Grafana, Jupyter, the Hasura console, ...; signing in to Nemesis
+  # itself uses credentials.admin): comma-separated user:hash entries in htpasswd format. There is no default: left empty,
   # an upgrade keeps the login already installed, and a first install fails unless k8s/scripts/deploy.sh
   # generated one (it does, and stores the password in the nemesis-login secret). Use apr1 (MD5) hashes, not
   # bcrypt: Traefik checks the hash on every request, and bcrypt costs ~50 ms of CPU each. To make one:
@@ -63,7 +81,44 @@ credentials:
     titusPassword: ""
     jupyterPassword: ""
     symbolsPassword: ""
+    ssoPassword: ""
+    connectorsPassword: ""
     storagePassword: ""
+
+# ============================================
+# Signing in
+# ============================================
+auth:
+  # Signing in with a username and password. false: single sign-on only
+  localLogin: "true"
+  # Hours a sign-in lasts. There is no renewal: the user signs in again afterwards
+  sessionTtlHours: "8"
+  # Single sign-on with an OpenID Connect identity provider. Register <nemesis.url>api/auth/oidc/callback as the
+  # redirect URI there, and allow the provider's host in egressProxy.allow.sso. Users are matched by the provider's
+  # issuer and subject (never by name or email); the first sign-in creates the user.
+  oidc:
+    # The provider's issuer URL, e.g. "https://idp.example.com/realms/nemesis". Empty: single sign-on is off
+    issuerUrl: ""
+    clientId: ""
+    # The client secret is credentials.oidcClientSecret (empty: a public client, which uses PKCE alone)
+    # The sign-in page says "Sign in with <displayName>"
+    displayName: "single sign-on"
+    scopes: "openid profile email"
+    # The ID token claim listing the user's groups
+    groupsClaim: "groups"
+    # JSON object of group name -> Nemesis role name, e.g. '{"nemesis-admins": "Admin", "nemesis-operators": "Operator"}'.
+    # Set: the provider decides the role at every sign-in (the first entry that matches wins, so list the most
+    # privileged first; no match, no role). Empty: roles are assigned in Nemesis
+    groupRoleMap: ""
+    # Only members of this group may sign in (empty: anyone the provider signs in)
+    requiredGroup: ""
+    # false: only users who already signed in once may sign in
+    autoProvision: "true"
+    # Accept access tokens the provider issued for this API (audience apiAudience) as a way to call it, next to the
+    # tokens Nemesis issues. The token says who is calling; their role and projects are the Nemesis user's.
+    # apiAudience must differ from clientId
+    acceptAccessTokens: "false"
+    apiAudience: "nemesis-api"
 
 # ============================================
 # Nemesis settings
@@ -764,6 +819,13 @@ egressProxy:
     # Microsoft's public store (seeded and enabled by default) and the Azure blob shards it redirects downloads to:
     # exactly the storage accounts that exist (vsblobprodscussu1shard1-24, vsblobprodscussu5shard1-90)
     symbols: 'msdl.microsoft.com,~^vsblobprodscussu(1shard([1-9]|1[0-9]|2[0-4])|5shard([1-9]|[1-8][0-9]|90))\.blob\.core\.windows\.net$'
+    # The identity provider web-api signs users in with (auth.oidc.issuerUrl): its host, and the hosts of its token
+    # and key endpoints when they differ, e.g. "idp.example.com"
+    sso: ""
+    # The connectors an admin adds under Access > Connectors (outside services the chatbot can call): each connector's
+    # host, and its authorization server's host when that differs, e.g. "mcp.example.com,auth.example.com". Empty:
+    # no connector is reachable
+    connectors: ""
     # An external object store (storage.backend "s3"): exact host names or IPv4 addresses only (default: the endpoint's
     # host)
     storage: ""

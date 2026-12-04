@@ -7,7 +7,9 @@ def isolated_deployment_state(request, tmp_path, monkeypatch):
     deployment-command tests independent of the machine (4 CPUs -> 1 replica, the behaviour before replicas) and out
     of the real state directory."""
     monkeypatch.setenv("NEMESIS_CPUS", "4")
-    # submit/monitor require the Nemesis password (no public default any more)
+    # submit/monitor require a Nemesis API token
+    monkeypatch.setenv("NEMESIS_API_TOKEN", "nem_test-token")
+    # nemesis-ctl requires the first administrator's password (no public default)
     monkeypatch.setenv("NEMESIS_PASSWORD", "test-password")
     # ... and the user (no default either: env.example sets it)
     monkeypatch.setenv("NEMESIS_USER", "nemesis")

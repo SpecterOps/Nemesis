@@ -29,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `YARA_MAX_MATCHES_PER_PATTERN` (default 10000)
 - Helm: NetworkPolicies, a ServiceAccount per app, `fileEnrichment.extraEnv`
 - Opt-in smoke test suite (`tests/smoke`)
+- User accounts with sign-in, roles and permissions: built-in Operator, Manager and Admin roles plus custom roles ([docs](docs/authentication.md))
+- Projects with assigned members; a user sees only their projects' data, in the UI, the API and GraphQL
+- Single sign-on with any OpenID Connect provider, with optional group-to-role mapping; a development Keycloak in `infra/keyclock`
+- API tokens (optionally limited to projects) and service accounts for the CLI, C2 connectors and scripts
+- Optional acceptance of access tokens issued by the identity provider (`OIDC_ACCEPT_ACCESS_TOKENS`)
+- Connectors: the chatbot can use outside MCP servers as the asking user (OAuth or a pasted token)
 
 ### Changed
 
@@ -48,11 +54,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Grafana Alloy replaces Promtail; neither Alloy nor Traefik mounts the Docker socket
 - Dapr 1.19.2, Debian 13, Java 21, Node 24, Go 1.27, .NET 11, Tika 4.2.0, Titus v1.3.0, Traefik v3.8.0, Gotenberg 9.9.0 and other upgrades
 - Workflow, database and UI performance work
+- CLI `submit`/`monitor` and the C2 connectors authenticate with an API token (`--token` / `NEMESIS_API_TOKEN`) and need `--project`; basic-auth credentials are no longer accepted
+- A project must be created (Access > Projects) before data is submitted to it
+- `NEMESIS_USER`/`NEMESIS_PASSWORD` is the first administrator account; proxy basic auth now guards only the operations tools
+- AI agents act with the access of the user who started them; automatic triage is recorded as `triage-agent`
+- GraphQL clients send a session or API token; `username` fields are set by the server
 
 ### Removed
 
 - Default `n:n` login, shipped TLS key and default passwords
 - `tools/tests` scripts, `/llm_enrichments` route, `file_enriched` topic, unused env vars, unrouted Agents and Titus pages
+- External `/mcp` endpoint and `tools/mcp_bridge.py` (not available for now)
+- Self-declared username and free-text project prompt in the UI
 
 ### Fixed
 
@@ -80,6 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Crafted files can no longer hang or exhaust enrichment (archive, decompression-bomb, KDF and ReDoS limits)
 - Helm: no ServiceAccount reads Secrets; pods don't mount API tokens
 - Debug ports bind to localhost; `.env` stays out of the frontend; SVG previews open as text
+- Every API route requires a signed-in user and a permission; Hasura no longer serves unauthenticated requests
+- Project access is enforced in the database (row-level security) for the API and by the same rule in Hasura
 - Other audit and Dependabot fixes
 
 ## [2.2.3]

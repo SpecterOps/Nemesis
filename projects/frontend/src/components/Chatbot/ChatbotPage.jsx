@@ -1,3 +1,4 @@
+import { apiFetch } from '@/utils/api';
 import { AlertCircle, Bot, Send, Settings as SettingsIcon, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import ExampleQueries from './ExampleQueries';
@@ -69,7 +70,7 @@ const ChatbotPage = () => {
 
   const fetchSpendData = async () => {
     try {
-      const response = await fetch('/api/agents/spend-data');
+      const response = await apiFetch('/api/agents/spend-data');
       if (!response.ok) throw new Error('Network response error');
       const result = await response.json();
 
@@ -97,7 +98,7 @@ const ChatbotPage = () => {
         `
       };
 
-      const response = await fetch('/hasura/v1/graphql', {
+      const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -169,7 +170,7 @@ const ChatbotPage = () => {
         variables: { prompt: systemPrompt }
       };
 
-      const response = await fetch('/hasura/v1/graphql', {
+      const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -209,7 +210,7 @@ const ChatbotPage = () => {
     abortControllerRef.current = new AbortController();
 
     try {
-      const response = await fetch('/api/chatbot/stream', {
+      const response = await apiFetch('/api/chatbot/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

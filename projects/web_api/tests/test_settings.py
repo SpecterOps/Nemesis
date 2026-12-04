@@ -47,3 +47,85 @@ def test_mistyped_names():
     assert service_env_hints(Settings, {"DEFAULT_EXPIRATION_DAY": "3"}) == [
         "DEFAULT_EXPIRATION_DAY is not read: did you mean DEFAULT_EXPIRATION_DAYS?"
     ]
+
+
+# --- signing in ----------------------------------------------------------------------------------------------
+
+SSO_NAMES = ("NEMESIS_URL", "OIDC_ISSUER_URL", "OIDC_CLIENT_ID", "OIDC_GROUP_ROLE_MAP", "OIDC_AUTO_PROVISION")
+
+
+@pytest.fixture
+def sso_env(monkeypatch):
+    for name in SSO_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+def test_single_sign_on_is_off_by_default(sso_env):
+    s = load_settings(Settings)
+    assert not s.sso_enabled and s.group_roles == {} and s.oidc_auto_provision is True
+    assert s.oidc_scopes == "openid profile email" and s.oidc_groups_claim == "groups" and s.oidc_proxy_url == ""
+
+
+def test_an_issuer_switches_single_sign_on_on_and_needs_a_client_id(sso_env):
+    sso_env.setenv("OIDC_ISSUER_URL", "https://idp.example.test/realms/dev")
+    with pytest.raises(SettingsError, match="OIDC_CLIENT_ID is required"):
+        load_settings(Settings)
+    sso_env.setenv("OIDC_CLIENT_ID", "nemesis")
+    assert load_settings(Settings).sso_enabled
+
+
+def test_the_group_role_map_keeps_its_order(sso_env):
+    sso_env.setenv("OIDC_GROUP_ROLE_MAP", '{"nemesis-admins": "Admin", "nemesis-operators": "Operator"}')
+    assert list(load_settings(Settings).group_roles.items()) == [
+        ("nemesis-admins", "Admin"),
+        ("nemesis-operators", "Operator"),
+    ]
+
+
+@pytest.mark.parametrize("value", ["admins=Admin", '["Admin"]', '{"admins": 1}', '{"admins": ""}'])
+def test_a_malformed_group_role_map_stops_the_service(sso_env, value):
+    sso_env.setenv("OIDC_GROUP_ROLE_MAP", value)
+    with pytest.raises(SettingsError, match="OIDC_GROUP_ROLE_MAP"):
+        load_settings(Settings)
+
+
+@pytest.mark.parametrize("value", ["https://nemesis.example.test", "https://nemesis.example.test//"])
+def test_the_public_url_ends_with_one_slash(sso_env, value):
+    sso_env.setenv("NEMESIS_URL", value)
+    assert load_settings(Settings).nemesis_url == "https://nemesis.example.test/"
+
+
+# --- access tokens from the identity provider ----------------------------------------------------------------
+
+
+def test_provider_access_tokens_are_refused_by_default(monkeypatch):
+    for name in ("OIDC_ACCEPT_ACCESS_TOKENS", "OIDC_API_AUDIENCE"):
+        monkeypatch.delenv(name, raising=False)
+    s = load_settings(Settings)
+    assert s.oidc_accept_access_tokens is False and s.oidc_api_audience == "nemesis-api"
+
+
+def test_accepting_access_tokens_needs_a_provider(monkeypatch):
+    monkeypatch.setenv("OIDC_ACCEPT_ACCESS_TOKENS", "true")
+    monkeypatch.setenv("OIDC_ISSUER_URL", "")
+    with pytest.raises(SettingsError, match="OIDC_ISSUER_URL"):
+        load_settings(Settings)
+
+
+@pytest.mark.parametrize("audience", ["  ", "nemesis"])  # an empty value means the default
+def test_the_api_audience_must_differ_from_the_client_id(monkeypatch, audience):
+    monkeypatch.setenv("OIDC_ACCEPT_ACCESS_TOKENS", "true")
+    monkeypatch.setenv("OIDC_ISSUER_URL", "https://idp.example.test/realms/dev")
+    monkeypatch.setenv("OIDC_CLIENT_ID", "nemesis")
+    monkeypatch.setenv("OIDC_API_AUDIENCE", audience)
+    with pytest.raises(SettingsError, match="OIDC_API_AUDIENCE"):
+        load_settings(Settings)
+
+
+def test_the_audience_is_not_checked_while_access_tokens_are_off(monkeypatch):
+    monkeypatch.setenv("OIDC_ACCEPT_ACCESS_TOKENS", "false")
+    monkeypatch.setenv("OIDC_ISSUER_URL", "https://idp.example.test/realms/dev")
+    monkeypatch.setenv("OIDC_CLIENT_ID", "nemesis")
+    monkeypatch.setenv("OIDC_API_AUDIENCE", "nemesis")
+    assert load_settings(Settings).oidc_accept_access_tokens is False

@@ -1,0 +1,93 @@
+"""Every web-api route states who may call it, and enforces it.
+
+These run over the real app's route table, so a route added later is covered without touching this file.
+"""
+
+import re
+
+import pytest
+from auth_helpers import make_principal, signed_in_as
+from common.auth.deps import _is_internal, _is_public, route_permissions, unprotected_routes
+from common.auth.permissions import Permission
+from fastapi.routing import APIRoute
+from web_api.main import app
+
+# Routes anyone can call without signing in. Adding to this list is a decision to make in review.
+PUBLIC = {
+    ("HEAD", "/healthz"),
+    ("GET", "/auth/config"),
+    ("POST", "/auth/login"),
+    ("GET", "/auth/oidc/login"),
+    ("GET", "/auth/oidc/callback"),
+    ("POST", "/auth/sso/token"),  # takes the one-time code of a completed sign-on
+    ("GET", "/connectors/oauth/callback"),  # the browser returns by navigation; the state says whose it is
+    ("GET", "/auth/hasura"),  # authenticates the caller itself: Hasura needs 401, never a redirect or 403
+}
+
+
+def routes():
+    return [route for route in app.routes if isinstance(route, APIRoute)]
+
+
+def calls(route: APIRoute):
+    """(method, URL) for each method of ROUTE, with placeholder path parameters."""
+    url = re.sub(r"\{[^}]+\}", "00000000-0000-0000-0000-000000000000", route.path)
+    return [(method, url) for method in sorted(route.methods)]
+
+
+def route_id(route: APIRoute) -> str:
+    return f"{','.join(sorted(route.methods))} {route.path}"
+
+
+def test_every_route_declares_who_may_call_it():
+    assert unprotected_routes(app) == []
+
+
+def test_the_public_routes_are_exactly_the_reviewed_list():
+    public = {(method, route.path) for route in routes() if _is_public(route) for method in route.methods}
+    assert public == PUBLIC
+
+
+def test_internal_routes_are_only_the_dapr_ones():
+    internal = {route.path for route in routes() if _is_internal(route)}
+    assert all(path.startswith(("/dapr/", "/events/")) for path in internal), internal
+    assert internal  # the workflow-completion subscription
+
+
+@pytest.mark.parametrize("route", [r for r in routes() if not _is_public(r)], ids=route_id)
+def test_route_refuses_anonymous_callers(test_client, route, monkeypatch):
+    monkeypatch.setenv("APP_API_TOKEN", "sidecar-secret")
+    with signed_in_as(None):
+        for method, url in calls(route):
+            response = test_client.request(method, url)
+            assert response.status_code == 401, f"{method} {url} answered {response.status_code} without a token"
+
+
+@pytest.mark.parametrize("route", [r for r in routes() if route_permissions(r)], ids=route_id)
+def test_route_refuses_callers_without_its_permission(test_client, route):
+    required = set(route_permissions(route) or ())
+    # Everything except one of the permissions the route needs: still refused
+    for missing in required:
+        with signed_in_as(make_principal(*(set(Permission) - {missing}))):
+            for method, url in calls(route):
+                response = test_client.request(method, url)
+                assert response.status_code == 403, f"{method} {url} answered {response.status_code} without {missing}"
+                assert missing.value in response.json()["detail"]
+
+
+def test_data_wiping_and_account_routes_need_their_own_permissions():
+    """A spot check that the declared permissions are the intended ones for the routes where it matters most."""
+    declared = {
+        (method, route.path): set(route_permissions(route) or ()) for route in routes() for method in route.methods
+    }
+    assert declared[("POST", "/system/cleanup")] == {Permission.SYSTEM_CLEANUP}
+    assert declared[("POST", "/users")] == {Permission.USERS_MANAGE}
+    assert declared[("PATCH", "/users/{user_id}")] == {Permission.USERS_MANAGE}
+    assert declared[("POST", "/roles")] == {Permission.ROLES_MANAGE}
+    assert declared[("POST", "/files")] == {Permission.FILES_UPLOAD}
+    assert declared[("GET", "/files/{object_id}")] == {Permission.FILES_READ}
+    assert declared[("POST", "/chatbot/stream")] == {Permission.CHATBOT_USE}
+    assert declared[("POST", "/enrichments/{enrichment_name}/bulk")] == {
+        Permission.ENRICHMENTS_RUN,
+        Permission.PROJECTS_ACCESS_ALL,
+    }

@@ -2,24 +2,39 @@
 # internet-facing container, even a read-only socket mount would allow starting containers, i.e. root on the
 # host); services are reached by their Compose service name instead of container labels.
 #
+# Two kinds of route:
+# - Nemesis itself (the UI, /api, and the GraphQL endpoint under /hasura) has no login here: users sign in to
+#   Nemesis (docs/authentication.md), and web-api and Hasura refuse every request without a valid session or API
+#   token.
+# - The operations tools (Hasura's console and admin APIs, RabbitMQ, Jupyter, Grafana, Prometheus, Jaeger, LiteLLM,
+#   Phoenix) know nothing of Nemesis users and see every project's data. They keep the `auth` middleware: HTTP basic
+#   auth with the infrastructure login (auth.yml).
+#
 # Routes for services in a profile that isn't running (jupyter, monitoring, llm) answer 502 Bad Gateway, behind
-# the Nemesis login like everything else. Middlewares are in auth.yml, rabbitmq.yml and cross-site.yml;
-# the RabbitMQ UI routers are in rabbitmq.yml (they derive a value from RABBITMQ_PASSWORD).
+# the infrastructure login. Middlewares are in auth.yml, rabbitmq.yml and cross-site.yml; the RabbitMQ UI routers
+# are in rabbitmq.yml (they derive a value from RABBITMQ_PASSWORD).
 http:
   routers:
     frontend:
       rule: PathPrefix(`/`)
       entryPoints: [websecure]
       tls: {}
-      middlewares: [auth]
       service: frontend
     web-api:
       rule: PathPrefix(`/api`)
       entryPoints: [websecure]
       tls: {}
-      middlewares: [auth]
       service: web-api
+    # The GraphQL endpoint (queries and subscriptions): Hasura asks web-api who each caller is
     hasura:
+      rule: PathPrefix(`/hasura/v1/graphql`)
+      entryPoints: [websecure]
+      tls: {}
+      middlewares: [hasura-stripprefix]
+      service: hasura
+    # Everything else Hasura serves (the console, the metadata and schema APIs) is for operators: the
+    # infrastructure login here, then Hasura's admin secret. (The longer rule above wins for the endpoint.)
+    hasura-admin:
       rule: PathPrefix(`/hasura`)
       entryPoints: [websecure]
       tls: {}
@@ -53,12 +68,6 @@ http:
       middlewares: [auth]
       service: prometheus
     # --profile llm
-    mcp:
-      rule: PathPrefix(`/mcp`)
-      entryPoints: [websecure]
-      tls: {}
-      middlewares: [auth]
-      service: mcp
     litellm:
       rule: PathPrefix(`/llm`)
       entryPoints: [websecure]
@@ -105,9 +114,6 @@ http:
     prometheus:
       loadBalancer:
         servers: [{url: "http://prometheus:9090"}]
-    mcp:
-      loadBalancer:
-        servers: [{url: "http://agents:5000"}]
     litellm:
       loadBalancer:
         servers: [{url: "http://litellm:4000"}]

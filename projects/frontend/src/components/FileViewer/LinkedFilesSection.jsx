@@ -1,3 +1,4 @@
+import { apiFetch } from '@/utils/api';
 import {
   Card,
   CardContent,
@@ -22,7 +23,8 @@ const getRelationshipDirection = (linking, currentPath) => {
   return linking.file_path_1.toLowerCase() === currentPath.toLowerCase() ? 'outbound' : 'inbound';
 };
 
-const LinkedFilesSection = ({ filePath, source }) => {
+// Links and listings belong to one project: the same source name in another project is a different host
+const LinkedFilesSection = ({ filePath, source, project }) => {
   const [linkedFiles, setLinkedFiles] = useState([]);
   const [totalLinkings, setTotalLinkings] = useState(0);
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE);
@@ -35,7 +37,7 @@ const LinkedFilesSection = ({ filePath, source }) => {
   const navigate = useNavigate();
 
   useEffect(() => {
-    if (!filePath || !source) return;
+    if (!filePath || !source || !project) return;
 
     const fetchLinkedFiles = async () => {
       try {
@@ -60,6 +62,7 @@ const LinkedFilesSection = ({ filePath, source }) => {
             limit: MAX_LINKINGS,
             where: {
               _and: [
+                { project: { _eq: project } },
                 { source: { _eq: source } },
                 { _or: [
                   { file_path_1: { _eq: filePath } },
@@ -70,7 +73,7 @@ const LinkedFilesSection = ({ filePath, source }) => {
           }
         };
 
-        const response = await fetch('/hasura/v1/graphql', {
+        const response = await apiFetch('/hasura/v1/graphql', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -103,7 +106,7 @@ const LinkedFilesSection = ({ filePath, source }) => {
     };
 
     fetchLinkedFiles();
-  }, [filePath, source]);
+  }, [filePath, source, project]);
 
   // Group linked files by path to merge entries with different directions (case-insensitive)
   const groupedFiles = useMemo(() => {
@@ -145,16 +148,17 @@ const LinkedFilesSection = ({ filePath, source }) => {
     let done = false;
     (async () => {
       try {
-        const statusResponse = await fetch('/hasura/v1/graphql', {
+        const statusResponse = await apiFetch('/hasura/v1/graphql', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({
             query: `
-              query GetFileStatuses($paths: [String!]!, $source: String!) {
+              query GetFileStatuses($paths: [String!]!, $source: String!, $project: String!) {
                 file_listings(where: {
                   _and: [
+                    { project: { _eq: $project } },
                     { source: { _eq: $source } },
                     { path_lower: { _in: $paths } }
                   ]
@@ -165,7 +169,7 @@ const LinkedFilesSection = ({ filePath, source }) => {
                 }
               }
             `,
-            variables: { paths, source }
+            variables: { paths, source, project }
           })
         });
         if (!statusResponse.ok || cancelled) return;
@@ -196,7 +200,7 @@ const LinkedFilesSection = ({ filePath, source }) => {
       // allow a retry if this request was abandoned before it completed
       if (!done) paths.forEach(p => statusRequestedRef.current.delete(p));
     };
-  }, [visibleGroups, source]);
+  }, [visibleGroups, source, project]);
 
   const handleFileClick = async (targetPath, linkInfo) => {
     try {
@@ -233,7 +237,7 @@ const LinkedFilesSection = ({ filePath, source }) => {
         variables: { linkingId: linkingToDelete }
       };
 
-      const response = await fetch('/hasura/v1/graphql', {
+      const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

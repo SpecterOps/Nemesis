@@ -125,7 +125,7 @@ service = find(lan, "Service", "egress-proxy")
 check("lan: the proxy Service exposes the storage listener", 3129 in [port["port"] for port in service["spec"]["ports"]])
 ingress = proxy_ingress(lan)
 check("lan: every S3 client (and only they) reaches the storage listener", ingress.get(3129) == sorted(S3_CLIENTS))
-check("lan: the other proxy clients keep 3128", "alerting" in ingress[3128] and "web-api" not in ingress[3128])
+check("lan: the other proxy clients keep 3128", "alerting" in ingress[3128] and "file-enrichment" not in ingress[3128])
 egress = proxy_egress(lan)
 check("lan: the proxy may reach private addresses only on the storage ports",
       len(egress) == 2 and "10.0.0.0/8" in egress[0][0] and egress[1][1] == [9000] and "10.0.0.0/8" not in egress[1][0]

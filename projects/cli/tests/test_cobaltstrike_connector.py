@@ -18,7 +18,7 @@ MODULE = "nemesis_cli.cobaltstrike_connector.cobaltstrike_connector"
 @pytest.fixture
 def config():
     return Config(
-        nemesis={"url": "https://nemesis.local", "credential": {"username": "n", "password": "n"}},
+        nemesis={"url": "https://nemesis.local", "credential": {"token": "nem_test"}},
         cobaltstrike=[
             {
                 "url": "https://cs.local:50443",

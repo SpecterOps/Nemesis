@@ -1,3 +1,4 @@
+import { apiFetch } from '@/utils/api';
 import { AlertTriangle, ChevronDown, FileText, Filter, Loader2, Search } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -245,7 +246,7 @@ const DocumentSearch = () => {
           }
         };
 
-        const response = await fetch('/hasura/v1/graphql', {
+        const response = await apiFetch('/hasura/v1/graphql', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',

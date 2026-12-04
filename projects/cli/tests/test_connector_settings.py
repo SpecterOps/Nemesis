@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from nemesis_cli.config import env_prefix, load_config
+from nemesis_cli.config import NEMESIS_TOKEN_HELP, env_prefix, load_config
 from nemesis_cli.main import apply_ignore_cert_errors
 from nemesis_cli.mythic_connector import config as mythic_config
 from pydantic import ValidationError
@@ -135,6 +135,29 @@ def test_mythic_credentials(tmp_path, credential, message):
     path.write_text(yaml.safe_dump(data))
     with pytest.raises(ValidationError, match=message):
         mythic_config.get_settings(str(path))
+
+
+@pytest.mark.parametrize("name", ["mythic", "outflank", "cobaltstrike"])
+def test_a_nemesis_username_and_password_is_refused_with_directions(tmp_path, name):
+    """Nemesis takes an API token; the C2 server's own credential is unaffected."""
+    data = yaml.safe_load((SETTINGS_DIR / f"settings_{name}.yaml").read_text())
+    assert data["nemesis"]["credential"] == {"token": "nem_..."}
+    data["nemesis"]["credential"] = {"username": "nemesis", "password": "p"}
+    path = tmp_path / "c.yaml"
+    path.write_text(yaml.safe_dump(data))
+    with pytest.raises(ValidationError) as error:
+        if name == "mythic":
+            mythic_config.get_settings(str(path))
+        else:
+            load_config(str(path), name)
+    assert NEMESIS_TOKEN_HELP in str(error.value)
+
+
+def test_nemesis_token_from_the_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEMESIS_MYTHIC__NEMESIS__CREDENTIAL__TOKEN", "nem_from_env")
+    monkeypatch.setenv("NEMESIS_OUTFLANK__NEMESIS__CREDENTIAL__TOKEN", "nem_from_env")
+    assert mythic_config.get_settings(sample(tmp_path, "mythic")).nemesis.credential.token == "nem_from_env"
+    assert load_config(sample(tmp_path, "outflank"), "outflank").nemesis.credential.token == "nem_from_env"
 
 
 @pytest.mark.parametrize(

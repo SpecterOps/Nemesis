@@ -1,3 +1,5 @@
+import { apiFetch } from '@/utils/api';
+import ProjectSelect from '@/components/shared/ProjectSelect';
 import { useUser } from '@/contexts/UserContext';
 import { AlertTriangle, Bell, Binary, Bot, Calendar, Database, Edit3, Save, Trash2, User, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -135,13 +137,12 @@ const SettingsPage = () => {
   const {
     username,
     project,
+    setProject,
     dataExpirationDays,
     dataExpirationDate,
-    updateUser,
     updateDataExpiration
   } = useUser();
 
-  const [newUsername, setNewUsername] = useState(username);
   const [newProject, setNewProject] = useState(project);
   const [newExpirationDays, setNewExpirationDays] = useState(dataExpirationDays || '100');
   const [showDatePicker, setShowDatePicker] = useState(false);
@@ -193,7 +194,7 @@ const SettingsPage = () => {
   useEffect(() => {
     const fetchVersionInfo = async () => {
       try {
-        const response = await fetch('/version.json', { cache: 'no-store' });
+        const response = await apiFetch('/version.json', { cache: 'no-store' });
         if (!response.ok || !(response.headers.get('content-type') || '').includes('json')) {
           setVersionUnavailable(true);
           return;
@@ -215,7 +216,7 @@ const SettingsPage = () => {
   useEffect(() => {
     const fetchAlertInfo = async () => {
       try {
-        const response = await fetch('/api/system/apprise-info');
+        const response = await apiFetch('/api/system/apprise-info');
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
         if (data.channels && data.channels.length > 0) {
@@ -234,7 +235,7 @@ const SettingsPage = () => {
   useEffect(() => {
     const fetchAlertSettings = async () => {
       try {
-        const response = await fetch('/hasura/v1/graphql', {
+        const response = await apiFetch('/hasura/v1/graphql', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -291,7 +292,7 @@ const SettingsPage = () => {
         setAgentsLoading(true);
         setAgentsError(null);
 
-        const response = await fetch('/api/agents');
+        const response = await apiFetch('/api/agents');
 
         if (!response.ok) {
           throw new Error('Failed to fetch agents');
@@ -317,7 +318,7 @@ const SettingsPage = () => {
       try {
         setSpendLoading(true);
 
-        const response = await fetch('/api/agents/spend-data');
+        const response = await apiFetch('/api/agents/spend-data');
 
         if (!response.ok) throw new Error('Network response error');
         const result = await response.json();
@@ -349,13 +350,13 @@ const SettingsPage = () => {
     e.preventDefault();
     setError('');
 
-    if (!newUsername.trim() || !newProject.trim()) {
-      setError('Username and project name cannot be empty');
+    if (!newProject) {
+      setError('Select a project');
       return;
     }
 
     try {
-      updateUser(newUsername.trim(), newProject.trim());
+      setProject(newProject);
       setShowSuccess(true);
       setTimeout(() => setShowSuccess(false), 3000);
     } catch {
@@ -384,7 +385,7 @@ const SettingsPage = () => {
     setAlertSettings({ ...alertSettings, alerting_enabled: newValue });
 
     try {
-      const response = await fetch('/hasura/v1/graphql', {
+      const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -434,7 +435,7 @@ const SettingsPage = () => {
     setAlertSettingsError('');
 
     try {
-      const response = await fetch('/hasura/v1/graphql', {
+      const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -517,7 +518,7 @@ const SettingsPage = () => {
 
     try {
       // Call the trigger-cleanup endpoint with "all" option
-      const response = await fetch('/api/system/cleanup', {
+      const response = await apiFetch('/api/system/cleanup', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -568,7 +569,7 @@ const SettingsPage = () => {
         variables: { name: agentName }
       };
 
-      const response = await fetch('/hasura/v1/graphql', {
+      const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -615,7 +616,7 @@ const SettingsPage = () => {
         }
       };
 
-      const response = await fetch('/hasura/v1/graphql', {
+      const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -682,20 +683,12 @@ const SettingsPage = () => {
           <form onSubmit={handleUserSubmit}>
             <div className="space-y-4">
               <div>
-                <label
-                  htmlFor="username"
+                <span
                   className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
                 >
-                  Username
-                </label>
-                <input
-                  id="username"
-                  type="text"
-                  value={newUsername}
-                  onChange={(e) => setNewUsername(e.target.value)}
-                  className="w-full px-3 py-2 border rounded-md dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:focus:ring-blue-400"
-                  placeholder="Enter your username"
-                />
+                  Signed in as
+                </span>
+                <p id="username" className="text-sm text-gray-900 dark:text-gray-100 py-2">{username}</p>
               </div>
 
               <div>
@@ -703,15 +696,13 @@ const SettingsPage = () => {
                   htmlFor="project"
                   className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
                 >
-                  Project Name
+                  Project for new uploads
                 </label>
-                <input
+                <ProjectSelect
                   id="project"
-                  type="text"
                   value={newProject}
-                  onChange={(e) => setNewProject(e.target.value)}
+                  onChange={setNewProject}
                   className="w-full px-3 py-2 border rounded-md dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:focus:ring-blue-400"
-                  placeholder="Enter project name (e.g. ASSESS-123)"
                 />
               </div>
 

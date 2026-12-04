@@ -1,0 +1,167 @@
+import { useState } from 'react';
+
+import { useAuth } from '@/contexts/AuthContext';
+import { apiJson } from '@/utils/api';
+
+import { Button, ErrorNote, Panel, cellClass, formatDate, headClass, inputClass, labelClass, useAction, useRows } from './shared';
+import TokenList from './TokenList';
+
+const EMPTY = { username: '', kind: 'user', display_name: '', email: '', role: '', password: '' };
+
+const UsersTab = () => {
+  const { user: me } = useAuth();
+  const users = useRows('/api/users');
+  const roles = useRows('/api/roles');
+  const [form, setForm] = useState(EMPTY);
+  const [tokensFor, setTokensFor] = useState(/** @type {string | null} */ (null));
+  const action = useAction();
+
+  const set = (field) => (e) => setForm((f) => ({ ...f, [field]: e.target.value }));
+
+  const create = async (e) => {
+    e.preventDefault();
+    const ok = await action.run(async () => {
+      const body = { username: form.username.trim(), kind: form.kind, display_name: form.display_name.trim() };
+      if (form.email.trim()) body.email = form.email.trim();
+      if (form.role) body.role = form.role;
+      if (form.kind === 'user' && form.password) body.password = form.password;
+      await apiJson('/api/users', { method: 'POST', body });
+      await users.reload();
+    });
+    if (ok) setForm(EMPTY);
+  };
+
+  const update = (id, body) =>
+    action.run(async () => {
+      await apiJson(`/api/users/${id}`, { method: 'PATCH', body });
+      await users.reload();
+    });
+
+  const resetPassword = (u) => {
+    const password = window.prompt(`New password for ${u.username} (at least 12 characters). Their sessions are ended.`);
+    if (password) update(u.id, { password });
+  };
+
+  const remove = (u) => {
+    if (!window.confirm(`Delete ${u.username}? Their sessions and API tokens stop working.`)) return;
+    action.run(async () => {
+      await apiJson(`/api/users/${u.id}`, { method: 'DELETE' });
+      await users.reload();
+    });
+  };
+
+  return (
+    <div className="space-y-4">
+      <Panel title="New account">
+        <form onSubmit={create} className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+          <div>
+            <label htmlFor="user-kind" className={labelClass}>Kind</label>
+            <select id="user-kind" value={form.kind} onChange={set('kind')} className={inputClass}>
+              <option value="user">Person</option>
+              <option value="service">Service account (API tokens only)</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="user-username" className={labelClass}>Username</label>
+            <input id="user-username" value={form.username} onChange={set('username')} className={inputClass} required maxLength={255} autoComplete="off" />
+          </div>
+          <div>
+            <label htmlFor="user-display" className={labelClass}>Display name</label>
+            <input id="user-display" value={form.display_name} onChange={set('display_name')} className={inputClass} maxLength={255} />
+          </div>
+          <div>
+            <label htmlFor="user-email" className={labelClass}>Email</label>
+            <input id="user-email" type="email" value={form.email} onChange={set('email')} className={inputClass} maxLength={320} />
+          </div>
+          <div>
+            <label htmlFor="user-role" className={labelClass}>Role</label>
+            <select id="user-role" value={form.role} onChange={set('role')} className={inputClass}>
+              <option value="">No role (no access)</option>
+              {roles.rows.map((r) => <option key={r.id} value={r.name}>{r.name}</option>)}
+            </select>
+          </div>
+          {form.kind === 'user' && (
+            <div>
+              <label htmlFor="user-password" className={labelClass}>Password (leave empty for single sign-on only)</label>
+              <input id="user-password" type="password" value={form.password} onChange={set('password')} className={inputClass} minLength={12} autoComplete="new-password" />
+            </div>
+          )}
+          <div>
+            <Button kind="primary" type="submit" disabled={action.busy || !form.username.trim()}>Create</Button>
+          </div>
+        </form>
+      </Panel>
+
+      <Panel title="Accounts">
+        <ErrorNote>{action.error || users.error || roles.error}</ErrorNote>
+        <div className="overflow-x-auto">
+          <table className="min-w-full">
+            <thead>
+              <tr>
+                <th className={headClass}>Account</th>
+                <th className={headClass}>Role</th>
+                <th className={headClass}>Signs in with</th>
+                <th className={headClass}>Last sign-in</th>
+                <th className={headClass}><span className="sr-only">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody className="divide-y dark:divide-gray-700">
+              {users.rows.map((u) => {
+                const self = u.id === me?.id;
+                return (
+                  <tr key={u.id} className={u.disabled ? 'opacity-60' : ''}>
+                    <td className={cellClass}>
+                      <span className="font-medium">{u.username}</span>{self && ' (you)'}
+                      <div className="text-xs text-gray-500 dark:text-gray-400">
+                        {[u.display_name, u.email, u.kind === 'service' && 'service account', u.disabled && 'disabled', u.locked && 'locked after failed sign-ins']
+                          .filter(Boolean).join(' · ')}
+                      </div>
+                    </td>
+                    <td className={cellClass}>
+                      <select
+                        aria-label={`Role of ${u.username}`}
+                        value={u.role ?? ''}
+                        disabled={self || action.busy}
+                        onChange={(e) => update(u.id, { role: e.target.value || null })}
+                        className={inputClass}
+                      >
+                        <option value="">No role</option>
+                        {roles.rows.map((r) => <option key={r.id} value={r.name}>{r.name}</option>)}
+                      </select>
+                    </td>
+                    <td className={cellClass}>
+                      {u.kind === 'service' ? 'API tokens' : [u.has_password && 'password', u.sso && 'single sign-on'].filter(Boolean).join(', ') || 'nothing yet'}
+                    </td>
+                    <td className={cellClass}>{formatDate(u.last_login_at)}</td>
+                    <td className={`${cellClass} text-right whitespace-nowrap space-x-2`}>
+                      {u.kind === 'service' && (
+                        <Button onClick={() => setTokensFor(tokensFor === u.id ? null : u.id)} aria-expanded={tokensFor === u.id}>Tokens</Button>
+                      )}
+                      {u.kind === 'user' && !self && <Button disabled={action.busy} onClick={() => resetPassword(u)}>Set password</Button>}
+                      {!self && (
+                        <>
+                          <Button disabled={action.busy} onClick={() => update(u.id, { disabled: !u.disabled })}>
+                            {u.disabled ? 'Enable' : 'Disable'}
+                          </Button>
+                          <Button kind="danger" disabled={action.busy} onClick={() => remove(u)}>Delete</Button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </Panel>
+
+      {tokensFor && (
+        <Panel title={`API tokens of ${users.rows.find((u) => u.id === tokensFor)?.username ?? 'the service account'}`}>
+          <TokenList key={tokensFor} path={`/api/users/${tokensFor}/tokens`} />
+        </Panel>
+      )}
+    </div>
+  );
+};
+
+export default UsersTab;

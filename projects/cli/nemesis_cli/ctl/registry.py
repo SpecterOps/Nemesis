@@ -41,8 +41,21 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("NEMESIS_URL", "access", "url", TEXT),
     Setting("NEMESIS_PORT", "access", "port", INT, minimum=1, maximum=65535),
     Setting("NEMESIS_USER", "access", "user", TEXT),
+    Setting("NEMESIS_LOCAL_LOGIN", "access", "local_login", BOOL),
+    Setting("NEMESIS_SESSION_TTL_HOURS", "access", "session_ttl_hours", INT, minimum=1),
     Setting("BASIC_AUTH_USERS", "access", "basic_auth_users", LIST, empty_ok=True),
     Setting("EXTERNAL_HOST", "access", "grafana_host", TEXT),
+    # [sso]
+    Setting("OIDC_ISSUER_URL", "sso", "issuer_url", TEXT, empty_ok=True),
+    Setting("OIDC_CLIENT_ID", "sso", "client_id", TEXT, empty_ok=True),
+    Setting("OIDC_DISPLAY_NAME", "sso", "display_name", TEXT),
+    Setting("OIDC_SCOPES", "sso", "scopes", TEXT),
+    Setting("OIDC_GROUPS_CLAIM", "sso", "groups_claim", TEXT),
+    Setting("OIDC_GROUP_ROLE_MAP", "sso", "group_role_map", TEXT, empty_ok=True),
+    Setting("OIDC_REQUIRED_GROUP", "sso", "required_group", TEXT, empty_ok=True),
+    Setting("OIDC_AUTO_PROVISION", "sso", "auto_provision", BOOL),
+    Setting("OIDC_ACCEPT_ACCESS_TOKENS", "sso", "accept_access_tokens", BOOL),
+    Setting("OIDC_API_AUDIENCE", "sso", "api_audience", TEXT),
     # [logging]
     Setting("LOG_LEVEL", "logging", "level", CHOICE, choices=_LOG_LEVELS),
     Setting("DAPR_LOG_LEVEL", "logging", "dapr", CHOICE, choices=_DAPR_LOG_LEVELS),
@@ -129,7 +142,7 @@ def keys_of(table: str) -> dict[str, Setting]:
 
 
 # Secrets: generated into .env on the first start (env.example's <N_CHAR_RANDOM_STRING> values), or set in
-# nemesis.toml's [secrets] table (key: the variable's name in lower case), which wins. AWS_* have no generated value:
+# nemesis.toml's [secrets] table (key: the variable's name in lower case), which wins. AWS_* and OIDC_CLIENT_SECRET have no generated value:
 # empty unless set.
 SECRETS: tuple[str, ...] = (
     "NEMESIS_PASSWORD",
@@ -137,6 +150,8 @@ SECRETS: tuple[str, ...] = (
     "RABBITMQ_PASSWORD",
     "POSTGRES_PASSWORD",
     "CHATBOT_DB_PASSWORD",
+    "NEMESIS_API_DB_PASSWORD",
+    "NEMESIS_SECRETS_KEY",
     "HASURA_ADMIN_SECRET",
     "DAPR_API_TOKEN",
     "LITELLM_ADMIN_PASSWORD",
@@ -146,12 +161,15 @@ SECRETS: tuple[str, ...] = (
     "EGRESS_PROXY_TITUS_PASSWORD",
     "EGRESS_PROXY_JUPYTER_PASSWORD",
     "EGRESS_PROXY_SYMBOLS_PASSWORD",
+    "EGRESS_PROXY_SSO_PASSWORD",
+    "EGRESS_PROXY_CONNECTORS_PASSWORD",
     "EGRESS_PROXY_STORAGE_PASSWORD",
     "JUPYTER_PASSWORD",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
+    "OIDC_CLIENT_SECRET",
 )
-OPTIONAL_SECRETS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")  # empty unless set
+OPTIONAL_SECRETS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "OIDC_CLIENT_SECRET")  # empty unless set
 
 
 def check(setting: Setting, value: object) -> str | None:

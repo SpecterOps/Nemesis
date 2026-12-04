@@ -166,11 +166,12 @@ class FileLinkingEngine:
 
         return True
 
-    async def _resolve_backward(self, source: str, linked_path: str) -> tuple[str, FileListingStatus]:
+    async def _resolve_backward(self, project: str, source: str, linked_path: str) -> tuple[str, FileListingStatus]:
         """
         Perform backward resolution: check if a placeholder path has a matching real file.
 
         Args:
+            project: Project the file belongs to
             source: Source identifier
             linked_path: Path that may contain placeholders
 
@@ -184,7 +185,9 @@ class FileLinkingEngine:
 
         if "<" in linked_path and ">" in linked_path:
             try:
-                resolved_path = await self.placeholder_resolver.try_resolve_placeholder_path(source, linked_path)
+                resolved_path = await self.placeholder_resolver.try_resolve_placeholder_path(
+                    project, source, linked_path
+                )
                 if resolved_path:
                     logger.info(
                         "Backward resolution: found existing file for placeholder",
@@ -204,13 +207,14 @@ class FileLinkingEngine:
 
         return final_path, status
 
-    async def _resolve_forward_for_table(self, source: str, real_path: str, table_name: str) -> None:
+    async def _resolve_forward_for_table(self, project: str, source: str, real_path: str, table_name: str) -> None:
         """
         Perform forward resolution for a specific table: check if a real path matches placeholders.
 
         Resolves ALL matching placeholders, not just the first one.
 
         Args:
+            project: Project the file belongs to
             source: Source identifier
             real_path: The real file path (no placeholders)
             table_name: Either "file_listings" or "file_linkings"
@@ -220,7 +224,7 @@ class FileLinkingEngine:
             return
 
         try:
-            placeholder_entries = await self.db_service.get_placeholder_entries(source)
+            placeholder_entries = await self.db_service.get_placeholder_entries(project, source)
 
             for entry in placeholder_entries:
                 if entry["table_name"] != table_name:
@@ -246,9 +250,9 @@ class FileLinkingEngine:
 
                     # Update the placeholder in the appropriate table
                     if table_name == "file_listings":
-                        await self.db_service.update_file_listing_path(source, placeholder_path, resolved_path)
+                        await self.db_service.update_file_listing_path(project, source, placeholder_path, resolved_path)
                     elif table_name == "file_linkings":
-                        await self.db_service.update_file_linking_path(source, placeholder_path, resolved_path)
+                        await self.db_service.update_file_linking_path(project, source, placeholder_path, resolved_path)
                     # Continue checking other placeholders (no break)
 
         except Exception as e:
@@ -314,6 +318,7 @@ class FileLinkingEngine:
 
         linkings_created = 0
         file_path = file_enriched.path
+        project = file_enriched.project
 
         if file_enriched.source:
             source = file_enriched.source
@@ -340,10 +345,11 @@ class FileLinkingEngine:
         # IMPORTANT: Do this BEFORE add_file_listing so the placeholder gets updated first,
         # then add_file_listing will find the updated row and not create a duplicate
         # NOTE: No transaction wrapper to avoid deadlocks during concurrent processing
-        await self._resolve_forward_for_table(source, file_path, "file_listings")
-        await self._resolve_forward_for_table(source, file_path, "file_linkings")
+        await self._resolve_forward_for_table(project, source, file_path, "file_listings")
+        await self._resolve_forward_for_table(project, source, file_path, "file_linkings")
 
         await self.db_service.add_file_listing(
+            project=project,
             source=source,
             path=file_path,
             status=FileListingStatus.COLLECTED,
@@ -366,10 +372,11 @@ class FileLinkingEngine:
 
                                 # Backward resolution: If linked_path contains placeholders,
                                 # check if a matching real file already exists
-                                linked_path, status = await self._resolve_backward(source, linked_path)
+                                linked_path, status = await self._resolve_backward(project, source, linked_path)
 
                                 # Add file listing
                                 await self.db_service.add_file_listing(
+                                    project=project,
                                     source=source,
                                     path=linked_path,
                                     status=status,
@@ -378,6 +385,7 @@ class FileLinkingEngine:
                                 # Add file linking
                                 link_type = f"{rule.category}:{linked_file.name}"
                                 await self.db_service.add_file_linking(
+                                    project=project,
                                     source=source,
                                     file_path_1=file_path,
                                     file_path_2=linked_path,
@@ -408,6 +416,7 @@ class FileLinkingEngine:
 
     async def add_programmatic_linking(
         self,
+        project: str,
         source: str,
         source_file_path: str,
         linked_file_paths: list[str],
@@ -425,6 +434,7 @@ class FileLinkingEngine:
         concurrent file processing scenarios.
 
         Args:
+            project: Project the file belongs to
             source: Source identifier
             source_file_path: Path of the file that triggered the linking
             linked_file_paths: List of file paths to link
@@ -439,15 +449,16 @@ class FileLinkingEngine:
         for linked_path in linked_file_paths:
             # Backward resolution: If linked_path contains placeholders,
             # check if a matching real file already exists in file_listings
-            final_linked_path, status = await self._resolve_backward(source, linked_path)
+            final_linked_path, status = await self._resolve_backward(project, source, linked_path)
 
             # Forward resolution: If linked_path is a real path,
             # check if placeholders exist that match it, and resolve them
-            await self._resolve_forward_for_table(source, final_linked_path, "file_linkings")
-            await self._resolve_forward_for_table(source, final_linked_path, "file_listings")
+            await self._resolve_forward_for_table(project, source, final_linked_path, "file_linkings")
+            await self._resolve_forward_for_table(project, source, final_linked_path, "file_listings")
 
             # Add file listing
             await self.db_service.add_file_listing(
+                project=project,
                 source=source,
                 path=final_linked_path,
                 status=status,
@@ -459,6 +470,7 @@ class FileLinkingEngine:
                 full_link_type += f":{collection_reason}"
 
             await self.db_service.add_file_linking(
+                project=project,
                 source=source,
                 file_path_1=source_file_path,
                 file_path_2=final_linked_path,

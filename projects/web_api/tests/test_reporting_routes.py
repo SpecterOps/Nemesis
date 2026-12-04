@@ -269,7 +269,7 @@ def test_system_report_all_sources_when_limit_is_none():
 
 def test_system_report_endpoint_sources_limit(client):
     with (
-        patch("web_api.main.get_db_pool"),
+        patch("web_api.main.user_db"),
         patch("web_api.reporting_routes.get_system_report_data", side_effect=RuntimeError("x")) as mock_report,
     ):
         client.get("/reports/system", params={"sources_limit": 0})
@@ -284,7 +284,7 @@ def test_system_report_endpoint_sources_limit(client):
 
 def test_dashboard_stats_endpoint(client):
     payload = {"files": {"total": 1}, "triage": {"untriaged": 0}}
-    with patch("web_api.main.get_db_pool"), patch("web_api.reporting_routes.get_dashboard_stats", return_value=payload):
+    with patch("web_api.main.user_db"), patch("web_api.reporting_routes.get_dashboard_stats", return_value=payload):
         response = client.get("/reports/dashboard-stats")
     assert response.status_code == 200
     assert response.json() == payload
@@ -292,7 +292,7 @@ def test_dashboard_stats_endpoint(client):
 
 def test_dashboard_stats_endpoint_error(client):
     with (
-        patch("web_api.main.get_db_pool"),
+        patch("web_api.main.user_db"),
         patch("web_api.reporting_routes.get_dashboard_stats", side_effect=RuntimeError("db down")),
     ):
         response = client.get("/reports/dashboard-stats")

@@ -1,0 +1,132 @@
+{
+  "realm": "nemesis-dev",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "groups": [
+    {
+      "name": "nemesis-operators"
+    },
+    {
+      "name": "nemesis-managers"
+    },
+    {
+      "name": "nemesis-admins"
+    }
+  ],
+  "users": [
+    {
+      "username": "dev-operator",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "dev-operator@nemesis.test",
+      "firstName": "Dev",
+      "lastName": "Operator",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "nemesis-dev-only",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/nemesis-operators"
+      ]
+    },
+    {
+      "username": "dev-manager",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "dev-manager@nemesis.test",
+      "firstName": "Dev",
+      "lastName": "Manager",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "nemesis-dev-only",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/nemesis-managers"
+      ]
+    },
+    {
+      "username": "dev-admin",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "dev-admin@nemesis.test",
+      "firstName": "Dev",
+      "lastName": "Admin",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "nemesis-dev-only",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/nemesis-admins"
+      ]
+    },
+    {
+      "username": "dev-outsider",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "dev-outsider@nemesis.test",
+      "firstName": "Dev",
+      "lastName": "Outsider",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "nemesis-dev-only",
+          "temporary": false
+        }
+      ],
+      "groups": []
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "nemesis",
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": [
+        "https://localhost:7443/api/auth/oidc/callback"
+      ],
+      "webOrigins": [
+        "https://localhost:7443"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "claim.name": "groups",
+            "full.path": "false",
+            "id.token.claim": "true",
+            "access.token.claim": "false",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "Nemesis API audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "nemesis-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ]
+}

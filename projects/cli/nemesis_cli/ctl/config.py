@@ -47,7 +47,7 @@ _DEPLOY_KEYS = {
 
 # [egress]: destinations each egress-proxy role may reach (infra/egress-proxy/entrypoint.sh), passed to Compose as
 # EGRESS_PROXY_<ROLE>_ALLOW / EGRESS_PROXY_ALLOWED_PORTS
-EGRESS_ROLES = ("llm", "alerting", "titus", "jupyter", "symbols", "storage")
+EGRESS_ROLES = ("llm", "alerting", "titus", "jupyter", "symbols", "sso", "connectors", "storage")
 _EGRESS_KEYS = {*EGRESS_ROLES, "ports"}
 # The entrypoint's HOST_RE: a host name, "*.domain" (the domain and its subdomains) or "*" (every public destination)
 _LABEL = r"[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?"
@@ -536,13 +536,39 @@ image_tag = "latest"
 # The URL users open Nemesis at, used for links in findings and alerts. Its port must match `port`.
 url = "https://localhost:7443/"
 port = 7443   # the HTTPS port Nemesis listens on
-# The Nemesis login (web UI, API and CLI); the password is generated on the first start (`nemesis config show
-# --secrets` prints it), or set it in [secrets].
+# The first administrator account; its password is generated on the first start (`nemesis config show --secrets`
+# prints it), or set it in [secrets]. Nemesis rewrites this account from these values at every start. Create the
+# other users in the web UI.
 user = "nemesis"
+local_login = true      # false: no password sign-in (single sign-on only)
+session_ttl_hours = 8   # hours a sign-in lasts
 # More users: "user:hash" entries with apr1 (MD5) hashes, e.g. from `openssl passwd -apr1 'asdf'`.
 basic_auth_users = []
 # The Grafana URL's scheme and host (monitoring profile); Grafana is served under <this>/grafana.
 grafana_host = "https://localhost"
+
+# Single sign-on with an OpenID Connect provider (off while issuer_url is empty). Register Nemesis with the provider
+# as a web application (authorization code flow with PKCE) whose redirect URI is <url>api/auth/oidc/callback, and
+# allow the provider's hosts in [egress] sso. Its client secret, if it issued one, goes in [secrets]
+# (oidc_client_secret). A user is matched by the provider's issuer and subject.
+[sso]
+issuer_url = ""                  # the issuer URL (it serves /.well-known/openid-configuration)
+client_id = ""
+display_name = "single sign-on"  # the provider's name on the sign-in button
+scopes = "openid profile email"
+# Roles from the provider's groups: the ID token claim that lists them, and a JSON object of group to role name, e.g.
+# '{"nemesis-admins": "Admin", "nemesis-operators": "Operator"}' (the first entry with a group the user is in gives
+# the role). When it is set, the provider decides the role at every sign-in, and a user in none of its groups has no
+# role. Empty: roles are assigned in Nemesis.
+groups_claim = "groups"
+group_role_map = ""
+required_group = ""              # only members of this group may sign in (empty: every user of the provider)
+auto_provision = true            # false: only users an administrator created for the provider beforehand
+# Accept access tokens the provider issued for this API (their audience is api_audience) as a way to call the API:
+# for other systems that act for a user and hold the provider's tokens. The token says who is calling; their role and
+# projects are the Nemesis user's. api_audience must differ from client_id.
+accept_access_tokens = false
+api_audience = "nemesis-api"
 
 [logging]
 level = "INFO"                    # the Nemesis services: DEBUG, INFO, WARNING or ERROR
@@ -631,6 +657,8 @@ jupyter = ["pypi.org", "files.pythonhosted.org"]
 # Symbol stores: Microsoft's store and the Azure blob shards it redirects downloads to. Remove this key to allow
 # exactly the enabled [symbols] stores' hosts (and Microsoft's shards) instead.
 symbols = ['msdl.microsoft.com', '~^vsblobprodscussu(1shard([1-9]|1[0-9]|2[0-4])|5shard([1-9]|[1-8][0-9]|90))\\.blob\\.core\\.windows\\.net$']
+sso = []                                 # the single sign-on provider ([sso]), e.g. ["login.microsoftonline.com"]
+connectors = []                          # the connectors admins add, and their authorization servers, e.g. ["mcp.example.com"]
 # An external object store ([storage]): exact host names or IPv4 addresses only, and their ports (empty: the
 # endpoint's host and port)
 storage = []
@@ -675,4 +703,5 @@ rabbitmq_user = "nemesis"
 # s3_secret_key = "..."
 # aws_access_key_id = "..."
 # aws_secret_access_key = "..."
+# oidc_client_secret = "..."
 """

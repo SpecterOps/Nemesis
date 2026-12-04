@@ -1,5 +1,11 @@
 // Small helpers for talking to Hasura from pages that don't need a full client.
+//
+// Hasura asks web-api who the caller is on every request, from the same session token the REST API takes: it is
+// sent as a header over HTTP and in the connection parameters of the websocket.
 import { createClient } from 'graphql-ws';
+
+import { apiFetch } from './api.js';
+import { getToken, onSessionChange } from './session.js';
 
 /**
  * POST a GraphQL query to Hasura and return `data`, throwing on HTTP or GraphQL errors.
@@ -8,7 +14,7 @@ import { createClient } from 'graphql-ws';
  * @param {{ signal?: AbortSignal }} [options]
  */
 export async function hasuraQuery(query, variables = {}, { signal } = {}) {
-  const response = await fetch('/hasura/v1/graphql', {
+  const response = await apiFetch('/hasura/v1/graphql', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -25,14 +31,25 @@ export async function hasuraQuery(query, variables = {}, { signal } = {}) {
 let sharedWsClient = null;
 
 /**
- * Lazily-created graphql-ws client shared by the components that use these helpers.
- * graphql-ws is lazy by default: the socket closes when no subscriptions remain.
+ * The one graphql-ws client of the app: every subscription shares its socket. graphql-ws is lazy by default: the
+ * socket closes when no subscriptions remain.
+ *
+ * The token is read when the socket connects. Hasura keeps a socket's identity for as long as it is open, so the
+ * socket is closed whenever the session changes (sign-out, or another user signing in): subscriptions still wanted
+ * reconnect as the new user, and nothing is delivered to a signed-out page.
  */
 export function getHasuraWsClient() {
   if (!sharedWsClient) {
     sharedWsClient = createClient({
       url: `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/hasura/v1/graphql`,
+      connectionParams: () => {
+        const token = getToken();
+        return token ? { headers: { Authorization: `Bearer ${token}` } } : {};
+      },
+      // Signed out: don't keep knocking. A dropped connection while signed in is retried as before.
+      shouldRetry: () => getToken() !== null,
     });
+    onSessionChange(() => sharedWsClient.terminate());
   }
   return sharedWsClient;
 }

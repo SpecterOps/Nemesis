@@ -32,7 +32,7 @@ def _ok_response(status: int = 200) -> MagicMock:
 def _connector_config(validate: bool = True) -> Config:
     return Config(
         validate_https_certs=validate,
-        nemesis={"url": "https://nemesis.local:7443", "credential": {"username": "u", "password": "p"}},
+        nemesis={"url": "https://nemesis.local:7443", "credential": {"token": "nem_test"}},
     )
 
 
@@ -46,7 +46,7 @@ def _auth_client(handler) -> httpx.Client:
 class TestValidateAuth:
     def test_ok(self):
         with _auth_client(lambda request: httpx.Response(200)) as client:
-            assert validate_auth(client, "nemesis:7443", ("u", "p")) is True
+            assert validate_auth(client, "nemesis:7443", "nem_token") is True
 
     @patch("nemesis_cli.submit.logger")
     def test_certificate_error_fails_and_suggests_opt_out(self, mock_logger):
@@ -57,7 +57,7 @@ class TestValidateAuth:
                 raise httpx.ConnectError("[SSL] handshake failed") from exc
 
         with _auth_client(handler) as client:
-            assert validate_auth(client, "nemesis:7443", ("u", "p")) is False
+            assert validate_auth(client, "nemesis:7443", "nem_token") is False
         message = mock_logger.exception.call_args.args[0]
         assert "--ignore-cert-errors" in message
         assert IGNORE_CERT_ERRORS_ENVVAR in message
@@ -135,12 +135,12 @@ class TestSubmitFilesVerification:
 
 class TestMonitorVerification:
     def test_handler_defaults_to_verifying(self):
-        handler = NewFileHandler("h:1", "u", "p", "proj", "agent", MagicMock())
+        handler = NewFileHandler("h:1", "nem_token", "proj", "agent", MagicMock())
         assert handler.verify_ssl is True
 
     @patch("nemesis_cli.monitor.submit_files")
     def test_handler_passes_setting_to_submit(self, mock_submit):
-        handler = NewFileHandler("h:1", "u", "p", "proj", "agent", MagicMock(), verify_ssl=False)
+        handler = NewFileHandler("h:1", "nem_token", "proj", "agent", MagicMock(), verify_ssl=False)
         handler.submit_path(Path("/tmp/new.txt"))
         assert mock_submit.call_args.kwargs["verify_ssl"] is False
 
@@ -150,7 +150,7 @@ class TestMonitorVerification:
     def test_monitor_main_passes_setting_to_initial_submit_and_handler(
         self, mock_submit, _mock_sleep, mock_observer, tmp_path
     ):
-        monitor_main(str(tmp_path), False, "h:1", "u", "p", "proj", "agent", False, 1, False, verify_ssl=False)
+        monitor_main(str(tmp_path), False, "h:1", "nem_token", "proj", "agent", False, 1, False, verify_ssl=False)
 
         assert mock_submit.call_args.kwargs["verify_ssl"] is False
         handler = mock_observer.return_value.schedule.call_args.args[0]
@@ -163,45 +163,51 @@ class TestMonitorVerification:
 class TestSubmitAndMonitorOptions:
     @patch("nemesis_cli.main.submit_main")
     def test_submit_verifies_by_default(self, mock_submit_main, tmp_path):
-        result = CliRunner().invoke(cli, ["submit", str(tmp_path)])
+        result = CliRunner().invoke(cli, ["submit", str(tmp_path), "--project", "p"])
         assert result.exit_code == 0, result.output
         assert mock_submit_main.call_args.kwargs["verify_ssl"] is True
 
     @patch("nemesis_cli.main.submit_main")
     def test_submit_flag_disables_verification(self, mock_submit_main, tmp_path):
-        result = CliRunner().invoke(cli, ["submit", str(tmp_path), "--ignore-cert-errors"])
+        result = CliRunner().invoke(cli, ["submit", str(tmp_path), "--project", "p", "--ignore-cert-errors"])
         assert result.exit_code == 0, result.output
         assert mock_submit_main.call_args.kwargs["verify_ssl"] is False
 
     @pytest.mark.parametrize("value", ["1", "true", "yes"])
     @patch("nemesis_cli.main.submit_main")
     def test_submit_envvar_disables_verification(self, mock_submit_main, value, tmp_path):
-        result = CliRunner().invoke(cli, ["submit", str(tmp_path)], env={IGNORE_CERT_ERRORS_ENVVAR: value})
+        result = CliRunner().invoke(
+            cli, ["submit", str(tmp_path), "--project", "p"], env={IGNORE_CERT_ERRORS_ENVVAR: value}
+        )
         assert result.exit_code == 0, result.output
         assert mock_submit_main.call_args.kwargs["verify_ssl"] is False
 
     @pytest.mark.parametrize("value", ["0", "false", "no"])
     @patch("nemesis_cli.main.submit_main")
     def test_submit_falsey_envvar_keeps_verification(self, mock_submit_main, value, tmp_path):
-        result = CliRunner().invoke(cli, ["submit", str(tmp_path)], env={IGNORE_CERT_ERRORS_ENVVAR: value})
+        result = CliRunner().invoke(
+            cli, ["submit", str(tmp_path), "--project", "p"], env={IGNORE_CERT_ERRORS_ENVVAR: value}
+        )
         assert result.exit_code == 0, result.output
         assert mock_submit_main.call_args.kwargs["verify_ssl"] is True
 
     @patch("nemesis_cli.main.submit_main")
     def test_submit_invalid_envvar_is_rejected(self, mock_submit_main, tmp_path):
-        result = CliRunner().invoke(cli, ["submit", str(tmp_path)], env={IGNORE_CERT_ERRORS_ENVVAR: "maybe"})
+        result = CliRunner().invoke(
+            cli, ["submit", str(tmp_path), "--project", "p"], env={IGNORE_CERT_ERRORS_ENVVAR: "maybe"}
+        )
         assert result.exit_code != 0
         mock_submit_main.assert_not_called()
 
     @patch("nemesis_cli.main.submit_main")
     def test_submit_short_flag_disables_verification(self, mock_submit_main, tmp_path):
-        result = CliRunner().invoke(cli, ["submit", str(tmp_path), "-k"])
+        result = CliRunner().invoke(cli, ["submit", str(tmp_path), "--project", "p", "-k"])
         assert result.exit_code == 0, result.output
         assert mock_submit_main.call_args.kwargs["verify_ssl"] is False
 
     @patch("nemesis_cli.main.monitor_main")
     def test_monitor_short_flag_disables_verification(self, mock_monitor_main, tmp_path):
-        result = CliRunner().invoke(cli, ["monitor", str(tmp_path), "-k"])
+        result = CliRunner().invoke(cli, ["monitor", str(tmp_path), "--project", "p", "-k"])
         assert result.exit_code == 0, result.output
         assert mock_monitor_main.call_args.kwargs["verify_ssl"] is False
 
@@ -213,13 +219,13 @@ class TestSubmitAndMonitorOptions:
 
     @patch("nemesis_cli.main.monitor_main")
     def test_monitor_verifies_by_default(self, mock_monitor_main, tmp_path):
-        result = CliRunner().invoke(cli, ["monitor", str(tmp_path)])
+        result = CliRunner().invoke(cli, ["monitor", str(tmp_path), "--project", "p"])
         assert result.exit_code == 0, result.output
         assert mock_monitor_main.call_args.kwargs["verify_ssl"] is True
 
     @patch("nemesis_cli.main.monitor_main")
     def test_monitor_flag_disables_verification(self, mock_monitor_main, tmp_path):
-        result = CliRunner().invoke(cli, ["monitor", str(tmp_path), "--ignore-cert-errors"])
+        result = CliRunner().invoke(cli, ["monitor", str(tmp_path), "--project", "p", "--ignore-cert-errors"])
         assert result.exit_code == 0, result.output
         assert mock_monitor_main.call_args.kwargs["verify_ssl"] is False
 

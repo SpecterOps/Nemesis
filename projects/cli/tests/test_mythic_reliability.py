@@ -493,7 +493,7 @@ def write_settings(tmp_path, extra=""):
     path = tmp_path / "settings.yaml"
     path.write_text(
         'mythic:\n  url: "https://m.example"\n  credential: {username: a, password: b}\n'
-        'nemesis:\n  url: "https://n.example"\n  credential: {username: n, password: n}\n' + extra
+        'nemesis:\n  url: "https://n.example"\n  credential: {token: nem_test}\n' + extra
     )
     return str(path)
 

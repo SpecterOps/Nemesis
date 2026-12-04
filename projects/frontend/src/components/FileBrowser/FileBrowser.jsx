@@ -1,3 +1,4 @@
+import { apiFetch } from '@/utils/api';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -51,7 +52,7 @@ const onActivateKey = (handler) => (e) => {
 };
 
 // Source card component
-const SourceCard = ({ source, totalFiles, statusCounts, onSourceClick }) => {
+const SourceCard = ({ project, source, totalFiles, statusCounts, onSourceClick }) => {
   const formatNumber = (num) => {
     if (num >= 1000000) return `${(num / 1000000).toFixed(1)}M`;
     if (num >= 1000) return `${(num / 1000).toFixed(1)}K`;
@@ -62,8 +63,8 @@ const SourceCard = ({ source, totalFiles, statusCounts, onSourceClick }) => {
     <div
       role="button"
       tabIndex={0}
-      onClick={() => onSourceClick(source)}
-      onKeyDown={onActivateKey(() => onSourceClick(source))}
+      onClick={() => onSourceClick(project, source)}
+      onKeyDown={onActivateKey(() => onSourceClick(project, source))}
       className="bg-white dark:bg-gray-800 rounded-lg shadow-md border border-gray-200 dark:border-gray-700 p-4 cursor-pointer hover:shadow-lg transition-shadow"
     >
       <div className="mb-3">
@@ -73,6 +74,9 @@ const SourceCard = ({ source, totalFiles, statusCounts, onSourceClick }) => {
             <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate" title={source}>
               {source}
             </h3>
+            <p className="text-xs text-gray-500 dark:text-gray-400 truncate" title={project}>
+              Project: {project}
+            </p>
             <p className="text-xs text-gray-500 dark:text-gray-400">
               {formatNumber(totalFiles)} files
             </p>
@@ -211,7 +215,7 @@ const PAGE_SIZE = 200;
 const SEARCH_DEBOUNCE_MS = 300;
 
 const fetchJson = async (url, signal) => {
-  const response = await fetch(url, { signal });
+  const response = await apiFetch(url, { signal });
   if (!response.ok) {
     let detail = '';
     try {
@@ -262,6 +266,8 @@ const Pager = ({ start, count, total, canPrev, canNext, onPrev, onNext, noun = '
 // transfer and render one page.
 const FileBrowser = () => {
   const [sources, setSources] = useState([]);
+  // A source is a host within one project: the same name in two projects is two sources
+  const [selectedProject, setSelectedProject] = useState(null);
   const [selectedSource, setSelectedSource] = useState(null);
   const [currentPath, setCurrentPath] = useState('');
   const [loading, setLoading] = useState(true);
@@ -317,7 +323,7 @@ const FileBrowser = () => {
       setLoading(true);
       setError(null);
       const data = await fetchJson('/api/file-browser/sources', controller.signal);
-      setSources(data.map(s => ({ source: s.source, totalFiles: s.total_files, statusCounts: s.status_counts })));
+      setSources(data.map(s => ({ project: s.project, source: s.source, totalFiles: s.total_files, statusCounts: s.status_counts })));
     } catch (err) {
       if (err.name === 'AbortError') return;
       console.error('Error fetching sources:', err);
@@ -327,12 +333,12 @@ const FileBrowser = () => {
     }
   }, []);
 
-  const fetchPathContents = useCallback(async (source, path, cursor, search) => {
+  const fetchPathContents = useCallback(async (project, source, path, cursor, search) => {
     const controller = startRequest();
     try {
       setLoading(true);
       setError(null);
-      const params = new URLSearchParams({ source, path, limit: String(PAGE_SIZE) });
+      const params = new URLSearchParams({ project, source, path, limit: String(PAGE_SIZE) });
       if (cursor) params.set('cursor', cursor);
       if (search) params.set('search', search);
       const data = await fetchJson(`/api/file-browser/children?${params}`, controller.signal);
@@ -352,12 +358,12 @@ const FileBrowser = () => {
     }
   }, []);
 
-  const fetchCollectionPaths = useCallback(async (source, offset, search) => {
+  const fetchCollectionPaths = useCallback(async (project, source, offset, search) => {
     const controller = startRequest();
     try {
       setLoading(true);
       setError(null);
-      const params = new URLSearchParams({ source, offset: String(offset), limit: String(PAGE_SIZE) });
+      const params = new URLSearchParams({ project, source, offset: String(offset), limit: String(PAGE_SIZE) });
       if (search) params.set('search', search);
       const data = await fetchJson(`/api/file-browser/collection?${params}`, controller.signal);
       setCollectionPaths(data.paths);
@@ -382,11 +388,11 @@ const FileBrowser = () => {
     if (!selectedSource) return;
     if (showCollectionList) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- data fetch keyed on view/paging state; sets loading state before the request
-      fetchCollectionPaths(selectedSource, collectionOffset, debouncedSearch);
+      fetchCollectionPaths(selectedProject, selectedSource, collectionOffset, debouncedSearch);
     } else {
-      fetchPathContents(selectedSource, currentPath, currentCursor, debouncedSearch);
+      fetchPathContents(selectedProject, selectedSource, currentPath, currentCursor, debouncedSearch);
     }
-  }, [selectedSource, currentPath, showCollectionList, debouncedSearch, currentCursor, collectionOffset, fetchPathContents, fetchCollectionPaths]);
+  }, [selectedProject, selectedSource, currentPath, showCollectionList, debouncedSearch, currentCursor, collectionOffset, fetchPathContents, fetchCollectionPaths]);
 
   // Clears the current level and goes back to its first page (source / folder / view changes)
   const resetLevel = () => {
@@ -398,13 +404,15 @@ const FileBrowser = () => {
     setFoldersTruncated(false);
   };
 
-  const handleSourceClick = (source) => {
+  const handleSourceClick = (project, source) => {
     resetLevel();
+    setSelectedProject(project);
     setSelectedSource(source);
     setCurrentPath('');
   };
 
   const handleBackToSources = () => {
+    setSelectedProject(null);
     setSelectedSource(null);
     setCurrentPath('');
     resetLevel();
@@ -464,7 +472,7 @@ const FileBrowser = () => {
           )}
 
           <h1 className="text-2xl font-bold text-gray-800 dark:text-white">
-            {selectedSource ? `Files - ${selectedSource}` : 'File Browser'}
+            {selectedSource ? `Files - ${selectedSource} (${selectedProject})` : 'File Browser'}
           </h1>
         </div>
 
@@ -520,7 +528,8 @@ const FileBrowser = () => {
           ) : sources.length > 0 ? (
             sources.map((sourceData) => (
               <SourceCard
-                key={sourceData.source}
+                key={`${sourceData.project}\n${sourceData.source}`}
+                project={sourceData.project}
                 source={sourceData.source}
                 totalFiles={sourceData.totalFiles}
                 statusCounts={sourceData.statusCounts}

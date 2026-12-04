@@ -35,6 +35,14 @@ ignore_cert_errors_option = click.option(
 )
 
 
+token_option = click.option(
+    "-t",
+    "--token",
+    required=True,
+    envvar="NEMESIS_API_TOKEN",
+    show_envvar=True,
+    help="Nemesis API token (nem_...): create one in the web interface under Account > API tokens",
+)
 ca_file_option = click.option(
     "--ca-file",
     type=click.Path(exists=True, dir_okay=False, resolve_path=True),
@@ -214,25 +222,9 @@ def get_os_user_and_host_string() -> str:
 @click.option("-h", "--host", default="0.0.0.0:7443", help="Host and port in format HOST:PORT", show_default=True)
 @click.option("-r", "--recursive", is_flag=True, default=False, help="Recursively process subdirectories")
 @click.option("-w", "--workers", default=10, help="Number of worker threads", show_default=True)
-@click.option(
-    "-u",
-    "--username",
-    default="nemesis",
-    envvar="NEMESIS_USER",
-    show_envvar=True,
-    help="Nemesis login username",
-    show_default=True,
-)
-@click.option(
-    "-p",
-    "--password",
-    required=True,
-    envvar="NEMESIS_PASSWORD",
-    show_envvar=True,
-    help="Nemesis login password (`nemesis config show --secrets` prints it)",
-)
+@token_option
 @click.option("-s", "--source", default=None, help="Source name for metadata (e.g., 'host://HOST1')", show_default=True)
-@click.option("-j", "--project", default="assess-test", help="Project name for metadata", show_default=True)
+@click.option("-j", "--project", required=True, help="Project to submit to: it must exist and the token must reach it")
 @click.option(
     "-a",
     "--agent-id",
@@ -300,8 +292,7 @@ def submit(
     host: str,
     recursive: bool,
     workers: int,
-    username: str,
-    password: str,
+    token: str,
     project: str,
     agent_id: str,
     file_path: str,
@@ -324,8 +315,7 @@ def submit(
         host,
         recursive,
         workers,
-        username,
-        password,
+        token,
         project,
         agent_id,
         file_path,
@@ -347,24 +337,8 @@ def submit(
 @click.argument("path", type=click.Path(exists=True, file_okay=False, dir_okay=True), required=True)
 @click.option("--debug", is_flag=True, help="Enable debug logging")
 @click.option("-h", "--host", default="0.0.0.0:7443", help="Host and port in format HOST:PORT", show_default=True)
-@click.option(
-    "-u",
-    "--username",
-    default="nemesis",
-    envvar="NEMESIS_USER",
-    show_envvar=True,
-    help="Nemesis login username",
-    show_default=True,
-)
-@click.option(
-    "-p",
-    "--password",
-    required=True,
-    envvar="NEMESIS_PASSWORD",
-    show_envvar=True,
-    help="Nemesis login password (`nemesis config show --secrets` prints it)",
-)
-@click.option("--project", default="assess-test", help="Project name for metadata", show_default=True)
+@token_option
+@click.option("--project", required=True, help="Project to submit to: it must exist and the token must reach it")
 @click.option("--source", help="Source name for metadata")
 @click.option(
     "--agent-id", default=("monitor" + get_os_user_and_host_string()), help="Agent ID for metadata", show_default=True
@@ -378,8 +352,7 @@ def monitor(
     path: str,
     debug: bool,
     host: str,
-    username: str,
-    password: str,
+    token: str,
     project: str,
     agent_id: str,
     workers: int,
@@ -394,8 +367,7 @@ def monitor(
         path,
         debug,
         host,
-        username,
-        password,
+        token,
         project,
         agent_id,
         only_monitor,

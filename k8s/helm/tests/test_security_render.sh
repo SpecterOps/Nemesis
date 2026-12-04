@@ -211,7 +211,16 @@ check("session auth reads the session users and hides the login", session_mw == 
 check("no other route accepts the RabbitMQ account",
       [r for r in routes if "nemesis-rabbitmq-session-auth" in mw_names(r)] == [session])
 check("public rabbitmq route requires the gate cookie", f"nemesis_rabbitmq_ui={gate}" in public["match"] and "HeaderRegexp(`Cookie`" in public["match"])
-check("every other route needs the Nemesis login", all("nemesis-basic-auth" in mw_names(r) for r in routes if r not in (public, rmq, page, session) and "Sec-Fetch-Site" not in r["match"]))
+# Nemesis itself is not behind the proxy login (users sign in to Nemesis; web-api and Hasura check every request);
+# the operations tools are
+ui, api, graphql, hasura_admin = (
+    next(r for r in routes if r["match"] == f"PathPrefix(`{p}`)") for p in ("/", "/api", "/hasura/v1/graphql", "/hasura"))
+check("the UI, the API and the GraphQL endpoint have no proxy login",
+      all("nemesis-basic-auth" not in mw_names(r) for r in (ui, api, graphql)))
+check("the rest of Hasura (console, metadata API) needs the infrastructure login",
+      mw_names(hasura_admin) == ["nemesis-basic-auth", "nemesis-strip-hasura"] and graphql["priority"] > hasura_admin["priority"])
+check("every other route needs the infrastructure login", all("nemesis-basic-auth" in mw_names(r) for r in routes if r not in (public, rmq, page, session, ui, api, graphql) and "Sec-Fetch-Site" not in r["match"]))
+check("the MCP endpoint is not routed", not [r for r in routes if "/mcp" in r["match"]])
 
 # --- log shipping (Alloy): node log files only, no Kubernetes API access ---
 alloy = find(default, "DaemonSet", "alloy")["spec"]["template"]["spec"]

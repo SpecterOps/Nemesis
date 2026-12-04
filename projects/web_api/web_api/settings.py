@@ -2,6 +2,8 @@
 the variable); TEMP_CONTAINER_PATH and the disk-space alert settings are read per request. The lifespan logs hints
 for mistyped names."""
 
+import json
+
 from common.settings import (
     DaprSettings,
     DbPoolSettings,
@@ -12,7 +14,7 @@ from common.settings import (
     TracingSettings,
     cached_settings,
 )
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 
 DEFAULT_METRICS_URL = "http://seaweedfs:9324/metrics"
 
@@ -29,8 +31,100 @@ class UploadSettings(ServiceSettings):
     temp_container_path: str = "/tmp/containers"  # where uploaded containers are staged
 
 
+class AuthSettings(ServiceSettings):
+    """Signing in. With an identity provider configured, password sign-in can be turned off."""
+
+    nemesis_user: str = "nemesis"  # the bootstrap admin, rewritten from these two at every start
+    nemesis_password: str = ""
+    nemesis_local_login: bool = True  # false: refuse password sign-in (single sign-on only)
+    nemesis_session_ttl_hours: PositiveInt = 8  # a sign-in lasts this long; there is no renewal
+    nemesis_api_db_password: str = ""  # of nemesis_api, the database role a request's queries run as
+    nemesis_url: str = "https://localhost:7443/"  # where browsers reach Nemesis: single sign-on returns there
+
+    # Single sign-on with an OpenID Connect identity provider. Off while OIDC_ISSUER_URL is empty.
+    oidc_issuer_url: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = ""  # empty: a public client, which proves itself with PKCE alone
+    oidc_display_name: str = "single sign-on"  # the sign-in page says "Sign in with <this>"
+    oidc_scopes: str = "openid profile email"
+    oidc_groups_claim: str = "groups"  # the ID token claim listing the user's groups
+    # JSON object, group -> role name. Set: a user's role is taken from their groups at every sign-in (the first
+    # entry that matches, so list the most privileged first; no match, no role). Empty: roles are assigned in Nemesis.
+    oidc_group_role_map: str = ""
+    oidc_required_group: str = ""  # set: only members of this group may sign in
+    oidc_auto_provision: bool = True  # false: only users who already signed in once may sign in
+    # The proxy web-api reaches the identity provider through (the egress proxy's sso role). Empty: directly, for a
+    # provider on a network web-api is attached to.
+    oidc_proxy_url: str = ""
+    # Accept access tokens the identity provider issued for this API (audience OIDC_API_AUDIENCE) as a way to call
+    # the API: for other systems that act for a user and hold the provider's tokens, not Nemesis's. The token says
+    # who is calling; their role and projects are the Nemesis user's. Off: only tokens Nemesis issued are accepted.
+    oidc_accept_access_tokens: bool = False
+    oidc_api_audience: str = "nemesis-api"
+
+    @field_validator("nemesis_url")
+    @classmethod
+    def _one_trailing_slash(cls, value: str) -> str:
+        return value.rstrip("/") + "/"
+
+    @field_validator("oidc_group_role_map")
+    @classmethod
+    def _group_role_map(cls, value: str) -> str:
+        if not value.strip():
+            return ""
+        try:
+            parsed = json.loads(value)
+        except ValueError as e:
+            raise ValueError("must be a JSON object of group names to role names") from e
+        if not isinstance(parsed, dict) or not all(isinstance(v, str) and v for v in parsed.values()):
+            raise ValueError("must be a JSON object of group names to role names")
+        return value
+
+    @model_validator(mode="after")
+    def _sso_is_complete(self) -> "AuthSettings":
+        if self.oidc_issuer_url.strip() and not self.oidc_client_id.strip():
+            raise ValueError("OIDC_CLIENT_ID is required when OIDC_ISSUER_URL is set")
+        if self.oidc_accept_access_tokens:
+            if not self.oidc_issuer_url.strip():
+                raise ValueError("OIDC_ACCEPT_ACCESS_TOKENS needs an identity provider: set OIDC_ISSUER_URL")
+            audience = self.oidc_api_audience.strip()
+            # An ID token's audience is the client ID: with the same value here, every ID token would be accepted
+            # as an API credential
+            if not audience or audience == self.oidc_client_id.strip():
+                raise ValueError("OIDC_API_AUDIENCE must be set and must differ from OIDC_CLIENT_ID")
+        return self
+
+    @property
+    def sso_enabled(self) -> bool:
+        return bool(self.oidc_issuer_url.strip())
+
+    @property
+    def group_roles(self) -> dict[str, str]:
+        """OIDC_GROUP_ROLE_MAP, in the order written."""
+        return json.loads(self.oidc_group_role_map) if self.oidc_group_role_map else {}
+
+
+class ConnectorSettings(ServiceSettings):
+    """Connections to other systems that users make from their account, for the agents to use as them."""
+
+    # Encrypts the credentials users store for connectors (and nothing else). Any long random string; changing it
+    # makes the stored credentials unreadable, so users connect again.
+    nemesis_secrets_key: str = ""
+    # The proxy web-api reaches connectors through (the egress proxy's connectors role, whose allow-list names the
+    # hosts connectors may be on). Empty: directly.
+    connectors_proxy_url: str = ""
+
+
 class Settings(
-    LoggingSettings, TracingSettings, DaprSettings, DbPoolSettings, StorageSettings, DiskSpaceSettings, UploadSettings
+    LoggingSettings,
+    TracingSettings,
+    DaprSettings,
+    DbPoolSettings,
+    StorageSettings,
+    DiskSpaceSettings,
+    UploadSettings,
+    AuthSettings,
+    ConnectorSettings,
 ):
     default_expiration_days: PositiveInt = 100  # housekeeping deletes files this long after submission
     mounted_container_path: str = "/mounted-containers"  # large containers dropped here are processed

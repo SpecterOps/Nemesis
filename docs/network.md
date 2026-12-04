@@ -23,7 +23,7 @@ any URL. Code running inside it could still reach the services above.
 
 ## The egress proxy
 
-Six roles may use the proxy. Each client logs in as its own role:
+Eight roles may use the proxy. Each client logs in as its own role:
 
 | Role | Used by | Allowed by default |
 |------|---------|--------------------|
@@ -32,6 +32,8 @@ Six roles may use the proxy. Each client logs in as its own role:
 | `titus` | Titus secret validation (only with `ENABLE_VALIDATION=true`) | nothing |
 | `jupyter` | Jupyter (`pip`) | `pypi.org`, `files.pythonhosted.org` |
 | `symbols` | decompiler-service (PDBs from symbol stores) | `msdl.microsoft.com` and its Azure blob download shards, exactly those that exist (a regex: `vsblobprodscussu1shard1`-`24`, `vsblobprodscussu5shard1`-`90`); Microsoft's public store is enabled by default. With `nemesis start` and `[symbols]` stores: their hosts |
+| `sso` | web-api (the single sign-on provider: its metadata, signing keys and token endpoint; only with `OIDC_ISSUER_URL` set) | nothing |
+| `connectors` | web-api (a connector's OAuth requests: its metadata, client registration and token endpoint) and agents (the chatbot's calls to the connectors' MCP servers) | nothing |
 | `storage` | every service that reads or writes files, for an external object store (`STORAGE_BACKEND=s3`; not used with the bundled SeaweedFS) | the host and port of `S3_ENDPOINT` |
 
 The proxy always refuses:
@@ -47,6 +49,18 @@ host names or IPv4 addresses (no wildcards), on the store's own ports (`EGRESS_P
 endpoint's port), and never loopback, link-local (cloud metadata) or multicast addresses. The services use it only
 for storage (`S3_PROXY_URL`, set by the start scripts), never for anything else.
 
+The `sso` role has no such exception. The web API uses it only for its requests to the identity provider
+(`OIDC_PROXY_URL`, set by `compose.yaml` and the chart), and a provider at a private address (one on the LAN, or
+another container on the host) is refused like any other private destination. For such a provider, attach web-api to
+a network that reaches it and set `OIDC_PROXY_URL` to empty, so that web-api connects to it directly. A Compose file
+that does this for the development provider is `compose.dev-idp.yaml`. The browser never uses the proxy: users reach
+the provider's sign-in page themselves.
+
+The `connectors` role has no such exception either. An admin adds connectors on the Access page's Connectors tab ([Connectors](authentication.md#connectors)), and none of them
+is reachable until its host is on the role's list: add each connector's host, and its authorization server's host
+when that differs. The web API and the agents use the role only for those requests (`CONNECTORS_PROXY_URL`, set by
+`compose.yaml` and the chart). A connector at a private address is refused.
+
 ### When you change something that reaches the internet
 
 Nothing reaches a new destination until its host is on the right list. When you:
@@ -58,6 +72,8 @@ Nothing reaches a new destination until its host is on the right list. When you:
 | Turn on Titus secret validation (`ENABLE_VALIDATION=true`) | `EGRESS_PROXY_TITUS_ALLOW` / `egressProxy.allow.titus` | `api.github.com,slack.com` |
 | Install Jupyter packages from somewhere other than PyPI | `EGRESS_PROXY_JUPYTER_ALLOW` / `egressProxy.allow.jupyter` | `github.com,codeload.github.com` |
 | Enable or add a symbol store (Settings page, `SYMBOL_STORES` or `[symbols]`) | `EGRESS_PROXY_SYMBOLS_ALLOW` / `egressProxy.allow.symbols` | `symbols.corp.example` plus any host it redirects downloads to |
+| Turn on single sign-on or change its provider (`OIDC_ISSUER_URL` or `[sso]`) | `EGRESS_PROXY_SSO_ALLOW` / `egressProxy.allow.sso` | `login.microsoftonline.com` |
+| Add a connector (Access > Connectors) | `EGRESS_PROXY_CONNECTORS_ALLOW` / `egressProxy.allow.connectors` | `mcp.example.com,auth.example.com` |
 | Use a destination port other than 443 or 80 | `EGRESS_PROXY_ALLOWED_PORTS` / `egressProxy.allowedPorts` | `443,8443` |
 | Use an external object store whose nodes or ports differ from `S3_ENDPOINT` (e.g. it redirects to other nodes) | `EGRESS_PROXY_STORAGE_ALLOW` and `EGRESS_PROXY_STORAGE_PORTS` / `egressProxy.allow.storage` and `egressProxy.storagePorts` | `minio1.corp.example,minio2.corp.example` and `9000` |
 
@@ -116,7 +132,8 @@ docker compose logs egress-proxy | grep "forbidden by rule"
 - The proxy doesn't decrypt TLS, so it can't check the TLS server name. A client could connect to an allowed host and
   ask a CDN behind it for another site (domain fronting).
 - Model servers on your LAN or on the host can't be reached: private addresses are always refused (except an external
-  object store, through the `storage` role's listener).
+  object store, through the `storage` role's listener). The same goes for a single sign-on provider at a private
+  address, and for a connector at one: see the `sso` and `connectors` roles above.
 - Titus can't validate credentials over protocols other than HTTP(S) (database or SSH logins, for example).
 - Development files (`compose.override.yaml`, `docker-compose.debug.yml`) publish ports, so the services they publish
   also join a routed `dev-host` network. Don't use them in production.

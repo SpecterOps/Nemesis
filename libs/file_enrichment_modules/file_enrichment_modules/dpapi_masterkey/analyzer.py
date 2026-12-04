@@ -171,6 +171,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
             security_path = await self._get_existing_hive_path(file_enriched, security_standard_path)
 
             await add_file_linking(
+                project=file_enriched.project,
                 source=file_enriched.source,
                 source_file_path=file_enriched.path,
                 linked_file_path=system_path,
@@ -180,6 +181,7 @@ class DPAPIMasterkeyAnalyzer(EnrichmentModule):
             )
 
             await add_file_linking(
+                project=file_enriched.project,
                 source=file_enriched.source,
                 source_file_path=file_enriched.path,
                 linked_file_path=security_path,

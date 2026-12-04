@@ -164,6 +164,37 @@ def test_parsers_and_gotenberg_have_no_proxy_variables():
     assert url.endswith("}}@egress-proxy:3128")
 
 
+def test_web_api_uses_the_proxy_only_for_single_sign_on_and_connectors():
+    """The web API reaches the identity provider through the proxy's sso role and the connectors through the
+    connectors role, each with its own variable: nothing else it does (or a library it uses) picks the proxy up from
+    the environment."""
+    env = _env(_services()["web-api"])
+    assert not set(PROXY_VARS + ("NO_PROXY", "no_proxy")) & set(env)
+    var = "EGRESS_PROXY_SSO_PASSWORD"
+    assert env["OIDC_PROXY_URL"] == f"http://sso:${{{var}_URLENC:-${{{var}:?{var} must be set}}}}@egress-proxy:3128"
+    assert env["CONNECTORS_PROXY_URL"] == _connectors_proxy_url()
+    assert env["NEMESIS_SECRETS_KEY"] == "${NEMESIS_SECRETS_KEY:?NEMESIS_SECRETS_KEY must be set}"
+
+
+def _connectors_proxy_url() -> str:
+    var = "EGRESS_PROXY_CONNECTORS_PASSWORD"
+    return f"http://connectors:${{{var}_URLENC:-${{{var}:?{var} must be set}}}}@egress-proxy:3128"
+
+
+def test_agents_use_the_proxy_only_for_connectors():
+    """The chatbot's calls to connectors leave through the proxy's connectors role, with its own variable; the key
+    that encrypts the connectors' stored credentials stays with the web API."""
+    env = _env(_services()["agents"])
+    assert not set(PROXY_VARS + ("NO_PROXY", "no_proxy")) & set(env)
+    assert env["CONNECTORS_PROXY_URL"] == _connectors_proxy_url()
+    assert "NEMESIS_SECRETS_KEY" not in env
+    proxy = _services()["egress-proxy"]["environment"]
+    assert (
+        proxy["EGRESS_PROXY_CONNECTORS_ALLOW"]
+        == "${EGRESS_PROXY_CONNECTORS_ALLOW?EGRESS_PROXY_CONNECTORS_ALLOW must be set}"
+    )
+
+
 def test_gotenberg_is_hardened():
     svc = _services()["gotenberg"]
     assert svc["image"] == "gotenberg/gotenberg:9.10.3"
@@ -391,6 +422,9 @@ PLACEHOLDERS = {
     "EGRESS_PROXY_TITUS_PASSWORD": "pt",
     "EGRESS_PROXY_JUPYTER_PASSWORD": "pj",
     "EGRESS_PROXY_SYMBOLS_PASSWORD": "ps",
+    "EGRESS_PROXY_SSO_PASSWORD": "po",
+    "EGRESS_PROXY_CONNECTORS_PASSWORD": "pc",
+    "NEMESIS_SECRETS_KEY": "k",
 }
 
 
@@ -443,6 +477,28 @@ def test_resolved_config(tmp_path, args):
         if dev and name == "postgres":
             expected = expected | {"dev-host"}
         assert nets == expected, name
+
+
+@pytest.mark.skipif(DOCKER is None, reason="docker unavailable")
+def test_the_dev_idp_file_only_changes_web_api(tmp_path):
+    """compose.dev-idp.yaml (opt-in, development): web-api joins the development provider's network and reaches it
+    without the proxy; nothing else changes."""
+    plain = _resolved(tmp_path, "-f", "compose.yaml")
+    config = _resolved(tmp_path, "-f", "compose.yaml", "-f", "compose.dev-idp.yaml")
+    network = config["networks"]["dev-idp"]
+    assert (network["name"], network["external"]) == ("nemesis-dev-idp_default", True)
+    web_api = config["services"]["web-api"]
+    assert set(web_api["networks"]) == {"internal", "dev-idp"}
+    env = web_api["environment"]
+    assert env["OIDC_ISSUER_URL"] == "http://idp.nemesis.test:8180/realms/nemesis-dev"
+    assert (env["OIDC_CLIENT_ID"], env["OIDC_PROXY_URL"]) == ("nemesis", "")
+    assert set(json.loads(env["OIDC_GROUP_ROLE_MAP"]).values()) == {"Admin", "Manager", "Operator"}
+    for name, svc in config["services"].items():
+        if name != "web-api":
+            assert svc == plain["services"][name], name
+    # Without the file, single sign-on is off and web-api stays on the internal network
+    assert plain["services"]["web-api"]["environment"]["OIDC_ISSUER_URL"] == ""
+    assert set(plain["services"]["web-api"]["networks"]) == {"internal"}
 
 
 @pytest.mark.skipif(DOCKER is None, reason="docker unavailable")

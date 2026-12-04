@@ -1,5 +1,7 @@
+import { apiFetch } from '@/utils/api';
 import { useState } from 'react';
 import { ChevronDown, Send, CheckCircle, XCircle } from 'lucide-react';
+import ProjectSelect from '@/components/shared/ProjectSelect';
 import { useUser } from '@/contexts/UserContext';
 
 const DpapiSubmitCredential = () => {
@@ -179,7 +181,7 @@ const DpapiSubmitCredential = () => {
     setMessage({ type: '', text: '', details: null });
 
     try {
-      const response = await fetch('/api/dpapi/credentials', {
+      const response = await apiFetch('/api/dpapi/credentials', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -333,12 +335,10 @@ const DpapiSubmitCredential = () => {
             <label htmlFor="dpapi-project" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
               Project
             </label>
-            <input
-              type="text"
+            <ProjectSelect
               id="dpapi-project"
               value={project}
-              onChange={(e) => setProject(e.target.value)}
-              placeholder="Enter project name (e.g. ASSESS-123)"
+              onChange={setProject}
               className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500"
               required
             />

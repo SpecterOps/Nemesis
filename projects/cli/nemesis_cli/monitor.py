@@ -142,8 +142,7 @@ class NewFileHandler(FileSystemEventHandler):
     def __init__(
         self,
         host: str,
-        username: str,
-        password: str,
+        token: str,
         project: str,
         agent_id: str,
         logger: logging.Logger,
@@ -157,8 +156,7 @@ class NewFileHandler(FileSystemEventHandler):
         clock: Callable[[], float] = time.monotonic,
     ):
         self.host = host
-        self.username = username
-        self.password = password
+        self.token = token
         self.project = project
         self.agent_id = agent_id
         self.logger = logger
@@ -221,8 +219,7 @@ class NewFileHandler(FileSystemEventHandler):
                 host=self.host,
                 recursive=False,  # Single file
                 workers=1,
-                username=self.username,
-                password=self.password,
+                token=self.token,
                 project=self.project,
                 agent_id=self.agent_id,
                 container=self.container,
@@ -280,8 +277,7 @@ def monitor_main(
     path: str,
     debug: bool,
     host: str,
-    username: str,
-    password: str,
+    token: str,
     project: str,
     agent_id: str,
     only_monitor: bool,
@@ -312,8 +308,7 @@ def monitor_main(
         # Set up the watcher before submitting existing files so files written meanwhile are not missed.
         event_handler = NewFileHandler(
             host,
-            username,
-            password,
+            token,
             project,
             agent_id,
             logger,
@@ -336,8 +331,7 @@ def monitor_main(
                     host=host,
                     recursive=True,  # Process subdirectories recursively
                     workers=workers,
-                    username=username,
-                    password=password,
+                    token=token,
                     project=project,
                     agent_id=agent_id,
                     container=container,

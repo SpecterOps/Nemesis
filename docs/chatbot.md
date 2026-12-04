@@ -20,19 +20,14 @@ The Settings gear icon at the top of the page allows you to modify the temperatu
 
 ![Nemesis Chatbot Settings](images/nemesis_chatbot_settings.png)
 
+## Access
+
+The chatbot's query tools read every project, so it is only available to users whose role holds both `chatbot:Use` and `projects:AccessAll` (the built-in Manager and Admin roles; see [authentication.md](./authentication.md)). A role can't be given `chatbot:Use` without `projects:AccessAll`, and an API token limited to some projects can't use the chatbot.
+
+## Connectors
+
+The chatbot can also use MCP servers outside Nemesis, as the user who is asking. An administrator adds a connector under **Access > Connectors**, and each user connects their own account under **Account > Connections**. While connected, the chatbot gets that server's tools (named `<connector>_<tool>`) for that user's questions, and the other system applies that user's access. See [Connectors](./authentication.md#connectors), including what to consider before adding one.
+
 ## MCP
 
-Additionally, the MCP used by the Chatbot is exposed over the `/mcp` route in the main Nemesis interface. For demonstration purposes, a bridge is at [./tools/mcp_bridge.py](https://github.com/SpecterOps/Nemesis/blob/main/tools/mcp_bridge.py) and can be used with Claude Desktop with the following config:
-
-```json
-{
-  "mcpServers": {
-    "nemesis": {
-      "command": "python3",
-      "args": ["/Users/User/path/to/Nemesis/tools/mcp_bridge.py"]
-    }
-  }
-}
-```
-
-**Note:** modify the credentials in the [./tools/mcp_bridge.py](https://github.com/SpecterOps/Nemesis/blob/main/tools/mcp_bridge.py) file to match your credentials!
+The MCP server the chatbot uses runs inside the agents service and is not reachable from outside Nemesis: there is no `/mcp` route.

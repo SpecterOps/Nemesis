@@ -1,3 +1,4 @@
+import { apiFetch } from '@/utils/api';
 import {
   Activity,
   AlertCircle,
@@ -159,7 +160,7 @@ const TIME_SERIES_POLL_INTERVAL = 60000;
 // single table scans (separate Hasura aggregates scanned millions of files four times, and the
 // triage breakdown used to download every finding's latest triage row).
 const fetchDashboardStats = async () => {
-  const response = await fetch('/api/reports/dashboard-stats');
+  const response = await apiFetch('/api/reports/dashboard-stats');
   if (!response.ok) throw new Error(`Network response error: ${response.status}`);
   return response.json();
 };
@@ -253,7 +254,7 @@ const StatsOverview = () => {
         variables: {}
       };
 
-      const response = await fetch('/hasura/v1/graphql', {
+      const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -305,7 +306,7 @@ const StatsOverview = () => {
 
   const fetchEnrichmentStatus = useCallback(async () => {
     try {
-      const response = await fetch('/api/workflows/status');
+      const response = await apiFetch('/api/workflows/status');
 
       if (!response.ok) {
         throw new Error(`Network response error: ${response.status}`);
@@ -324,7 +325,7 @@ const StatsOverview = () => {
 
   const fetchFailedWorkflows = useCallback(async () => {
     try {
-      const response = await fetch('/api/workflows/failed');
+      const response = await apiFetch('/api/workflows/failed');
 
       if (!response.ok) {
         throw new Error(`Network response error: ${response.status}`);
@@ -359,7 +360,7 @@ const StatsOverview = () => {
         variables: {}
       };
 
-      const firstFileResponse = await fetch('/hasura/v1/graphql', {
+      const firstFileResponse = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -500,7 +501,7 @@ const StatsOverview = () => {
         variables: {}
       };
 
-      const response = await fetch('/hasura/v1/graphql', {
+      const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -555,7 +556,7 @@ const StatsOverview = () => {
 
   const fetchQueueStats = useCallback(async () => {
     try {
-      const response = await fetch('/api/queues');
+      const response = await apiFetch('/api/queues');
 
       if (!response.ok) {
         throw new Error(`Network response error: ${response.status}`);

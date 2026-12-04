@@ -1,8 +1,9 @@
+import { apiFetch } from '../utils/api.js';
 // Shared helpers for the server-paginated Files / Findings lists: Hasura paging and keyboard
 // paging (PageUp / PageDown) math.
 
 export const hasuraRequest = async (query, variables, signal) => {
-  const response = await fetch('/hasura/v1/graphql', {
+  const response = await apiFetch('/hasura/v1/graphql', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

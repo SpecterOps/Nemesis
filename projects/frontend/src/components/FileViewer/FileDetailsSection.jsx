@@ -1,3 +1,4 @@
+import { apiFetch } from '@/utils/api';
 import '@/utils/monacoSetup';
 import Tooltip from '@/components/shared/Tooltip';
 import { useTheme } from '@/components/ThemeProvider';
@@ -114,7 +115,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
     };
 
     try {
-      const response = await fetch('/hasura/v1/graphql', {
+      const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -159,7 +160,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
     };
 
     try {
-      const response = await fetch('/hasura/v1/graphql', {
+      const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -223,7 +224,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
       }
     };
 
-    const response = await fetch('/hasura/v1/graphql', {
+    const response = await apiFetch('/hasura/v1/graphql', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -261,7 +262,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
 
     try {
       console.log('Updating tags with mutation:', JSON.stringify(mutation));
-      const response = await fetch('/hasura/v1/graphql', {
+      const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -325,11 +326,10 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
 
     const mutation = {
       query: `
-        mutation InsertFileFeedback($object_id: uuid!, $username: String!, $missing_parser: Boolean!, $missing_file_viewer: Boolean!, $sensitive_info_not_detected: Boolean!, $comments: String, $automated: Boolean!) {
+        mutation InsertFileFeedback($object_id: uuid!, $missing_parser: Boolean!, $missing_file_viewer: Boolean!, $sensitive_info_not_detected: Boolean!, $comments: String, $automated: Boolean!) {
           insert_files_feedback_one(
             object: {
               object_id: $object_id,
-              username: $username,
               missing_parser: $missing_parser,
               missing_file_viewer: $missing_file_viewer,
               sensitive_info_not_detected: $sensitive_info_not_detected,
@@ -338,7 +338,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
             },
             on_conflict: {
               constraint: files_feedback_pkey,
-              update_columns: [username, missing_parser, missing_file_viewer, sensitive_info_not_detected, comments, automated]
+              update_columns: [missing_parser, missing_file_viewer, sensitive_info_not_detected, comments, automated]
             }
           ) {
             object_id
@@ -348,7 +348,6 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
       `,
       variables: {
         object_id: fileData.object_id,
-        username: username,
         missing_parser: feedback.missing_parser,
         missing_file_viewer: feedback.missing_file_viewer,
         sensitive_info_not_detected: feedback.sensitive_info_not_detected,
@@ -358,7 +357,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
     };
 
     try {
-      const response = await fetch('/hasura/v1/graphql', {
+      const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

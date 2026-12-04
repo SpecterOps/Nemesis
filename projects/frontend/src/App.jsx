@@ -1,4 +1,5 @@
 // src/App.jsx
+import { apiFetch } from '@/utils/api';
 import {
   BarChart2,
   Bot,
@@ -13,15 +14,18 @@ import {
   LayoutDashboard,
   Search,
   Settings,
+  ShieldCheck,
   Siren,
-  Upload
+  Upload,
+  UserCircle
 } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
 import { hasuraQuery, subscribeToChangeSignal } from '@/utils/hasura';
-import { Route, BrowserRouter as Router, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Navigate, Route, BrowserRouter as Router, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 
 // Providers
+import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { TriageModeProvider } from '@/contexts/TriageModeContext';
 import { UserProvider } from '@/contexts/UserContext';
 import { ThemeProvider } from './components/ThemeProvider';
@@ -29,9 +33,11 @@ import { ThemeProvider } from './components/ThemeProvider';
 // Components
 import StorageWarningBanner from '@/components/shared/StorageWarningBanner';
 import Tooltip from '@/components/shared/Tooltip2';
-import UserPromptOverlay from '@/components/User/UserPromptOverlay';
+import LoginPage from '@/components/Auth/LoginPage';
 
 // Pages load on first visit (each is its own chunk; Monaco, sql.js, charts etc. only load where used)
+const AccessPage = lazy(() => import('./components/Access/AccessPage'));
+const AccountPage = lazy(() => import('./components/Access/AccountPage'));
 const ChatbotPage = lazy(() => import('./components/Chatbot/ChatbotPage'));
 const ChromiumDpapi = lazy(() => import('./components/ChromiumDpapi/ChromiumDpapi'));
 const Containers = lazy(() => import('./components/Containers/Containers'));
@@ -60,6 +66,8 @@ const Sidebar = ({ onCollapse }) => {
   });
   const [findingsCount, setFindingsCount] = useState(0);
   const [litellmAvailable, setLitellmAvailable] = useState(false);
+  const { user, can } = useAuth();
+  const canReadFindings = can('findings:Read');
 
   useEffect(() => {
     document.documentElement.style.setProperty('--navbar-width', `${isCollapsed ? 64 : 256}px`);
@@ -69,7 +77,7 @@ const Sidebar = ({ onCollapse }) => {
     // Check LiteLLM availability
     const checkLitellmAvailability = async () => {
       try {
-        const response = await fetch('/api/system/available-services');
+        const response = await apiFetch('/api/system/available-services');
         if (response.ok) {
           const data = await response.json();
           const availableServices = data.services || [];
@@ -81,6 +89,8 @@ const Sidebar = ({ onCollapse }) => {
     };
 
     checkLitellmAvailability();
+
+    if (!canReadFindings) return undefined;
 
     // Untriaged findings count for the nav badge.
     // This runs on every page, so instead of a live subscription on the (expensive) anti-join
@@ -144,7 +154,7 @@ const Sidebar = ({ onCollapse }) => {
       clearInterval(refreshId);
       unsubscribe();
     };
-  }, []);
+  }, [canReadFindings]);
 
   const toggleCollapse = () => {
     const newState = !isCollapsed;
@@ -153,28 +163,25 @@ const Sidebar = ({ onCollapse }) => {
     onCollapse?.(newState);
   };
 
-  const baseNavigationItems = [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, path: '/' },
-    { id: 'upload', label: 'File Upload', icon: Upload, path: '/upload' },
-    { id: 'files', label: 'Files', icon: FileText, path: '/files' },
-    { id: 'findings', label: `Findings - ${findingsCount} Untriaged`, icon: Siren, path: '/findings', count: findingsCount },
-    { id: 'search', label: 'Document Search', icon: Search, path: '/search' },
-    { id: 'file-browser', label: 'File Browser', icon: FolderTree, path: '/file-browser' },
-    { id: 'chromium-dpapi', label: 'Chrome/DPAPI', icon: Globe, path: '/chrome-dpapi' },
-    { id: 'yara', label: 'Yara Rules', icon: FileSearch, path: '/yara-rules' },
-    { id: 'containers', label: 'Containers', icon: FileArchive, path: '/containers' },
-    { id: 'reporting', label: 'Reporting', icon: BarChart2, path: '/reporting' }
-  ];
-
-  // Add Chatbot tab if LiteLLM is available
-  const navigationItems = litellmAvailable
-    ? [
-      ...baseNavigationItems,
-      { id: 'chatbot', label: 'Chatbot', icon: Bot, path: '/chatbot' }
-    ]
-    : baseNavigationItems;
+  // Pages are listed only for those who can use them (the server decides; this keeps dead ends out of the menu)
+  const navigationItems = [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, path: '/', needs: 'files:Read' },
+    { id: 'upload', label: 'File Upload', icon: Upload, path: '/upload', needs: 'files:Upload' },
+    { id: 'files', label: 'Files', icon: FileText, path: '/files', needs: 'files:Read' },
+    { id: 'findings', label: `Findings - ${findingsCount} Untriaged`, icon: Siren, path: '/findings', count: findingsCount, needs: 'findings:Read' },
+    { id: 'search', label: 'Document Search', icon: Search, path: '/search', needs: 'files:Read' },
+    { id: 'file-browser', label: 'File Browser', icon: FolderTree, path: '/file-browser', needs: 'files:Read' },
+    { id: 'chromium-dpapi', label: 'Chrome/DPAPI', icon: Globe, path: '/chrome-dpapi', needs: 'credentials:Read' },
+    { id: 'yara', label: 'Yara Rules', icon: FileSearch, path: '/yara-rules', needs: 'files:Read' },
+    { id: 'containers', label: 'Containers', icon: FileArchive, path: '/containers', needs: 'files:Read' },
+    { id: 'reporting', label: 'Reporting', icon: BarChart2, path: '/reporting', needs: 'reports:Read' },
+    // The chatbot also needs the LLM gateway to be deployed
+    ...(litellmAvailable ? [{ id: 'chatbot', label: 'Chatbot', icon: Bot, path: '/chatbot', needs: 'chatbot:Use' }] : []),
+  ].filter((item) => can(item.needs));
 
   const utilityItems = [
+    { id: 'access', label: 'Access', icon: ShieldCheck, path: '/access' },
+    { id: 'account', label: user?.username ?? 'Account', icon: UserCircle, path: '/account' },
     { id: 'settings', label: 'Settings', icon: Settings, path: '/settings' },
     { id: 'help', label: 'Help', icon: HelpCircle, path: '/help' }
   ];
@@ -316,57 +323,80 @@ const FileViewerRoute = () => {
   return <FileViewer key={objectId} />;
 };
 
-const App = () => {
+// The signed-in application. Rendered only with a session, so no page ever asks the API as nobody.
+const Shell = () => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     const savedState = localStorage.getItem('sidebarCollapsed');
     return savedState ? JSON.parse(savedState) : false;
   });
+  const { user, can } = useAuth();
 
   return (
-    <ThemeProvider>
-      <UserProvider>
-        <TriageModeProvider>
-          <Router>
-            <div className="min-h-screen bg-gray-100 dark:bg-dark-primary transition-colors">
-              <UserPromptOverlay />
-              <div className="flex">
-                <div className={`fixed inset-y-0 transition-all duration-300 ease-in-out z-[60] ${sidebarCollapsed ? 'w-14' : 'w-48'
-                  }`}>
-                  <Sidebar onCollapse={setSidebarCollapsed} />
-                </div>
-                <div className={`flex-1 min-w-0 transition-all duration-300 ease-in-out ${sidebarCollapsed ? 'ml-14' : 'ml-48'
-                  }`}>
-                  <main className="p-2">
-                    <StorageWarningBanner />
-                    <Suspense fallback={<LoadingState message="Loading page..." />}>
-                    <Routes>
-                      <Route path="/" element={<StatsOverview />} />
-                      <Route path="/files" element={<FileList />} />
-                      <Route path="/files/:objectId" element={<FileViewerRoute />} />
-                      <Route path="/file-browser" element={<FileBrowser />} />
-                      <Route path="/upload" element={<FileUpload />} />
-                      <Route path="/search" element={<DocumentSearch />} />
-                      <Route path="/findings" element={<FindingsListContainer />} />
-                      <Route path="/chrome-dpapi" element={<ChromiumDpapi />} />
-                      <Route path="/yara-rules" element={<YaraRulesManager />} />
-                      <Route path="/containers" element={<Containers />} />
-                      <Route path="/chatbot" element={<ChatbotPage />} />
-                      <Route path="/reporting" element={<ReportingPage />} />
-                      <Route path="/reporting/source/:sourceName" element={<SourceReportPage />} />
-                      <Route path="/reporting/system" element={<SystemReportPage />} />
-                      <Route path="/settings" element={<SettingsPage />} />
-                      <Route path="/help" element={<HelpPage />} />
-                    </Routes>
-                    </Suspense>
-                  </main>
-                </div>
+    <UserProvider>
+      <TriageModeProvider>
+        <Router>
+          <div className="min-h-screen bg-gray-100 dark:bg-dark-primary transition-colors">
+            <div className="flex">
+              <div className={`fixed inset-y-0 transition-all duration-300 ease-in-out z-[60] ${sidebarCollapsed ? 'w-14' : 'w-48'
+                }`}>
+                <Sidebar onCollapse={setSidebarCollapsed} />
+              </div>
+              <div className={`flex-1 min-w-0 transition-all duration-300 ease-in-out ${sidebarCollapsed ? 'ml-14' : 'ml-48'
+                }`}>
+                <main className="p-2">
+                  {can('system:Read') && <StorageWarningBanner />}
+                  {user.permissions.length === 0 && (
+                    <p role="status" className="m-2 rounded-md bg-amber-50 dark:bg-amber-900/30 p-3 text-sm text-amber-800 dark:text-amber-200">
+                      Your account has no role yet, so there is nothing to show. Ask an administrator to assign one.
+                    </p>
+                  )}
+                  <Suspense fallback={<LoadingState message="Loading page..." />}>
+                  <Routes>
+                    <Route path="/" element={can('files:Read') ? <StatsOverview /> : <AccountPage />} />
+                    <Route path="/login" element={<Navigate to="/" replace />} />
+                    <Route path="/files" element={<FileList />} />
+                    <Route path="/files/:objectId" element={<FileViewerRoute />} />
+                    <Route path="/file-browser" element={<FileBrowser />} />
+                    <Route path="/upload" element={<FileUpload />} />
+                    <Route path="/search" element={<DocumentSearch />} />
+                    <Route path="/findings" element={<FindingsListContainer />} />
+                    <Route path="/chrome-dpapi" element={<ChromiumDpapi />} />
+                    <Route path="/yara-rules" element={<YaraRulesManager />} />
+                    <Route path="/containers" element={<Containers />} />
+                    <Route path="/chatbot" element={<ChatbotPage />} />
+                    <Route path="/reporting" element={<ReportingPage />} />
+                    <Route path="/reporting/source/:sourceName" element={<SourceReportPage />} />
+                    <Route path="/reporting/system" element={<SystemReportPage />} />
+                    <Route path="/access" element={<AccessPage />} />
+                    <Route path="/account" element={<AccountPage />} />
+                    <Route path="/settings" element={<SettingsPage />} />
+                    <Route path="/help" element={<HelpPage />} />
+                  </Routes>
+                  </Suspense>
+                </main>
               </div>
             </div>
-          </Router>
-        </TriageModeProvider>
-      </UserProvider>
-    </ThemeProvider>
+          </div>
+        </Router>
+      </TriageModeProvider>
+    </UserProvider>
   );
 };
+
+const Gate = () => {
+  const { status, user } = useAuth();
+  if (status === 'loading') return <LoadingState message="Loading..." />;
+  if (status !== 'signedIn') return <LoginPage />;
+  // Keyed by user: another account signing in (here or in another tab) starts from a clean page state
+  return <Shell key={user.id} />;
+};
+
+const App = () => (
+  <ThemeProvider>
+    <AuthProvider>
+      <Gate />
+    </AuthProvider>
+  </ThemeProvider>
+);
 
 export default App;

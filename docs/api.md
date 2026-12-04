@@ -8,6 +8,264 @@ This documentation is automatically generated from the OpenAPI specification.
 
 ---
 
+## Auth
+
+### `GET /auth/config`
+
+How users can sign in
+
+**Returns:** 200 on success
+
+---
+
+### `GET /auth/hasura`
+
+Who a GraphQL request acts as
+
+Hasura's authentication hook: Hasura calls it with the caller's Authorization header for every request and every new subscription connection, and applies the answer to its row filters.
+
+**Returns:** 200 on success
+
+---
+
+### `POST /auth/login`
+
+Sign in with a username and password
+
+**Request Body:** `LoginRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `POST /auth/logout`
+
+End the current session
+
+**Returns:** 204 on success
+
+---
+
+### `GET /auth/me`
+
+The signed-in user
+
+**Returns:** 200 on success
+
+---
+
+### `GET /auth/oidc/callback`
+
+Finish single sign-on
+
+Where the identity provider sends the browser back. Redirects to the sign-in page.
+
+**Parameters:**
+
+- `state` (string, optional): 
+- `code` (string, optional): 
+- `error` (string, optional): 
+
+---
+
+### `GET /auth/oidc/login`
+
+Start single sign-on
+
+Redirects the browser to the identity provider.
+
+---
+
+### `PUT /auth/password`
+
+Change your password
+
+**Request Body:** `ChangePasswordRequest` (JSON)
+
+**Returns:** 204 on success
+
+---
+
+### `POST /auth/sso/token`
+
+Exchange a completed single sign-on for a session token
+
+The sign-in page calls this with the one-time code it was given. The code works once, for a minute.
+
+**Request Body:** `SsoTokenRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /permissions`
+
+The permissions a role can hold
+
+**Returns:** 200 on success
+
+---
+
+### `GET /roles`
+
+List roles
+
+**Returns:** 200 on success
+
+---
+
+### `POST /roles`
+
+Create a role
+
+**Request Body:** `CreateRoleRequest` (JSON)
+
+**Returns:** 201 on success
+
+---
+
+### `DELETE /roles/{role_id}`
+
+Delete a role
+
+**Parameters:**
+
+- `role_id` (string, **required**): 
+
+**Returns:** 204 on success
+
+---
+
+### `PATCH /roles/{role_id}`
+
+Change a role
+
+**Parameters:**
+
+- `role_id` (string, **required**): 
+
+**Request Body:** `UpdateRoleRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /tokens`
+
+List your API tokens
+
+**Returns:** 200 on success
+
+---
+
+### `POST /tokens`
+
+Create an API token
+
+The token is in the response and can't be read again. It acts as you, with your current role and projects; `projects` limits it further.
+
+**Request Body:** `CreateTokenRequest` (JSON)
+
+**Returns:** 201 on success
+
+---
+
+### `DELETE /tokens/{token_id}`
+
+Revoke an API token
+
+**Parameters:**
+
+- `token_id` (string, **required**): 
+
+**Returns:** 204 on success
+
+---
+
+### `GET /users`
+
+List users
+
+**Returns:** 200 on success
+
+---
+
+### `POST /users`
+
+Create a user
+
+**Request Body:** `CreateUserRequest` (JSON)
+
+**Returns:** 201 on success
+
+---
+
+### `DELETE /users/{user_id}`
+
+Delete a user
+
+**Parameters:**
+
+- `user_id` (string, **required**): 
+
+**Returns:** 204 on success
+
+---
+
+### `PATCH /users/{user_id}`
+
+Change a user
+
+**Parameters:**
+
+- `user_id` (string, **required**): 
+
+**Request Body:** `UpdateUserRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /users/{user_id}/tokens`
+
+List a user's API tokens
+
+**Parameters:**
+
+- `user_id` (string, **required**): 
+
+**Returns:** 200 on success
+
+---
+
+### `POST /users/{user_id}/tokens`
+
+Create an API token for a service account
+
+**Parameters:**
+
+- `user_id` (string, **required**): 
+
+**Request Body:** `CreateTokenRequest` (JSON)
+
+**Returns:** 201 on success
+
+---
+
+### `DELETE /users/{user_id}/tokens/{token_id}`
+
+Revoke a user's API token
+
+**Parameters:**
+
+- `user_id` (string, **required**): 
+- `token_id` (string, **required**): 
+
+**Returns:** 204 on success
+
+---
+
+
 ## Chatbot
 
 ### `POST /chatbot/stream`
@@ -19,6 +277,103 @@ Stream interactive chatbot responses for querying Nemesis data
 **Request Body:** `ChatbotRequest` (JSON)
 
 **Returns:** 200 on success
+
+---
+
+
+## Connectors
+
+### `GET /connectors`
+
+List connectors
+
+The connectors, each with whether you have connected to it. Switched-off ones are listed only for holders of connectors:Manage.
+
+**Returns:** 200 on success
+
+---
+
+### `POST /connectors`
+
+Add a connector
+
+The server's host must also be on the egress proxy's connectors allow-list.
+
+**Request Body:** `CreateConnectorRequest` (JSON)
+
+**Returns:** 201 on success
+
+---
+
+### `GET /connectors/oauth/callback`
+
+Finish connecting to a connector
+
+Where a connector's authorization server sends the browser back. Redirects to the account page.
+
+**Parameters:**
+
+- `state` (string, optional): 
+- `code` (string, optional): 
+- `error` (string, optional): 
+
+---
+
+### `DELETE /connectors/{connector_id}`
+
+Delete a connector
+
+Also removes every user's stored credential for it.
+
+**Parameters:**
+
+- `connector_id` (string, **required**): 
+
+**Returns:** 204 on success
+
+---
+
+### `PATCH /connectors/{connector_id}`
+
+Change a connector
+
+**Parameters:**
+
+- `connector_id` (string, **required**): 
+
+**Request Body:** `UpdateConnectorRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `POST /connectors/{connector_id}/connect`
+
+Connect your account to a connector
+
+For a `static_bearer` connector, send your token. For an `mcp_oauth` connector, send nothing and open the returned `authorization_url` in the same browser.
+
+**Parameters:**
+
+- `connector_id` (string, **required**): 
+
+**Request Body:** `ConnectRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `DELETE /connectors/{connector_id}/connection`
+
+Disconnect your account from a connector
+
+Removes your stored credential. Access you approved at the server itself is revoked there.
+
+**Parameters:**
+
+- `connector_id` (string, **required**): 
+
+**Returns:** 204 on success
 
 ---
 
@@ -144,6 +499,7 @@ Immediate sub-folders (first page only) and a keyset-paged list of files directl
 
 **Parameters:**
 
+- `project` (string, **required**): Project the source belongs to
 - `source` (string, **required**): file_listings source
 - `path` (string, optional): Folder path without leading slash ('' for the root)
 - `cursor` (unknown, optional): Return files after this path (next_cursor of the previous page)
@@ -162,6 +518,7 @@ Paged list of a source's needs_to_be_collected paths with the linkings that requ
 
 **Parameters:**
 
+- `project` (string, **required**): Project the source belongs to
 - `source` (string, **required**): file_listings source
 - `offset` (integer, optional): 
 - `limit` (integer, optional): 
@@ -175,7 +532,7 @@ Paged list of a source's needs_to_be_collected paths with the linkings that requ
 
 List file listing sources
 
-All sources in file_listings with their total and per-status listing counts.
+Each project's sources in file_listings with their total and per-status listing counts.
 
 **Returns:** 200 on success
 
@@ -226,17 +583,17 @@ Upload a file using multipart/form-data with metadata.
 
     Example:
     ```
-    curl -k -u "nemesis:$NEMESIS_PASSWORD" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project":"proj1","timestamp":"2024-01-29T12:00:00Z","expiration":"2024-02-29T12:00:00Z","path":"/tmp/example.txt"}'          https://nemesis:7443/api/files
+    curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project":"proj1","timestamp":"2024-01-29T12:00:00Z","expiration":"2024-02-29T12:00:00Z","path":"/tmp/example.txt"}'          https://nemesis:7443/api/files
     ```
 
     Example:
     ```
-    curl -k -u "nemesis:$NEMESIS_PASSWORD" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project":"proj1","path":"/tmp/example.txt"}'          https://nemesis:7443/api/files
+    curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project":"proj1","path":"/tmp/example.txt"}'          https://nemesis:7443/api/files
     ```
 
     Example with original file times and ownership:
     ```
-    curl -k -u "nemesis:$NEMESIS_PASSWORD" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project":"proj1","path":"/tmp/example.txt","modification_time":"2024-01-28T09:15:00Z","security_info":{"owner":"alice","group":"staff","mode":33188}}'          https://nemesis:7443/api/files
+    curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -F "file=@example.txt"          -F 'metadata={"agent_id":"agent123","project":"proj1","path":"/tmp/example.txt","modification_time":"2024-01-28T09:15:00Z","security_info":{"owner":"alice","group":"staff","mode":33188}}'          https://nemesis:7443/api/files
     ```
 
 **Request Body:** See OpenAPI spec for details
@@ -274,6 +631,105 @@ Serve a file for an image preview. Raster images are served as their image type;
 - `object_id` (string, **required**): Unique identifier of the file to show
 
 **Returns:** 200 on success
+
+---
+
+
+## Projects
+
+### `GET /people`
+
+List who can be assigned to projects
+
+Names and roles only, for those who assign people to projects without managing accounts.
+
+**Returns:** 200 on success
+
+---
+
+### `GET /projects`
+
+List the projects you can reach
+
+**Returns:** 200 on success
+
+---
+
+### `POST /projects`
+
+Create a project
+
+Data can only be submitted to a project that exists. Without projects:AccessAll, you are assigned to the project you create.
+
+**Request Body:** `CreateProjectRequest` (JSON)
+
+**Returns:** 201 on success
+
+---
+
+### `DELETE /projects/{name}`
+
+Delete a project that holds no data
+
+**Parameters:**
+
+- `name` (string, **required**): 
+
+**Returns:** 204 on success
+
+---
+
+### `PATCH /projects/{name}`
+
+Describe, archive or reopen a project
+
+**Parameters:**
+
+- `name` (string, **required**): 
+
+**Request Body:** `UpdateProjectRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /projects/{name}/members`
+
+List the people assigned to a project
+
+**Parameters:**
+
+- `name` (string, **required**): 
+
+**Returns:** 200 on success
+
+---
+
+### `DELETE /projects/{name}/members/{user_id}`
+
+Remove someone from a project
+
+Takes effect on their next request, including queries and subscriptions that are already open.
+
+**Parameters:**
+
+- `name` (string, **required**): 
+- `user_id` (string, **required**): 
+
+**Returns:** 204 on success
+
+---
+
+### `PUT /projects/{name}/members/{user_id}`
+
+Assign someone to a project
+
+**Parameters:**
+
+- `name` (string, **required**): 
+- `user_id` (string, **required**): 
+
+**Returns:** 204 on success
 
 ---
 

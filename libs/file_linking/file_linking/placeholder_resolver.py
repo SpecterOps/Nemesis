@@ -195,7 +195,7 @@ class PlaceholderResolver:
 
         return "".join(parts)
 
-    async def resolve_placeholders_for_file(self, file_path: str, source: str) -> int:
+    async def resolve_placeholders_for_file(self, file_path: str, project: str, source: str) -> int:
         """
         Forward resolution: Match a real file against placeholder entries and update them.
 
@@ -204,6 +204,7 @@ class PlaceholderResolver:
 
         Args:
             file_path: Real file path that was just collected
+            project: Project the file belongs to
             source: Source identifier
 
         Returns:
@@ -218,7 +219,7 @@ class PlaceholderResolver:
             return 0
 
         # Query for placeholder entries for this source
-        placeholder_entries = await self.db_service.get_placeholder_entries(source)
+        placeholder_entries = await self.db_service.get_placeholder_entries(project, source)
 
         if not placeholder_entries:
             logger.debug("No placeholder entries found for source", source=source)
@@ -253,9 +254,9 @@ class PlaceholderResolver:
 
                 # Update the database
                 if table_name == "file_listings":
-                    await self.db_service.update_file_listing_path(source, placeholder_path, resolved_path)
+                    await self.db_service.update_file_listing_path(project, source, placeholder_path, resolved_path)
                 elif table_name == "file_linkings":
-                    await self.db_service.update_file_linking_path(source, placeholder_path, resolved_path)
+                    await self.db_service.update_file_linking_path(project, source, placeholder_path, resolved_path)
 
                 resolved_count += 1
 
@@ -269,7 +270,7 @@ class PlaceholderResolver:
 
         return resolved_count
 
-    async def try_resolve_placeholder_path(self, source: str, placeholder_path: str) -> str | None:
+    async def try_resolve_placeholder_path(self, project: str, source: str, placeholder_path: str) -> str | None:
         """
         Backward resolution: Try to find a real file that matches a placeholder path.
 
@@ -277,6 +278,7 @@ class PlaceholderResolver:
         real file already exists.
 
         Args:
+            project: Project the file belongs to
             source: Source identifier
             placeholder_path: Path containing placeholders
 
@@ -301,7 +303,7 @@ class PlaceholderResolver:
             return None
 
         # Get all collected files for this source
-        collected_files = await self.db_service.get_collected_files(source)
+        collected_files = await self.db_service.get_collected_files(project, source)
 
         if not collected_files:
             logger.debug("No collected files found for backward resolution", source=source)

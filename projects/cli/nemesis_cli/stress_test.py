@@ -18,10 +18,19 @@ class TestResult:
 
 
 class APIStressTest:
-    def __init__(self, file_path: str, num_submissions: int, base_url: str = "https://localhost"):
+    def __init__(
+        self,
+        file_path: str,
+        num_submissions: int,
+        base_url: str = "https://localhost",
+        token: str = "",
+        project: str = "stress-test",
+    ):
         self.file_path = Path(file_path)
         self.num_submissions = num_submissions
         self.base_url = base_url
+        self.token = token
+        self.project = project
         self.results: list[TestResult] = []
         self.file_bytes = b""  # read once by run_stress_test, sent by every submission
 
@@ -41,7 +50,7 @@ class APIStressTest:
             current_time = datetime.now(UTC)
             metadata = {
                 "agent_id": f"stress-test-{submission_id}",
-                "project": "stress-test",
+                "project": self.project,
                 "timestamp": current_time.isoformat(),
                 "expiration": (current_time + timedelta(days=365)).isoformat(),
                 "path": str(self.file_path),
@@ -74,7 +83,8 @@ class APIStressTest:
         self.file_bytes = await asyncio.to_thread(self.file_path.read_bytes)
         start_time = datetime.now(UTC)
         connector = aiohttp.TCPConnector(limit=100)  # Limit concurrent connections
-        async with aiohttp.ClientSession(connector=connector) as session:
+        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        async with aiohttp.ClientSession(connector=connector, headers=headers) as session:
             tasks = [self.submit_single_file(session, i) for i in range(self.num_submissions)]
             self.results = await asyncio.gather(*tasks)
         print(f"Files processed in: {datetime.now(UTC) - start_time} seconds")
@@ -105,8 +115,12 @@ class APIStressTest:
 @click.argument("file_path", type=click.Path(exists=True, dir_okay=False))
 @click.argument("num_submissions", type=click.IntRange(min=1))
 @click.option("--base-url", default="https://localhost", show_default=True, help="Base URL of the API.")
-def main(file_path: str, num_submissions: int, base_url: str) -> None:
-    stress_test = APIStressTest(file_path, num_submissions, base_url)
+@click.option(
+    "-t", "--token", required=True, envvar="NEMESIS_API_TOKEN", show_envvar=True, help="Nemesis API token (nem_...)."
+)
+@click.option("--project", required=True, help="Project to submit to: it must exist and the token must reach it.")
+def main(file_path: str, num_submissions: int, base_url: str, token: str, project: str) -> None:
+    stress_test = APIStressTest(file_path, num_submissions, base_url, token, project)
 
     # Run the stress test
     asyncio.run(stress_test.run_stress_test())

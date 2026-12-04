@@ -12,7 +12,15 @@ from urllib.parse import urlparse
 from nemesis_cli import xdg
 from nemesis_cli.settings_base import load_yaml_settings
 from nemesis_cli.tls_trust import resolve_ca_file
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, GetCoreSchemaHandler, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    GetCoreSchemaHandler,
+    field_validator,
+)
 from pydantic_core import core_schema
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -72,12 +80,27 @@ class PasswordCredential(BaseConfig):
 
 
 class TokenCredential(BaseConfig):
-    token: str
+    token: Annotated[str, Field(min_length=1, pattern=r"^\S+$")]
+
+
+# What a connector's `nemesis.credential` must be. Shown when a config still holds a username and password.
+NEMESIS_TOKEN_HELP = (
+    'Nemesis takes an API token: set `credential: {token: "nem_..."}`. Create one in the web interface under '
+    "Account > API tokens; for an unattended connector, create a service account under Access > Accounts and a "
+    "token for it. Limit the token to the connector's project."
+)
+
+
+def reject_password_credential(value: object) -> object:
+    """A clear error for a `nemesis.credential` that holds a username and password (Nemesis no longer takes one)."""
+    if isinstance(value, dict) and "token" not in value and ("username" in value or "password" in value):
+        raise ValueError(NEMESIS_TOKEN_HELP)
+    return value
 
 
 class NemesisConfig(BaseConfig):
     url: StrictHttpUrl
-    credential: PasswordCredential
+    credential: Annotated[TokenCredential, BeforeValidator(reject_password_credential)]
     expiration_days: Annotated[int, Field(gt=0, description="Days until uploaded files are deleted")] = 100
     max_file_size: Annotated[int, Field(gt=0, description="Maximum file size in bytes")] = 1_000_000_000
     ca_file: CaFile = None

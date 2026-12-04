@@ -1,3 +1,4 @@
+import { apiFetch } from '@/utils/api';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BarChart2, FileText, Search, TrendingUp, AlertCircle, ArrowUpRight, Clock } from 'lucide-react';
@@ -21,7 +22,7 @@ const ReportingPage = () => {
       try {
         // One request: the system report computes the per-source stats anyway, so ask it for all
         // sources instead of running the same aggregation twice (/reports/sources + /reports/system).
-        const systemRes = await fetch('/api/reports/system?sources_limit=0');
+        const systemRes = await apiFetch('/api/reports/system?sources_limit=0');
 
         if (!systemRes.ok) {
           throw new Error('Failed to fetch reporting data');

@@ -11,7 +11,8 @@
 #     passwords and request headers are never logged
 #
 # Environment (passwords come from .env / the Helm Secret; a role whose password is empty has no user):
-#   EGRESS_PROXY_<ROLE>_PASSWORD   password of the role's user (ROLE: LLM, ALERTING, TITUS, JUPYTER, SYMBOLS)
+#   EGRESS_PROXY_<ROLE>_PASSWORD   password of the role's user (ROLE: LLM, ALERTING, TITUS, JUPYTER, SYMBOLS, SSO,
+#                                  CONNECTORS)
 #   EGRESS_PROXY_<ROLE>_ALLOW      destinations the role may reach: comma/space-separated host names;
 #                                  "*.example.com" allows example.com and every subdomain of it,
 #                                  "~^regex$" allows the host names the anchored regex matches (no commas,
@@ -167,7 +168,9 @@ render() {
     "alerting:EGRESS_PROXY_ALERTING_PASSWORD:EGRESS_PROXY_ALERTING_ALLOW:" \
     "titus:EGRESS_PROXY_TITUS_PASSWORD:EGRESS_PROXY_TITUS_ALLOW:" \
     "jupyter:EGRESS_PROXY_JUPYTER_PASSWORD:EGRESS_PROXY_JUPYTER_ALLOW:pypi.org,files.pythonhosted.org" \
-    "symbols:EGRESS_PROXY_SYMBOLS_PASSWORD:EGRESS_PROXY_SYMBOLS_ALLOW:msdl.microsoft.com,~^vsblobprodscussu(1shard([1-9]|1[0-9]|2[0-4])|5shard([1-9]|[1-8][0-9]|90))\.blob\.core\.windows\.net$"; do
+    "symbols:EGRESS_PROXY_SYMBOLS_PASSWORD:EGRESS_PROXY_SYMBOLS_ALLOW:msdl.microsoft.com,~^vsblobprodscussu(1shard([1-9]|1[0-9]|2[0-4])|5shard([1-9]|[1-8][0-9]|90))\.blob\.core\.windows\.net$" \
+    "sso:EGRESS_PROXY_SSO_PASSWORD:EGRESS_PROXY_SSO_ALLOW:" \
+    "connectors:EGRESS_PROXY_CONNECTORS_PASSWORD:EGRESS_PROXY_CONNECTORS_ALLOW:"; do
     IFS=: read -r role pw_var allow_var default_allow <<< "$spec"
     password="${!pw_var:-}"
     if [ -z "$password" ]; then

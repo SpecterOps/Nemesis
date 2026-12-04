@@ -51,7 +51,8 @@ def test_hints(known, name, expected):
         "NEMESIS_MYTHIC__DB__PATH",
         "NEMESIS_OUTFLANK__NEMESIS__URL",
         "nemesis_mythic__db__path",  # connector variables are read regardless of case
-        "NEMESIS_PASSWORD",  # read elsewhere (submit, monitor, .env)
+        "NEMESIS_PASSWORD",  # read elsewhere (.env)
+        "NEMESIS_API_TOKEN",  # read elsewhere (submit, monitor)
         "NEMESIS_CPUS",
         "NEMESIS_SMOKE_TIMEOUT",  # test variables
         "NEMESIS_HOUSEKEEPING_TEST_POSTGRES_DSN",
@@ -75,7 +76,7 @@ def test_the_registry_covers_every_settings_variable(known):
 
 def test_model_env_names_follows_nested_models():
     names = model_env_names("P__", Config)
-    assert {"P__NEMESIS", "P__NEMESIS__URL", "P__NEMESIS__CREDENTIAL__USERNAME", "P__CONN_TIMEOUT_SEC"} <= names
+    assert {"P__NEMESIS", "P__NEMESIS__URL", "P__NEMESIS__CREDENTIAL__TOKEN", "P__CONN_TIMEOUT_SEC"} <= names
     assert "P__OUTFLANK" in names  # a list: given whole, as JSON
 
 

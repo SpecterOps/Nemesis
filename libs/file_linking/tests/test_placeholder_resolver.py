@@ -221,7 +221,7 @@ class TestTryResolvePlaceholderPath:
         placeholder_path = "/C:/Users/<WINDOWS_USERNAME>/AppData/Roaming/file.txt"
         source = "test-source"
 
-        result = await self.resolver.try_resolve_placeholder_path(source, placeholder_path)
+        result = await self.resolver.try_resolve_placeholder_path("p", source, placeholder_path)
 
         assert result == "/C:/Users/john.doe/AppData/Roaming/file.txt"
 
@@ -234,7 +234,7 @@ class TestTryResolvePlaceholderPath:
         placeholder_path = "/C:/Users/<WINDOWS_USERNAME>/AppData/Local/Google/Chrome/User Data/Local State"
         source = "test-source"
 
-        result = await self.resolver.try_resolve_placeholder_path(source, placeholder_path)
+        result = await self.resolver.try_resolve_placeholder_path("p", source, placeholder_path)
 
         # Cannot match bare filename against full placeholder path
         assert result is None
@@ -248,7 +248,7 @@ class TestTryResolvePlaceholderPath:
         placeholder_path = "/C:/Users/<WINDOWS_USERNAME>/AppData/file.txt"
         source = "test-source"
 
-        result = await self.resolver.try_resolve_placeholder_path(source, placeholder_path)
+        result = await self.resolver.try_resolve_placeholder_path("p", source, placeholder_path)
 
         assert result is None
 
@@ -259,7 +259,7 @@ class TestTryResolvePlaceholderPath:
         placeholder_path = "/C:/Users/<WINDOWS_USERNAME>/AppData/file.txt"
         source = "test-source"
 
-        result = await self.resolver.try_resolve_placeholder_path(source, placeholder_path)
+        result = await self.resolver.try_resolve_placeholder_path("p", source, placeholder_path)
 
         assert result is None
 
@@ -268,7 +268,7 @@ class TestTryResolvePlaceholderPath:
         placeholder_path = "/C:/Users/john.doe/AppData/file.txt"
         source = "test-source"
 
-        result = await self.resolver.try_resolve_placeholder_path(source, placeholder_path)
+        result = await self.resolver.try_resolve_placeholder_path("p", source, placeholder_path)
 
         assert result is None
         self.db_service.get_collected_files.assert_not_called()
@@ -314,13 +314,11 @@ class TestPlaceholderResolutionScenarios:
         )
         source = "test-agent"
 
-        count = await self.resolver.resolve_placeholders_for_file(real_path, source)
+        count = await self.resolver.resolve_placeholders_for_file(real_path, "p", source)
 
         assert count == 1
         call_args = self.db_service.update_file_listing_path.call_args
-        assert call_args[0][0] == source
-        assert call_args[0][1] == placeholder_path
-        assert call_args[0][2] == real_path
+        assert call_args[0] == ("p", source, placeholder_path, real_path)
 
     async def test_case_insensitive_resolution(self):
         """Test that resolution works with different case variations."""
@@ -333,7 +331,7 @@ class TestPlaceholderResolutionScenarios:
         real_path = "/c:/users/john.doe/appdata/file.txt"
         source = "test-source"
 
-        count = await self.resolver.resolve_placeholders_for_file(real_path, source)
+        count = await self.resolver.resolve_placeholders_for_file(real_path, "p", source)
 
         assert count == 1
 
@@ -367,13 +365,11 @@ class TestPlaceholderResolutionScenarios:
         real_path = "/C:/ProgramData/Microsoft/Crypto/SystemKeys/7096db7aeb75c0d3497ecd56d355a695_f26c165b-53c8-414e-8abb-ec5f0f52df22"
         source = "test-agent"
 
-        count = await self.resolver.resolve_placeholders_for_file(real_path, source)
+        count = await self.resolver.resolve_placeholders_for_file(real_path, "p", source)
 
         assert count == 1
         call_args = self.db_service.update_file_linking_path.call_args
-        assert call_args[0][0] == source
-        assert call_args[0][1] == placeholder_path
-        assert call_args[0][2] == real_path
+        assert call_args[0] == ("p", source, placeholder_path, real_path)
 
     async def test_cng_system_private_key_backward_resolution(self):
         """Test backward resolution of CNG system private key path with UUID placeholder."""
@@ -390,8 +386,8 @@ class TestPlaceholderResolutionScenarios:
         )
         source = "test-agent"
 
-        result = await self.resolver.try_resolve_placeholder_path(source, placeholder_path)
+        result = await self.resolver.try_resolve_placeholder_path("p", source, placeholder_path)
 
         # Should return the real path instead of None
         assert result == real_path
-        self.db_service.get_collected_files.assert_called_once_with(source)
+        self.db_service.get_collected_files.assert_called_once_with("p", source)

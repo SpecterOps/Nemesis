@@ -1,17 +1,46 @@
 # hasura/metadata/tables.yaml
+#
+# Every signed-in caller has the one role, `user`; web-api tells Hasura who they are (GET /auth/hasura). What a
+# caller reads or writes is decided per query by two tests, written the same way in every permission below:
+#   - the row's project is one of the caller's: project_access (the view auth.project_access), reached directly
+#     or through the row's file;
+#   - the caller's role holds the permission the table asks for: _exists in auth.user_permissions.
+# Both views are read on every query, so a removed membership, a changed role or a disabled account also applies to
+# subscriptions that are already open. projects/web_api/tests/test_hasura_metadata.py holds the table of which
+# test and which permission each table gets, and fails when a permission here differs from it.
 - table:
     name: alert_settings
     schema: public
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _exists:
+          _table:
+            name: user_permissions
+            schema: auth
+          _where:
+            _and:
+            - user_id:
+                _eq: X-Hasura-User-Id
+            - permission:
+                _eq: settings:Manage
       allow_aggregations: true
   insert_permissions:
-  - role: operator
+  - role: user
     permission:
-      check: {}
+      check:
+        _exists:
+          _table:
+            name: user_permissions
+            schema: auth
+          _where:
+            _and:
+            - user_id:
+                _eq: X-Hasura-User-Id
+            - permission:
+                _eq: settings:Manage
       columns:
       - alerting_enabled
       - category_excluded
@@ -22,7 +51,7 @@
       - llm_triage_values_to_alert
       - minimum_severity
   update_permissions:
-  - role: operator
+  - role: user
     permission:
       columns:
       - alerting_enabled
@@ -32,34 +61,124 @@
       - file_path_included_regex
       - llm_triage_values_to_alert
       - minimum_severity
-      filter: {}
-      check: {}
+      filter:
+        _exists:
+          _table:
+            name: user_permissions
+            schema: auth
+          _where:
+            _and:
+            - user_id:
+                _eq: X-Hasura-User-Id
+            - permission:
+                _eq: settings:Manage
+      check:
+        _exists:
+          _table:
+            name: user_permissions
+            schema: auth
+          _where:
+            _and:
+            - user_id:
+                _eq: X-Hasura-User-Id
+            - permission:
+                _eq: settings:Manage
 - table:
     name: document_search_results
     schema: public
+  array_relationships:
+  - name: project_access
+    using:
+      manual_configuration:
+        remote_table:
+          name: project_access
+          schema: auth
+        column_mapping:
+          project: project
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - project_access:
+            user_id:
+              _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Read
       allow_aggregations: true
 - table:
     name: container_processing
     schema: public
+  array_relationships:
+  - name: project_access
+    using:
+      manual_configuration:
+        remote_table:
+          name: project_access
+          schema: auth
+        column_mapping:
+          project: project
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - project_access:
+            user_id:
+              _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Read
       allow_aggregations: true
 - table:
     name: workflows
     schema: public
+  object_relationships:
+  - name: file
+    using:
+      manual_configuration:
+        remote_table:
+          name: files
+          schema: public
+        column_mapping:
+          object_id: object_id
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - file:
+            project_access:
+              user_id:
+                _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Read
       allow_aggregations: true
 - table:
     name: enrichments
@@ -69,33 +188,91 @@
     using:
       foreign_key_constraint_on: object_id
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - files_enriched:
+            project_access:
+              user_id:
+                _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Read
       allow_aggregations: true
 - table:
     name: files
     schema: public
+  array_relationships:
+  - name: project_access
+    using:
+      manual_configuration:
+        remote_table:
+          name: project_access
+          schema: auth
+        column_mapping:
+          project: project
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - project_access:
+            user_id:
+              _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Read
       allow_aggregations: true
 - table:
     name: file_tags
     schema: public
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _exists:
+          _table:
+            name: user_permissions
+            schema: auth
+          _where:
+            _and:
+            - user_id:
+                _eq: X-Hasura-User-Id
+            - permission:
+                _eq: files:Read
       allow_aggregations: true
   insert_permissions:
-  - role: operator
+  - role: user
     permission:
-      check: {}
+      check:
+        _exists:
+          _table:
+            name: user_permissions
+            schema: auth
+          _where:
+            _and:
+            - user_id:
+                _eq: X-Hasura-User-Id
+            - permission:
+                _eq: files:Annotate
       columns:
       - tag_name
 - table:
@@ -152,19 +329,69 @@
         table:
           name: transforms
           schema: public
+  - name: project_access
+    using:
+      manual_configuration:
+        remote_table:
+          name: project_access
+          schema: auth
+        column_mapping:
+          project: project
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - project_access:
+            user_id:
+              _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Read
       allow_aggregations: true
   update_permissions:
-  - role: operator
+  - role: user
     permission:
       columns:
       - file_tags
-      filter: {}
-      check: {}
+      filter:
+        _and:
+        - project_access:
+            user_id:
+              _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Annotate
+      check:
+        _and:
+        - project_access:
+            user_id:
+              _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Annotate
 - table:
     name: files_feedback
     schema: public
@@ -173,15 +400,45 @@
     using:
       foreign_key_constraint_on: object_id
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - files_enriched:
+            project_access:
+              user_id:
+                _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Read
       allow_aggregations: true
   insert_permissions:
-  - role: operator
+  - role: user
     permission:
-      check: {}
+      check:
+        _and:
+        - files_enriched:
+            project_access:
+              user_id:
+                _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Annotate
       columns:
       - automated
       - comments
@@ -189,9 +446,10 @@
       - missing_parser
       - object_id
       - sensitive_info_not_detected
-      - username
+      set:
+        username: X-Hasura-User-Name
   update_permissions:
-  - role: operator
+  - role: user
     permission:
       columns:
       - automated
@@ -199,9 +457,40 @@
       - missing_file_viewer
       - missing_parser
       - sensitive_info_not_detected
-      - username
-      filter: {}
-      check: {}
+      filter:
+        _and:
+        - files_enriched:
+            project_access:
+              user_id:
+                _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Annotate
+      check:
+        _and:
+        - files_enriched:
+            project_access:
+              user_id:
+                _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Annotate
+      set:
+        username: X-Hasura-User-Name
 - table:
     name: files_view_history
     schema: public
@@ -210,19 +499,50 @@
     using:
       foreign_key_constraint_on: object_id
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - files_enriched:
+            project_access:
+              user_id:
+                _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Read
       allow_aggregations: true
   insert_permissions:
-  - role: operator
+  - role: user
     permission:
-      check: {}
+      check:
+        _and:
+        - files_enriched:
+            project_access:
+              user_id:
+                _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Read
       columns:
       - automated
       - object_id
-      - username
+      set:
+        username: X-Hasura-User-Name
 - table:
     name: findings
     schema: public
@@ -242,10 +562,25 @@
           name: findings_triage_history
           schema: public
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - files_enriched:
+            project_access:
+              user_id:
+                _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: findings:Read
       allow_aggregations: true
 - table:
     name: findings_triage_history
@@ -263,20 +598,53 @@
           name: findings
           schema: public
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - finding:
+            files_enriched:
+              project_access:
+                user_id:
+                  _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: findings:Read
       allow_aggregations: true
   insert_permissions:
-  - role: operator
+  - role: user
     permission:
-      check: {}
+      check:
+        _and:
+        - finding:
+            files_enriched:
+              project_access:
+                user_id:
+                  _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: findings:Triage
       columns:
       - automated
       - finding_id
-      - username
       - value
+      set:
+        username: X-Hasura-User-Name
 - table:
     name: plaintext_content
     schema: public
@@ -285,10 +653,25 @@
     using:
       foreign_key_constraint_on: object_id
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - files_enriched:
+            project_access:
+              user_id:
+                _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Read
       allow_aggregations: true
 - table:
     name: transforms
@@ -298,24 +681,59 @@
     using:
       foreign_key_constraint_on: object_id
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - files_enriched:
+            project_access:
+              user_id:
+                _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Read
       allow_aggregations: true
 - table:
     name: yara_rules
     schema: public
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _exists:
+          _table:
+            name: user_permissions
+            schema: auth
+          _where:
+            _and:
+            - user_id:
+                _eq: X-Hasura-User-Id
+            - permission:
+                _eq: files:Read
       allow_aggregations: true
   insert_permissions:
-  - role: operator
+  - role: user
     permission:
-      check: {}
+      check:
+        _exists:
+          _table:
+            name: user_permissions
+            schema: auth
+          _where:
+            _and:
+            - user_id:
+                _eq: X-Hasura-User-Id
+            - permission:
+                _eq: yara:Manage
       columns:
       - alert_enabled
       - content
@@ -323,46 +741,106 @@
       - name
       - source
   update_permissions:
-  - role: operator
+  - role: user
     permission:
       columns:
       - content
       - enabled
       - updated_at
-      filter: {}
-      check: {}
+      filter:
+        _exists:
+          _table:
+            name: user_permissions
+            schema: auth
+          _where:
+            _and:
+            - user_id:
+                _eq: X-Hasura-User-Id
+            - permission:
+                _eq: yara:Manage
+      check:
+        _exists:
+          _table:
+            name: user_permissions
+            schema: auth
+          _where:
+            _and:
+            - user_id:
+                _eq: X-Hasura-User-Id
+            - permission:
+                _eq: yara:Manage
 - table:
     name: agent_prompts
     schema: public
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _exists:
+          _table:
+            name: user_permissions
+            schema: auth
+          _where:
+            _and:
+            - user_id:
+                _eq: X-Hasura-User-Id
+            - permission:
+                _eq: files:Read
       allow_aggregations: true
   insert_permissions:
-  - role: operator
+  - role: user
     permission:
-      check: {}
+      check:
+        _exists:
+          _table:
+            name: user_permissions
+            schema: auth
+          _where:
+            _and:
+            - user_id:
+                _eq: X-Hasura-User-Id
+            - permission:
+                _eq: settings:Manage
       columns:
       - description
       - enabled
       - name
       - prompt
   update_permissions:
-  - role: operator
+  - role: user
     permission:
       columns:
       - description
       - prompt
       - updated_at
-      filter: {}
-      check: {}
+      filter:
+        _exists:
+          _table:
+            name: user_permissions
+            schema: auth
+          _where:
+            _and:
+            - user_id:
+                _eq: X-Hasura-User-Id
+            - permission:
+                _eq: settings:Manage
+      check:
+        _exists:
+          _table:
+            name: user_permissions
+            schema: auth
+          _where:
+            _and:
+            - user_id:
+                _eq: X-Hasura-User-Id
+            - permission:
+                _eq: settings:Manage
 - table:
     name: symbol_stores
     schema: public
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       # auth_secret is write-only from the UI: it can be set or cleared, never read back (has_secret tells whether
       # one is set)
@@ -378,11 +856,31 @@
       - priority
       - updated_at
       - url
-      filter: {}
+      filter:
+        _exists:
+          _table:
+            name: user_permissions
+            schema: auth
+          _where:
+            _and:
+            - user_id:
+                _eq: X-Hasura-User-Id
+            - permission:
+                _eq: settings:Manage
   insert_permissions:
-  - role: operator
+  - role: user
     permission:
-      check: {}
+      check:
+        _exists:
+          _table:
+            name: user_permissions
+            schema: auth
+          _where:
+            _and:
+            - user_id:
+                _eq: X-Hasura-User-Id
+            - permission:
+                _eq: settings:Manage
       columns:
       - auth_secret
       - auth_type
@@ -391,7 +889,7 @@
       - priority
       - url
   update_permissions:
-  - role: operator
+  - role: user
     permission:
       columns:
       - auth_secret
@@ -399,33 +897,123 @@
       - enabled
       - priority
       - url
-      filter: {}
-      check: {}
+      filter:
+        _exists:
+          _table:
+            name: user_permissions
+            schema: auth
+          _where:
+            _and:
+            - user_id:
+                _eq: X-Hasura-User-Id
+            - permission:
+                _eq: settings:Manage
+      check:
+        _exists:
+          _table:
+            name: user_permissions
+            schema: auth
+          _where:
+            _and:
+            - user_id:
+                _eq: X-Hasura-User-Id
+            - permission:
+                _eq: settings:Manage
   delete_permissions:
-  - role: operator
+  - role: user
     permission:
-      filter: {}
+      filter:
+        _exists:
+          _table:
+            name: user_permissions
+            schema: auth
+          _where:
+            _and:
+            - user_id:
+                _eq: X-Hasura-User-Id
+            - permission:
+                _eq: settings:Manage
 - table:
     name: file_linkings
     schema: public
+  array_relationships:
+  - name: project_access
+    using:
+      manual_configuration:
+        remote_table:
+          name: project_access
+          schema: auth
+        column_mapping:
+          project: project
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - project_access:
+            user_id:
+              _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Read
       allow_aggregations: true
   delete_permissions:
-  - role: operator
+  - role: user
     permission:
-      filter: {}
+      filter:
+        _and:
+        - project_access:
+            user_id:
+              _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Annotate
 - table:
     name: file_listings
     schema: public
+  array_relationships:
+  - name: project_access
+    using:
+      manual_configuration:
+        remote_table:
+          name: project_access
+          schema: auth
+        column_mapping:
+          project: project
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - project_access:
+            user_id:
+              _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Read
       allow_aggregations: true
 - table:
     name: history
@@ -434,11 +1022,34 @@
   - name: files_enriched
     using:
       foreign_key_constraint_on: originating_object_id
+  array_relationships:
+  - name: project_access
+    using:
+      manual_configuration:
+        remote_table:
+          name: project_access
+          schema: auth
+        column_mapping:
+          project: project
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - project_access:
+            user_id:
+              _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Read
       allow_aggregations: true
 - table:
     name: downloads
@@ -447,11 +1058,34 @@
   - name: files_enriched
     using:
       foreign_key_constraint_on: originating_object_id
+  array_relationships:
+  - name: project_access
+    using:
+      manual_configuration:
+        remote_table:
+          name: project_access
+          schema: auth
+        column_mapping:
+          project: project
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - project_access:
+            user_id:
+              _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: files:Read
       allow_aggregations: true
 - table:
     name: logins
@@ -460,11 +1094,34 @@
   - name: files_enriched
     using:
       foreign_key_constraint_on: originating_object_id
+  array_relationships:
+  - name: project_access
+    using:
+      manual_configuration:
+        remote_table:
+          name: project_access
+          schema: auth
+        column_mapping:
+          project: project
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - project_access:
+            user_id:
+              _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: credentials:Read
       allow_aggregations: true
 - table:
     name: cookies
@@ -473,54 +1130,199 @@
   - name: files_enriched
     using:
       foreign_key_constraint_on: originating_object_id
+  array_relationships:
+  - name: project_access
+    using:
+      manual_configuration:
+        remote_table:
+          name: project_access
+          schema: auth
+        column_mapping:
+          project: project
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - project_access:
+            user_id:
+              _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: credentials:Read
       allow_aggregations: true
 - table:
     name: state_keys
     schema: chromium
+  array_relationships:
+  - name: project_access
+    using:
+      manual_configuration:
+        remote_table:
+          name: project_access
+          schema: auth
+        column_mapping:
+          project: project
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - project_access:
+            user_id:
+              _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: credentials:Read
       allow_aggregations: true
 - table:
     name: chrome_keys
     schema: chromium
+  array_relationships:
+  - name: project_access
+    using:
+      manual_configuration:
+        remote_table:
+          name: project_access
+          schema: auth
+        column_mapping:
+          project: project
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - project_access:
+            user_id:
+              _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: credentials:Read
       allow_aggregations: true
 - table:
     name: masterkeys
     schema: dpapi
+  array_relationships:
+  - name: project_access
+    using:
+      manual_configuration:
+        remote_table:
+          name: project_access
+          schema: auth
+        column_mapping:
+          project: project
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - project_access:
+            user_id:
+              _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: credentials:Read
       allow_aggregations: true
 - table:
     name: system_credentials
     schema: dpapi
+  array_relationships:
+  - name: project_access
+    using:
+      manual_configuration:
+        remote_table:
+          name: project_access
+          schema: auth
+        column_mapping:
+          project: project
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - project_access:
+            user_id:
+              _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: credentials:Read
       allow_aggregations: true
 - table:
     name: domain_backup_keys
     schema: dpapi
+  array_relationships:
+  - name: project_access
+    using:
+      manual_configuration:
+        remote_table:
+          name: project_access
+          schema: auth
+        column_mapping:
+          project: project
   select_permissions:
-  - role: operator
+  - role: user
     permission:
       columns: '*'
-      filter: {}
+      filter:
+        _and:
+        - project_access:
+            user_id:
+              _eq: X-Hasura-User-Id
+        - _exists:
+            _table:
+              name: user_permissions
+              schema: auth
+            _where:
+              _and:
+              - user_id:
+                  _eq: X-Hasura-User-Id
+              - permission:
+                  _eq: credentials:Read
       allow_aggregations: true
+# The two views the permissions above read. No role has a permission on them: they are not part of the API.
+- table:
+    name: project_access
+    schema: auth
+- table:
+    name: user_permissions
+    schema: auth

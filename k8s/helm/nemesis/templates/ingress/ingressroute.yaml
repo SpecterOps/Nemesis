@@ -28,13 +28,15 @@ spec:
         - name: frontend
           port: {{ .Values.frontend.port }}
 
+    # Nemesis itself (the UI, /api and the GraphQL endpoint) has no login at the proxy: users sign in to Nemesis,
+    # and web-api and Hasura refuse every request without a valid session or API token. The operations tools
+    # below know nothing of Nemesis users and see every project's data: they keep the infrastructure login
+    # (nemesis-basic-auth).
+
     # Frontend (root)
     - match: {{ $hostMatch }}PathPrefix(`/`)
       kind: Rule
       priority: 1
-      middlewares:
-        - name: nemesis-basic-auth
-          namespace: {{ include "nemesis.namespace" . }}
       services:
         - name: frontend
           port: {{ .Values.frontend.port }}
@@ -43,14 +45,23 @@ spec:
     - match: {{ $hostMatch }}PathPrefix(`/api`)
       kind: Rule
       priority: 10
-      middlewares:
-        - name: nemesis-basic-auth
-          namespace: {{ include "nemesis.namespace" . }}
       services:
         - name: web-api
           port: {{ .Values.webApi.port }}
 
-    # Hasura GraphQL
+    # Hasura's GraphQL endpoint (queries and subscriptions): Hasura asks web-api who each caller is
+    - match: {{ $hostMatch }}PathPrefix(`/hasura/v1/graphql`)
+      kind: Rule
+      priority: 20
+      middlewares:
+        - name: nemesis-strip-hasura
+          namespace: {{ include "nemesis.namespace" . }}
+      services:
+        - name: hasura
+          port: 8080
+
+    # Everything else Hasura serves (the console, the metadata and schema APIs) is for operators: the
+    # infrastructure login, then Hasura's admin secret
     - match: {{ $hostMatch }}PathPrefix(`/hasura`)
       kind: Rule
       priority: 10
@@ -189,17 +200,6 @@ spec:
       services:
         - name: phoenix
           port: {{ .Values.llm.phoenix.port }}
-
-    # MCP (Agents)
-    - match: {{ $hostMatch }}PathPrefix(`/mcp`)
-      kind: Rule
-      priority: 10
-      middlewares:
-        - name: nemesis-basic-auth
-          namespace: {{ include "nemesis.namespace" . }}
-      services:
-        - name: agents
-          port: {{ .Values.llm.agents.mcpPort }}
     {{- end }}
 
   {{- if .Values.ingress.tls.enabled }}

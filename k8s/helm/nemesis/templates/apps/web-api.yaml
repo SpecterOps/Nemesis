@@ -36,8 +36,82 @@ spec:
             - name: DAPR_GRPC_PORT
               value: "50001"
             {{- include "nemesis.daprApiTokenEnv" . | nindent 12 }}
+            # What the sidecar presents on the calls it makes to this app (dapr.io/app-token-secret)
+            - name: APP_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-dapr-api-token
+                  key: token
             - name: DAPR_HTTP_PORT
               value: "3500"
+            # Signing in: the bootstrap admin account, password sign-in, how long a sign-in lasts
+            - name: NEMESIS_USER
+              value: {{ .Values.credentials.admin.user | quote }}
+            - name: NEMESIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-secrets
+                  key: NEMESIS_PASSWORD
+            # Password of nemesis_api, the database role a request's queries run as
+            - name: NEMESIS_API_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-secrets
+                  key: NEMESIS_API_DB_PASSWORD
+            - name: NEMESIS_LOCAL_LOGIN
+              value: {{ .Values.auth.localLogin | quote }}
+            - name: NEMESIS_SESSION_TTL_HOURS
+              value: {{ .Values.auth.sessionTtlHours | quote }}
+            # Single sign-on (auth.oidc): off while the issuer URL is empty. The identity provider sends browsers back
+            # to NEMESIS_URL, and is reached only through the egress proxy (role sso)
+            - name: NEMESIS_URL
+              value: {{ .Values.nemesis.url | quote }}
+            - name: OIDC_ISSUER_URL
+              value: {{ .Values.auth.oidc.issuerUrl | quote }}
+            - name: OIDC_CLIENT_ID
+              value: {{ .Values.auth.oidc.clientId | quote }}
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-secrets
+                  key: OIDC_CLIENT_SECRET
+            - name: OIDC_DISPLAY_NAME
+              value: {{ .Values.auth.oidc.displayName | quote }}
+            - name: OIDC_SCOPES
+              value: {{ .Values.auth.oidc.scopes | quote }}
+            - name: OIDC_GROUPS_CLAIM
+              value: {{ .Values.auth.oidc.groupsClaim | quote }}
+            - name: OIDC_GROUP_ROLE_MAP
+              value: {{ .Values.auth.oidc.groupRoleMap | quote }}
+            - name: OIDC_REQUIRED_GROUP
+              value: {{ .Values.auth.oidc.requiredGroup | quote }}
+            - name: OIDC_AUTO_PROVISION
+              value: {{ .Values.auth.oidc.autoProvision | quote }}
+            - name: OIDC_ACCEPT_ACCESS_TOKENS
+              value: {{ .Values.auth.oidc.acceptAccessTokens | quote }}
+            - name: OIDC_API_AUDIENCE
+              value: {{ .Values.auth.oidc.apiAudience | quote }}
+            {{- if .Values.egressProxy.enabled }}
+            - name: OIDC_PROXY_URL
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-egress-proxy
+                  key: sso-url
+            {{- end }}
+            # Connectors: the key their stored credentials are encrypted with, and the proxy user their OAuth requests
+            # leave through (role connectors, egressProxy.allow.connectors)
+            - name: NEMESIS_SECRETS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-secrets
+                  key: NEMESIS_SECRETS_KEY
+            {{- if .Values.egressProxy.enabled }}
+            - name: CONNECTORS_PROXY_URL
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-egress-proxy
+                  key: connectors-url
+            {{- end }}
             - name: NEMESIS_MONITORING
               value: {{ ternary "enabled" "disabled" .Values.monitoring.enabled | quote }}
             - name: LOG_LEVEL

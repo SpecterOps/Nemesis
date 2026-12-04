@@ -1,3 +1,4 @@
+import { apiFetch } from '@/utils/api';
 import { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CheckCircle, XCircle, Clock, AlertCircle } from 'lucide-react';
@@ -27,7 +28,7 @@ const EnrichmentStatusSection = ({ objectId }) => {
           variables: { objectId }
         };
 
-        const response = await fetch('/hasura/v1/graphql', {
+        const response = await apiFetch('/hasura/v1/graphql', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',

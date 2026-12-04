@@ -12,7 +12,8 @@ import aiohttp
 from gql.transport.exceptions import TransportClosed, TransportQueryError, TransportServerError
 from mythic import mythic
 from nemesis_cli.collector_state import collector_state_path
-from nemesis_cli.config import NemesisConfig, PasswordCredential, StrictHttpUrl
+from nemesis_cli.config import NemesisConfig, StrictHttpUrl
+from nemesis_cli.config import TokenCredential as NemesisToken
 from nemesis_cli.mythic_connector import tls
 from nemesis_cli.mythic_connector.config import Settings, TokenCredential
 from nemesis_cli.mythic_connector.db import Database, DatabaseError
@@ -150,10 +151,7 @@ class SyncService:
     def _create_nemesis_client(self) -> NemesisClient:
         cfg = NemesisConfig(
             url=StrictHttpUrl(urlunparse(self.cfg.nemesis.url)),
-            credential=PasswordCredential(
-                username=self.cfg.nemesis.credential.username,
-                password=self.cfg.nemesis.credential.password,
-            ),
+            credential=NemesisToken(token=self.cfg.nemesis.credential.token),
         )
         return NemesisClient(
             cfg,

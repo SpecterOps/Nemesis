@@ -11,7 +11,7 @@ import pytest_asyncio
 import yaml
 from mythic import mythic
 from nemesis_cli.config import NemesisConfig as HttpNemesisConfig
-from nemesis_cli.config import PasswordCredential
+from nemesis_cli.config import TokenCredential as NemesisToken
 from nemesis_cli.kvstore import KVStore
 from nemesis_cli.mythic_connector import handlers
 from nemesis_cli.mythic_connector.config import (
@@ -50,7 +50,7 @@ def config(mythic_server: MythicSurrogate, nemesis_server: NemesisSurrogate, db_
         mythic=MythicConfig(mythic_server.url, UsernamePasswordCredential("operator", "password")),
         nemesis=ConnectorNemesisConfig(
             url=urlparse(nemesis_server.url),
-            credential=UsernamePasswordCredential("test", "test"),
+            credential=TokenCredential("nem_test"),
             expiration_days=100,
             max_file_size=100_000_000,
         ),
@@ -71,7 +71,7 @@ async def make_handler(cfg: Settings, nemesis_server: NemesisSurrogate) -> tuple
     )
     db = Database(cfg.db.path)
     nemesis = NemesisClient(
-        HttpNemesisConfig(url=nemesis_server.url, credential=PasswordCredential(username="test", password="test")),
+        HttpNemesisConfig(url=nemesis_server.url, credential=NemesisToken(token="nem_test")),
         verify_ssl=False,
         connect_timeout=1,
     )
@@ -371,7 +371,7 @@ async def test_real_cli_dry_run_downloads_without_touching_configured_database(s
                 "mythic": {"url": mythic_server.url, "credential": {"username": "operator", "password": "password"}},
                 "nemesis": {
                     "url": "http://127.0.0.1:1",
-                    "credential": {"username": "unused", "password": "unused"},
+                    "credential": {"token": "nem_unused"},
                     "expiration_days": 30,
                     "max_file_size": 1000000,
                 },

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import ParseResult, urlparse
 
-from nemesis_cli.config import default_state_dir
+from nemesis_cli.config import default_state_dir, reject_password_credential
 from nemesis_cli.settings_base import load_yaml_settings
 from nemesis_cli.tls_trust import resolve_ca_file
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
@@ -61,7 +61,7 @@ class MythicConfig:
 @dataclass
 class NemesisConfig:
     url: ParseResult
-    credential: UsernamePasswordCredential
+    credential: TokenCredential
     expiration_days: int
     max_file_size: int
     # PEM bundle of CAs to trust for Nemesis instead of the system store; None uses the system store.
@@ -87,10 +87,7 @@ class NemesisConfig:
 
         return cls(
             url=url_value,
-            credential=UsernamePasswordCredential(
-                username=data["credential"]["username"],
-                password=data["credential"]["password"],
-            ),
+            credential=TokenCredential(token=data["credential"]["token"]),
             expiration_days=data["expiration_days"],
             max_file_size=data["max_file_size"],
             ca_file=data.get("ca_file"),
@@ -207,9 +204,10 @@ class _Credential(_Section):
         return self
 
 
-class _UserCredential(_Section):
-    username: str
-    password: str
+class _NemesisCredential(_Section):
+    """A Nemesis API token (nem_...)."""
+
+    token: Annotated[str, Field(min_length=1, pattern=r"^\S+$")]
 
 
 class _Mythic(_Section):
@@ -220,7 +218,7 @@ class _Mythic(_Section):
 
 class _Nemesis(_Section):
     url: str | list[str]
-    credential: _UserCredential
+    credential: Annotated[_NemesisCredential, BeforeValidator(reject_password_credential)]
     expiration_days: WholeNumber = 100
     max_file_size: WholeNumber = 1_000_000_000
     ca_file: str | None = None

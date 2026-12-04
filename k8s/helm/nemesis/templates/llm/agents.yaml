@@ -63,6 +63,14 @@ spec:
               value: {{ .Values.llm.agents.env.triageConsensusThreshold | quote }}
             - name: MCP_MAX_RESULTS
               value: {{ .Values.llm.agents.env.mcpMaxResults | quote }}
+            {{- if .Values.egressProxy.enabled }}
+            # The proxy user the chatbot's calls to connectors leave through (role connectors)
+            - name: CONNECTORS_PROXY_URL
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-egress-proxy
+                  key: connectors-url
+            {{- end }}
             - name: CHATBOT_DB_PASSWORD
               valueFrom:
                 secretKeyRef:

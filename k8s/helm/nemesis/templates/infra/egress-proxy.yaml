@@ -19,7 +19,7 @@ metadata:
     {{- include "nemesis.labels" . | nindent 4 }}
 type: Opaque
 stringData:
-  {{- range $role := list "llm" "alerting" "titus" "jupyter" "symbols" "storage" }}
+  {{- range $role := list "llm" "alerting" "titus" "jupyter" "symbols" "sso" "connectors" "storage" }}
   EGRESS_PROXY_{{ upper $role }}_PASSWORD: {{ include "nemesis.egressProxyPassword" (dict "context" $ "role" $role) | quote }}
   {{ $role }}-url: {{ include "nemesis.egressProxyUrl" (dict "context" $ "role" $role) | quote }}
   {{- end }}
@@ -79,7 +79,7 @@ spec:
               value: {{ $ep.port | quote }}
             - name: EGRESS_PROXY_ALLOWED_PORTS
               value: {{ join "," $ports | quote }}
-            {{- range $role := list "llm" "alerting" "titus" "jupyter" "symbols" }}
+            {{- range $role := list "llm" "alerting" "titus" "jupyter" "symbols" "sso" "connectors" }}
             - name: EGRESS_PROXY_{{ upper $role }}_PASSWORD
               valueFrom:
                 secretKeyRef:

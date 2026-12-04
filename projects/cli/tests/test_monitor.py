@@ -46,8 +46,7 @@ def submit():
 def handler(clock, submit):
     return NewFileHandler(
         "nemesis:7443",
-        "user",
-        "pass",
+        "nem_token",
         "proj",
         "agent",
         logging.getLogger("test-monitor"),
@@ -259,7 +258,7 @@ def test_unreadable_file_waits(tmp_path, clock):
 
 
 def test_scheduler_and_worker_threads_submit_and_stop(tmp_path, submit):
-    h = NewFileHandler("h", "u", "p", "proj", "agent", logging.getLogger("t"), quiet_period=0.05, poll_interval=0.01)
+    h = NewFileHandler("h", "nem_token", "proj", "agent", logging.getLogger("t"), quiet_period=0.05, poll_interval=0.01)
     f = tmp_path / "threaded.txt"
     write(f, b"t")
     h.start()
@@ -278,7 +277,7 @@ def test_real_observer_waits_for_slow_writer(tmp_path, submit):
     """End to end with the platform's real watchdog observer (inotify, FSEvents or kqueue)."""
     from watchdog.observers import Observer
 
-    h = NewFileHandler("h", "u", "p", "proj", "agent", logging.getLogger("t"), quiet_period=0.3, poll_interval=0.05)
+    h = NewFileHandler("h", "nem_token", "proj", "agent", logging.getLogger("t"), quiet_period=0.3, poll_interval=0.05)
     observer = Observer()
     observer.schedule(h, str(tmp_path), recursive=True)
     h.start()

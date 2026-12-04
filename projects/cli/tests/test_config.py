@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 from nemesis_cli.config import (
+    NEMESIS_TOKEN_HELP,
     CobaltStrikeConfig,
     Config,
     MythicConfig,
@@ -86,7 +87,7 @@ class TestNemesisConfig:
     def test_create_with_defaults(self):
         cfg = NemesisConfig(
             url=StrictHttpUrl("https://nemesis.local:8080"),
-            credential=PasswordCredential(username="u", password="p"),
+            credential=TokenCredential(token="nem_test"),
         )
         assert str(cfg.url) == "https://nemesis.local:8080"
         assert cfg.expiration_days == 100
@@ -95,7 +96,7 @@ class TestNemesisConfig:
     def test_create_with_custom_values(self):
         cfg = NemesisConfig(
             url=StrictHttpUrl("https://nemesis.local:8080"),
-            credential=PasswordCredential(username="u", password="p"),
+            credential=TokenCredential(token="nem_test"),
             expiration_days=30,
             max_file_size=500_000,
         )
@@ -106,7 +107,7 @@ class TestNemesisConfig:
         with pytest.raises(ValidationError):
             NemesisConfig(
                 url=StrictHttpUrl("https://nemesis.local"),
-                credential=PasswordCredential(username="u", password="p"),
+                credential=TokenCredential(token="nem_test"),
                 expiration_days=0,
             )
 
@@ -114,9 +115,26 @@ class TestNemesisConfig:
         with pytest.raises(ValidationError):
             NemesisConfig(
                 url=StrictHttpUrl("https://nemesis.local"),
-                credential=PasswordCredential(username="u", password="p"),
+                credential=TokenCredential(token="nem_test"),
                 max_file_size=-1,
             )
+
+    def test_username_and_password_are_refused_with_directions(self):
+        with pytest.raises(ValidationError) as error:
+            NemesisConfig(url=StrictHttpUrl("https://nemesis.local"), credential={"username": "u", "password": "p"})
+        message = str(error.value)
+        assert message.count(NEMESIS_TOKEN_HELP) == 1
+        assert "Account > API tokens" in message and "Access > Accounts" in message
+        assert "Limit the token to the connector's project" in message
+
+    @pytest.mark.parametrize("credential", [{}, {"token": ""}, {"token": "has space"}, {"token": "t", "username": "u"}])
+    def test_other_malformed_credentials_are_refused(self, credential):
+        with pytest.raises(ValidationError):
+            NemesisConfig(url=StrictHttpUrl("https://nemesis.local"), credential=credential)
+
+    def test_token_from_a_mapping(self):
+        cfg = NemesisConfig(url=StrictHttpUrl("https://nemesis.local"), credential={"token": "nem_abc_secret"})
+        assert cfg.credential == TokenCredential(token="nem_abc_secret")
 
 
 # --- MythicConfig ---
@@ -227,7 +245,7 @@ class TestConfig:
     def _nemesis_cfg(self):
         return {
             "url": "https://nemesis.local:8080",
-            "credential": {"username": "u", "password": "p"},
+            "credential": {"token": "nem_test"},
         }
 
     def test_create_minimal(self):
@@ -290,7 +308,7 @@ class TestLoadConfig:
         config_data = {
             "nemesis": {
                 "url": "https://nemesis.local:8080",
-                "credential": {"username": "admin", "password": "pass"},
+                "credential": {"token": "nem_test"},
             },
         }
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
@@ -329,8 +347,7 @@ class TestSettingsCobaltstrike:
 
     def test_nemesis_section(self, cfg):
         assert str(cfg.nemesis.url) == "https://nemesis.example.com"
-        assert cfg.nemesis.credential.username == "connector_bot"
-        assert cfg.nemesis.credential.password == "pass"
+        assert cfg.nemesis.credential.token == "nem_..."
         assert cfg.nemesis.expiration_days == 100
         assert cfg.nemesis.max_file_size == 1_000_000_000
 
@@ -367,7 +384,7 @@ class TestSettingsOutflank:
 
     def test_nemesis_section(self, cfg):
         assert str(cfg.nemesis.url) == "https://nemesis.example.com"
-        assert cfg.nemesis.credential.username == "connector_bot"
+        assert cfg.nemesis.credential.token == "nem_..."
 
     def test_outflank_section(self, cfg):
         assert isinstance(cfg.outflank, list)

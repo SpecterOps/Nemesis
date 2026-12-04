@@ -67,6 +67,34 @@ services:
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # What the sidecar presents on the calls it makes to this app (pub/sub deliveries); other callers sign in
+      - APP_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # Signing in (env.example): the bootstrap admin account, password sign-in, how long a sign-in lasts
+      - NEMESIS_USER=${NEMESIS_USER:?NEMESIS_USER must be set}
+      - NEMESIS_PASSWORD=${NEMESIS_PASSWORD:?NEMESIS_PASSWORD must be set}
+      - NEMESIS_LOCAL_LOGIN=${NEMESIS_LOCAL_LOGIN:?NEMESIS_LOCAL_LOGIN must be set}
+      - NEMESIS_SESSION_TTL_HOURS=${NEMESIS_SESSION_TTL_HOURS:?NEMESIS_SESSION_TTL_HOURS must be set}
+      # Single sign-on (env.example): off while OIDC_ISSUER_URL is empty. The identity provider sends browsers back to
+      # NEMESIS_URL, and is reached only through egress-proxy (role sso, EGRESS_PROXY_SSO_ALLOW)
+      - NEMESIS_URL=${NEMESIS_URL:?NEMESIS_URL must be set}
+      - OIDC_ISSUER_URL=${OIDC_ISSUER_URL?OIDC_ISSUER_URL must be set}
+      - OIDC_CLIENT_ID=${OIDC_CLIENT_ID?OIDC_CLIENT_ID must be set}
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET?OIDC_CLIENT_SECRET must be set}
+      - OIDC_DISPLAY_NAME=${OIDC_DISPLAY_NAME:?OIDC_DISPLAY_NAME must be set}
+      - OIDC_SCOPES=${OIDC_SCOPES:?OIDC_SCOPES must be set}
+      - OIDC_GROUPS_CLAIM=${OIDC_GROUPS_CLAIM:?OIDC_GROUPS_CLAIM must be set}
+      - OIDC_GROUP_ROLE_MAP=${OIDC_GROUP_ROLE_MAP?OIDC_GROUP_ROLE_MAP must be set}
+      - OIDC_REQUIRED_GROUP=${OIDC_REQUIRED_GROUP?OIDC_REQUIRED_GROUP must be set}
+      - OIDC_AUTO_PROVISION=${OIDC_AUTO_PROVISION:?OIDC_AUTO_PROVISION must be set}
+      - OIDC_ACCEPT_ACCESS_TOKENS=${OIDC_ACCEPT_ACCESS_TOKENS:?OIDC_ACCEPT_ACCESS_TOKENS must be set}
+      - OIDC_API_AUDIENCE=${OIDC_API_AUDIENCE:?OIDC_API_AUDIENCE must be set}
+      - OIDC_PROXY_URL=http://sso:${EGRESS_PROXY_SSO_PASSWORD_URLENC:-${EGRESS_PROXY_SSO_PASSWORD:?EGRESS_PROXY_SSO_PASSWORD must be set}}@egress-proxy:3128
+      # Password of nemesis_api, the database role a request's queries run as (it sees only the caller's projects)
+      - NEMESIS_API_DB_PASSWORD=${NEMESIS_API_DB_PASSWORD:?NEMESIS_API_DB_PASSWORD must be set}
+      # Connectors (docs/network.md): the key their stored credentials are encrypted with, and the proxy user their
+      # OAuth requests leave through (role connectors, EGRESS_PROXY_CONNECTORS_ALLOW)
+      - NEMESIS_SECRETS_KEY=${NEMESIS_SECRETS_KEY:?NEMESIS_SECRETS_KEY must be set}
+      - CONNECTORS_PROXY_URL=http://connectors:${EGRESS_PROXY_CONNECTORS_PASSWORD_URLENC:-${EGRESS_PROXY_CONNECTORS_PASSWORD:?EGRESS_PROXY_CONNECTORS_PASSWORD must be set}}@egress-proxy:3128
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
@@ -134,6 +162,8 @@ services:
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # Sent to web-api with every call the sidecar makes to it; web-api refuses its internal routes without it
+      - APP_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
       - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
       - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
@@ -595,8 +625,8 @@ services:
     networks: [internal]
     depends_on: [postgres, hasura, egress-proxy]
     environment:
-      # No HASURA_ADMIN_SECRET: notebooks use Hasura's limited operator role, so code running in
-      # Jupyter cannot reach admin-only APIs (run_sql, metadata).
+      # No HASURA_ADMIN_SECRET: notebooks query as a Nemesis user, with an API token the user pastes in, so code
+      # running in Jupyter sees that user's projects and cannot reach admin-only APIs (run_sql, metadata).
       HASURA_GRAPHQL_URL: http://hasura:8080/v1/graphql
       JUPYTER_PASSWORD: ${JUPYTER_PASSWORD:?JUPYTER_PASSWORD must be set}
       # pip and notebooks reach the internet only through egress-proxy, role jupyter (EGRESS_PROXY_JUPYTER_ALLOW,
@@ -1086,6 +1116,8 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
       # 03-chatbot-password.sh sets the chatbot's read-only role password from it
       CHATBOT_DB_PASSWORD: ${CHATBOT_DB_PASSWORD:?CHATBOT_DB_PASSWORD must be set}
+      # 04-api-password.sh sets the password of nemesis_api (web-api's project-limited role) from it
+      NEMESIS_API_DB_PASSWORD: ${NEMESIS_API_DB_PASSWORD:?NEMESIS_API_DB_PASSWORD must be set}
     volumes:
       - ./infra/postgres:/docker-entrypoint-initdb.d:ro
       - postgres_data:/var/lib/postgresql
@@ -1131,10 +1163,12 @@ services:
       HASURA_GRAPHQL_LOG_LEVEL: "warn"
       HASURA_GRAPHQL_METADATA_DATABASE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}
       HASURA_GRAPHQL_METADATA_DIR: /hasura-metadata
-      # Requests without the admin secret (the web UI) get the restricted `operator` role defined in
-      # infra/hasura/metadata/tables.yaml: read access plus the UI's own writes, no SQL/metadata API.
-      # Services, Jupyter and the CLI keep using the admin secret on hasura:8080.
-      HASURA_GRAPHQL_UNAUTHORIZED_ROLE: operator
+      # A request without the admin secret is a user's: Hasura asks web-api who it is (forwarding the request's
+      # Authorization header) and refuses it without a valid token. Every user gets the role `user`, whose
+      # permissions in infra/hasura/metadata/tables.yaml show only their projects; no SQL/metadata API.
+      # Services and Jupyter keep using the admin secret on hasura:8080.
+      HASURA_GRAPHQL_AUTH_HOOK: http://web-api:8000/auth/hasura
+      HASURA_GRAPHQL_AUTH_HOOK_MODE: GET
       # The UI and Jupyter reach Hasura from the same origin (/hasura via Traefik) or server-side, so
       # no CORS headers: pages on other sites can't call it from a browser
       HASURA_GRAPHQL_DISABLE_CORS: "true"
@@ -1188,8 +1222,8 @@ services:
       - "--metrics.prometheus.entrypoint=metrics"
       - "--metrics.prometheus.addrouterslabels=true"
     environment:
-      # Used by infra/traefik/config/auth.yml (the Nemesis login)
-      # The Nemesis login: NEMESIS_USER / NEMESIS_PASSWORD from .env, hashed by tools/nemesis-ctl.sh (or the CLI)
+      # Used by infra/traefik/config/auth.yml (the infrastructure login, for the operations tools)
+      # The infrastructure login: NEMESIS_USER / NEMESIS_PASSWORD from .env, hashed by tools/nemesis-ctl.sh (or the CLI)
       - NEMESIS_LOGIN_HTPASSWD=${NEMESIS_LOGIN_HTPASSWD:?start Nemesis with tools/nemesis-ctl.sh, which sets the login from NEMESIS_PASSWORD in .env}
       # Optional extra users (user:apr1-hash, comma-separated)
       - BASIC_AUTH_USERS=${BASIC_AUTH_USERS?BASIC_AUTH_USERS must be set}
@@ -1197,7 +1231,7 @@ services:
       # startup, so a new certificate changes this value and makes compose recreate Traefik
       - NEMESIS_TLS_CERT_SHA256=${NEMESIS_TLS_CERT_SHA256:-}
       - NEMESIS_PORT=${NEMESIS_PORT:?NEMESIS_PORT must be set}
-      # Used by infra/traefik/config/rabbitmq.yml to log the RabbitMQ UI in behind the Nemesis login
+      # Used by infra/traefik/config/rabbitmq.yml to log the RabbitMQ UI in behind the infrastructure login
       - RABBITMQ_USER=${RABBITMQ_USER:?RABBITMQ_USER must be set}
       - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
     ports: ["${NEMESIS_PORT:?NEMESIS_PORT must be set}:443"]
@@ -1250,7 +1284,7 @@ services:
       - scheduler_data:/data
 
   # The only way out to the internet (docs/network.md): an authenticated HTTP forward proxy (CONNECT for HTTPS, no
-  # TLS interception). Each client role (llm, alerting, titus, jupyter) has its own user and may only reach the
+  # TLS interception). Each client role (llm, alerting, titus, jupyter, symbols, sso, connectors) has its own user and may only reach the
   # destinations in its EGRESS_PROXY_<ROLE>_ALLOW list; private, loopback, link-local and CGNAT addresses (the
   # Nemesis services, cloud metadata, the LAN) are refused whatever the list says. Every request is logged to stdout.
   egress-proxy:
@@ -1276,6 +1310,8 @@ services:
       EGRESS_PROXY_TITUS_PASSWORD: ${EGRESS_PROXY_TITUS_PASSWORD:?EGRESS_PROXY_TITUS_PASSWORD must be set}
       EGRESS_PROXY_JUPYTER_PASSWORD: ${EGRESS_PROXY_JUPYTER_PASSWORD:?EGRESS_PROXY_JUPYTER_PASSWORD must be set}
       EGRESS_PROXY_SYMBOLS_PASSWORD: ${EGRESS_PROXY_SYMBOLS_PASSWORD:?EGRESS_PROXY_SYMBOLS_PASSWORD must be set}
+      EGRESS_PROXY_SSO_PASSWORD: ${EGRESS_PROXY_SSO_PASSWORD:?EGRESS_PROXY_SSO_PASSWORD must be set}
+      EGRESS_PROXY_CONNECTORS_PASSWORD: ${EGRESS_PROXY_CONNECTORS_PASSWORD:?EGRESS_PROXY_CONNECTORS_PASSWORD must be set}
       EGRESS_PROXY_STORAGE_PASSWORD: ${EGRESS_PROXY_STORAGE_PASSWORD:?EGRESS_PROXY_STORAGE_PASSWORD must be set}
       # Destinations per role: comma-separated host names, *.domain (the domain and its subdomains) or * (anything
       # public). LiteLLM's model providers and Apprise's notification services must be listed (none by default).
@@ -1290,6 +1326,12 @@ services:
       # Microsoft's public symbol store (seeded and enabled by default) and the Azure blob shards it redirects downloads
       # to: exactly the storage accounts that exist (vsblobprodscussu1shard1-24, vsblobprodscussu5shard1-90)
       EGRESS_PROXY_SYMBOLS_ALLOW: ${EGRESS_PROXY_SYMBOLS_ALLOW?EGRESS_PROXY_SYMBOLS_ALLOW must be set}
+      # The identity provider web-api signs users in with (OIDC_ISSUER_URL): its host, and the hosts of its token and
+      # key endpoints when they differ (none by default)
+      EGRESS_PROXY_SSO_ALLOW: ${EGRESS_PROXY_SSO_ALLOW?EGRESS_PROXY_SSO_ALLOW must be set}
+      # The connectors an admin adds (Settings): each one's host, and its authorization server's host when that
+      # differs (none by default: no connector is reachable)
+      EGRESS_PROXY_CONNECTORS_ALLOW: ${EGRESS_PROXY_CONNECTORS_ALLOW?EGRESS_PROXY_CONNECTORS_ALLOW must be set}
       EGRESS_PROXY_ALLOWED_PORTS: ${EGRESS_PROXY_ALLOWED_PORTS:?EGRESS_PROXY_ALLOWED_PORTS must be set}
       # An external object store (STORAGE_BACKEND=s3), on its own listener (3129) that may reach a private (LAN)
       # address: the start scripts set its host and port from S3_ENDPOINT (empty for the bundled store: no user)
@@ -1511,6 +1553,8 @@ services:
       # Chatbot configuration
       - CHATBOT_DB_PASSWORD=${CHATBOT_DB_PASSWORD:?CHATBOT_DB_PASSWORD must be set}
       - MCP_MAX_RESULTS=${MCP_MAX_RESULTS:?MCP_MAX_RESULTS must be set}
+      # The proxy user the chatbot's calls to connectors leave through (role connectors, EGRESS_PROXY_CONNECTORS_ALLOW)
+      - CONNECTORS_PROXY_URL=http://connectors:${EGRESS_PROXY_CONNECTORS_PASSWORD_URLENC:-${EGRESS_PROXY_CONNECTORS_PASSWORD:?EGRESS_PROXY_CONNECTORS_PASSWORD must be set}}@egress-proxy:3128
     logging: *logging-config
     depends_on:
       postgres: { condition: service_healthy }

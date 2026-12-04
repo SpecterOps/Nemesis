@@ -1,3 +1,4 @@
+import { apiFetch } from '@/utils/api';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -46,7 +47,7 @@ const SystemReportPage = () => {
   useEffect(() => {
     const fetchReport = async () => {
       try {
-        const response = await fetch('/api/reports/system');
+        const response = await apiFetch('/api/reports/system');
 
         if (!response.ok) {
           throw new Error(`Failed to fetch report: ${response.status}`);
@@ -69,7 +70,7 @@ const SystemReportPage = () => {
       setLlmError(null);
       setLlmLoading(true);
 
-      const response = await fetch('/api/reports/system/synthesize', {
+      const response = await apiFetch('/api/reports/system/synthesize', {
         method: 'POST'
       });
 
@@ -94,7 +95,7 @@ const SystemReportPage = () => {
 
   const handleDownloadPDF = async () => {
     try {
-      const response = await fetch('/api/reports/system/pdf');
+      const response = await apiFetch('/api/reports/system/pdf');
 
       if (!response.ok) {
         throw new Error(`Failed to generate PDF: ${response.status}`);

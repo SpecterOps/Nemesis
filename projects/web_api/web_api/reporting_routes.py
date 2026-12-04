@@ -14,11 +14,9 @@ of findings, so every query here is written to make a single pass over each tabl
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, LiteralString
 
+from common.auth.scoped import ScopedPool
 from common.logger import get_logger
 from common.models2.api import UNKNOWN_SOURCE
-from psycopg import Connection
-from psycopg.rows import TupleRow
-from psycopg_pool import ConnectionPool
 from web_api.models.responses import (
     RiskIndicators,
     SourceReport,
@@ -176,7 +174,7 @@ def _to_source_summaries(rows, limit: int | None = None) -> list[SourceSummary]:
 
 
 def get_sources_list(
-    pool: ConnectionPool[Connection[TupleRow]],
+    pool: ScopedPool,
     project: str | None = None,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
@@ -188,7 +186,7 @@ def get_sources_list(
             return _to_source_summaries(_source_stats(cur, conditions, params))
 
 
-def get_dashboard_stats(pool: ConnectionPool[Connection[TupleRow]]) -> dict[str, Any]:
+def get_dashboard_stats(pool: ScopedPool) -> dict[str, Any]:
     """File counts and findings triage counts for the dashboard, each computed in a single scan.
 
     (Separate Hasura aggregates scanned files_enriched four times; the latest-triage breakdown
@@ -224,7 +222,7 @@ def get_dashboard_stats(pool: ConnectionPool[Connection[TupleRow]]) -> dict[str,
     }
 
 
-def get_triage_summary(pool: ConnectionPool[Connection[TupleRow]]) -> dict[str, Any]:
+def get_triage_summary(pool: ScopedPool) -> dict[str, Any]:
     """Count findings by their latest triage value (plus the number never triaged)."""
     with pool.connection() as conn:
         with conn.cursor() as cur:
@@ -254,7 +252,7 @@ def get_triage_summary(pool: ConnectionPool[Connection[TupleRow]]) -> dict[str, 
 
 
 def get_source_report_data(
-    pool: ConnectionPool[Connection[TupleRow]],
+    pool: ScopedPool,
     source_name: str,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
@@ -508,7 +506,7 @@ def get_source_report_data(
 
 
 def get_system_report_data(
-    pool: ConnectionPool[Connection[TupleRow]],
+    pool: ScopedPool,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
     project: str | None = None,

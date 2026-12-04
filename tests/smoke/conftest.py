@@ -12,7 +12,10 @@ from nemesis_client import NemesisClient, SmokeConfig
 
 @pytest.fixture(scope="session")
 def smoke_config() -> SmokeConfig:
-    config = SmokeConfig.from_env()
+    try:
+        config = SmokeConfig.from_env()
+    except ValueError as e:
+        pytest.fail(str(e))
     if config is None:
         pytest.skip("NEMESIS_SMOKE_URL is not set; the smoke tests need a running Nemesis")
     return config
@@ -34,6 +37,10 @@ def nemesis(smoke_config):
 
 
 @pytest.fixture(scope="session")
-def project() -> str:
-    """A fresh project per run, so this run's files are easy to find (and to clean up) in the UI."""
-    return f"smoke-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+def project(nemesis):
+    """A fresh project per run, so this run's files are easy to find in the UI. Created first (data can only be
+    submitted to an existing project) and archived afterwards (it holds data, so it can't be deleted)."""
+    name = f"smoke-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+    nemesis.create_project(name)
+    yield name
+    nemesis.archive_project(name)

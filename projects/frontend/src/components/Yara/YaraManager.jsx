@@ -1,4 +1,5 @@
 // src/components/Yara/YaraManager.jsx
+import { apiFetch } from '@/utils/api';
 import '@/utils/monacoSetup';
 import { useTheme } from '@/components/ThemeProvider';
 import { useUser } from '@/contexts/UserContext';
@@ -158,7 +159,7 @@ const YaraRulesManager = () => {
           `
         };
 
-        const response = await fetch('/hasura/v1/graphql', {
+        const response = await apiFetch('/hasura/v1/graphql', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -213,7 +214,7 @@ const YaraRulesManager = () => {
   // Load a rule's body on demand and open it in the editor
   const openRuleEditor = async (rule) => {
     try {
-      const response = await fetch('/hasura/v1/graphql', {
+      const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -260,7 +261,7 @@ const YaraRulesManager = () => {
         }
       };
 
-      const response = await fetch('/hasura/v1/graphql', {
+      const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -326,7 +327,7 @@ const YaraRulesManager = () => {
         }
       };
 
-      const response = await fetch('/hasura/v1/graphql', {
+      const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -374,7 +375,7 @@ const YaraRulesManager = () => {
         }
       };
 
-      const response = await fetch('/hasura/v1/graphql', {
+      const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -403,7 +404,7 @@ const YaraRulesManager = () => {
     try {
       setIsReloading(true);
       setShowReloadAlert(false);
-      await fetch('/api/system/yara/reload', { method: 'POST' });
+      await apiFetch('/api/system/yara/reload', { method: 'POST' });
       setNeedsReload(false);
 
       // Show reload notification for 20 seconds
@@ -421,7 +422,7 @@ const YaraRulesManager = () => {
   const handleBulkRerun = async () => {
     try {
       setIsBulkRunning(true);
-      const response = await fetch('/api/enrichments/yara/bulk', { method: 'POST' });
+      const response = await apiFetch('/api/enrichments/yara/bulk', { method: 'POST' });
 
       if (!response.ok) {
         const errorText = await response.text();

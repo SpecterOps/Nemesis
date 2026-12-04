@@ -67,8 +67,8 @@ def test_stress_test_arguments(tmp_path, monkeypatch):
     made = []
 
     class Fake:
-        def __init__(self, file_path, num, base_url):
-            made.append((file_path, num, base_url))
+        def __init__(self, file_path, num, base_url, token, project):
+            made.append((file_path, num, base_url, token, project))
 
         async def run_stress_test(self):
             return None
@@ -77,9 +77,17 @@ def test_stress_test_arguments(tmp_path, monkeypatch):
             return None
 
     monkeypatch.setattr(stress_test, "APIStressTest", Fake)
-    assert CliRunner().invoke(stress_test.main, [str(sample), "3"]).exit_code == 0
-    assert CliRunner().invoke(stress_test.main, [str(sample), "2", "--base-url", "https://n.local"]).exit_code == 0
-    assert made == [(str(sample), 3, "https://localhost"), (str(sample), 2, "https://n.local")]
+    common = ["--project", "p", "--token", "nem_t"]
+    assert CliRunner().invoke(stress_test.main, [str(sample), "3", *common]).exit_code == 0
+    args = [str(sample), "2", "--base-url", "https://n.local", "--project", "p"]
+    assert CliRunner().invoke(stress_test.main, args, env={"NEMESIS_API_TOKEN": "nem_env"}).exit_code == 0
+    assert made == [
+        (str(sample), 3, "https://localhost", "nem_t", "p"),
+        (str(sample), 2, "https://n.local", "nem_env", "p"),
+    ]
+    # No token, no run
+    monkeypatch.delenv("NEMESIS_API_TOKEN", raising=False)
+    assert CliRunner().invoke(stress_test.main, [str(sample), "3", "--project", "p"]).exit_code == 2
 
 
 def test_stress_test_rejects_bad_arguments(tmp_path):

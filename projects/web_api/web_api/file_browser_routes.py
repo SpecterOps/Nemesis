@@ -1,12 +1,12 @@
 """
-File browser queries over `file_listings` / `file_linkings`.
+File browser queries over `file_listings` / `file_linkings`, which are kept per project and source.
 
 The frontend File Browser used to download every listing row of a source (and, per folder, the
 whole subtree below it) and build the tree in the browser, which does not work with hundreds of
 thousands of listings per source. These helpers return one folder level at a time:
 
 - files directly inside a folder come from an index range scan on
-  idx_file_listings_browse (source, file_listing_parent(path) COLLATE "C", path), paged with a
+  idx_file_listings_browse (project, source, file_listing_parent(path) COLLATE "C", path), paged with a
   keyset cursor (the last path returned);
 - sub-folders are enumerated with a "loose index scan" (recursive CTE) over the same index: one
   index probe per distinct child folder, independent of how many files live below it.
@@ -16,9 +16,7 @@ Folder paths are the UI form: leading slashes stripped, '/'-separated, '' for th
 
 from typing import Any, LiteralString
 
-from psycopg import Connection
-from psycopg.rows import TupleRow
-from psycopg_pool import ConnectionPool
+from common.auth.scoped import ScopedPool
 
 DEFAULT_PAGE_SIZE = 200
 MAX_PAGE_SIZE = 1000
@@ -37,20 +35,25 @@ def _like_escape(term: str) -> str:
     return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def list_sources(pool: ConnectionPool[Connection[TupleRow]]) -> list[dict[str, Any]]:
-    """All file listing sources with total and per-status counts."""
+def list_sources(pool: ScopedPool) -> list[dict[str, Any]]:
+    """Every project's file listing sources (those the caller can see) with total and per-status counts."""
     with pool.connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT source, status, COUNT(*) FROM file_listings GROUP BY source, status ORDER BY source")
-            sources: dict[str, dict[str, Any]] = {}
-            for source, status, count in cur.fetchall():
-                entry = sources.setdefault(source, {"source": source, "total_files": 0, "status_counts": {}})
+            cur.execute(
+                "SELECT project, source, status, COUNT(*) FROM file_listings "
+                "GROUP BY project, source, status ORDER BY project, source"
+            )
+            sources: dict[tuple[str, str], dict[str, Any]] = {}
+            for project, source, status, count in cur.fetchall():
+                entry = sources.setdefault(
+                    (project, source), {"project": project, "source": source, "total_files": 0, "status_counts": {}}
+                )
                 entry["total_files"] += count
                 entry["status_counts"][status] = count
     return list(sources.values())
 
 
-def _child_folders(cur, source: str, folder: str, max_folders: int) -> tuple[list[str], bool]:
+def _child_folders(cur, project: str, source: str, folder: str, max_folders: int) -> tuple[list[str], bool]:
     """Names of the immediate sub-folders of `folder` (C/byte order), and whether the list was truncated."""
     params: dict[str, Any]
     if folder:
@@ -58,11 +61,11 @@ def _child_folders(cur, source: str, folder: str, max_folders: int) -> tuple[lis
         upper = folder + "0"  # '0' is the byte after '/'
         offset = len(folder) + 2  # 1-based start of the part after 'folder/'
         range_cond = f"{PARENT} > %(lower)s AND {PARENT} < %(upper)s"
-        params = {"source": source, "lower": lower, "upper": upper}
+        params = {"project": project, "source": source, "lower": lower, "upper": upper}
     else:
         offset = 1
         range_cond = f"{PARENT} > ''"
-        params = {"source": source}
+        params = {"project": project, "source": source}
 
     # child(p) = first path segment of parent p below `folder`; full child path = folder/child.
     child_expr = "split_part(substr({p}, %(offset)s), '/', 1)"
@@ -79,17 +82,17 @@ def _child_folders(cur, source: str, folder: str, max_folders: int) -> tuple[lis
         f"""
         WITH RECURSIVE walk(parent, n) AS (
             (SELECT {PARENT}, 1 FROM file_listings
-             WHERE source = %(source)s AND {range_cond}
+             WHERE project = %(project)s AND source = %(source)s AND {range_cond}
              ORDER BY {PARENT} LIMIT 1)
             UNION ALL
             SELECT CASE
                        WHEN w.parent = %(prefix)s || {child_of_w} THEN
                            (SELECT {PARENT} FROM file_listings
-                            WHERE source = %(source)s AND {range_cond} AND {PARENT} > w.parent
+                            WHERE project = %(project)s AND source = %(source)s AND {range_cond} AND {PARENT} > w.parent
                             ORDER BY {PARENT} LIMIT 1)
                        ELSE
                            (SELECT {PARENT} FROM file_listings
-                            WHERE source = %(source)s AND {range_cond}
+                            WHERE project = %(project)s AND source = %(source)s AND {range_cond}
                               AND {PARENT} >= %(prefix)s || {child_of_w} || '0'
                             ORDER BY {PARENT} LIMIT 1)
                    END,
@@ -109,7 +112,8 @@ def _child_folders(cur, source: str, folder: str, max_folders: int) -> tuple[lis
 
 
 def list_children(
-    pool: ConnectionPool[Connection[TupleRow]],
+    pool: ScopedPool,
+    project: str,
     source: str,
     path: str | None = None,
     cursor: str | None = None,
@@ -121,8 +125,8 @@ def list_children(
     limit = max(1, min(limit, MAX_PAGE_SIZE))
     search = (search or "").strip()
 
-    file_conds: list[LiteralString] = ["source = %(source)s", f"{PARENT} = %(folder)s"]
-    params: dict[str, Any] = {"source": source, "folder": folder, "limit": limit + 1}
+    file_conds: list[LiteralString] = ["project = %(project)s", "source = %(source)s", f"{PARENT} = %(folder)s"]
+    params: dict[str, Any] = {"project": project, "source": source, "folder": folder, "limit": limit + 1}
     if search:
         file_conds.append("regexp_replace(path, '^.*/', '') ILIKE %(pattern)s")
         params["pattern"] = f"%{_like_escape(search)}%"
@@ -133,7 +137,7 @@ def list_children(
             folders: list[dict[str, str]] = []
             folders_truncated = False
             if cursor is None:
-                names, folders_truncated = _child_folders(cur, source, folder, MAX_FOLDERS)
+                names, folders_truncated = _child_folders(cur, project, source, folder, MAX_FOLDERS)
                 if search:
                     needle = search.lower()
                     names = [name for name in names if needle in name.lower()]
@@ -170,6 +174,7 @@ def list_children(
         for db_path, object_id, status in rows
     ]
     return {
+        "project": project,
         "source": source,
         "path": folder,
         "folders": folders,
@@ -181,7 +186,8 @@ def list_children(
 
 
 def list_collection_paths(
-    pool: ConnectionPool[Connection[TupleRow]],
+    pool: ScopedPool,
+    project: str,
     source: str,
     offset: int = 0,
     limit: int = DEFAULT_PAGE_SIZE,
@@ -192,8 +198,14 @@ def list_collection_paths(
     offset = max(0, offset)
     search = (search or "").strip()
 
-    conds: list[LiteralString] = ["source = %(source)s", "status = %(status)s"]
-    params: dict[str, Any] = {"source": source, "status": COLLECTION_STATUS, "limit": limit, "offset": offset}
+    conds: list[LiteralString] = ["project = %(project)s", "source = %(source)s", "status = %(status)s"]
+    params: dict[str, Any] = {
+        "project": project,
+        "source": source,
+        "status": COLLECTION_STATUS,
+        "limit": limit,
+        "offset": offset,
+    }
     if search:
         conds.append("path ILIKE %(pattern)s")
         params["pattern"] = f"%{_like_escape(search)}%"
@@ -218,11 +230,12 @@ def list_collection_paths(
                     SELECT lk.file_path_2, lk.file_path_1, lk.link_type, fl.object_id
                     FROM file_linkings lk
                     LEFT JOIN file_listings fl
-                      ON fl.source = lk.source AND fl.path = lk.file_path_1 AND fl.status = 'collected'
-                    WHERE lk.source = %s AND lk.file_path_2 = ANY(%s)
+                      ON fl.project = lk.project AND fl.source = lk.source AND fl.path = lk.file_path_1
+                     AND fl.status = 'collected'
+                    WHERE lk.project = %s AND lk.source = %s AND lk.file_path_2 = ANY(%s)
                     ORDER BY lk.linking_id
                     """,
-                    [source, paths],
+                    [project, source, paths],
                 )
                 for required_path, required_by, link_type, object_id in cur.fetchall():
                     linkings.setdefault(required_path, []).append(
@@ -234,6 +247,7 @@ def list_collection_paths(
                     )
 
     return {
+        "project": project,
         "source": source,
         "total": total,
         "offset": offset,

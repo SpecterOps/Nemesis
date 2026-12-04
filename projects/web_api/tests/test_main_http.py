@@ -250,7 +250,7 @@ class TestSourceSynthesisDateFilters:
         report.model_dump.return_value = {}
         get_report = MagicMock(return_value=report)
         monkeypatch.setattr(reporting_routes, "get_source_report_data", get_report)
-        monkeypatch.setattr(main, "get_db_pool", lambda: "pool")
+        monkeypatch.setattr(main, "user_db", lambda: "pool")
         http_mock.return_value = _response(json_body={"success": True, "full_report_markdown": "x"})
 
         response = client.post(
@@ -269,7 +269,7 @@ class TestSourceSynthesisDateFilters:
         report.model_dump.return_value = {}
         get_report = MagicMock(return_value=report)
         monkeypatch.setattr(reporting_routes, "get_source_report_data", get_report)
-        monkeypatch.setattr(main, "get_db_pool", lambda: "pool")
+        monkeypatch.setattr(main, "user_db", lambda: "pool")
         http_mock.return_value = _response(500, text="err")
 
         response = client.post("/reports/source/synthesize", params={"source": "s"})

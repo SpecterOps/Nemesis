@@ -406,6 +406,8 @@ def test_example_config_egress_section_lists_every_default(checkout):
         "titus": [],
         "jupyter": ["pypi.org", "files.pythonhosted.org"],
         "symbols": ["msdl.microsoft.com", MICROSOFT_SYMBOL_SHARDS],
+        "sso": [],
+        "connectors": [],
         "storage": [],
     }
     assert cfg.egress_ports == [443, 80]

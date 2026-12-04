@@ -1,0 +1,136 @@
+"""Database lookups for authentication (tables in the `auth` schema, see infra/postgres/01-schema.sql).
+
+Plain functions over a psycopg connection, so every service resolves a token the same way.
+"""
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from common.auth.principal import ExternalIdentity, Principal
+from common.auth.tokens import TokenKind, new_token, token_hash, token_kind
+
+# The user behind a token, with the permissions of their role. A disabled user resolves to nothing.
+_PRINCIPAL_COLUMNS = """
+    u.id, u.username, u.kind, r.name,
+    COALESCE(ARRAY(SELECT rp.permission FROM auth.role_permissions rp WHERE rp.role_id = u.role_id), '{}')
+"""
+
+_SESSION_SQL = f"""
+    SELECT {_PRINCIPAL_COLUMNS}, NULL::text[], s.token_sha256, s.expires_at
+    FROM auth.sessions s
+    JOIN auth.users u ON u.id = s.user_id
+    LEFT JOIN auth.roles r ON r.id = u.role_id
+    WHERE s.token_sha256 = %s AND s.expires_at > now() AND NOT u.disabled
+"""
+
+_API_TOKEN_SQL = f"""
+    SELECT {_PRINCIPAL_COLUMNS}, t.projects, t.id::text, t.expires_at
+    FROM auth.api_tokens t
+    JOIN auth.users u ON u.id = t.user_id
+    LEFT JOIN auth.roles r ON r.id = u.role_id
+    WHERE t.token_sha256 = %s AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > now())
+      AND NOT u.disabled
+"""
+
+# At most one write a minute per token, so reading with a token stays cheap
+_API_TOKEN_USED_SQL = """
+    UPDATE auth.api_tokens SET last_used_at = now()
+    WHERE token_sha256 = %s AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')
+"""
+
+_DELEGATED_SQL = f"""
+    SELECT {_PRINCIPAL_COLUMNS}, d.projects, d.token_sha256, d.expires_at
+    FROM auth.delegated_tokens d
+    JOIN auth.users u ON u.id = d.user_id
+    LEFT JOIN auth.roles r ON r.id = u.role_id
+    WHERE d.token_sha256 = %s AND d.audience = %s AND d.expires_at > now() AND NOT u.disabled
+"""
+
+_LOOKUPS = {TokenKind.SESSION: _SESSION_SQL, TokenKind.API: _API_TOKEN_SQL}
+
+# Long enough to make the one call it was minted for
+DELEGATED_TOKEN_TTL = timedelta(minutes=2)
+
+
+def resolve_token(conn: Any, token: str, audience: str | None = None) -> Principal | None:
+    """The principal a bearer token stands for, or None (unknown, expired, revoked, or its user is disabled).
+
+    AUDIENCE names the service asking. A delegated token is accepted only by the service it was minted for; a
+    service that gives no audience accepts none.
+    """
+    kind = token_kind(token)
+    if kind is None:
+        return None
+    hashed = token_hash(token)
+    if kind is TokenKind.DELEGATED:
+        if not audience:
+            return None
+        sql, params = _DELEGATED_SQL, (hashed, audience)
+    elif kind in _LOOKUPS:
+        sql, params = _LOOKUPS[kind], (hashed,)
+    else:
+        return None
+    with conn.cursor() as cur:
+        cur.execute(sql, params)
+        row = cur.fetchone()
+        if row is None:
+            return None
+        if kind is TokenKind.API:
+            cur.execute(_API_TOKEN_USED_SQL, (hashed,))
+    user_id, username, user_kind, role, permissions, projects, credential_id, expires_at = row
+    return Principal(
+        user_id=user_id,
+        username=username,
+        kind=user_kind,
+        role=role,
+        permissions=frozenset(permissions),
+        credential=kind,
+        credential_id=credential_id,
+        token_projects=tuple(projects) if projects is not None else None,
+        expires_at=expires_at,
+    )
+
+
+def mint_delegated_token(conn: Any, principal: Principal, audience: str, ttl: timedelta = DELEGATED_TOKEN_TTL) -> str:
+    """A short-lived token with which the service AUDIENCE acts as PRINCIPAL's user: the user's permissions and
+    projects as they are when it is used, within the project limit of the credential the user presented."""
+    token = new_token(TokenKind.DELEGATED)
+    projects = list(principal.token_projects) if principal.token_projects is not None else None
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM auth.delegated_tokens WHERE expires_at < now()")
+        cur.execute(
+            "INSERT INTO auth.delegated_tokens (token_sha256, user_id, audience, projects, expires_at) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            (token_hash(token), principal.user_id, audience, projects, datetime.now(UTC) + ttl),
+        )
+    return token
+
+
+_IDENTITY_SQL = f"""
+    SELECT {_PRINCIPAL_COLUMNS}
+    FROM auth.users u
+    LEFT JOIN auth.roles r ON r.id = u.role_id
+    WHERE u.oidc_issuer = %s AND u.oidc_subject = %s AND NOT u.disabled
+"""
+
+
+def resolve_identity(conn: Any, identity: ExternalIdentity) -> Principal | None:
+    """The principal for a token the identity provider issued: the Nemesis user linked to that identity (by having
+    signed in through the provider), or None. Nothing is taken from the token but who it is: the role and the
+    projects are the user's own, read now."""
+    with conn.cursor() as cur:
+        cur.execute(_IDENTITY_SQL, (identity.issuer, identity.subject))
+        row = cur.fetchone()
+    if row is None:
+        return None
+    user_id, username, user_kind, role, permissions = row
+    return Principal(
+        user_id=user_id,
+        username=username,
+        kind=user_kind,
+        role=role,
+        permissions=frozenset(permissions),
+        credential=TokenKind.EXTERNAL,
+        credential_id=identity.token_sha256,
+        expires_at=identity.expires_at,
+    )

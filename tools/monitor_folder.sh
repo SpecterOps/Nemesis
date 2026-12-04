@@ -14,6 +14,10 @@ CONTAINER_CA_FILE=/certs/nemesis-ca.pem
 # Parse arguments to handle volume mounting and CLI options
 DOCKER_VOLUMES=()
 ENV_ARGS=(-e NEMESIS_IGNORE_CERT_ERRORS)
+if [[ -n "${NEMESIS_API_TOKEN:-}" ]]; then
+    # The Nemesis API token, passed by name so the value stays off the docker command line
+    ENV_ARGS+=(-e NEMESIS_API_TOKEN)
+fi
 MONITOR_PATH=""
 CLI_OPTIONS=()
 FOUND_DIRECTORY=false

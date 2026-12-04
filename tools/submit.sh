@@ -7,8 +7,8 @@
 # /data/x.txt), and two arguments with the same basename no longer collide. Paths that would shadow
 # the container's own files (/usr, /src, ...) are mounted under a unique /nemesis-submit/<n>/ directory instead, with a warning.
 #
-# Set NEMESIS_PASSWORD in the environment to pass it to the container with `-e` instead of on the
-# command line (only takes effect with a CLI version that reads NEMESIS_PASSWORD).
+# Set NEMESIS_API_TOKEN (a Nemesis API token, created in the web interface under Account > API tokens) in
+# the environment: it is passed to the container with `-e`, so it stays off the command line.
 #
 # A CA file for Nemesis's certificate, given with --ca-file or NEMESIS_CA_FILE, is mounted read-only
 # into the container and passed on with its container path.
@@ -130,9 +130,9 @@ if [[ -n "${NEMESIS_CA_FILE:-}" ]]; then
     mount_path "$NEMESIS_CA_FILE"
     ENV_ARGS+=(-e "NEMESIS_CA_FILE=$MOUNTED_PATH")
 fi
-if [[ -n "${NEMESIS_PASSWORD:-}" ]]; then
+if [[ -n "${NEMESIS_API_TOKEN:-}" ]]; then
     # Passed by name, so the value stays off the docker command line
-    ENV_ARGS+=(-e NEMESIS_PASSWORD)
+    ENV_ARGS+=(-e NEMESIS_API_TOKEN)
 fi
 
 # Run the Docker command

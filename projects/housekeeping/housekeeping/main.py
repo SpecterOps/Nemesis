@@ -210,12 +210,15 @@ async def delete_expired_chromium_data(expiration_date: datetime | None = None) 
         return False
 
 
-# file_listings and file_linkings have no expiration of their own: they describe a source (host) and only exist
-# because files from that source were collected. They are deleted once no unexpired file from that source remains.
+# file_listings and file_linkings have no expiration of their own: they describe a project's source (host) and only
+# exist because files from it were collected. They are deleted once no unexpired file of that project and source
+# remains.
 # (A created_at < now() rule would wipe every row on each nightly run.)
 _SOURCE_HAS_LIVE_FILES = """
-    EXISTS (SELECT 1 FROM files WHERE files.source = {table}.source AND files.expiration >= $1)
-    OR EXISTS (SELECT 1 FROM files_enriched fe WHERE fe.source = {table}.source AND fe.expiration >= $1)
+    EXISTS (SELECT 1 FROM files WHERE files.project = {table}.project AND files.source = {table}.source
+            AND files.expiration >= $1)
+    OR EXISTS (SELECT 1 FROM files_enriched fe WHERE fe.project = {table}.project AND fe.source = {table}.source
+               AND fe.expiration >= $1)
 """
 
 

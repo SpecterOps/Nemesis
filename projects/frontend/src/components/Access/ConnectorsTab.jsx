@@ -1,0 +1,132 @@
+import { useState } from 'react';
+
+import { apiJson } from '@/utils/api';
+
+import { Button, ErrorNote, Panel, cellClass, headClass, inputClass, labelClass, useAction, useRows } from './shared';
+
+const KINDS = [
+  { value: 'mcp_oauth', label: 'Users approve access at the server (OAuth)' },
+  { value: 'static_bearer', label: 'Users paste a token of theirs' },
+];
+const EMPTY = { name: '', kind: 'mcp_oauth', url: '', description: '', client_id: '', client_secret: '' };
+
+// Connectors: MCP servers the chatbot can use as the user who is asking (each user connects on their account page)
+const ConnectorsTab = () => {
+  const connectors = useRows('/api/connectors');
+  const [form, setForm] = useState(EMPTY);
+  const action = useAction();
+  const set = (field) => (e) => setForm((f) => ({ ...f, [field]: e.target.value }));
+  const oauth = form.kind === 'mcp_oauth';
+
+  const create = async (e) => {
+    e.preventDefault();
+    const body = { name: form.name, kind: form.kind, url: form.url.trim(), description: form.description };
+    if (oauth && form.client_id) body.client_id = form.client_id;
+    if (oauth && form.client_id && form.client_secret) body.client_secret = form.client_secret;
+    const ok = await action.run(() => apiJson('/api/connectors', { method: 'POST', body }));
+    if (ok) {
+      setForm(EMPTY);
+      await connectors.reload();
+    }
+  };
+
+  const change = (connector, method, body) =>
+    action.run(async () => {
+      await apiJson(`/api/connectors/${connector.id}`, { method, body });
+      await connectors.reload();
+    });
+
+  const remove = (connector) => {
+    if (!window.confirm(`Delete ${connector.name}? Everyone's connection to it is removed.`)) return;
+    change(connector, 'DELETE');
+  };
+
+  return (
+    <div className="space-y-4">
+      <Panel title="Connectors">
+        <p className="text-sm text-gray-600 dark:text-gray-400">
+          MCP servers the chatbot can use as the person asking. Each person connects their own account on their account
+          page; the server then applies that person&apos;s access. The server&apos;s host (and its authorization server&apos;s)
+          must also be on the egress proxy&apos;s connectors allow-list.
+        </p>
+        <ErrorNote>{action.error || connectors.error}</ErrorNote>
+        {connectors.rows.length === 0 && !connectors.loading ? (
+          <p className="text-sm text-gray-600 dark:text-gray-400">No connectors yet.</p>
+        ) : (
+          <table className="w-full">
+            <thead>
+              <tr>
+                <th className={headClass}>Name</th>
+                <th className={headClass}>Server</th>
+                <th className={headClass}>Users connect by</th>
+                <th className={headClass}>State</th>
+                <th className={headClass}><span className="sr-only">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody className="divide-y dark:divide-gray-700">
+              {connectors.rows.map((c) => (
+                <tr key={c.id}>
+                  <td className={cellClass}>
+                    <div className="font-medium">{c.name}</div>
+                    {c.description && <div className="text-gray-500 dark:text-gray-400">{c.description}</div>}
+                  </td>
+                  <td className={`${cellClass} break-all`}>{c.url}</td>
+                  <td className={cellClass}>{c.kind === 'mcp_oauth' ? 'Approving access (OAuth)' : 'Pasting a token'}</td>
+                  <td className={cellClass}>{c.enabled ? 'On' : 'Off'}</td>
+                  <td className={`${cellClass} text-right whitespace-nowrap space-x-2`}>
+                    <Button disabled={action.busy} onClick={() => change(c, 'PATCH', { enabled: !c.enabled })}>
+                      {c.enabled ? 'Switch off' : 'Switch on'}
+                    </Button>
+                    <Button kind="danger" disabled={action.busy} onClick={() => remove(c)}>Delete</Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Panel>
+
+      <Panel title="Add a connector">
+        <form onSubmit={create} className="grid gap-3 md:grid-cols-2">
+          <div>
+            <label htmlFor="connector-name" className={labelClass}>Name (lowercase letters, digits, - and _)</label>
+            <input id="connector-name" value={form.name} onChange={set('name')} className={inputClass} required maxLength={64} pattern="[a-z0-9][a-z0-9_\-]*" />
+          </div>
+          <div>
+            <label htmlFor="connector-kind" className={labelClass}>How users connect</label>
+            <select id="connector-kind" value={form.kind} onChange={set('kind')} className={inputClass}>
+              {KINDS.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
+            </select>
+          </div>
+          <div className="md:col-span-2">
+            <label htmlFor="connector-url" className={labelClass}>MCP server URL</label>
+            <input id="connector-url" type="url" value={form.url} onChange={set('url')} className={inputClass} required placeholder="https://mcp.example.com/mcp" />
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Fixed once added: users&apos; credentials are issued for this server.</p>
+          </div>
+          <div className="md:col-span-2">
+            <label htmlFor="connector-description" className={labelClass}>Description</label>
+            <input id="connector-description" value={form.description} onChange={set('description')} className={inputClass} maxLength={1024} />
+          </div>
+          {oauth && (
+            <>
+              <div>
+                <label htmlFor="connector-client-id" className={labelClass}>Client ID (optional)</label>
+                <input id="connector-client-id" value={form.client_id} onChange={set('client_id')} className={inputClass} autoComplete="off" />
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Only for servers that don&apos;t register clients themselves. Leave empty otherwise.</p>
+              </div>
+              <div>
+                <label htmlFor="connector-client-secret" className={labelClass}>Client secret (optional)</label>
+                <input id="connector-client-secret" type="password" value={form.client_secret} onChange={set('client_secret')} className={inputClass} autoComplete="off" disabled={!form.client_id} />
+              </div>
+            </>
+          )}
+          <div className="md:col-span-2">
+            <Button kind="primary" type="submit" disabled={action.busy || !form.name || !form.url}>Add connector</Button>
+          </div>
+        </form>
+      </Panel>
+    </div>
+  );
+};
+
+export default ConnectorsTab;

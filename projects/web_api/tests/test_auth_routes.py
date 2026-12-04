@@ -1,0 +1,335 @@
+"""The sign-in and account-management routes: what they accept, and which callers they turn away."""
+
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+from uuid import UUID
+
+import pytest
+from auth_helpers import ADMIN, make_principal, signed_in_as
+from common.auth.permissions import Permission
+from common.auth.tokens import TokenKind
+from web_api.auth import routes
+
+UID = "00000000-0000-0000-0000-0000000000bb"
+TID = "00000000-0000-0000-0000-0000000000dd"
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
+PASSWORD = "correct horse battery staple"
+API_TOKEN_ADMIN = make_principal(*Permission, credential=TokenKind.API, credential_id="token-id")
+
+
+def user(kind="user", permissions=("files:Read",), **overrides):
+    return {
+        "id": UUID(UID),
+        "username": "bob",
+        "kind": kind,
+        "display_name": "Bob",
+        "email": None,
+        "role": "Operator",
+        "disabled": False,
+        "has_password": kind == "user",
+        "sso": False,
+        "locked": False,
+        "last_login_at": None,
+        "created_at": NOW,
+        "permissions": list(permissions),
+        **overrides,
+    }
+
+
+def token(**overrides):
+    return {
+        "id": UUID(TID),
+        "name": "ci",
+        "projects": None,
+        "created_at": NOW,
+        "expires_at": None,
+        "revoked_at": None,
+        "last_used_at": None,
+        **overrides,
+    }
+
+
+@pytest.fixture
+def svc(monkeypatch):
+    """The service layer and the pool, replaced: these tests are about the routes."""
+    service = MagicMock()
+    monkeypatch.setattr(routes, "service", service)
+    monkeypatch.setattr(routes, "get_db_pool", MagicMock())
+    return service
+
+
+def use_settings(monkeypatch, **values):
+    settings = SimpleNamespace(
+        nemesis_local_login=True,
+        nemesis_session_ttl_hours=8,
+        nemesis_url="https://nemesis.example.test/",
+        sso_enabled=False,
+        oidc_issuer_url="",
+        oidc_client_id="",
+        oidc_client_secret="",
+        oidc_display_name="single sign-on",
+        oidc_scopes="openid profile email",
+        oidc_groups_claim="groups",
+        group_roles={},
+        oidc_required_group="",
+        oidc_auto_provision=True,
+    )
+    for name, value in values.items():
+        setattr(settings, name, value)
+    monkeypatch.setattr(routes, "get_settings", lambda: settings)
+
+
+# --- signing in ----------------------------------------------------------------------------------------------
+
+
+def test_auth_config_is_public(test_client, monkeypatch):
+    use_settings(monkeypatch, nemesis_local_login=False)
+    with signed_in_as(None):
+        response = test_client.get("/auth/config")
+    assert response.status_code == 200
+    assert response.json() == {"local_login": False, "sso": False, "sso_name": "single sign-on"}
+
+
+def test_login_returns_a_session_token(test_client, svc, monkeypatch):
+    use_settings(monkeypatch, nemesis_session_ttl_hours=3)
+    svc.login.return_value = ("nms_token", NOW)
+    with signed_in_as(None):
+        response = test_client.post("/auth/login", json={"username": "bob", "password": PASSWORD})
+    assert response.status_code == 200
+    assert response.json() == {"token": "nms_token", "expires_at": "2026-01-01T00:00:00Z"}
+    assert svc.login.call_args.args[1:] == ("bob", PASSWORD, 3)
+
+
+def test_login_failure_is_one_answer_whatever_the_reason(test_client, svc, monkeypatch):
+    use_settings(monkeypatch)
+    svc.login.return_value = None
+    with signed_in_as(None):
+        response = test_client.post("/auth/login", json={"username": "bob", "password": "wrong"})
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Invalid username or password"}
+
+
+def test_login_is_refused_when_password_sign_in_is_off(test_client, svc, monkeypatch):
+    use_settings(monkeypatch, nemesis_local_login=False)
+    with signed_in_as(None):
+        response = test_client.post("/auth/login", json={"username": "bob", "password": PASSWORD})
+    assert response.status_code == 403
+    svc.login.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{}, {"username": "bob"}, {"username": "", "password": "x"}, {"username": "bob", "password": "x" * 1025}],
+)
+def test_login_rejects_malformed_bodies(test_client, svc, monkeypatch, body):
+    use_settings(monkeypatch)
+    with signed_in_as(None):
+        assert test_client.post("/auth/login", json=body).status_code == 422
+    svc.login.assert_not_called()
+
+
+def test_me_returns_the_caller(test_client, svc):
+    svc.get_user.return_value = user()
+    with signed_in_as(make_principal()):  # no permissions needed
+        response = test_client.get("/auth/me")
+    assert response.status_code == 200
+    assert response.json()["username"] == "bob" and response.json()["permissions"] == ["files:Read"]
+
+
+def test_logout(test_client, svc):
+    caller = make_principal()
+    with signed_in_as(caller):
+        assert test_client.post("/auth/logout").status_code == 204
+    assert svc.logout.call_args.args[1] is caller
+
+
+def test_change_password_enforces_the_minimum_length(test_client, svc):
+    with signed_in_as(make_principal()):
+        short = test_client.put("/auth/password", json={"current_password": PASSWORD, "new_password": "short"})
+        ok = test_client.put("/auth/password", json={"current_password": PASSWORD, "new_password": "long enough pw"})
+    assert short.status_code == 422 and ok.status_code == 204
+    svc.change_own_password.assert_called_once()
+
+
+# --- API tokens can't manage accounts or credentials ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("method", "url", "body"),
+    [
+        ("PUT", "/auth/password", {"current_password": PASSWORD, "new_password": "long enough pw"}),
+        ("POST", "/tokens", {"name": "another"}),
+        ("POST", "/users", {"username": "eve"}),
+        ("PATCH", f"/users/{UID}", {"disabled": True}),
+        ("DELETE", f"/users/{UID}", None),
+        ("POST", f"/users/{UID}/tokens", {"name": "svc"}),
+        ("POST", "/roles", {"name": "R"}),
+        ("PATCH", f"/roles/{UID}", {"permissions": []}),
+        ("DELETE", f"/roles/{UID}", None),
+    ],
+)
+def test_an_api_token_cannot_change_accounts_or_credentials(test_client, svc, method, url, body):
+    with signed_in_as(API_TOKEN_ADMIN):
+        response = test_client.request(method, url, json=body)
+    assert response.status_code == 403
+    assert "API tokens" in response.json()["detail"]
+    assert svc.method_calls == []
+
+
+def test_an_api_token_can_still_list_and_revoke_its_owners_tokens(test_client, svc):
+    svc.list_tokens.return_value = [token()]
+    with signed_in_as(API_TOKEN_ADMIN):
+        assert test_client.get("/tokens").status_code == 200
+        assert test_client.delete(f"/tokens/{TID}").status_code == 204
+
+
+# --- users, roles, tokens ------------------------------------------------------------------------------------
+
+
+def test_update_user_passes_only_what_was_sent(test_client, svc):
+    svc.update_user.return_value = user()
+    with signed_in_as(ADMIN):
+        response = test_client.patch(f"/users/{UID}", json={"role": None, "display_name": None, "disabled": False})
+    assert response.status_code == 200
+    # role: null removes the role; a null display_name is not a change; false is a value
+    assert svc.update_user.call_args.args[3] == {"role": None, "disabled": False}
+
+
+def test_update_user_rejects_unknown_fields(test_client, svc):
+    with signed_in_as(ADMIN):
+        assert test_client.patch(f"/users/{UID}", json={"permissions": ["users:Manage"]}).status_code == 422
+    svc.update_user.assert_not_called()
+
+
+@pytest.mark.parametrize("username", ["", " bob", "bob ", "a" * 256])
+def test_create_user_rejects_bad_usernames(test_client, svc, username):
+    with signed_in_as(ADMIN):
+        assert test_client.post("/users", json={"username": username}).status_code == 422
+
+
+def test_create_user(test_client, svc):
+    svc.create_user.return_value = user()
+    with signed_in_as(ADMIN):
+        response = test_client.post("/users", json={"username": "bob", "role": "Operator", "password": PASSWORD})
+    assert response.status_code == 201
+    assert svc.create_user.call_args.kwargs["role"] == "Operator"
+    assert "password" not in response.json()
+
+
+def test_permissions_lists_every_permission_with_what_it_requires(test_client):
+    with signed_in_as(make_principal()):
+        listed = {p["name"]: p["requires"] for p in test_client.get("/permissions").json()}
+    assert set(listed) == {p.value for p in Permission}
+    assert listed["chatbot:Use"] == ["projects:AccessAll"]
+    assert listed["files:Read"] == []
+
+
+def test_create_token_returns_the_token(test_client, svc):
+    svc.create_token.return_value = token(token="nem_secret", projects=["alpha"])
+    with signed_in_as(ADMIN):
+        response = test_client.post(
+            "/tokens", json={"name": "ci", "projects": ["alpha", "alpha"], "expires_at": "2030-01-01T00:00:00Z"}
+        )
+    assert response.status_code == 201 and response.json()["token"] == "nem_secret"
+    args = svc.create_token.call_args.args
+    assert args[1:4] == (ADMIN.user_id, "ci", ["alpha"])
+    assert args[4] == datetime(2030, 1, 1, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("body", [{"name": "ci", "projects": []}, {"name": "ci", "expires_at": "2030-01-01T00:00:00"}])
+def test_create_token_rejects_an_empty_project_list_and_naive_expiry(test_client, svc, body):
+    with signed_in_as(ADMIN):
+        assert test_client.post("/tokens", json=body).status_code == 422
+    svc.create_token.assert_not_called()
+
+
+def test_a_token_cannot_be_created_for_another_person(test_client, svc):
+    svc.get_user.return_value = user(kind="user")
+    with signed_in_as(ADMIN):
+        response = test_client.post(f"/users/{UID}/tokens", json={"name": "impersonate"})
+    assert response.status_code == 409
+    svc.create_token.assert_not_called()
+
+
+def test_a_service_token_cannot_carry_more_access_than_its_creator(test_client, svc):
+    svc.get_user.return_value = user(kind="service", permissions=("users:Manage", "roles:Manage"))
+    with signed_in_as(make_principal(Permission.USERS_MANAGE)):
+        response = test_client.post(f"/users/{UID}/tokens", json={"name": "svc"})
+    assert response.status_code == 403
+    svc.create_token.assert_not_called()
+
+
+def test_create_service_account_token(test_client, svc):
+    svc.get_user.return_value = user(kind="service")
+    svc.create_token.return_value = token(token="nem_secret")
+    with signed_in_as(ADMIN):
+        response = test_client.post(f"/users/{UID}/tokens", json={"name": "svc"})
+    assert response.status_code == 201
+    assert svc.create_token.call_args.args[1] == UUID(UID)
+
+
+# --- Hasura's authentication hook ----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def resolved(monkeypatch):
+    """What the app's authenticator resolves the request's token to (None: no valid token)."""
+    from fastapi import HTTPException
+
+    state = {"principal": None, "seen": []}
+
+    def resolve(request):
+        state["seen"].append(request.headers.get("Authorization"))
+        if state["principal"] is None:
+            raise HTTPException(status_code=401, detail="Authentication required")
+        return state["principal"]
+
+    monkeypatch.setattr(routes.authenticator, "resolve", resolve)
+    return state
+
+
+def test_hasura_hook_names_the_caller_and_gives_everyone_the_one_role(test_client, resolved):
+    expires = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
+    resolved["principal"] = make_principal(Permission.FILES_READ, username="b\u00f6b", expires_at=expires)
+    with signed_in_as(None):
+        response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_token"})
+    assert response.status_code == 200
+    assert response.json() == {
+        "X-Hasura-Role": "user",
+        "X-Hasura-User-Id": str(ADMIN.user_id),
+        "X-Hasura-User-Name": "b\u00f6b",
+    }
+    assert response.headers["Expires"] == "Wed, 02 Jan 2030 03:04:05 GMT"  # an open subscription ends with the session
+    assert resolved["seen"] == ["Bearer nms_token"]
+
+
+def test_hasura_hook_gives_an_admin_no_other_role(test_client, resolved):
+    """Nothing a user holds maps to Hasura's own admin role, which skips every filter."""
+    resolved["principal"] = ADMIN
+    with signed_in_as(None):
+        response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_token"})
+    assert response.json()["X-Hasura-Role"] == "user"
+    assert set(response.json()) == {"X-Hasura-Role", "X-Hasura-User-Id", "X-Hasura-User-Name"}
+    assert "Expires" not in response.headers
+
+
+def test_hasura_hook_refuses_without_a_valid_token(test_client, resolved):
+    with signed_in_as(None):
+        assert test_client.get("/auth/hasura").status_code == 401
+        assert test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_wrong"}).status_code == 401
+
+
+def test_hasura_hook_ignores_role_headers_from_the_caller(test_client, resolved):
+    resolved["principal"] = make_principal(Permission.FILES_READ)
+    headers = {"Authorization": "Bearer nms_token", "X-Hasura-Role": "admin", "X-Hasura-User-Id": UID}
+    with signed_in_as(None):
+        answer = test_client.get("/auth/hasura", headers=headers).json()
+    assert answer["X-Hasura-Role"] == "user" and answer["X-Hasura-User-Id"] == str(ADMIN.user_id)
+
+
+def test_hasura_hook_refuses_a_token_limited_to_projects(test_client, resolved):
+    resolved["principal"] = make_principal(Permission.FILES_READ, credential=TokenKind.API, token_projects=("alpha",))
+    with signed_in_as(None):
+        response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nem_token"})
+    assert response.status_code == 401 and "GraphQL" in response.json()["detail"]

@@ -1,3 +1,4 @@
+import { apiFetch } from '@/utils/api';
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
@@ -84,7 +85,7 @@ const SourceReportPage = () => {
     let cancelled = false;
     const fetchReport = async () => {
       try {
-        const response = await fetch(`/api/reports/source?source=${encodeURIComponent(sourceName)}`);
+        const response = await apiFetch(`/api/reports/source?source=${encodeURIComponent(sourceName)}`);
 
         if (!response.ok) {
           throw new Error(`Failed to fetch report: ${response.status}`);
@@ -110,7 +111,7 @@ const SourceReportPage = () => {
       setLlmError(null);
       setLlmLoading(true);
 
-      const response = await fetch(`/api/reports/source/synthesize?source=${encodeURIComponent(sourceName)}`, {
+      const response = await apiFetch(`/api/reports/source/synthesize?source=${encodeURIComponent(sourceName)}`, {
         method: 'POST'
       });
 
@@ -143,7 +144,7 @@ const SourceReportPage = () => {
         }
       } : null;
 
-      const response = await fetch(`/api/reports/source/pdf?source=${encodeURIComponent(sourceName)}`, {
+      const response = await apiFetch(`/api/reports/source/pdf?source=${encodeURIComponent(sourceName)}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

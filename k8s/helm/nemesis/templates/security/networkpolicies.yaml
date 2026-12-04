@@ -48,7 +48,7 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
   (dict "name" "frontend" "rules" (list
     (dict "traefik" true "ports" (list $v.frontend.port))))
   (dict "name" "web-api" "rules" (list
-    (dict "traefik" true "ports" (list $v.webApi.port))))
+    (dict "traefik" true "from" (list "hasura") "ports" (list $v.webApi.port))))
   (dict "name" "hasura" "rules" (list
     (dict "traefik" true "from" $hasuraClients "ports" (list 8080))))
   (dict "name" "rabbitmq" "rules" (list
@@ -72,8 +72,10 @@ egress proxy's storage listener instead (below) */ -}}
 {{- $matrix = append $matrix (dict "name" "jupyter" "rules" (list (dict "traefik" true "ports" (list $v.jupyter.port)))) }}
 {{- end }}
 {{- /* The egress proxy: only its clients (each authenticates as its own role) */ -}}
-{{- $proxyClients := list "alerting" "titus-scanner" "decompiler-service" }}
-{{- if $llm }}{{ $proxyClients = append $proxyClients "litellm" }}{{ end }}
+{{- /* web-api: the identity provider of single sign-on (role sso) and the connectors' OAuth requests (role
+connectors); agents: the chatbot's calls to connectors (role connectors) */ -}}
+{{- $proxyClients := list "alerting" "titus-scanner" "decompiler-service" "web-api" }}
+{{- if $llm }}{{ $proxyClients = concat $proxyClients (list "litellm" "agents") }}{{ end }}
 {{- if .Values.jupyter.enabled }}{{ $proxyClients = append $proxyClients "jupyter" }}{{ end }}
 {{- if $v.egressProxy.enabled }}
 {{- $proxyRules := list (dict "from" $proxyClients "ports" (list $v.egressProxy.port)) }}
@@ -82,7 +84,6 @@ egress proxy's storage listener instead (below) */ -}}
 {{- end }}
 {{- if $llm }}
 {{- $matrix = concat $matrix (list
-  (dict "name" "agents" "rules" (list (dict "traefik" true "ports" (list $v.llm.agents.mcpPort))))
   (dict "name" "litellm" "rules" (list (dict "traefik" true "from" (list "agents") "ports" (list 4000))))
   (dict "name" "phoenix" "rules" (list (dict "traefik" true "from" (list "agents") "ports" (list 6006))))) }}
 {{- end }}

@@ -20,7 +20,7 @@ import yaml
 from gql.transport.exceptions import TransportQueryError
 from mythic import mythic
 from nemesis_cli.config import NemesisConfig as HttpNemesisConfig
-from nemesis_cli.config import PasswordCredential
+from nemesis_cli.config import TokenCredential as NemesisToken
 from nemesis_cli.mythic_connector import handlers
 from nemesis_cli.mythic_connector.config import (
     DatabaseConfig,
@@ -61,7 +61,7 @@ def cfg(tmp_path):
     return Settings(
         project="real-mythic-reproduction",
         mythic=MythicConfig("http://127.0.0.1:18443", UsernamePasswordCredential("operator", "isolated-test-password")),
-        nemesis=NemesisConfig("http://127.0.0.1:1", UsernamePasswordCredential("unused", "unused"), 100, 100_000_000),
+        nemesis=NemesisConfig("http://127.0.0.1:1", TokenCredential("nem_unused"), 100, 100_000_000),
         db=DatabaseConfig(str(tmp_path / "state")),
         networking=NetworkingConfig(5, False),
     )
@@ -267,7 +267,7 @@ async def test_upload_outage_keeps_real_mythic_file_pending(cfg, files, monkeypa
     monkeypatch.setattr(handlers, "RETRY_DELAYS_SEC", (0.5,))
     try:
         async with HttpNemesisClient(
-            HttpNemesisConfig(url=endpoint.url, credential=PasswordCredential(username="test", password="test")),
+            HttpNemesisConfig(url=endpoint.url, credential=NemesisToken(token="nem_test")),
             verify_ssl=False,
         ) as nemesis:
             handler = FileHandler(sdk, nemesis, db, cfg)
@@ -318,7 +318,7 @@ async def test_real_cli_dry_run_downloads_without_nemesis(cfg, files, tmp_path):
                     "url": cfg.mythic.url,
                     "credential": {"username": "operator", "password": "isolated-test-password"},
                 },
-                "nemesis": {"url": "http://127.0.0.1:1", "credential": {"username": "unused", "password": "unused"}},
+                "nemesis": {"url": "http://127.0.0.1:1", "credential": {"token": "nem_unused"}},
                 "db": {"path": cfg.db.path},
                 "networking": {"timeout_sec": 5, "validate_https_certs": False},
             }
@@ -387,7 +387,7 @@ async def test_live_deletion_bypasses_transfer_backoff(cfg, files, monkeypatch):
     monkeypatch.setattr(handlers, "RETRY_DELAYS_SEC", (60,))
     try:
         async with HttpNemesisClient(
-            HttpNemesisConfig(url=endpoint.url, credential=PasswordCredential(username="test", password="test")),
+            HttpNemesisConfig(url=endpoint.url, credential=NemesisToken(token="nem_test")),
             verify_ssl=False,
         ) as nemesis:
             handler = FileHandler(sdk, nemesis, db, cfg)

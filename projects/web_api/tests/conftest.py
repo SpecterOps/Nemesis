@@ -43,6 +43,7 @@ from common.db import get_postgres_connection_str  # noqa: E402
 get_postgres_connection_str.cache_clear()
 
 # Now it's safe to import the app
+from auth_helpers import ADMIN, signed_in_as  # noqa: E402
 from web_api.main import app  # noqa: E402
 
 
@@ -77,8 +78,8 @@ def mock_storage():
 
 
 @pytest.fixture
-def client(mock_storage):
-    """Create a test client with mocked storage and no-op lifespan."""
+def test_client(mock_storage):
+    """A test client with mocked storage and no-op lifespan; nobody is signed in (see signed_in_as)."""
     from fastapi.testclient import TestClient
 
     original_router_lifespan = app.router.lifespan_context
@@ -88,3 +89,29 @@ def client(mock_storage):
             yield c
     finally:
         app.router.lifespan_context = original_router_lifespan
+
+
+ACCESS_CHECKS = ("require_object", "require_request_object", "require_container", "require_project")
+
+
+@pytest.fixture
+def client(test_client, monkeypatch):
+    """The test client, signed in as an admin who can see every file and project: for tests about what a route
+    does, not who may call it (tests/test_auth_coverage.py and tests/test_access_checks.py cover that).
+
+    The access checks ask the database as the caller (web_api.main.user_db); here they pass without one. A test
+    whose route reads the caller's data replaces `web_api.main.user_db` with its own fake pool.
+    """
+    import web_api.main as main
+
+    async def allowed(*_args, **_kwargs):
+        return None
+
+    for check in ACCESS_CHECKS:
+        monkeypatch.setattr(main, check, allowed)
+    # Calls to the agents service carry a token minted for the caller (a database write): a fixed one here.
+    # tests/test_agents_delegation.py covers the real thing.
+    monkeypatch.setattr(main, "_agents_headers", lambda: {"Authorization": "Bearer nmd_test"})
+    monkeypatch.setattr(main, "connections_for", lambda principal: [])
+    with signed_in_as(ADMIN):
+        yield test_client

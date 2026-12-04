@@ -139,9 +139,11 @@ check(
 expected = [
     # Traefik -> every routed service
     ("frontend", TRAEFIK, 3000), ("web-api", TRAEFIK, 8000), ("hasura", TRAEFIK, 8080),
+    # Hasura asks web-api who each GraphQL caller is
+    ("web-api", "hasura", 8000),
     ("rabbitmq", TRAEFIK, 15672), ("grafana", TRAEFIK, 3000), ("prometheus", TRAEFIK, 9090),
     ("jaeger", TRAEFIK, 16686), ("jupyter", TRAEFIK, 8888), ("litellm", TRAEFIK, 4000),
-    ("phoenix", TRAEFIK, 6006), ("agents", TRAEFIK, 5000),
+    ("phoenix", TRAEFIK, 6006),
     # data stores
     ("pgbouncer", "web-api", 5432), ("pgbouncer", "file-enrichment", 5432), ("pgbouncer", "hasura", 5432),
     ("pgbouncer", "titus-scanner", 5432), ("pgbouncer", "agents", 5432), ("pgbouncer", "housekeeping", 5432),
@@ -227,9 +229,9 @@ check("egress-proxy: the internet rule excludes the private, link-local and CGNA
       excepts and {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "127.0.0.0/8"} <= excepts[0])
 others_with_internet = [a for a, n in egress.items() if a != "egress-proxy" and any(x.startswith("cidr:0.0.0.0") for x, _ in egress_peers(n))]
 check("only the egress proxy has internet egress", not others_with_internet)
-for client in ("alerting", "titus-scanner", "litellm", "jupyter"):
+for client in ("alerting", "titus-scanner", "litellm", "jupyter", "web-api", "agents"):
     check(f"allows {client} -> egress-proxy:3128", allowed(edges, "egress-proxy", client, 3128))
-for other in ("agents", "phoenix", "web-api", "file-enrichment", "gotenberg", "hasura", "frontend"):
+for other in ("phoenix", "housekeeping", "file-enrichment", "gotenberg", "hasura", "frontend"):
     check(f"denies {other} -> egress-proxy:3128", not allowed(edges, "egress-proxy", other, 3128))
 
 workloads = {d["metadata"]["name"]: d for d in kind(objs, "Deployment")}
@@ -255,7 +257,10 @@ check("egress-proxy: jupyter allows PyPI by default",
 check("egress-proxy: titus only with validation (off by default)", proxy_env["ENABLE_VALIDATION"]["value"] == "false")
 check("egress-proxy: passwords come from the nemesis-egress-proxy Secret",
       all(proxy_env[f"EGRESS_PROXY_{r}_PASSWORD"]["valueFrom"]["secretKeyRef"]["name"] == "nemesis-egress-proxy"
-          for r in ("LLM", "ALERTING", "TITUS", "JUPYTER")))
+          for r in ("LLM", "ALERTING", "TITUS", "JUPYTER", "SSO", "CONNECTORS")))
+check("egress-proxy: the sso role exists and allows nothing by default", proxy_env["EGRESS_PROXY_SSO_ALLOW"]["value"] == "")
+check("egress-proxy: the connectors role exists and allows nothing by default",
+      proxy_env["EGRESS_PROXY_CONNECTORS_ALLOW"]["value"] == "")
 for name, role in (("alerting", "alerting"), ("litellm", "llm"), ("jupyter", "jupyter")):
     env = env_of(name)
     check(f"{name}: HTTPS_PROXY is its role's proxy URL",
@@ -268,12 +273,30 @@ titus_env = env_of("titus-scanner")
 check("titus-scanner: only the validation proxy URL, no proxy variables",
       titus_env["VALIDATION_PROXY_URL"]["valueFrom"]["secretKeyRef"]["key"] == "titus-url"
       and not {"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} & set(titus_env))
+web_env = env_of("web-api")
+check("web-api: only the single sign-on and connectors proxy URLs (the sso and connectors roles)",
+      web_env["OIDC_PROXY_URL"]["valueFrom"]["secretKeyRef"] == {"name": "nemesis-egress-proxy", "key": "sso-url"}
+      and web_env["CONNECTORS_PROXY_URL"]["valueFrom"]["secretKeyRef"] == {"name": "nemesis-egress-proxy", "key": "connectors-url"})
+check("agents: only the connectors proxy URL (the connectors role)",
+      env_of("agents")["CONNECTORS_PROXY_URL"]["valueFrom"]["secretKeyRef"] == {"name": "nemesis-egress-proxy", "key": "connectors-url"})
+check("web-api: the key that encrypts the connectors' credentials comes from nemesis-secrets",
+      web_env["NEMESIS_SECRETS_KEY"]["valueFrom"]["secretKeyRef"] == {"name": "nemesis-secrets", "key": "NEMESIS_SECRETS_KEY"})
+check("web-api: single sign-on is off by default, with every setting passed",
+      {k: web_env[k]["value"] for k in ("OIDC_ISSUER_URL", "OIDC_CLIENT_ID", "OIDC_DISPLAY_NAME", "OIDC_SCOPES", "OIDC_GROUPS_CLAIM",
+                                        "OIDC_GROUP_ROLE_MAP", "OIDC_REQUIRED_GROUP", "OIDC_AUTO_PROVISION",
+                                        "OIDC_ACCEPT_ACCESS_TOKENS", "OIDC_API_AUDIENCE")}
+      == {"OIDC_ISSUER_URL": "", "OIDC_CLIENT_ID": "", "OIDC_DISPLAY_NAME": "single sign-on", "OIDC_SCOPES": "openid profile email",
+          "OIDC_GROUPS_CLAIM": "groups", "OIDC_GROUP_ROLE_MAP": "", "OIDC_REQUIRED_GROUP": "", "OIDC_AUTO_PROVISION": "true",
+          "OIDC_ACCEPT_ACCESS_TOKENS": "false", "OIDC_API_AUDIENCE": "nemesis-api"})
+check("web-api: the client secret comes from nemesis-secrets",
+      web_env["OIDC_CLIENT_SECRET"]["valueFrom"]["secretKeyRef"] == {"name": "nemesis-secrets", "key": "OIDC_CLIENT_SECRET"})
+check("web-api: links and the redirect URI use the deployment's URL", web_env["NEMESIS_URL"]["value"].endswith("/"))
 for name in ("web-api", "file-enrichment", "document-conversion", "dotnet-service", "gotenberg", "housekeeping", "agents", "hasura"):
     check(f"{name}: no proxy variables", not {"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} & set(env_of(name)))
 secret = next(d for d in kind(objs, "Secret") if d["metadata"]["name"] == "nemesis-egress-proxy")
 check("the proxy URLs carry the generated passwords",
       all(secret["stringData"][f"{r}-url"] == f"http://{r}:{secret['stringData'][f'EGRESS_PROXY_{r.upper()}_PASSWORD']}@egress-proxy:3128"
-          for r in ("llm", "alerting", "titus", "jupyter")))
+          for r in ("llm", "alerting", "titus", "jupyter", "sso", "connectors")))
 script = next(d for d in kind(objs, "ConfigMap") if d["metadata"]["name"] == "egress-proxy")["data"]["entrypoint.sh"]
 check("the entrypoint ConfigMap is infra/egress-proxy/entrypoint.sh",
       script.rstrip("\n") == (repo / "infra/egress-proxy/entrypoint.sh").read_text().rstrip("\n"))

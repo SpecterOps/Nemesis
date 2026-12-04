@@ -137,7 +137,8 @@ source "${SCRIPT_DIR}/lib/env_secrets.sh"
 source "${SCRIPT_DIR}/lib/tls_cert.sh"
 # Egress proxy users, one per client role (infra/egress-proxy/entrypoint.sh)
 EGRESS_PROXY_PASSWORDS=(EGRESS_PROXY_LLM_PASSWORD EGRESS_PROXY_ALERTING_PASSWORD EGRESS_PROXY_TITUS_PASSWORD
-  EGRESS_PROXY_JUPYTER_PASSWORD EGRESS_PROXY_SYMBOLS_PASSWORD EGRESS_PROXY_STORAGE_PASSWORD)
+  EGRESS_PROXY_JUPYTER_PASSWORD EGRESS_PROXY_SYMBOLS_PASSWORD EGRESS_PROXY_SSO_PASSWORD
+  EGRESS_PROXY_CONNECTORS_PASSWORD EGRESS_PROXY_STORAGE_PASSWORD)
 # The bundled SeaweedFS's compose profile: start runs it only for STORAGE_BACKEND=seaweedfs (export_storage_environment);
 # stop and clean always include it, so its containers and volume go whichever backend was used
 STORAGE_SEAWEEDFS=true

@@ -45,6 +45,11 @@ class ChatbotSettings(ServiceSettings):
     postgres_parameters: str = "sslmode=disable"
 
 
+class ConnectorSettings(ServiceSettings):
+    # The proxy the chatbot reaches users' connectors through (the egress proxy's connectors role). Empty: directly.
+    connectors_proxy_url: str = ""
+
+
 class TaskSettings(ServiceSettings):
     triage_consensus_threshold: PositiveInt = 3
     dotnet_analysis_run_request_limit: PositiveInt = 25
@@ -63,6 +68,7 @@ class Settings(
     LlmSettings,
     PhoenixSettings,
     ChatbotSettings,
+    ConnectorSettings,
     TaskSettings,
 ):
     """Every agents setting (checked at startup)."""

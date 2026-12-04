@@ -1,3 +1,4 @@
+import { apiFetch } from '@/utils/api';
 import { useEffect, useState } from 'react';
 import { MoreHorizontal, X } from 'lucide-react';
 import { getStorageWarningModel } from './storageWarning';
@@ -56,7 +57,7 @@ const StorageWarningBanner = () => {
       activeController = controller;
 
       try {
-        const response = await fetch('/api/system/storage-status', { signal: controller.signal });
+        const response = await apiFetch('/api/system/storage-status', { signal: controller.signal });
         if (!response.ok) throw new Error(`Storage status request failed: ${response.status}`);
         const data = await response.json();
         if (mounted && !controller.signal.aborted) {

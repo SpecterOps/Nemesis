@@ -1,0 +1,19 @@
+name: nemesis-dev-idp
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: ["start-dev", "--import-realm", "--http-port=8180"]
+    environment:
+      KC_HOSTNAME: http://idp.nemesis.test:8180
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD:?Set a development admin password}
+    ports:
+      - "127.0.0.1:8180:8180"
+    networks:
+      default:
+        aliases: [idp.nemesis.test]
+    volumes:
+      - ./nemesis-dev-realm.json:/opt/keycloak/data/import/nemesis-dev-realm.json:ro
+      - data:/opt/keycloak/data
+volumes:
+  data: {}

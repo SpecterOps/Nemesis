@@ -158,6 +158,55 @@ def test_a_bad_shared_port_list_is_refused():
     assert result.returncode != 0 and "invalid port in EGRESS_PROXY_ALLOWED_PORTS: web" in result.stderr
 
 
+def test_the_sso_role_reaches_only_its_allowlist():
+    """The web API's role for the single sign-on provider: on the shared listener, with nothing allowed by default."""
+    cfg = config(EGRESS_PROXY_SSO_PASSWORD="o", EGRESS_PROXY_SSO_ALLOW="login.example.com, *.idp.example")
+    users = by_name(by_name(cfg["user_group"])["roles"]["static_users"])
+    hosts = users["sso"]["dst_host_filter_set"]
+    assert hosts["exact_match"] == {"default": "forbid", "permit": ["login.example.com"]}
+    assert hosts["suffix_match"] == {"default": "forbid", "permit": ["idp.example"]}
+    assert users["sso"]["dst_port_filter"] == users["llm"]["dst_port_filter"]
+    # No listener or escaper of its own: private addresses stay refused
+    assert list(by_name(cfg["server"])) == ["http"] and list(by_name(cfg["escaper"])) == ["direct"]
+
+    closed = by_name(by_name(config(EGRESS_PROXY_SSO_PASSWORD="o")["user_group"])["roles"]["static_users"])["sso"]
+    assert closed["dst_host_filter_set"]["exact_match"] == {"default": "forbid"}
+    assert closed["dst_host_filter_set"]["suffix_match"] == {"default": "forbid"}
+
+
+def test_no_sso_role_without_a_password():
+    result = render(EGRESS_PROXY_SSO_ALLOW="login.example.com")
+    assert result.returncode == 0, result.stderr
+    users = by_name(yaml.safe_load(result.stdout)["user_group"])["roles"]["static_users"]
+    assert "sso" not in [u["name"] for u in users]
+    assert "the sso role has no user" in result.stderr
+
+
+def test_the_connectors_role_reaches_only_its_allowlist():
+    """The role of the web API's and the chatbot's requests to connectors: on the shared listener, with nothing
+    allowed by default."""
+    cfg = config(EGRESS_PROXY_CONNECTORS_PASSWORD="c", EGRESS_PROXY_CONNECTORS_ALLOW="mcp.example.com, *.auth.example")
+    users = by_name(by_name(cfg["user_group"])["roles"]["static_users"])
+    hosts = users["connectors"]["dst_host_filter_set"]
+    assert hosts["exact_match"] == {"default": "forbid", "permit": ["mcp.example.com"]}
+    assert hosts["suffix_match"] == {"default": "forbid", "permit": ["auth.example"]}
+    assert users["connectors"]["dst_port_filter"] == users["llm"]["dst_port_filter"]
+    # No listener or escaper of its own: private addresses stay refused
+    assert list(by_name(cfg["server"])) == ["http"] and list(by_name(cfg["escaper"])) == ["direct"]
+
+    closed = by_name(by_name(config(EGRESS_PROXY_CONNECTORS_PASSWORD="c")["user_group"])["roles"]["static_users"])
+    assert closed["connectors"]["dst_host_filter_set"]["exact_match"] == {"default": "forbid"}
+    assert closed["connectors"]["dst_host_filter_set"]["suffix_match"] == {"default": "forbid"}
+
+
+def test_no_connectors_role_without_a_password():
+    result = render(EGRESS_PROXY_CONNECTORS_ALLOW="mcp.example.com")
+    assert result.returncode == 0, result.stderr
+    users = by_name(yaml.safe_load(result.stdout)["user_group"])["roles"]["static_users"]
+    assert "connectors" not in [u["name"] for u in users]
+    assert "the connectors role has no user" in result.stderr
+
+
 def test_the_other_roles_are_unchanged():
     cfg = config(EGRESS_PROXY_LLM_ALLOW="*.openai.com", EGRESS_PROXY_ALLOWED_PORTS="443")
     (llm,) = by_name(cfg["user_group"])["roles"]["static_users"]

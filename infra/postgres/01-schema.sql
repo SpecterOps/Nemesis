@@ -2,13 +2,31 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 
 -----------------------
+-- PROJECTS
+-----------------------
+-- An engagement. Every file, and everything derived from it, belongs to one project, and a user only sees the
+-- projects they are a member of (or all of them, with the projects:AccessAll permission): see AUTHENTICATION AND
+-- AUTHORIZATION at the end of this file. A project is created before data is submitted to it, and its name never
+-- changes.
+CREATE TABLE IF NOT EXISTS projects (
+    name VARCHAR(255) PRIMARY KEY CHECK (btrim(name) <> '' AND name = btrim(name)),
+    description TEXT NOT NULL DEFAULT '',
+    archived BOOLEAN NOT NULL DEFAULT FALSE,  -- kept and readable, but takes no new data
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+-- 'Alpha' and 'alpha' would be told apart everywhere but by the people using them
+CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_name_lower ON projects (lower(name));
+
+
+-----------------------
 -- FILES
 -----------------------
 CREATE TABLE IF NOT EXISTS files (
     object_id UUID PRIMARY KEY,
     agent_id VARCHAR(255) NOT NULL,
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> ''),
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> ''),
+    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
     timestamp TIMESTAMP WITH TIME ZONE NOT NULL,
     expiration TIMESTAMP WITH TIME ZONE NOT NULL,
     path TEXT NOT NULL,
@@ -31,7 +49,7 @@ CREATE TABLE IF NOT EXISTS files_enriched (
     object_id UUID PRIMARY KEY,
     agent_id VARCHAR(255) NOT NULL,
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> ''),
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> ''),
+    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
     timestamp TIMESTAMP WITH TIME ZONE NOT NULL,
     expiration TIMESTAMP WITH TIME ZONE NOT NULL,
     path TEXT NOT NULL,
@@ -328,59 +346,8 @@ SELECT
 FROM plaintext_content pc
 JOIN files_enriched ef ON pc.object_id = ef.object_id;
 
--- Full-text search over plaintext chunks, newest files first, one (the first matching) chunk per file.
--- Scale: matching is done on (object_id, chunk_number) only, so the content of the many matching
--- chunks is not carried through the sort; only the max_results winners are joined back for content.
-CREATE OR REPLACE FUNCTION public.search_documents(
-    search_query text,
-    path_pattern text DEFAULT NULL,
-    agent_pattern text DEFAULT NULL,
-    project_name text DEFAULT NULL,
-    start_date timestamp with time zone DEFAULT NULL,
-    end_date timestamp with time zone DEFAULT NULL,
-    max_results integer DEFAULT 100,
-    source_pattern text DEFAULT NULL
-) RETURNS SETOF document_search_results
-STABLE
-LANGUAGE sql
-AS $$
-    WITH matches AS (
-        SELECT pc.object_id, MIN(pc.chunk_number) AS chunk_number
-        FROM plaintext_content pc
-        WHERE pc.content_vector @@ plainto_tsquery('simple', search_query)
-        GROUP BY pc.object_id
-    ),
-    top_files AS (
-        SELECT m.object_id, m.chunk_number, ef.file_name, ef.path, ef.extension, ef.project, ef.agent_id, ef.source,
-               ef."timestamp"::timestamp with time zone AS "timestamp"
-        FROM matches m
-        JOIN files_enriched ef ON ef.object_id = m.object_id
-        WHERE
-            (path_pattern IS NULL OR ef.path LIKE path_pattern)
-            AND (agent_pattern IS NULL OR ef.agent_id LIKE agent_pattern)
-            AND (project_name IS NULL OR ef.project = project_name)
-            AND (start_date IS NULL OR ef."timestamp" >= start_date)
-            AND (end_date IS NULL OR ef."timestamp" <= end_date)
-            AND (source_pattern IS NULL OR ef.source LIKE source_pattern)
-        ORDER BY ef."timestamp" DESC
-        LIMIT max_results
-    )
-    SELECT
-        t.object_id,
-        t.chunk_number,
-        pc.content,
-        pc.content_vector,
-        t.file_name,
-        t.path,
-        t.extension,
-        t.project,
-        t.agent_id,
-        t.source,
-        t."timestamp"
-    FROM top_files t
-    JOIN plaintext_content pc ON pc.object_id = t.object_id AND pc.chunk_number = t.chunk_number
-    ORDER BY t."timestamp" DESC;
-$$;
+-- public.search_documents (full-text search over these chunks) is defined further down, after the view
+-- auth.project_access that it reads.
 
 -- compression
 ALTER TABLE plaintext_content
@@ -463,6 +430,8 @@ CREATE TABLE IF NOT EXISTS symbol_stores (
 -----------------------
 CREATE TABLE IF NOT EXISTS file_linkings (
     linking_id BIGSERIAL PRIMARY KEY,
+    -- Kept per project: the same source (host) in two projects has two separate sets of rows
+    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
     -- Only known sources: unknown-origin files are never grouped as one host
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> '' AND source <> 'unknown://unknown'),
     file_path_1 TEXT NOT NULL,
@@ -470,13 +439,13 @@ CREATE TABLE IF NOT EXISTS file_linkings (
     link_type VARCHAR(255),  -- Optional: to specify the type of relationship
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE(source, file_path_1, file_path_2)
+    UNIQUE(project, source, file_path_1, file_path_2)
 );
 
 -- Create indexes for efficient lookups in both directions
 CREATE INDEX IF NOT EXISTS idx_file_linkings_file_1 ON file_linkings(file_path_1);
 CREATE INDEX IF NOT EXISTS idx_file_linkings_file_2 ON file_linkings(file_path_2);
-CREATE INDEX IF NOT EXISTS idx_file_linkings_source ON file_linkings(source);
+CREATE INDEX IF NOT EXISTS idx_file_linkings_source ON file_linkings(project, source);
 
 
 -----------------------
@@ -484,6 +453,8 @@ CREATE INDEX IF NOT EXISTS idx_file_linkings_source ON file_linkings(source);
 -----------------------
 CREATE TABLE IF NOT EXISTS file_listings (
     listing_id BIGSERIAL PRIMARY KEY,
+    -- Kept per project: the same source (host) in two projects has two separate sets of rows
+    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
     -- Only known sources: unknown-origin files are never grouped as one host
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> '' AND source <> 'unknown://unknown'),
     path TEXT NOT NULL,
@@ -492,16 +463,16 @@ CREATE TABLE IF NOT EXISTS file_listings (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     path_lower TEXT GENERATED ALWAYS AS (LOWER(path)) STORED,
-    UNIQUE(source, path_lower),
+    UNIQUE(project, source, path_lower),
     FOREIGN KEY (object_id) REFERENCES files_enriched(object_id) ON DELETE CASCADE
 );
 
 -- Create indexes for efficient queries
-CREATE INDEX IF NOT EXISTS idx_file_listings_source ON file_listings(source);
+CREATE INDEX IF NOT EXISTS idx_file_listings_source ON file_listings(project, source);
 CREATE INDEX IF NOT EXISTS idx_file_listings_status ON file_listings(status);
 CREATE INDEX IF NOT EXISTS idx_file_listings_object_id ON file_listings(object_id);
 -- Create composite index for efficient path prefix queries
-CREATE INDEX IF NOT EXISTS idx_file_listings_source_path ON file_listings(source, path);
+CREATE INDEX IF NOT EXISTS idx_file_listings_source_path ON file_listings(project, source, path);
 -- Create trigram index for path pattern matching
 CREATE INDEX IF NOT EXISTS idx_file_listings_path_trgm ON file_listings USING gist (path gist_trgm_ops);
 
@@ -559,6 +530,7 @@ CREATE OR REPLACE VIEW file_listings_hierarchy AS
 WITH RECURSIVE folder_paths AS (
     -- Get all unique folder paths from file paths
     SELECT DISTINCT
+        project,
         source,
         get_path_parent(path) as folder_path,
         get_path_depth(get_path_parent(path)) as depth
@@ -569,6 +541,7 @@ WITH RECURSIVE folder_paths AS (
 
     -- Add parent folders recursively
     SELECT
+        project,
         source,
         get_path_parent(folder_path) as folder_path,
         get_path_depth(get_path_parent(folder_path)) as depth
@@ -576,6 +549,7 @@ WITH RECURSIVE folder_paths AS (
     WHERE get_path_parent(folder_path) != '' AND get_path_parent(folder_path) != folder_path
 )
 SELECT
+    project,
     source,
     folder_path as path,
     'folder' as item_type,
@@ -590,6 +564,7 @@ WHERE folder_path != ''
 UNION ALL
 
 SELECT
+    project,
     source,
     path,
     'file' as item_type,
@@ -741,7 +716,7 @@ CREATE TABLE IF NOT EXISTS container_processing (
     original_size BIGINT,
     agent_id VARCHAR(255) NOT NULL,
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> ''),
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> ''),
+    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
     status VARCHAR(50) NOT NULL DEFAULT 'submitted' CHECK (status IN (
         'submitted', 'processing', 'extracting', 'extracted', 'workflows_complete', 'failed'
     )),
@@ -778,7 +753,7 @@ CREATE TABLE IF NOT EXISTS chromium.history (
     originating_object_id UUID,
     agent_id VARCHAR(255),
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> ''),
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> ''),
+    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
     username TEXT,                              -- username extracted from user data directory, if applicable
     browser TEXT,                               -- browser name extracted from user data directory, if applicable
 
@@ -800,7 +775,7 @@ CREATE TABLE IF NOT EXISTS chromium.downloads (
     originating_object_id UUID,
     agent_id VARCHAR(255),
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> ''),
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> ''),
+    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
     username TEXT,                              -- username extracted from user data directory, if applicable
     browser TEXT,                               -- browser name extracted from user data directory, if applicable
 
@@ -823,7 +798,7 @@ CREATE TABLE chromium.state_keys (
     originating_object_id UUID,
     agent_id VARCHAR(255),
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> ''),
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> ''),
+    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
     username TEXT,                                      -- username extracted from user data directory, if applicable
     browser TEXT,                                       -- browser name extracted from user data directory, if applicable
 
@@ -853,7 +828,7 @@ CREATE TABLE chromium.chrome_keys (
     originating_object_id UUID,
     agent_id VARCHAR(255),
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> ''),                               -- should only be one key per host/source
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> ''),
+    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
 
     key_masterkey_guid UUID,                            -- associated _system_ masterkey GUID for key_bytes_enc
     key_bytes_enc BYTEA,                                -- the raw DPAPI blob bytes from the CNG file
@@ -876,7 +851,7 @@ CREATE TABLE IF NOT EXISTS chromium.logins (
     originating_object_id UUID,
     agent_id VARCHAR(255),
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> ''),
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> ''),
+    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
     username TEXT,                                      -- username extracted from user data directory, if applicable
     browser TEXT,                                       -- browser name extracted from user data directory, if applicable
 
@@ -909,7 +884,7 @@ CREATE TABLE IF NOT EXISTS chromium.cookies (
     originating_object_id UUID,
     agent_id VARCHAR(255),
     source VARCHAR(1000) NOT NULL CHECK (btrim(source) <> ''),
-    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> ''),
+    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
     username TEXT,                                      -- username extracted from user data directory, if applicable
     browser TEXT,                                       -- browser name extracted from user data directory, if applicable
 
@@ -948,7 +923,7 @@ CREATE SCHEMA dpapi;
 -- Every DPAPI table is scoped to a project: key material from one engagement never decrypts data in another.
 CREATE TABLE IF NOT EXISTS dpapi.masterkeys (
     id SERIAL PRIMARY KEY,
-    project TEXT NOT NULL CHECK (btrim(project) <> ''),
+    project TEXT NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
     guid TEXT NOT NULL,
     encrypted_key_usercred BYTEA,
     encrypted_key_backup BYTEA,
@@ -968,7 +943,7 @@ CREATE TABLE IF NOT EXISTS dpapi.masterkeys (
 
 CREATE TABLE IF NOT EXISTS dpapi.domain_backup_keys (
     id SERIAL PRIMARY KEY,
-    project TEXT NOT NULL CHECK (btrim(project) <> ''),
+    project TEXT NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
     guid TEXT NOT NULL,
     key_data BYTEA NOT NULL,
     domain_controller TEXT,
@@ -979,7 +954,7 @@ CREATE TABLE IF NOT EXISTS dpapi.domain_backup_keys (
 
 CREATE TABLE IF NOT EXISTS dpapi.system_credentials (
     id SERIAL PRIMARY KEY,
-    project TEXT NOT NULL CHECK (btrim(project) <> ''),
+    project TEXT NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name),
     user_key BYTEA NOT NULL,
     machine_key BYTEA NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
@@ -1031,6 +1006,8 @@ GRANT SELECT ON files_enriched TO chatbot_readonly;
 GRANT SELECT ON enrichments TO chatbot_readonly;
 GRANT SELECT ON findings TO chatbot_readonly;
 GRANT SELECT ON file_linkings TO chatbot_readonly;
+GRANT SELECT ON findings_triage_history TO chatbot_readonly;
+GRANT SELECT ON plaintext_content TO chatbot_readonly;
 GRANT SELECT ON chromium.cookies TO chatbot_readonly;
 GRANT SELECT ON chromium.logins TO chatbot_readonly;
 
@@ -1057,11 +1034,11 @@ CREATE OR REPLACE FUNCTION file_listing_parent(file_path text) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE
 AS $$ SELECT regexp_replace(ltrim(file_path, '/'), '/?[^/]*$', '') $$;
 
--- One folder level at a time (web_api file_browser_routes): files of a folder are an index range
+-- One folder level of a project's source at a time (web_api file_browser_routes): files of a folder are an index range
 -- (keyset-paged by path) and sub-folders are found with a loose index scan over the parent column,
 -- which needs byte ("C") ordering.
 CREATE INDEX IF NOT EXISTS idx_file_listings_browse
-    ON file_listings (source, (file_listing_parent(path)) COLLATE "C", path);
+    ON file_listings (project, source, (file_listing_parent(path)) COLLATE "C", path);
 
 -- Containers page: newest first.
 CREATE INDEX IF NOT EXISTS idx_container_processing_submitted_at ON container_processing (submitted_at DESC);
@@ -1095,3 +1072,410 @@ CREATE INDEX IF NOT EXISTS idx_chromium_state_keys_originating_object_id ON chro
 -- key, e.g. via a files_enriched cascade, seq-scans all cookies/logins per row)
 CREATE INDEX IF NOT EXISTS idx_chromium_cookies_state_key_id ON chromium.cookies(state_key_id);
 CREATE INDEX IF NOT EXISTS idx_chromium_logins_state_key_id ON chromium.logins(state_key_id);
+
+
+-----------------------
+-- AUTHENTICATION AND AUTHORIZATION
+-----------------------
+-- Users, roles, projects and the tokens that authenticate requests. web-api owns these tables; the permission
+-- names and the built-in roles are defined in libs/common/common/auth/permissions.py and written at startup.
+CREATE SCHEMA IF NOT EXISTS auth;
+
+-- A role is a named set of permissions. Built-in roles are rewritten at every web-api start.
+CREATE TABLE IF NOT EXISTS auth.roles (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name VARCHAR(64) NOT NULL UNIQUE CHECK (btrim(name) <> ''),
+    description TEXT NOT NULL DEFAULT '',
+    builtin BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS auth.role_permissions (
+    role_id UUID NOT NULL REFERENCES auth.roles(id) ON DELETE CASCADE,
+    permission VARCHAR(64) NOT NULL,
+    PRIMARY KEY (role_id, permission)
+);
+
+-- A person (kind 'user') or a non-human account that only uses API tokens (kind 'service').
+-- A user signs in with a password (password_hash), through the identity provider (oidc_issuer + oidc_subject), or
+-- both. A user without a role has no permissions.
+CREATE TABLE IF NOT EXISTS auth.users (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    username VARCHAR(255) NOT NULL CHECK (btrim(username) <> ''),
+    kind VARCHAR(16) NOT NULL DEFAULT 'user' CHECK (kind IN ('user', 'service')),
+    display_name VARCHAR(255) NOT NULL DEFAULT '',
+    email VARCHAR(320),
+    password_hash TEXT,
+    oidc_issuer TEXT,
+    oidc_subject TEXT,
+    role_id UUID REFERENCES auth.roles(id) ON DELETE RESTRICT,
+    disabled BOOLEAN NOT NULL DEFAULT FALSE,
+    failed_logins INTEGER NOT NULL DEFAULT 0,
+    locked_until TIMESTAMP WITH TIME ZONE,
+    last_login_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK ((oidc_issuer IS NULL) = (oidc_subject IS NULL)),
+    CHECK (kind = 'user' OR (password_hash IS NULL AND oidc_issuer IS NULL)),
+    UNIQUE (oidc_issuer, oidc_subject)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_users_username ON auth.users (lower(username));
+CREATE INDEX IF NOT EXISTS idx_auth_users_role ON auth.users (role_id);
+
+-- The account that automated finding triage is recorded under (findings_triage_history.username; the agents
+-- service, TRIAGE_AGENT_USERNAME). It has no role and no tokens, so nothing can sign in as it; it exists so that
+-- no person can be given its name.
+INSERT INTO auth.users (username, kind, display_name)
+VALUES ('triage-agent', 'service', 'Automated finding triage')
+ON CONFLICT DO NOTHING;
+
+-- Tokens are stored as SHA-256 hashes (see libs/common/common/auth/tokens.py); the token itself is shown once.
+CREATE TABLE IF NOT EXISTS auth.sessions (
+    token_sha256 CHAR(64) PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth.sessions (user_id);
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth.sessions (expires_at);
+
+-- Single sign-on in progress. A row lives for minutes and is used once.
+--   oidc_logins: a browser was sent to the identity provider; the callback needs the PKCE verifier and the nonce.
+--   sso_codes:   the callback succeeded; the page exchanges this code (it travels in a URL) for a session token.
+CREATE TABLE IF NOT EXISTS auth.oidc_logins (
+    state_sha256 CHAR(64) PRIMARY KEY,
+    code_verifier TEXT NOT NULL,
+    nonce TEXT NOT NULL,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL
+);
+CREATE TABLE IF NOT EXISTS auth.sso_codes (
+    code_sha256 CHAR(64) PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL
+);
+
+-- projects: NULL means every project its owner can access; otherwise only the ones listed (and only while the
+-- owner can access them).
+CREATE TABLE IF NOT EXISTS auth.api_tokens (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    token_sha256 CHAR(64) NOT NULL UNIQUE,
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    name VARCHAR(255) NOT NULL CHECK (btrim(name) <> ''),
+    projects TEXT[],
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMP WITH TIME ZONE,
+    revoked_at TIMESTAMP WITH TIME ZONE,
+    last_used_at TIMESTAMP WITH TIME ZONE
+);
+CREATE INDEX IF NOT EXISTS idx_auth_api_tokens_user ON auth.api_tokens (user_id);
+
+-- A token one service mints to act for a user at another (web-api, for a user's request that the agents service
+-- carries out). Lives for a minute or two, and only the service named in `audience` accepts it. `projects` carries
+-- over the limit of the credential the user presented.
+CREATE TABLE IF NOT EXISTS auth.delegated_tokens (
+    token_sha256 CHAR(64) PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    audience VARCHAR(64) NOT NULL CHECK (btrim(audience) <> ''),
+    projects TEXT[],
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_delegated_tokens_expires ON auth.delegated_tokens (expires_at);
+
+-- Other systems the agents can use as the user who asked (docs/authentication.md, "Connectors").
+--   connectors:       what an administrator set up. kind 'mcp_oauth': an MCP server users connect to by signing in
+--                     there (OAuth 2.1); `oauth` holds what was discovered about its authorization server and the
+--                     client Nemesis registered there. kind 'static_bearer': users paste a token of theirs.
+--   user_connections: one user's credential for one connector, encrypted by web-api (NEMESIS_SECRETS_KEY). The
+--                     database never holds it in the clear.
+--   connector_logins: a user was sent to a connector's authorization server; used once, within minutes.
+-- None of it is exposed through Hasura or to the nemesis_api role.
+CREATE TABLE IF NOT EXISTS auth.connectors (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name VARCHAR(64) NOT NULL CHECK (name ~ '^[a-z0-9][a-z0-9_-]*$'),
+    kind VARCHAR(32) NOT NULL CHECK (kind IN ('mcp_oauth', 'static_bearer')),
+    url TEXT NOT NULL CHECK (url ~ '^https?://'),
+    description TEXT NOT NULL DEFAULT '',
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    oauth JSONB,
+    oauth_client_secret BYTEA,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (name)
+);
+CREATE TABLE IF NOT EXISTS auth.user_connections (
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    connector_id UUID NOT NULL REFERENCES auth.connectors(id) ON DELETE CASCADE,
+    secret BYTEA NOT NULL,
+    connected_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, connector_id)
+);
+CREATE INDEX IF NOT EXISTS idx_auth_user_connections_connector ON auth.user_connections (connector_id);
+CREATE TABLE IF NOT EXISTS auth.connector_logins (
+    state_sha256 CHAR(64) PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    connector_id UUID NOT NULL REFERENCES auth.connectors(id) ON DELETE CASCADE,
+    code_verifier TEXT NOT NULL,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL
+);
+
+CREATE OR REPLACE TRIGGER update_auth_roles_updated_at
+    BEFORE UPDATE ON auth.roles
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column();
+
+CREATE OR REPLACE TRIGGER update_auth_users_updated_at
+    BEFORE UPDATE ON auth.users
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column();
+
+CREATE OR REPLACE TRIGGER update_auth_connectors_updated_at
+    BEFORE UPDATE ON auth.connectors
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column();
+
+CREATE OR REPLACE TRIGGER update_auth_user_connections_updated_at
+    BEFORE UPDATE ON auth.user_connections
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column();
+
+CREATE OR REPLACE TRIGGER update_projects_updated_at
+    BEFORE UPDATE ON projects
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column();
+
+CREATE TABLE IF NOT EXISTS auth.project_members (
+    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> '') REFERENCES projects(name) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    added_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (project, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_auth_project_members_user ON auth.project_members (user_id);
+
+-- Row filters compare a table's project with the caller's projects
+CREATE INDEX IF NOT EXISTS idx_files_project ON files (project);
+CREATE INDEX IF NOT EXISTS idx_files_enriched_project ON files_enriched (project);
+
+-----------------------
+-- WHO CAN ACCESS WHAT: THE ONE DEFINITION
+-----------------------
+-- These two views are the only place the access rules are written. Everything that limits what a user sees reads
+-- them: the row-level security policies below (web-api's queries) and the Hasura permissions
+-- (infra/hasura/metadata/tables.yaml). A disabled user has no rows in either, so they lose access everywhere at
+-- once.
+
+-- The permissions a user holds through their role
+CREATE OR REPLACE VIEW auth.user_permissions AS
+    SELECT u.id AS user_id, rp.permission
+    FROM auth.users u
+    JOIN auth.role_permissions rp ON rp.role_id = u.role_id
+    WHERE NOT u.disabled;
+
+-- The projects a user can access: the ones they are a member of, or every project with projects:AccessAll
+CREATE OR REPLACE VIEW auth.project_access AS
+    SELECT m.user_id, m.project
+    FROM auth.project_members m
+    JOIN auth.users u ON u.id = m.user_id
+    WHERE NOT u.disabled
+    UNION
+    SELECT up.user_id, p.name
+    FROM auth.user_permissions up
+    CROSS JOIN projects p
+    WHERE up.permission = 'projects:AccessAll';
+
+-----------------------
+-- DOCUMENT SEARCH
+-----------------------
+-- Full-text search over plaintext chunks, newest files first, one (the first matching) chunk per file.
+-- Scale: matching is done on (object_id, chunk_number) only, so the content of the many matching
+-- chunks is not carried through the sort; only the max_results winners are joined back for content.
+CREATE OR REPLACE FUNCTION public.search_documents(
+    search_query text,
+    path_pattern text DEFAULT NULL,
+    agent_pattern text DEFAULT NULL,
+    project_name text DEFAULT NULL,
+    start_date timestamp with time zone DEFAULT NULL,
+    end_date timestamp with time zone DEFAULT NULL,
+    max_results integer DEFAULT 100,
+    source_pattern text DEFAULT NULL,
+    -- Filled in by Hasura with the caller's session (functions.yaml: session_argument). Direct SQL callers leave it
+    -- out and search everything.
+    hasura_session json DEFAULT NULL
+) RETURNS SETOF document_search_results
+STABLE
+LANGUAGE sql
+AS $$
+    WITH matches AS (
+        SELECT pc.object_id, MIN(pc.chunk_number) AS chunk_number
+        FROM plaintext_content pc
+        WHERE pc.content_vector @@ plainto_tsquery('simple', search_query)
+        GROUP BY pc.object_id
+    ),
+    top_files AS (
+        SELECT m.object_id, m.chunk_number, ef.file_name, ef.path, ef.extension, ef.project, ef.agent_id, ef.source,
+               ef."timestamp"::timestamp with time zone AS "timestamp"
+        FROM matches m
+        JOIN files_enriched ef ON ef.object_id = m.object_id
+        WHERE
+            (path_pattern IS NULL OR ef.path LIKE path_pattern)
+            AND (agent_pattern IS NULL OR ef.agent_id LIKE agent_pattern)
+            AND (project_name IS NULL OR ef.project = project_name)
+            AND (start_date IS NULL OR ef."timestamp" >= start_date)
+            AND (end_date IS NULL OR ef."timestamp" <= end_date)
+            AND (source_pattern IS NULL OR ef.source LIKE source_pattern)
+            -- A user's search covers their projects only, before the limit: otherwise the newest matches of
+            -- other projects would use up max_results and be dropped afterwards by Hasura's row filter
+            AND (
+                hasura_session IS NULL
+                OR hasura_session ->> 'x-hasura-role' = 'admin'
+                OR ef.project IN (
+                    SELECT pa.project FROM auth.project_access pa
+                    WHERE pa.user_id = (hasura_session ->> 'x-hasura-user-id')::uuid
+                )
+            )
+        ORDER BY ef."timestamp" DESC
+        LIMIT max_results
+    )
+    SELECT
+        t.object_id,
+        t.chunk_number,
+        pc.content,
+        pc.content_vector,
+        t.file_name,
+        t.path,
+        t.extension,
+        t.project,
+        t.agent_id,
+        t.source,
+        t."timestamp"
+    FROM top_files t
+    JOIN plaintext_content pc ON pc.object_id = t.object_id AND pc.chunk_number = t.chunk_number
+    ORDER BY t."timestamp" DESC;
+$$;
+
+-----------------------
+-- ROW-LEVEL SECURITY FOR web-api
+-----------------------
+-- web-api runs the queries of a request as nemesis_api, a role that sees only the rows of the caller's projects.
+-- It says who the caller is with two settings, local to the transaction:
+--   nemesis.user_id         the user's id
+--   nemesis.token_projects  a JSON array of project names when the caller's API token is limited to some projects
+-- Without nemesis.user_id (not set, or the transaction that set it has ended) no row is visible: a query that
+-- forgets to say who is asking gets nothing, not everything.
+--
+-- The services of the processing pipeline connect as the database owner, which these policies don't apply to.
+-- The role has no password here (so it can't log in): 04-api-password.sh sets one from NEMESIS_API_DB_PASSWORD.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'nemesis_api') THEN
+        CREATE USER nemesis_api;
+    END IF;
+END
+$$;
+
+-- The caller's projects, as an array. SECURITY DEFINER: nemesis_api can't read the auth schema itself.
+CREATE OR REPLACE FUNCTION auth.current_projects() RETURNS text[]
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    -- An unset setting reads as NULL or '' (after a transaction that set it): both mean "not given"
+    SELECT COALESCE(array_agg(pa.project::text), '{}')
+    FROM auth.project_access pa,
+         (SELECT NULLIF(current_setting('nemesis.user_id', true), '')::uuid AS user_id,
+                 NULLIF(current_setting('nemesis.token_projects', true), '')::jsonb AS token_projects) caller
+    WHERE pa.user_id = caller.user_id
+      AND (caller.token_projects IS NULL OR caller.token_projects ? pa.project::text)
+$$;
+REVOKE ALL ON FUNCTION auth.current_projects() FROM PUBLIC;
+GRANT USAGE ON SCHEMA auth TO nemesis_api;
+GRANT EXECUTE ON FUNCTION auth.current_projects() TO nemesis_api;
+
+GRANT CONNECT ON DATABASE enrichment TO nemesis_api;
+GRANT USAGE ON SCHEMA public, chromium, dpapi TO nemesis_api;
+
+-- Tables with a project column: a row is visible, and can be written, when its project is one of the caller's.
+-- (SELECT auth.current_projects()) is evaluated once per query, not per row.
+DO $$
+DECLARE
+    t regclass;
+BEGIN
+    FOREACH t IN ARRAY ARRAY[
+        'files', 'files_enriched', 'container_processing',
+        'chromium.history', 'chromium.downloads', 'chromium.state_keys', 'chromium.chrome_keys',
+        'chromium.logins', 'chromium.cookies',
+        'dpapi.masterkeys', 'dpapi.domain_backup_keys', 'dpapi.system_credentials'
+    ]::regclass[]
+    LOOP
+        EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', t);
+        EXECUTE format('DROP POLICY IF EXISTS project_access ON %s', t);
+        EXECUTE format(
+            'CREATE POLICY project_access ON %s FOR ALL TO nemesis_api '
+            'USING (project = ANY ((SELECT auth.current_projects())::text[])) '
+            'WITH CHECK (project = ANY ((SELECT auth.current_projects())::text[]))', t);
+        EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %s TO nemesis_api', t);
+    END LOOP;
+END
+$$;
+
+-- Tables that describe a file: visible when the file is (the lookup in files_enriched is itself filtered by the
+-- policy above, so the rule isn't repeated here).
+DO $$
+DECLARE
+    t regclass;
+BEGIN
+    FOREACH t IN ARRAY ARRAY[
+        'enrichments', 'transforms', 'findings', 'files_feedback', 'files_view_history', 'plaintext_content'
+    ]::regclass[]
+    LOOP
+        EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', t);
+        EXECUTE format('DROP POLICY IF EXISTS project_access ON %s', t);
+        EXECUTE format(
+            'CREATE POLICY project_access ON %1$s FOR ALL TO nemesis_api '
+            'USING (EXISTS (SELECT 1 FROM files_enriched fe WHERE fe.object_id = %1$s.object_id)) '
+            'WITH CHECK (EXISTS (SELECT 1 FROM files_enriched fe WHERE fe.object_id = %1$s.object_id))', t);
+        EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %s TO nemesis_api', t);
+    END LOOP;
+END
+$$;
+
+-- A triage entry is visible when its finding is
+ALTER TABLE findings_triage_history ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_access ON findings_triage_history;
+CREATE POLICY project_access ON findings_triage_history FOR ALL TO nemesis_api
+    USING (EXISTS (SELECT 1 FROM findings f WHERE f.finding_id = findings_triage_history.finding_id))
+    WITH CHECK (EXISTS (SELECT 1 FROM findings f WHERE f.finding_id = findings_triage_history.finding_id));
+GRANT SELECT, INSERT, UPDATE, DELETE ON findings_triage_history TO nemesis_api;
+
+-- File listings and linkings are written by the pipeline; the API only reads them.
+ALTER TABLE file_listings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE file_linkings ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_access ON file_listings;
+DROP POLICY IF EXISTS project_access ON file_linkings;
+CREATE POLICY project_access ON file_listings FOR SELECT TO nemesis_api
+    USING (project = ANY ((SELECT auth.current_projects())::text[]));
+CREATE POLICY project_access ON file_linkings FOR SELECT TO nemesis_api
+    USING (project = ANY ((SELECT auth.current_projects())::text[]));
+GRANT SELECT ON file_listings, file_linkings TO nemesis_api;
+
+-- A workflow is visible when its file is (files, not files_enriched: a workflow starts before the file is enriched)
+ALTER TABLE workflows ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_access ON workflows;
+CREATE POLICY project_access ON workflows FOR SELECT TO nemesis_api
+    USING (EXISTS (SELECT 1 FROM files f WHERE f.object_id = workflows.object_id));
+GRANT SELECT ON workflows TO nemesis_api;
+
+-- A project's own row (its description, whether it is archived) is visible to those who can access the project
+ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_access ON projects;
+CREATE POLICY project_access ON projects FOR SELECT TO nemesis_api
+    USING (name = ANY ((SELECT auth.current_projects())::text[]));
+GRANT SELECT ON projects TO nemesis_api;
+
+-- Finding an object by the ID of something derived from it (web-api checks a download against the caller's projects)
+CREATE INDEX IF NOT EXISTS idx_transforms_transform_object_id ON transforms (transform_object_id);
+
+-- Shared configuration, the same for every project: readable, and changed only through its own routes
+GRANT SELECT ON yara_rules, file_tags TO nemesis_api;
+
+-- Sequences of the tables above (INSERT needs them)
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA public, chromium, dpapi TO nemesis_api;

@@ -27,6 +27,16 @@ export default [
     rules: {
       // The project documents props with defaults/destructuring, not PropTypes
       'react/prop-types': 'off',
+      // Requests to Nemesis carry the session token: use apiFetch (src/utils/api.js), which adds it
+      'no-restricted-globals': [
+        'error',
+        { name: 'fetch', message: 'Use apiFetch from @/utils/api: it sends the session token.' },
+      ],
+      'no-restricted-properties': [
+        'error',
+        { object: 'window', property: 'fetch', message: 'Use apiFetch from @/utils/api: it sends the session token.' },
+        { object: 'globalThis', property: 'fetch', message: 'Use apiFetch from @/utils/api: it sends the session token.' },
+      ],
     },
   },
   {
@@ -34,6 +44,11 @@ export default [
     files: ['*.config.js', '**/*.test.{js,jsx}'],
     languageOptions: {
       globals: { ...globals.node },
+    },
+    rules: {
+      // Tests replace fetch to check what would be sent
+      'no-restricted-globals': 'off',
+      'no-restricted-properties': 'off',
     },
   },
 ];

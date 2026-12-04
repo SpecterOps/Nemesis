@@ -15,6 +15,7 @@ logger = get_logger(__name__)
 
 
 async def add_file_linkings(
+    project: str,
     source: str,
     source_file_path: str,
     linked_file_paths: list[str],
@@ -29,6 +30,7 @@ async def add_file_linkings(
     file relationships they discover during analysis.
 
     Args:
+        project: Project the triggering file belongs to (linkings are kept per project)
         source: Source identifier (typically agent_id)
         source_file_path: Path of the file that triggered the linking
         linked_file_paths: List of file paths to link
@@ -50,6 +52,7 @@ async def add_file_linkings(
         ]
 
         await add_file_linkings(
+            project=file_enriched.project,
             source="agent123",
             source_file_path="C:\\malware\\sample.exe",
             linked_file_paths=linked_paths,
@@ -88,6 +91,7 @@ async def add_file_linkings(
 
     try:
         result = await file_linking_engine.add_programmatic_linking(
+            project=project,
             source=source,
             source_file_path=source_file_path,
             linked_file_paths=linked_file_paths,
@@ -117,6 +121,7 @@ async def add_file_linkings(
 
 
 async def add_file_linking(
+    project: str,
     source: str,
     source_file_path: str,
     linked_file_path: str,
@@ -130,6 +135,7 @@ async def add_file_linking(
     Uses FileLinkingEngine.add_programmatic_linking() which handles placeholder resolution.
 
     Args:
+        project: Project the triggering file belongs to (linkings are kept per project)
         source: Source identifier
         source_file_path: Path of the source file
         linked_file_path: Path of the linked file
@@ -142,6 +148,7 @@ async def add_file_linking(
     """
     return (
         await add_file_linkings(
+            project=project,
             source=source,
             source_file_path=source_file_path,
             linked_file_paths=[linked_file_path],

@@ -12,6 +12,7 @@ dependencies = [
     "common",
     "dapr[fastapi,workflow]==1.19.0",
     "fastapi>=0.136.1,<0.137.0",
+    "fastmcp-slim>=3.4",
     "gql[requests]>=3.5.3,<4.0.0",
     "httpx>=0.28.1",
     "logfire>=4.3.3,<6.0.0",

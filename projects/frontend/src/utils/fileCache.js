@@ -1,3 +1,5 @@
+import { apiFetch } from './api.js';
+import { onSessionChange } from './session.js';
 /**
  * In-memory cache for /api/files/* responses
  * Works with authenticated requests and self-signed certificates
@@ -144,9 +146,15 @@ class FileCache {
 // Create singleton instance
 const fileCache = new FileCache();
 
+// The cached bytes were fetched with one user's access: nothing of them may be served to the next user of this tab
+onSessionChange(() => {
+  fileCache.clear();
+  fileCache.pendingRequests.clear();
+});
+
 /**
  * Enhanced fetch that uses the file cache with request deduplication
- * Drop-in replacement for fetch() for /api/files/* endpoints
+ * Drop-in replacement for apiFetch() for /api/files/* endpoints
  */
 export async function cachedFetch(url, options = {}) {
   // Parse URL
@@ -159,7 +167,7 @@ export async function cachedFetch(url, options = {}) {
     !urlObj.searchParams.has('name'); // Don't cache downloads
 
   if (!shouldCache) {
-    return fetch(url, options);
+    return apiFetch(url, options);
   }
 
   const cacheKey = fileCache.getCacheKey(url);
@@ -184,7 +192,7 @@ export async function cachedFetch(url, options = {}) {
   // Read the body once; every caller (including deduplicated ones) gets its own Response built from
   // that blob, so a file too large to cache or an error response is never downloaded a second time.
   const fetchPromise = (async () => {
-    const response = await fetch(url, options);
+    const response = await apiFetch(url, options);
     const blob = await response.blob();
     const snapshot = {
       blob,

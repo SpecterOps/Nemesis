@@ -13,7 +13,7 @@ MODULE = "nemesis_cli.stage1_connector.stage1_connector"
 @pytest.fixture
 def config():
     return Config(
-        nemesis={"url": "https://nemesis.local", "credential": {"username": "n", "password": "n"}},
+        nemesis={"url": "https://nemesis.local", "credential": {"token": "nem_test"}},
         outflank=[{"url": "https://outflank.local", "credential": {"username": "connector", "password": "password"}}],
         conn_timeout_sec=5,
         validate_https_certs=True,

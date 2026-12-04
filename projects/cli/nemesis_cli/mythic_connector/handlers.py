@@ -21,8 +21,6 @@ from nemesis_cli.mythic_connector.config import (
 )
 from nemesis_cli.mythic_connector.db import Database, DatabaseError
 from nemesis_cli.mythic_connector.logger import get_logger
-
-# from nemesis_cli.mythic_connector.nemesis import NemesisClient
 from nemesis_cli.nemesis_client import PreviewUploadResult, UploadClient
 from nemesis_cli.shared.api import UNKNOWN_SOURCE, FileMetadata, FileWithMetadataResponse
 

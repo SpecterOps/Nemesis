@@ -1,3 +1,4 @@
+import { apiFetch } from '@/utils/api';
 import { useEffect, useState } from 'react';
 import DecompileDialog from './DecompileDialog';
 import {
@@ -42,7 +43,7 @@ const DecompilePanel = ({ fileData }) => {
   useEffect(() => {
     if (!format) return undefined;
     let cancelled = false;
-    fetch('/api/decompilers')
+    apiFetch('/api/decompilers')
       .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
       .then((body) => {
         if (cancelled) return;
@@ -79,7 +80,7 @@ const DecompilePanel = ({ fileData }) => {
   const startDecompilation = async ({ decompiler, options, resolveSymbols }) => {
     const before = runKey(transforms, decompiler);
     try {
-      const response = await fetch('/api/decompile', {
+      const response = await apiFetch('/api/decompile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

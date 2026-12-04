@@ -10,6 +10,7 @@ class FakeCursor:
         self._results = list(results)
         self._current = []
         self.executed: list[tuple[str, object]] = []
+        self.rowcount = 0
 
     def __enter__(self):
         return self
@@ -22,6 +23,7 @@ class FakeCursor:
         if not self._results:
             raise AssertionError(f"Unexpected query: {sql[:200]}")
         self._current = list(self._results.pop(0))
+        self.rowcount = len(self._current)  # for a write: script as many rows as it should report affected
 
     def fetchall(self):
         rows, self._current = self._current, []

@@ -43,7 +43,8 @@ Upload files or directories to Nemesis for processing.
 **Key options:**
 - `-r, --recursive`: Process subdirectories recursively
 - `-w, --workers`: Number of concurrent upload threads (default: 10)
-- `--project`: Project name for metadata (default: assess-test)
+- `-j, --project`: Project to submit to (required): it must exist in Nemesis and the token must reach it
+- `-t, --token`: Nemesis API token (required; read from `NEMESIS_API_TOKEN`)
 - `--agent-id`: Agent identifier for tracking uploads
 
 ### monitor
@@ -97,7 +98,8 @@ directory, with a `nemesis.toml` (mode 0600) to edit:
 nemesis init                                   # ~/.local/share/nemesis (mode 0700)
 nemesis init --project-dir /opt/nemesis        # or anywhere else (also $NEMESIS_PROJECT_DIR)
 nemesis start prod --monitoring --llm          # the secrets (.env) and TLS certificate are generated on first start
-nemesis config show --secrets                  # the settings, and the generated login password
+nemesis config show --secrets                  # the settings, and the generated password of the first administrator
+                                               # (NEMESIS_USER / NEMESIS_PASSWORD: sign in with it, then add users and projects under Access)
 ```
 
 In a deployment:
@@ -365,7 +367,14 @@ These are development tools, run from this directory rather than installed as co
 
 ## Authentication
 
-All commands support basic authentication with configurable username and password options (default user: nemesis).
+`submit`, `monitor` and the connectors authenticate to Nemesis with an API token (`nem_...`), sent as a bearer token.
+Create one in the web interface under **Account > API tokens**; for an unattended connector, create a service account
+under **Access > Accounts**, assign it to the project and create a token for it that is limited to that project.
+
+- `submit` and `monitor` take it with `-t/--token` or from `NEMESIS_API_TOKEN`.
+- Connectors take it from `nemesis.credential.token` in their YAML file (or `NEMESIS_<CONNECTOR>__NEMESIS__CREDENTIAL__TOKEN`).
+
+A token acts as its owner: uploads are accepted only for projects that exist and that the owner (and the token) can reach.
 
 # Manually running with Python
 1. Navigate to the cli directory. Perform all the following steps from this directory.

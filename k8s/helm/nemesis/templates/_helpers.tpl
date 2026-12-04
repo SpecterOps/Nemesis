@@ -116,6 +116,9 @@ dapr.io/log-level: {{ .logLevel | default "info" | quote }}
 # Every call to the sidecar's API needs the token (apps get it as DAPR_API_TOKEN, see nemesis.daprApiTokenEnv),
 # and the API listens on loopback only
 dapr.io/api-token-secret: "nemesis-dapr-api-token"
+# The sidecar presents the same token on the calls it makes to the app (pub/sub deliveries, invocations), so an
+# app can tell its sidecar from anything else that reaches its port
+dapr.io/app-token-secret: "nemesis-dapr-api-token"
 dapr.io/sidecar-listen-addresses: "[::1],127.0.0.1"
 # Secrets come from the local-file store; the built-in Kubernetes store would need an API token and RBAC
 dapr.io/disable-builtin-k8s-secret-store: "true"
@@ -510,6 +513,21 @@ every template gets the same value.
 {{- include "nemesis.generatedSecret" (dict "context" . "name" "CHATBOT_DB_PASSWORD" "value" .Values.credentials.chatbotDbPassword "path" "credentials.chatbotDbPassword" "publicDefaults" (list "chatbot_pass_change_me")) -}}
 {{- end }}
 
+{{/* Password of nemesis_api, the Postgres role web-api runs a request's queries as (credentials.apiDbPassword) */}}
+{{- define "nemesis.apiDbPassword" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "name" "NEMESIS_API_DB_PASSWORD" "value" .Values.credentials.apiDbPassword "path" "credentials.apiDbPassword") -}}
+{{- end }}
+
+{{/* Key web-api encrypts the connectors' stored credentials with (credentials.secretsKey; generated when empty) */}}
+{{- define "nemesis.secretsKey" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "name" "NEMESIS_SECRETS_KEY" "value" .Values.credentials.secretsKey "path" "credentials.secretsKey") -}}
+{{- end }}
+
+{{/* Password of the bootstrap admin account (credentials.admin.password; generated when empty) */}}
+{{- define "nemesis.adminPassword" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "name" "NEMESIS_PASSWORD" "value" .Values.credentials.admin.password "path" "credentials.admin.password" "length" 32) -}}
+{{- end }}
+
 {{/* Token the apps send to their Dapr sidecars (credentials.daprApiToken), in the nemesis-dapr-api-token Secret */}}
 {{- define "nemesis.daprApiToken" -}}
 {{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-dapr-api-token" "name" "token" "value" .Values.credentials.daprApiToken "path" "credentials.daprApiToken") -}}
@@ -554,7 +572,8 @@ secrets:
 
 {{/*
 Password of an egress proxy role (credentials.egressProxy.<role>Password; generated when empty), in the
-nemesis-egress-proxy Secret. dict: context, role (llm, alerting, titus, jupyter, symbols)
+nemesis-egress-proxy Secret. dict: context, role (llm, alerting, titus, jupyter, symbols, sso,
+connectors)
 */}}
 {{- define "nemesis.egressProxyPassword" -}}
 {{- $creds := .context.Values.credentials.egressProxy | default dict -}}

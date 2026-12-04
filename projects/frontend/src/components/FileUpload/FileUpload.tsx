@@ -1,5 +1,7 @@
 // src/components/FileUpload/FileUpload.tsx
+import { apiFetch } from '@/utils/api';
 import Tooltip from '@/components/shared/Tooltip2';
+import ProjectSelect from '@/components/shared/ProjectSelect';
 import { useUser } from '@/contexts/UserContext';
 import { AlertTriangle, Clock, FileText, Folder, HelpCircle, Loader2, X, MapPin, FolderArchive } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
@@ -449,7 +451,7 @@ const FileUpload: React.FC = () => {
       }, 200);
 
       // Upload to regular files endpoint
-      const response = await fetch('/api/files', {
+      const response = await apiFetch('/api/files', {
         method: 'POST',
         body: formData,
       });
@@ -536,7 +538,7 @@ const FileUpload: React.FC = () => {
         }));
       }, 200);
 
-      const response = await fetch('/api/files', {
+      const response = await apiFetch('/api/files', {
         method: 'POST',
         body: formData,
       });
@@ -729,13 +731,15 @@ const FileUpload: React.FC = () => {
 
             <div className="flex gap-4">
               <div className="flex-1">
-                <InputField
-                  icon={Folder}
-                  label="Project Name"
+                <label htmlFor="upload-project" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  Project <span className="text-red-500">*</span>
+                </label>
+                <ProjectSelect
+                  id="upload-project"
                   required
                   value={project}
-                  onChange={(e) => setProject(e.target.value)}
-                  placeholder="Enter project name (e.g. ASSESS-123)"
+                  onChange={setProject}
+                  className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
               <div className="flex-1">

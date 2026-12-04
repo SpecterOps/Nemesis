@@ -1,4 +1,6 @@
-# The Nemesis login (HTTP basic auth) that every router in routes.yml except the public RabbitMQ endpoints requires.
+# The infrastructure login (HTTP basic auth) in front of the operations tools in routes.yml (Hasura's console,
+# RabbitMQ, Jupyter, Grafana, Prometheus, Jaeger, LiteLLM, Phoenix). Nemesis itself (the UI, /api, GraphQL) is not
+# behind it: users sign in to Nemesis there.
 # NEMESIS_LOGIN_HTPASSWD is NEMESIS_USER / NEMESIS_PASSWORD from .env, hashed by tools/nemesis-ctl.sh (apr1; bcrypt
 # would cost ~50 ms of CPU per request). BASIC_AUTH_USERS optionally adds more user:hash entries (see env.example).
 http:

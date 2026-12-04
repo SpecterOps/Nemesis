@@ -1,0 +1,472 @@
+"""Logins, sessions, and the management of users, roles and API tokens.
+
+Functions take a psycopg connection (one transaction per call: the pool commits when the `with` block ends and rolls
+back on an exception) and raise HTTPException for what the caller did wrong.
+
+Two rules keep a holder of users:Manage or roles:Manage from raising their own access:
+- a caller can only hand out permissions they hold themselves (assigning a role, creating or editing one);
+- a caller can only change an account whose role is within their own permissions.
+"""
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+from common.auth.permissions import ADMIN, BUILTIN_ROLES, validate_permissions
+from common.auth.principal import Principal
+from common.auth.tokens import TokenKind, new_token, token_hash
+from common.logger import get_logger
+from fastapi import HTTPException
+from psycopg.errors import ForeignKeyViolation, RestrictViolation, UniqueViolation
+from web_api.auth.passwords import hash_password, needs_rehash, verify_password
+
+logger = get_logger(__name__)
+
+# After this many wrong passwords in a row the account is locked, for 30 seconds doubling up to 15 minutes
+LOCKOUT_THRESHOLD = 5
+
+_SEED_LOCK = "SELECT pg_advisory_xact_lock(hashtext('nemesis_auth_seed'))"
+
+
+# --- startup -------------------------------------------------------------------------------------------------
+
+
+def sync_builtin_roles(conn: Any) -> None:
+    """Write the built-in roles as the code defines them (several workers may start at once: serialized)."""
+    with conn.cursor() as cur:
+        cur.execute(_SEED_LOCK)
+        for role in BUILTIN_ROLES:
+            cur.execute(
+                """
+                INSERT INTO auth.roles (name, description, builtin) VALUES (%s, %s, TRUE)
+                ON CONFLICT (name) DO UPDATE SET description = EXCLUDED.description, builtin = TRUE
+                RETURNING id
+                """,
+                (role.name, role.description),
+            )
+            (role_id,) = cur.fetchone()
+            _replace_permissions(cur, role_id, [p.value for p in role.permissions])
+
+
+def ensure_bootstrap_admin(conn: Any, username: str, password: str) -> None:
+    """Make the account named by NEMESIS_USER an enabled Admin with NEMESIS_PASSWORD.
+
+    Run at every start, so the environment always gives a way back in (a forgotten password, a locked account).
+    """
+    with conn.cursor() as cur:
+        cur.execute(_SEED_LOCK)
+        cur.execute("SELECT password_hash FROM auth.users WHERE lower(username) = lower(%s)", (username,))
+        row = cur.fetchone()
+        current = row[0] if row else None
+        # Keep the stored hash while it still matches: a new hash on every start would be a needless write
+        password_hash = current if current and verify_password(current, password) else hash_password(password)
+        cur.execute(
+            """
+            INSERT INTO auth.users (username, display_name, password_hash, role_id)
+            VALUES (%s, %s, %s, (SELECT id FROM auth.roles WHERE name = %s))
+            ON CONFLICT (lower(username)) DO UPDATE
+            SET password_hash = EXCLUDED.password_hash, role_id = EXCLUDED.role_id, kind = 'user',
+                disabled = FALSE, failed_logins = 0, locked_until = NULL
+            """,
+            (username, username, password_hash, ADMIN),
+        )
+
+
+# --- sessions ------------------------------------------------------------------------------------------------
+
+
+def create_session(conn: Any, user_id: UUID, ttl_hours: int) -> tuple[str, datetime]:
+    """A new session for the user: the token (returned once, stored hashed) and when it expires."""
+    token = new_token(TokenKind.SESSION)
+    expires_at = datetime.now(UTC) + timedelta(hours=ttl_hours)
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM auth.sessions WHERE expires_at < now()")
+        cur.execute(
+            "INSERT INTO auth.sessions (token_sha256, user_id, expires_at) VALUES (%s, %s, %s)",
+            (token_hash(token), user_id, expires_at),
+        )
+        cur.execute("UPDATE auth.users SET last_login_at = now() WHERE id = %s", (user_id,))
+    return token, expires_at
+
+
+def login(conn: Any, username: str, password: str, ttl_hours: int) -> tuple[str, datetime] | None:
+    """A session for a correct username and password, or None.
+
+    None covers every refusal (unknown user, wrong password, locked, disabled, no password set) and each costs one
+    password hash, so the answer and its timing don't say which it was.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, password_hash, disabled OR COALESCE(locked_until > now(), FALSE)
+            FROM auth.users WHERE lower(username) = lower(%s) AND kind = 'user'
+            FOR UPDATE
+            """,
+            (username,),
+        )
+        row = cur.fetchone()
+        if row is None:
+            verify_password(None, password)
+            return None
+        user_id, password_hash, blocked = row
+        if blocked or password_hash is None:
+            verify_password(None, password)
+            return None
+        if not verify_password(password_hash, password):
+            cur.execute(
+                """
+                UPDATE auth.users
+                SET failed_logins = failed_logins + 1,
+                    locked_until = CASE WHEN failed_logins + 1 >= %(threshold)s THEN
+                        now() + LEAST(interval '15 minutes',
+                                      interval '30 seconds' * power(2, LEAST(failed_logins + 1 - %(threshold)s, 10)))
+                    END
+                WHERE id = %(id)s
+                """,
+                {"threshold": LOCKOUT_THRESHOLD, "id": user_id},
+            )
+            return None
+        if needs_rehash(password_hash):
+            cur.execute("UPDATE auth.users SET password_hash = %s WHERE id = %s", (hash_password(password), user_id))
+        cur.execute("UPDATE auth.users SET failed_logins = 0, locked_until = NULL WHERE id = %s", (user_id,))
+    return create_session(conn, user_id, ttl_hours)
+
+
+def logout(conn: Any, principal: Principal) -> None:
+    if principal.credential is TokenKind.SESSION:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM auth.sessions WHERE token_sha256 = %s", (principal.credential_id,))
+
+
+def change_own_password(conn: Any, principal: Principal, current: str, new: str) -> None:
+    """Set a new password after checking the current one; signs out the user's other sessions."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT password_hash FROM auth.users WHERE id = %s FOR UPDATE", (principal.user_id,))
+        row = cur.fetchone()
+        if row is None or not verify_password(row[0], current):
+            raise HTTPException(status_code=403, detail="Current password is incorrect")
+        cur.execute("UPDATE auth.users SET password_hash = %s WHERE id = %s", (hash_password(new), principal.user_id))
+        cur.execute(
+            "DELETE FROM auth.sessions WHERE user_id = %s AND token_sha256 <> %s",
+            (principal.user_id, principal.credential_id),
+        )
+
+
+# --- roles ---------------------------------------------------------------------------------------------------
+
+
+def _replace_permissions(cur: Any, role_id: UUID, permissions: list[str]) -> None:
+    cur.execute("DELETE FROM auth.role_permissions WHERE role_id = %s", (role_id,))
+    for permission in sorted(permissions):
+        cur.execute("INSERT INTO auth.role_permissions (role_id, permission) VALUES (%s, %s)", (role_id, permission))
+
+
+def _grantable(principal: Principal, permissions: list[str]) -> list[str]:
+    """PERMISSIONS, validated; 403 when the caller doesn't hold all of them, 422 when they are not valid."""
+    try:
+        validated = validate_permissions(permissions)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    beyond = sorted(p.value for p in validated if p.value not in principal.permissions)
+    if beyond:
+        raise HTTPException(status_code=403, detail=f"You can't grant permissions you don't hold: {', '.join(beyond)}")
+    return sorted(p.value for p in validated)
+
+
+def _role_row(row: tuple) -> dict[str, Any]:
+    role_id, name, description, builtin, permissions, users = row
+    return {
+        "id": role_id,
+        "name": name,
+        "description": description,
+        "builtin": builtin,
+        "permissions": sorted(permissions),
+        "users": users,
+    }
+
+
+_ROLE_SELECT = """
+    SELECT r.id, r.name, r.description, r.builtin,
+           COALESCE(ARRAY(SELECT permission FROM auth.role_permissions WHERE role_id = r.id), '{}'),
+           (SELECT count(*) FROM auth.users WHERE role_id = r.id)
+    FROM auth.roles r
+"""
+
+
+def list_roles(conn: Any) -> list[dict[str, Any]]:
+    with conn.cursor() as cur:
+        cur.execute(_ROLE_SELECT + " ORDER BY r.builtin DESC, lower(r.name)")
+        return [_role_row(row) for row in cur.fetchall()]
+
+
+def _get_role(cur: Any, role_id: UUID) -> dict[str, Any]:
+    cur.execute(_ROLE_SELECT + " WHERE r.id = %s FOR UPDATE OF r", (role_id,))
+    row = cur.fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Role not found")
+    return _role_row(row)
+
+
+def create_role(conn: Any, principal: Principal, name: str, description: str, permissions: list[str]) -> dict:
+    granted = _grantable(principal, permissions)
+    with conn.cursor() as cur:
+        try:
+            cur.execute(
+                "INSERT INTO auth.roles (name, description) VALUES (%s, %s) RETURNING id", (name.strip(), description)
+            )
+        except UniqueViolation as e:
+            raise HTTPException(status_code=409, detail="A role with that name already exists") from e
+        (role_id,) = cur.fetchone()
+        _replace_permissions(cur, role_id, granted)
+        return _get_role(cur, role_id)
+
+
+def update_role(
+    conn: Any, principal: Principal, role_id: UUID, description: str | None, permissions: list[str] | None
+) -> dict:
+    with conn.cursor() as cur:
+        role = _get_role(cur, role_id)
+        if role["builtin"]:
+            raise HTTPException(status_code=409, detail="Built-in roles can't be changed")
+        # Editing a role that holds more than the caller would let them strip or reshape access above their own
+        _grantable(principal, role["permissions"])
+        if description is not None:
+            cur.execute("UPDATE auth.roles SET description = %s WHERE id = %s", (description, role_id))
+        if permissions is not None:
+            _replace_permissions(cur, role_id, _grantable(principal, permissions))
+        return _get_role(cur, role_id)
+
+
+def delete_role(conn: Any, principal: Principal, role_id: UUID) -> None:
+    with conn.cursor() as cur:
+        role = _get_role(cur, role_id)
+        if role["builtin"]:
+            raise HTTPException(status_code=409, detail="Built-in roles can't be deleted")
+        _grantable(principal, role["permissions"])
+        try:
+            cur.execute("DELETE FROM auth.roles WHERE id = %s", (role_id,))
+        except (ForeignKeyViolation, RestrictViolation) as e:
+            # PostgreSQL 18 reports ON DELETE RESTRICT as its own error; earlier versions as a foreign key violation
+            raise HTTPException(status_code=409, detail="The role is assigned to users") from e
+
+
+# --- users ---------------------------------------------------------------------------------------------------
+
+_USER_SELECT = """
+    SELECT u.id, u.username, u.kind, u.display_name, u.email, r.name, u.disabled,
+           u.password_hash IS NOT NULL, u.oidc_issuer IS NOT NULL,
+           COALESCE(u.locked_until > now(), FALSE), u.last_login_at, u.created_at,
+           COALESCE(ARRAY(SELECT permission FROM auth.role_permissions WHERE role_id = u.role_id), '{}')
+    FROM auth.users u LEFT JOIN auth.roles r ON r.id = u.role_id
+"""
+
+
+def _user_row(row: tuple) -> dict[str, Any]:
+    return {
+        "id": row[0],
+        "username": row[1],
+        "kind": row[2],
+        "display_name": row[3],
+        "email": row[4],
+        "role": row[5],
+        "disabled": row[6],
+        "has_password": row[7],
+        "sso": row[8],
+        "locked": row[9],
+        "last_login_at": row[10],
+        "created_at": row[11],
+        "permissions": sorted(row[12]),
+    }
+
+
+def list_users(conn: Any) -> list[dict[str, Any]]:
+    with conn.cursor() as cur:
+        cur.execute(_USER_SELECT + " ORDER BY lower(u.username)")
+        return [_user_row(row) for row in cur.fetchall()]
+
+
+def get_user(conn: Any, user_id: UUID) -> dict[str, Any]:
+    with conn.cursor() as cur:
+        return _get_user(cur, user_id)
+
+
+def _get_user(cur: Any, user_id: UUID, *, lock: bool = False) -> dict[str, Any]:
+    cur.execute(_USER_SELECT + " WHERE u.id = %s" + (" FOR UPDATE OF u" if lock else ""), (user_id,))
+    row = cur.fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    return _user_row(row)
+
+
+def _assignable_role(cur: Any, principal: Principal, role_name: str) -> UUID:
+    """The id of a role the caller may hand out (all of its permissions are ones the caller holds)."""
+    cur.execute(
+        """
+        SELECT r.id, COALESCE(ARRAY(SELECT permission FROM auth.role_permissions WHERE role_id = r.id), '{}')
+        FROM auth.roles r WHERE r.name = %s
+        """,
+        (role_name,),
+    )
+    row = cur.fetchone()
+    if row is None:
+        raise HTTPException(status_code=422, detail=f"Unknown role: {role_name}")
+    role_id, permissions = row
+    beyond = sorted(set(permissions) - principal.permissions)
+    if beyond:
+        raise HTTPException(
+            status_code=403, detail=f"You can't assign a role with permissions you don't hold: {role_name}"
+        )
+    return role_id
+
+
+def _manageable(principal: Principal, user: dict[str, Any]) -> None:
+    """403 unless the caller holds every permission the account has."""
+    if set(user["permissions"]) - principal.permissions:
+        raise HTTPException(status_code=403, detail="You can't change an account with more access than your own")
+
+
+def create_user(
+    conn: Any,
+    principal: Principal,
+    *,
+    username: str,
+    kind: str,
+    display_name: str,
+    email: str | None,
+    role: str | None,
+    password: str | None,
+) -> dict[str, Any]:
+    if kind == "service" and password is not None:
+        raise HTTPException(status_code=422, detail="A service account has no password: it uses API tokens")
+    with conn.cursor() as cur:
+        role_id = _assignable_role(cur, principal, role) if role else None
+        try:
+            cur.execute(
+                """
+                INSERT INTO auth.users (username, kind, display_name, email, password_hash, role_id)
+                VALUES (%s, %s, %s, %s, %s, %s) RETURNING id
+                """,
+                (
+                    username.strip(),
+                    kind,
+                    display_name or username.strip(),
+                    email,
+                    hash_password(password) if password else None,
+                    role_id,
+                ),
+            )
+        except UniqueViolation as e:
+            raise HTTPException(status_code=409, detail="A user with that name already exists") from e
+        (user_id,) = cur.fetchone()
+        return _get_user(cur, user_id)
+
+
+def update_user(conn: Any, principal: Principal, user_id: UUID, changes: dict[str, Any]) -> dict[str, Any]:
+    """Apply CHANGES (display_name, email, role, disabled, password; only the keys present)."""
+    with conn.cursor() as cur:
+        user = _get_user(cur, user_id, lock=True)
+        _manageable(principal, user)
+        own = user_id == principal.user_id
+        if own and (changes.get("disabled") or "role" in changes):
+            raise HTTPException(status_code=409, detail="You can't disable your own account or change your own role")
+        if "password" in changes and user["kind"] == "service":
+            raise HTTPException(status_code=422, detail="A service account has no password: it uses API tokens")
+        if "display_name" in changes:
+            cur.execute("UPDATE auth.users SET display_name = %s WHERE id = %s", (changes["display_name"], user_id))
+        if "email" in changes:
+            cur.execute("UPDATE auth.users SET email = %s WHERE id = %s", (changes["email"], user_id))
+        if "role" in changes:
+            role_id = _assignable_role(cur, principal, changes["role"]) if changes["role"] else None
+            cur.execute("UPDATE auth.users SET role_id = %s WHERE id = %s", (role_id, user_id))
+        if "disabled" in changes:
+            cur.execute(
+                "UPDATE auth.users SET disabled = %s, failed_logins = 0, locked_until = NULL WHERE id = %s",
+                (changes["disabled"], user_id),
+            )
+        if "password" in changes:
+            cur.execute(
+                "UPDATE auth.users SET password_hash = %s, failed_logins = 0, locked_until = NULL WHERE id = %s",
+                (hash_password(changes["password"]), user_id),
+            )
+        if changes.get("disabled") or "password" in changes:
+            # A disabled account is refused anyway; a reset password signs out whoever knew the old one
+            cur.execute(
+                "DELETE FROM auth.sessions WHERE user_id = %s AND token_sha256 <> %s",
+                (user_id, principal.credential_id if own else ""),
+            )
+        if changes.get("disabled"):
+            # Their credentials for other systems go too: enabling the account again does not bring them back
+            cur.execute("DELETE FROM auth.user_connections WHERE user_id = %s", (user_id,))
+        return _get_user(cur, user_id)
+
+
+def delete_user(conn: Any, principal: Principal, user_id: UUID) -> None:
+    if user_id == principal.user_id:
+        raise HTTPException(status_code=409, detail="You can't delete your own account")
+    with conn.cursor() as cur:
+        _manageable(principal, _get_user(cur, user_id, lock=True))
+        cur.execute("DELETE FROM auth.users WHERE id = %s", (user_id,))
+
+
+# --- API tokens ----------------------------------------------------------------------------------------------
+
+_TOKEN_SELECT = """
+    SELECT id, name, projects, created_at, expires_at, revoked_at, last_used_at
+    FROM auth.api_tokens
+"""
+
+
+def _token_row(row: tuple) -> dict[str, Any]:
+    return {
+        "id": row[0],
+        "name": row[1],
+        "projects": row[2],
+        "created_at": row[3],
+        "expires_at": row[4],
+        "revoked_at": row[5],
+        "last_used_at": row[6],
+    }
+
+
+def list_tokens(conn: Any, user_id: UUID) -> list[dict[str, Any]]:
+    with conn.cursor() as cur:
+        cur.execute(_TOKEN_SELECT + " WHERE user_id = %s ORDER BY created_at DESC", (user_id,))
+        return [_token_row(row) for row in cur.fetchall()]
+
+
+def create_token(
+    conn: Any, user_id: UUID, name: str, projects: list[str] | None, expires_at: datetime | None
+) -> dict[str, Any]:
+    """A new API token for the user. The result's `token` is the only time the token itself is available."""
+    token = new_token(TokenKind.API)
+    with conn.cursor() as cur:
+        if projects is not None:
+            # A check for typos: what the token reaches is decided when it is used, from its owner's projects then
+            cur.execute(
+                "SELECT project FROM auth.project_access WHERE user_id = %s AND project = ANY(%s)", (user_id, projects)
+            )
+            unknown = sorted(set(projects) - {row[0] for row in cur.fetchall()})
+            if unknown:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Not a project the token's owner is assigned to: {', '.join(unknown)}",
+                )
+        cur.execute(
+            """
+            INSERT INTO auth.api_tokens (token_sha256, user_id, name, projects, expires_at)
+            VALUES (%s, %s, %s, %s, %s)
+            RETURNING id, name, projects, created_at, expires_at, revoked_at, last_used_at
+            """,
+            (token_hash(token), user_id, name.strip(), projects, expires_at),
+        )
+        return {**_token_row(cur.fetchone()), "token": token}
+
+
+def revoke_token(conn: Any, user_id: UUID, token_id: UUID) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE auth.api_tokens SET revoked_at = now() WHERE id = %s AND user_id = %s AND revoked_at IS NULL",
+            (token_id, user_id),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Token not found")

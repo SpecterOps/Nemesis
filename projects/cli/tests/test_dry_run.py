@@ -19,6 +19,7 @@ from nemesis_cli.mythic_connector.config import (
     MythicConfig,
     NetworkingConfig,
     Settings,
+    TokenCredential,
     UsernamePasswordCredential,
 )
 from nemesis_cli.mythic_connector.config import (
@@ -37,7 +38,7 @@ from nemesis_cli.stage1_connector.stage1_connector import run_outflank_connector
 
 def connector_config(cache_path):
     return Config(
-        nemesis={"url": "https://nemesis.local", "credential": {"username": "n", "password": "n"}},
+        nemesis={"url": "https://nemesis.local", "credential": {"token": "nem_test"}},
         outflank=[{"url": "https://outflank.local", "credential": {"username": "c2", "password": "pw"}}],
         cobaltstrike=[
             {
@@ -97,7 +98,7 @@ async def test_mythic_dry_run_uses_preview_and_temporary_cache(tmp_path):
     config = Settings(
         project="project",
         mythic=MythicConfig("http://mythic.local", UsernamePasswordCredential("user", "pw")),
-        nemesis=MythicNemesisConfig("https://nemesis.local", UsernamePasswordCredential("user", "pw"), 10, 1000),
+        nemesis=MythicNemesisConfig("https://nemesis.local", TokenCredential("nem_test"), 10, 1000),
         db=DatabaseConfig(str(tmp_path / "production.db")),
         networking=NetworkingConfig(2, True),
     )

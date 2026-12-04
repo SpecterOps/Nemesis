@@ -1,3 +1,4 @@
+import { apiFetch } from '@/utils/api';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useState, useEffect } from 'react';
 import LoadingSpinner from '../shared/LoadingSpinner';
@@ -113,7 +114,7 @@ const HelpPage = () => {
         setError(null);
         
         // Fetch available services from the API
-        const response = await fetch('/api/system/available-services');
+        const response = await apiFetch('/api/system/available-services');
         
         if (!response.ok) {
           throw new Error('Failed to fetch available services');

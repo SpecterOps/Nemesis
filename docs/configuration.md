@@ -31,6 +31,8 @@ The tests check that the default of every service setting is the same in the ser
 | `[egress] titus` | `EGRESS_PROXY_TITUS_ALLOW` | `egressProxy.allow.titus` | |
 | `[egress] jupyter` | `EGRESS_PROXY_JUPYTER_ALLOW` | `egressProxy.allow.jupyter` | |
 | `[egress] symbols` | `EGRESS_PROXY_SYMBOLS_ALLOW` | `egressProxy.allow.symbols` | default: Microsoft's symbol store and its shards |
+| `[egress] sso` | `EGRESS_PROXY_SSO_ALLOW` | `egressProxy.allow.sso` | the single sign-on provider's hosts |
+| `[egress] connectors` | `EGRESS_PROXY_CONNECTORS_ALLOW` | `egressProxy.allow.connectors` | the connectors' hosts and their authorization servers'; default: none |
 | `[egress] ports` | `EGRESS_PROXY_ALLOWED_PORTS` | `egressProxy.allowedPorts` | default 443, 80 |
 | `[egress] storage` | `EGRESS_PROXY_STORAGE_ALLOW` | `egressProxy.allow.storage` | an external object store; default: `S3_ENDPOINT`'s host |
 | `[storage] backend` | `STORAGE_BACKEND` | `storage.backend` | `seaweedfs` (bundled) or `s3` (an external S3-compatible store) |
@@ -48,7 +50,7 @@ The container variable is what the service reads; the `nemesis.toml` key sets th
 | Service | Container variable | `.env` | Helm value | Default | `nemesis.toml` |
 |---|---|---|---|---|---|
 | all | `LOG_LEVEL` | `LOG_LEVEL` | `nemesis.logLevel` | `INFO` | `logging.level` |
-| file-enrichment, alerting | `NEMESIS_URL` | `NEMESIS_URL` | `nemesis.url` | (required) | `access.url` |
+| file-enrichment, alerting, web-api | `NEMESIS_URL` | `NEMESIS_URL` | `nemesis.url` | (required) | `access.url` |
 | file-enrichment | `MAX_PARALLEL_WORKFLOWS` | `ENRICHMENT_MAX_PARALLEL_WORKFLOWS` | `fileEnrichment.env.maxParallelWorkflows` | `5` | `processing.enrichment_max_parallel_workflows` |
 | file-enrichment | `MAX_WORKFLOW_EXECUTION_TIME` | `MAX_WORKFLOW_EXECUTION_TIME` | `fileEnrichment.env.maxWorkflowExecutionTime` | `300` | `processing.max_workflow_execution_time` |
 | file-enrichment | `ENRICHMENT_MODULE_TIMEOUT_SECONDS` | `ENRICHMENT_MODULE_TIMEOUT_SECONDS` | `fileEnrichment.env.moduleTimeoutSeconds` | `180` | `processing.enrichment_module_timeout_seconds` |
@@ -62,6 +64,19 @@ The container variable is what the service reads; the `nemesis.toml` key sets th
 | document-conversion | `MAX_WORKFLOW_EXECUTION_TIME` | `MAX_WORKFLOW_EXECUTION_TIME` | `documentConversion.env.maxWorkflowExecutionTime` | `300` | `processing.max_workflow_execution_time` |
 | document-conversion | `TIKA_OCR_LANGUAGES` | `TIKA_OCR_LANGUAGES` | `documentConversion.env.tikaOcrLanguages` | `eng` | `processing.ocr_languages` |
 | web-api, housekeeping | `DEFAULT_EXPIRATION_DAYS` | `DEFAULT_EXPIRATION_DAYS` | `nemesis.defaultExpirationDays` | `100` | `processing.default_expiration_days` |
+| web-api | `NEMESIS_USER` | `NEMESIS_USER` | `credentials.admin.user` | `nemesis` | `access.user` |
+| web-api | `NEMESIS_LOCAL_LOGIN` | `NEMESIS_LOCAL_LOGIN` | `auth.localLogin` | `true` | `access.local_login` |
+| web-api | `NEMESIS_SESSION_TTL_HOURS` | `NEMESIS_SESSION_TTL_HOURS` | `auth.sessionTtlHours` | `8` | `access.session_ttl_hours` |
+| web-api | `OIDC_ISSUER_URL` | `OIDC_ISSUER_URL` | `auth.oidc.issuerUrl` | (none: single sign-on off) | `sso.issuer_url` |
+| web-api | `OIDC_CLIENT_ID` | `OIDC_CLIENT_ID` | `auth.oidc.clientId` | (none) | `sso.client_id` |
+| web-api | `OIDC_DISPLAY_NAME` | `OIDC_DISPLAY_NAME` | `auth.oidc.displayName` | `single sign-on` | `sso.display_name` |
+| web-api | `OIDC_SCOPES` | `OIDC_SCOPES` | `auth.oidc.scopes` | `openid profile email` | `sso.scopes` |
+| web-api | `OIDC_GROUPS_CLAIM` | `OIDC_GROUPS_CLAIM` | `auth.oidc.groupsClaim` | `groups` | `sso.groups_claim` |
+| web-api | `OIDC_GROUP_ROLE_MAP` | `OIDC_GROUP_ROLE_MAP` | `auth.oidc.groupRoleMap` | (none) | `sso.group_role_map` |
+| web-api | `OIDC_REQUIRED_GROUP` | `OIDC_REQUIRED_GROUP` | `auth.oidc.requiredGroup` | (none) | `sso.required_group` |
+| web-api | `OIDC_AUTO_PROVISION` | `OIDC_AUTO_PROVISION` | `auth.oidc.autoProvision` | `true` | `sso.auto_provision` |
+| web-api | `OIDC_ACCEPT_ACCESS_TOKENS` | `OIDC_ACCEPT_ACCESS_TOKENS` | `auth.oidc.acceptAccessTokens` | `false` | `sso.accept_access_tokens` |
+| web-api | `OIDC_API_AUDIENCE` | `OIDC_API_AUDIENCE` | `auth.oidc.apiAudience` | `nemesis-api` | `sso.api_audience` |
 | web-api | `DISK_SPACE_ALERTS_ENABLED` | `DISK_SPACE_ALERTS_ENABLED` | `webApi.env.diskSpaceAlertsEnabled` | `true` | `alerts.disk_space_alerts_enabled` |
 | web-api | `DISK_SPACE_ALERT_THRESHOLD_PERCENT` | `DISK_SPACE_ALERT_THRESHOLD_PERCENT` | `webApi.env.diskSpaceAlertThresholdPercent` | `5` | `alerts.disk_space_alert_threshold_percent` |
 | alerting | `APPRISE_URLS` | `APPRISE_URLS` | `alerting.env.appriseUrls` | (none) | `alerts.apprise_urls` |

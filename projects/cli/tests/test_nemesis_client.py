@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
-from nemesis_cli.config import NemesisConfig, PasswordCredential, StrictHttpUrl
+from nemesis_cli.config import NemesisConfig, StrictHttpUrl, TokenCredential
 from nemesis_cli.nemesis_client import NemesisClient, PreviewNemesisClient, PreviewUploadResult
 from nemesis_cli.shared.api import ErrorResponse, FileMetadata
 
@@ -61,7 +61,7 @@ class ChunkCollectingTransport(httpx.AsyncBaseTransport):
 def make_config() -> NemesisConfig:
     return NemesisConfig(
         url=StrictHttpUrl("https://nemesis.local:8080"),
-        credential=PasswordCredential(username="testuser", password="testpass"),
+        credential=TokenCredential(token="nem_testtoken"),
     )
 
 
@@ -405,7 +405,7 @@ async def test_auth_and_preflight_timeout_settings_are_applied_to_requests(monke
         await client.get_health(timeout=3)
         assert client._http.timeout.connect == 7
         assert client._http.timeout.pool == 7
-    assert request_seen.headers["authorization"].startswith("Basic ")
+    assert request_seen.headers["authorization"] == "Bearer nem_testtoken"
     assert request_seen.extensions["timeout"] == {"connect": 3, "read": 3, "write": 3, "pool": 3}
     assert constructor_options["verify"] is False
 

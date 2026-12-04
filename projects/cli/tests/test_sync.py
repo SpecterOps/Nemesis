@@ -36,7 +36,7 @@ def _make_settings(
     if mythic_cred is None:
         mythic_cred = UsernamePasswordCredential(username="admin", password="pass")
     if nemesis_cred is None:
-        nemesis_cred = UsernamePasswordCredential(username="nemuser", password="nempass")
+        nemesis_cred = TokenCredential(token="nem_token")
 
     return Settings(
         project="TEST-PROJECT",
@@ -471,8 +471,7 @@ mythic:
 nemesis:
   url: "https://nemesis.local:7443/"
   credential:
-    username: "n"
-    password: "n"
+    token: "nem_token"
   expiration_days: 100
   max_file_size: 1000000000
 
@@ -507,8 +506,7 @@ mythic:
 nemesis:
   url: "https://nemesis.local:7443/"
   credential:
-    username: "n"
-    password: "n"
+    token: "nem_token"
   expiration_days: 100
   max_file_size: 1000000000
 
@@ -531,8 +529,7 @@ networking:
         assert cfg.nemesis.url.scheme == "https"
         assert cfg.nemesis.url.hostname == "nemesis.local"
         assert cfg.nemesis.url.port == 7443
-        assert cfg.nemesis.credential.username == "nemesis"
-        assert cfg.nemesis.credential.password == "change-me"  # a placeholder: the real one is generated per deployment
+        assert cfg.nemesis.credential.token == "nem_..."  # a placeholder: tokens are created in the web interface
         assert cfg.nemesis.expiration_days == 100
         assert cfg.nemesis.max_file_size == 1_000_000_000
 
