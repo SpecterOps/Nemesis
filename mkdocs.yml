@@ -46,6 +46,7 @@ nav:
     - Kubernetes Deployment (k3d): kubernetes.md
     - Kubernetes Deployment (EKS): eks.md
     - Nemesis API: api.md
+    - MCP Server: mcp.md
 
 theme:
   name: material
