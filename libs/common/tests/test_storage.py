@@ -152,27 +152,36 @@ async def test_calls_run_on_the_storage_pool_with_the_callers_context(storage):
 # --- downloads ---
 
 
-def _fget_writes(payload: bytes):
-    def fget_object(bucket, key, path):
-        with open(path, "wb") as fh:
-            fh.write(payload)
-
-    return fget_object
+def _object(*chunks: bytes) -> MagicMock:
+    """A get_object response whose body streams `chunks`."""
+    response = MagicMock()
+    response.stream.return_value = iter(chunks)
+    return response
 
 
 @pytest.mark.asyncio
 async def test_download_yields_the_file_and_deletes_it_after(storage, tmp_path):
-    storage.minio_client.fget_object.side_effect = _fget_writes(b"payload")
+    response = _object(b"pay", b"load")
+    storage.minio_client.get_object.return_value = response
     async with storage.download(A) as temp_file:
         assert Path(temp_file.name).read_bytes() == b"payload"
         path = temp_file.name
     assert not os.path.exists(path)
-    assert storage.minio_client.fget_object.call_args.args[:2] == ("files", str(A))
+    storage.minio_client.get_object.assert_called_once_with("files", str(A))
+    response.release_conn.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_the_yielded_handle_reads_the_object_from_the_start(storage):
+    """The handle itself is usable (fget_object used to replace the file behind it, so it read as empty)."""
+    storage.minio_client.get_object.return_value = _object(b"pay", b"load")
+    async with storage.download(A) as temp_file:
+        assert temp_file.read() == b"payload"
 
 
 @pytest.mark.asyncio
 async def test_download_deletes_the_file_when_the_block_raises(storage):
-    storage.minio_client.fget_object.side_effect = _fget_writes(b"payload")
+    storage.minio_client.get_object.return_value = _object(b"payload")
     with pytest.raises(RuntimeError):
         async with storage.download(A) as temp_file:
             path = temp_file.name
@@ -182,7 +191,7 @@ async def test_download_deletes_the_file_when_the_block_raises(storage):
 
 @pytest.mark.asyncio
 async def test_failed_download_raises_and_leaves_no_temp_file(storage, tmp_path):
-    storage.minio_client.fget_object.side_effect = s3_error("NoSuchKey")
+    storage.minio_client.get_object.side_effect = s3_error("NoSuchKey")
     with pytest.raises(S3Error):
         async with storage.download(A):
             pass
@@ -190,8 +199,24 @@ async def test_failed_download_raises_and_leaves_no_temp_file(storage, tmp_path)
 
 
 @pytest.mark.asyncio
+async def test_a_download_cut_off_mid_body_raises_frees_the_connection_and_leaves_no_file(storage, tmp_path):
+    def broken_stream(amt):
+        yield b"partial"
+        raise ConnectionError("reset")
+
+    response = MagicMock()
+    response.stream.side_effect = broken_stream
+    storage.minio_client.get_object.return_value = response
+    with pytest.raises(ConnectionError):
+        async with storage.download(A):
+            pass
+    response.release_conn.assert_called_once()
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
 async def test_download_tempfile_is_owned_by_the_caller(storage):
-    storage.minio_client.fget_object.side_effect = _fget_writes(b"keep")
+    storage.minio_client.get_object.return_value = _object(b"keep")
     temp_file = await storage.download_tempfile(A, delete=False)
     temp_file.close()
     try:
@@ -209,13 +234,14 @@ async def test_a_cancelled_download_leaves_no_file_behind(storage, tmp_path, del
 
     started, release = threading.Event(), threading.Event()
 
-    def slow_fget(bucket, key, path):
+    def slow_stream(amt):
         started.set()
         release.wait(5)
-        with open(path, "wb") as fh:
-            fh.write(b"late")
+        yield b"late"
 
-    storage.minio_client.fget_object.side_effect = slow_fget
+    response = MagicMock()
+    response.stream.side_effect = slow_stream
+    storage.minio_client.get_object.return_value = response
     task = asyncio.create_task(storage.download_tempfile(A, delete=delete))
     await asyncio.to_thread(started.wait, 5)
     task.cancel()
@@ -291,7 +317,9 @@ async def test_upload_bytes_and_files_get_new_ids(storage, tmp_path):
         "bucket_name": "files",
         "object_name": str(second),
         "file_path": str(path),
+        "num_parallel_uploads": 3,
     }
+    assert put["num_parallel_uploads"] == 3
 
 
 @pytest.mark.asyncio
@@ -301,5 +329,17 @@ async def test_upload_uploadfile_sends_the_whole_spooled_file(storage):
     object_id = await storage.upload_uploadfile(SimpleNamespace(filename="a.txt", file=spooled))  # ty: ignore[invalid-argument-type]
     bucket, key, data = storage.minio_client.put_object.call_args.args
     assert (bucket, key) == ("files", str(object_id))
-    assert storage.minio_client.put_object.call_args.kwargs == {"length": 11}
+    assert storage.minio_client.put_object.call_args.kwargs == {"length": 11, "num_parallel_uploads": 3}
     assert data.read() == b"posted body"
+
+
+def test_the_http_client_retries_post_and_put_too():
+    """A reset connection on the POST that starts a multipart upload (or a PUT of a part) is retried, not just GETs."""
+    from common.settings import StorageSettings
+    from common.storage import s3_http_client
+
+    retries = s3_http_client(StorageSettings.model_construct(s3_proxy_url=None)).connection_pool_kw["retries"]
+    assert retries.total == 3
+    assert retries.allowed_methods is None
+    assert retries.is_retry("POST", 500) is False  # status codes are minio's business; only connection errors
+    assert retries._is_method_retryable("POST") and retries._is_method_retryable("PUT")

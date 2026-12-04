@@ -37,6 +37,14 @@ def _key(object_id: UUID) -> str:
     return str(require_uuid(object_id))
 
 
+# Parts of one multipart upload (files over 5 MiB) sent at once. Measured against SeaweedFS: 3 (minio's default)
+# uploads a lone 200 MiB file in 1.0 s vs 2.7 s one part at a time, and is no slower when many uploads run at once.
+# The cost is a small thread pool per upload (about 120 threads at peak under heavy load), which is cheap.
+NUM_PARALLEL_UPLOADS = 3
+
+# Read size when writing a download to its temporary file
+DOWNLOAD_CHUNK_SIZE = 1024 * 1024
+
 # Keys per S3 DeleteObjects request (the S3 maximum)
 DELETE_BATCH_SIZE = 1000
 
@@ -51,7 +59,10 @@ def s3_http_client(settings: StorageSettings) -> PoolManager:
     options: dict[str, Any] = {
         "timeout": Timeout(connect=30, read=300),
         "maxsize": S3_POOL_SIZE,
-        "retries": Retry(total=3, backoff_factor=0.2),
+        # allowed_methods=None: also retry POST/PUT when a connection is reset (urllib3 retries only idempotent
+        # methods by default), so one network blip doesn't fail the request that starts or completes a multipart
+        # upload. A retried start can leave an unused upload ID behind; it holds no data and the server expires it.
+        "retries": Retry(total=3, backoff_factor=0.2, allowed_methods=None),
         "cert_reqs": "CERT_REQUIRED",
         "ca_certs": os.environ.get("SSL_CERT_FILE") or certifi.where(),
     }
@@ -115,8 +126,9 @@ class StorageS3:
 
     @asynccontextmanager
     async def download(self, file_uuid: UUID) -> AsyncGenerator[tempfile._TemporaryFileWrapper]:
-        """The object in a temporary file, for the duration of the `async with` block; the file is deleted after
-        (off the event loop: removing a large file takes a while)."""
+        """The object in a temporary file, for the duration of the `async with` block: read it through the yielded
+        handle (positioned at the start) or reopen `.name`. The file is deleted after (off the event loop: removing a
+        large file takes a while)."""
         temp_file = await self.download_tempfile(file_uuid)
         try:
             yield temp_file
@@ -146,7 +158,16 @@ class StorageS3:
             )
 
             try:
-                self.minio_client.fget_object(self.bucket_name, _key(file_uuid), temp_file.name)
+                # Written through the temporary file's own handle (not fget_object, which saves to a side file and
+                # renames it over the path: the handle then reads an empty, replaced file, and it costs a HEAD too)
+                response = self.minio_client.get_object(self.bucket_name, _key(file_uuid))
+                try:
+                    for chunk in response.stream(amt=DOWNLOAD_CHUNK_SIZE):
+                        temp_file.write(chunk)
+                finally:
+                    _close_response(response)
+                temp_file.flush()
+                temp_file.seek(0)
             except BaseException:
                 temp_file.close()
                 logger.exception(message="Failed to download file")
@@ -248,7 +269,13 @@ class StorageS3:
             logger.debug(f"file_size: {file_size}")
 
             file_uuid = uuid.uuid4()
-            self.minio_client.put_object(self.bucket_name, _key(file_uuid), file_content, length=file_size)
+            self.minio_client.put_object(
+                self.bucket_name,
+                _key(file_uuid),
+                file_content,
+                length=file_size,
+                num_parallel_uploads=NUM_PARALLEL_UPLOADS,
+            )
             logger.debug("Object upload completed", file_name=file.filename)
 
             return file_uuid
@@ -269,6 +296,7 @@ class StorageS3:
                 bucket_name=self.bucket_name,
                 object_name=_key(file_uuid),
                 file_path=file_path,
+                num_parallel_uploads=NUM_PARALLEL_UPLOADS,
             )
             return file_uuid
         except Exception:
@@ -288,6 +316,7 @@ class StorageS3:
                 object_name=_key(file_uuid),
                 data=BytesIO(data),
                 length=len(data),
+                num_parallel_uploads=NUM_PARALLEL_UPLOADS,
             )
             return file_uuid
         except Exception:
