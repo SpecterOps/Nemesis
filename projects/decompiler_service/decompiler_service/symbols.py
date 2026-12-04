@@ -10,7 +10,6 @@ symbol resolution off per decompilation.
 """
 
 import asyncio
-import json
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -126,17 +125,13 @@ async def record_status(pool: asyncpg.Pool, name: str, result: FetchResult) -> N
 # Seeded when SYMBOL_STORES is unset or empty: Microsoft's public store, enabled (its downloads redirect to Azure blob
 # shards, vsblobprodscussu{1,5}shardN.blob.core.windows.net, in the default symbols egress allowlist).
 # SYMBOL_STORES="[]" seeds nothing.
-DEFAULT_SYMBOL_STORES = json.dumps(
-    [{"name": "Microsoft", "url": "https://msdl.microsoft.com/download/symbols", "enabled": True, "priority": 100}]
-)
-
-
 async def seed_stores(pool: asyncpg.Pool, configured: str | None = None) -> int:
-    """Insert the SYMBOL_STORES (JSON list) entries missing by name, or DEFAULT_SYMBOL_STORES when it is unset or
-    empty; existing rows keep their (UI) settings, so a store disabled on the Settings page stays disabled."""
+    """Insert the SYMBOL_STORES (JSON list) entries missing by name (empty: none); existing rows keep their (UI)
+    settings, so a store disabled on the Settings page stays disabled."""
     raw = configured if configured is not None else load_settings(SymbolSettings).symbol_stores
     if not raw.strip():
-        raw = DEFAULT_SYMBOL_STORES
+        logger.info("SYMBOL_STORES is empty; no symbol stores seeded")
+        return 0
     try:
         stores = TypeAdapter(list[SymbolStoreConfig]).validate_json(raw)
     except ValidationError as e:

@@ -134,7 +134,7 @@ The `./tools/submit.sh` script wraps the docker syntax automatically.
 ./tools/submit.sh -r /path/to/directory/
 
 # Submit directory, changing the Nemesis server (default is localhost) and credentials (user default n; the password
-# is NEMESIS_PASSWORD from the Nemesis .env, also read from the NEMESIS_PASSWORD environment variable)
+# is the Nemesis login password, printed by `nemesis config show --secrets`; also read from NEMESIS_PASSWORD)
 ./tools/submit.sh /path/to/directory/ \
   --host nemesis.example.com:7443 \
   --username your-username \
@@ -176,7 +176,7 @@ Options:
   -r, --recursive        Recursively process subdirectories
   -w, --workers INTEGER  Number of worker threads  [default: 10]
   -u, --username TEXT    Basic auth username  [default: nemesis]
-  -p, --password TEXT    Nemesis login password (NEMESIS_PASSWORD in the Nemesis .env)  [required]
+  -p, --password TEXT    Nemesis login password (`nemesis config show --secrets` prints it)  [required]
   --project TEXT         Project name for metadata  [default: assess-test]
   --source TEXT          Source name for metadata (e.g., 'host://HOST1')
   --agent-id TEXT        Agent ID for metadata  [default:

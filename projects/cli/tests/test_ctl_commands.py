@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
-from nemesis_cli.ctl import compose
 from nemesis_cli.ctl.compose import Controller, Deployment, compose_command
-from nemesis_cli.ctl.config import MICROSOFT_SYMBOL_SHARDS, ConfigError, egress_environment, load_config
+from nemesis_cli.ctl.config import MICROSOFT_SYMBOL_SHARDS, ConfigError, load_config
+from nemesis_cli.ctl.config import settings_environment as egress_environment
 from nemesis_cli.ctl.settings import load_effective_config
 from nemesis_cli.main import cli
 
@@ -105,7 +105,8 @@ def test_project_config_layers_over_user_config(checkout, tmp_path, monkeypatch)
     # The project file wins for what it sets; the user file's other keys stay (merged key by key)
     assert cfg.environment == "prod" and cfg.build is True
     assert cfg.files == [user, checkout / "nemesis.toml"]
-    assert cfg.sources == {"environment": str(checkout / "nemesis.toml"), "build": str(user)}
+    files = {key: source for key, source in cfg.sources.items() if source != "default"}
+    assert files == {"environment": str(checkout / "nemesis.toml"), "build": str(user)}
 
 
 def test_user_config_project_dir_used_outside_checkout(checkout, tmp_path):
@@ -139,7 +140,7 @@ def test_bad_project_dir_is_rejected(tmp_path, checkout):
         ("start", Deployment("dev"), {}, ["--profile", "seaweedfs", "up", "--build", "-d"]),
         (
             "stop",
-            Deployment("prod", frozenset({"llm", "monitoring"}), phoenix_enabled=False),
+            Deployment("prod", frozenset({"llm", "monitoring"}), settings_env={"PHOENIX_ENABLED": "false"}),
             {"NEMESIS_MONITORING": "enabled", "PHOENIX_ENABLED": "false"},
             ["--profile", "monitoring", "--profile", "llm", "--profile", "seaweedfs", "-f", "compose.yaml", "down"],
         ),
@@ -150,14 +151,6 @@ def test_compose_command(action, deployment, expected_env, expected_argv):
     env, argv = compose_command(action, deployment)
     assert env == expected_env
     assert argv == ["docker", "compose", *expected_argv]
-
-
-def test_resolve_phoenix_enabled():
-    assert compose.resolve_phoenix_enabled({}, None) is True
-    assert compose.resolve_phoenix_enabled({}, False) is False
-    assert compose.resolve_phoenix_enabled({"PHOENIX_ENABLED": "true"}, False) is True
-    with pytest.raises(compose.CtlError):
-        compose.resolve_phoenix_enabled({"PHOENIX_ENABLED": "1"}, None)
 
 
 # --- commands ---
@@ -192,11 +185,10 @@ def test_cli_environment_overrides_config(checkout, calls):
     assert calls[-1][0] == ["docker", "compose", "--profile", "seaweedfs", "down", "--volumes"]
 
 
-def test_missing_environment_is_a_usage_error(checkout, calls):
+def test_environment_defaults_to_prod(checkout, calls):
     result = invoke("stop", "--project-dir", str(checkout))
-    assert result.exit_code == 2
-    assert "Missing ENVIRONMENT" in result.output
-    assert calls == []
+    assert result.exit_code == 0, result.output
+    assert calls[-1][0][-3:] == ["-f", "compose.yaml", "down"]
 
 
 def test_build_rejected_for_stop_and_clean(checkout, calls):
@@ -212,11 +204,21 @@ def test_config_build_ignored_by_stop(checkout, calls):
     assert invoke("stop", "prod", "--project-dir", str(checkout)).exit_code == 0
 
 
-def test_start_without_env_file_fails(checkout, calls):
+def test_start_without_env_example_fails(checkout, calls):
     result = invoke("start", "prod", "--project-dir", str(checkout))
     assert result.exit_code == 1
-    assert "cp env.example .env" in result.output
+    assert "env.example not found" in result.output
     assert calls == []
+
+
+def test_start_creates_a_secrets_only_env_file(checkout, calls):
+    (checkout / "env.example").write_text('LOG_LEVEL="INFO"\nHASURA_ADMIN_SECRET="<32_CHAR_RANDOM_STRING>"\n')
+    (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
+    result = invoke("start", "prod", "--project-dir", str(checkout), "--enrichment-replicas", "1")
+    assert result.exit_code == 0, result.output
+    env = (checkout / ".env").read_text()
+    assert "LOG_LEVEL" not in env and re.search(r'^HASURA_ADMIN_SECRET="[A-Za-z0-9]{32}"$', env, re.M)
+    assert calls[-1][1]["LOG_LEVEL"] == "INFO"  # from nemesis.toml's defaults
 
 
 def test_start_uses_config_build_and_phoenix(checkout, calls):
@@ -274,7 +276,11 @@ def test_config_init_and_show(checkout):
     assert invoke("config", "init", "--force", "--project-dir", str(checkout)).exit_code == 0
     shown = invoke("config", "show", "--project-dir", str(checkout))
     assert shown.exit_code == 0
-    assert "environment     = prod" in shown.output
+    assert re.search(r"^deploy\.environment += prod\b", shown.output, re.M), shown.output
+    assert re.search(r"^symbols\.stores += Microsoft: https://msdl\.microsoft\.com/download/symbols \(enabled\)",
+                     shown.output, re.M)  # fmt: skip
+    assert re.search(r"^logging\.level += INFO\b", shown.output, re.M)
+    assert "secrets." not in shown.output  # only with --secrets
 
 
 def test_config_init_user(checkout, tmp_path):
@@ -369,14 +375,26 @@ def test_start_passes_egress_allowlists_to_compose(checkout, calls, monkeypatch)
     assert env["EGRESS_PROXY_LLM_ALLOW"] == "bedrock-runtime.us-east-1.amazonaws.com,api.openai.com"
     assert env["EGRESS_PROXY_ALERTING_ALLOW"] == "from-environment.example"  # the environment wins
     shown = invoke("config", "show", "--project-dir", str(checkout))
-    assert "egress.llm       = bedrock-runtime.us-east-1.amazonaws.com, api.openai.com" in shown.output
-    assert "egress.jupyter   = (not set: Compose's default, or .env EGRESS_PROXY_JUPYTER_ALLOW)" in shown.output
+    assert re.search(
+        r"^egress\.llm += bedrock-runtime\.us-east-1\.amazonaws\.com, api\.openai\.com  \(from: .*nemesis\.toml\)$",
+        shown.output,
+        re.M,
+    )
+    assert re.search(r"^egress\.jupyter += pypi\.org, files\.pythonhosted\.org$", shown.output, re.M)  # the default
 
 
-def test_example_config_egress_section_is_valid_and_empty(checkout):
+def test_example_config_egress_section_lists_every_default(checkout):
     assert invoke("config", "init", "--project-dir", str(checkout)).exit_code == 0
     cfg = load_config(checkout / "nemesis.toml")
-    assert cfg.egress_allow == {} and cfg.egress_ports is None
+    assert cfg.egress_allow == {
+        "llm": [],
+        "alerting": [],
+        "titus": [],
+        "jupyter": ["pypi.org", "files.pythonhosted.org"],
+        "symbols": ["msdl.microsoft.com", MICROSOFT_SYMBOL_SHARDS],
+        "storage": [],
+    }
+    assert cfg.egress_ports == [443, 80]
 
 
 # --- [symbols]: symbol stores for the decompiler service ---
@@ -457,9 +475,11 @@ def test_invalid_symbol_stores_are_rejected(tmp_path, body, message):
         load_config(write_toml(tmp_path / "n.toml", body))
 
 
-def test_example_config_symbols_section_is_valid_and_empty(checkout):
+def test_example_config_symbols_section_lists_microsoft_enabled(checkout):
     assert invoke("config", "init", "--project-dir", str(checkout)).exit_code == 0
-    assert load_config(checkout / "nemesis.toml").symbol_stores is None
+    assert load_config(checkout / "nemesis.toml").symbol_stores == [
+        {"name": "Microsoft", "url": "https://msdl.microsoft.com/download/symbols", "enabled": True, "priority": 10}
+    ]
 
 
 def test_regex_destinations_are_kept_as_written(tmp_path):

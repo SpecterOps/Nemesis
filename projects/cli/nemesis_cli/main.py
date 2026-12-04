@@ -229,7 +229,7 @@ def get_os_user_and_host_string() -> str:
     required=True,
     envvar="NEMESIS_PASSWORD",
     show_envvar=True,
-    help="Nemesis login password (NEMESIS_PASSWORD in the Nemesis .env)",
+    help="Nemesis login password (`nemesis config show --secrets` prints it)",
 )
 @click.option("-s", "--source", default=None, help="Source name for metadata (e.g., 'host://HOST1')", show_default=True)
 @click.option("-j", "--project", default="assess-test", help="Project name for metadata", show_default=True)
@@ -362,7 +362,7 @@ def submit(
     required=True,
     envvar="NEMESIS_PASSWORD",
     show_envvar=True,
-    help="Nemesis login password (NEMESIS_PASSWORD in the Nemesis .env)",
+    help="Nemesis login password (`nemesis config show --secrets` prints it)",
 )
 @click.option("--project", default="assess-test", help="Project name for metadata", show_default=True)
 @click.option("--source", help="Source name for metadata")

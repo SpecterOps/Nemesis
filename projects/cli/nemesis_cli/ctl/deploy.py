@@ -2,12 +2,12 @@
 
 `nemesis init` writes the deployment bundle (nemesis_cli/ctl/bundle.py: compose.yaml, env.example and the files it
 mounts) into a directory, by default $XDG_DATA_HOME/nemesis (~/.local/share/nemesis), with a marker recording the
-CLI version and each file's hash. start/stop/clean/status/logs then run there like in a checkout, but only for prod
-from prebuilt images, which they pin to the CLI's release (NEMESIS_IMAGE_TAG) so the images match the bundled files.
+CLI version and each file's hash, and a nemesis.toml whose deploy.image_tag pins the images to the CLI's release, so
+they match the bundled files. start/stop/clean/status/logs then run there like in a checkout, but only for prod from
+prebuilt images.
 """
 
 import json
-import os
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -21,6 +21,8 @@ MARKER_NAME = ".nemesis-deployment.json"
 # A file only a checkout's root has (projects/cli has its own compose.yaml)
 CHECKOUT_MARKER = "compose.base.yaml"
 IMAGE_TAG_ENVVAR = "NEMESIS_IMAGE_TAG"
+CONFIG_NAME = "nemesis.toml"
+_IMAGE_TAG_LINE = re.compile(r'^image_tag = "([^"]*)"', re.MULTILINE)
 # A release version from a v* tag; anything else (2.2.3.dev4+g1234abc, 0.0.0) has no matching images
 _RELEASE = re.compile(r"^\d+\.\d+\.\d+$")
 
@@ -103,7 +105,7 @@ class InitResult:
     written: list[str]
     removed: list[str]
     backups: list[str]  # files you had changed, saved before being replaced
-    env_created: bool
+    config_created: bool
 
 
 def _write(target: Path, name: str, data: bytes, mode: int) -> None:
@@ -115,9 +117,36 @@ def _write(target: Path, name: str, data: bytes, mode: int) -> None:
     tmp.replace(path)
 
 
-def init_deployment(target: Path, source: Bundle, version: str, *, upgrade: bool) -> InitResult:
+def pin_image_tag(config_template: str, tag: str) -> str:
+    """The example nemesis.toml with deploy.image_tag set to TAG."""
+    pinned, n = _IMAGE_TAG_LINE.subn(f'image_tag = "{tag}"', config_template, count=1)
+    if n != 1:
+        raise DeployError("the example nemesis.toml has no deploy.image_tag line")
+    return pinned
+
+
+def _write_config(target: Path, config_template: str, tag: str, previous_tag: str | None) -> bool:
+    """A new deployment's nemesis.toml (from the example, the images pinned to TAG); on an upgrade, move the pin from
+    PREVIOUS_TAG to TAG unless you set another tag. True if the file was created."""
+    path = target / CONFIG_NAME
+    if not path.exists():
+        _write(target, CONFIG_NAME, pin_image_tag(config_template, tag).encode(), 0o600)
+        return True
+    text = path.read_text()
+    match = _IMAGE_TAG_LINE.search(text)
+    if previous_tag is not None and match and match.group(1) == previous_tag and previous_tag != tag:
+        _write(
+            target, CONFIG_NAME, (text[: match.start()] + f'image_tag = "{tag}"' + text[match.end() :]).encode(), 0o600
+        )
+    return False
+
+
+def init_deployment(
+    target: Path, source: Bundle, version: str, *, upgrade: bool, config_template: str | None = None
+) -> InitResult:
     """Write SOURCE into TARGET (new, or with --upgrade an existing deployment), keeping .env, the TLS certificate
-    and anything else not in the bundle. A bundled file you changed is saved as <name>.local before it's replaced."""
+    and anything else not in the bundle, and create its nemesis.toml from CONFIG_TEMPLATE (the example) with the
+    images pinned to this release. A bundled file you changed is saved as <name>.local before it's replaced."""
     target = target.expanduser().resolve()
     if is_checkout(target):
         raise DeployError(f"{target} is a Nemesis checkout; start/stop/clean already work there without init.")
@@ -157,14 +186,16 @@ def init_deployment(target: Path, source: Bundle, version: str, *, upgrade: bool
                 backups.append(name + ".local")
             removed.append(name)
 
+    if config_template is None:
+        from nemesis_cli.ctl.config import EXAMPLE_CONFIG  # noqa: PLC0415 (config imports this module)
+
+        config_template = EXAMPLE_CONFIG
+    previous_tag = (image_tag(previous["version"]) or "latest") if previous.get("version") else None
+    config_created = _write_config(target, config_template, image_tag(version) or "latest", previous_tag)
     env_file = target / ".env"
-    env_created = not env_file.exists()
-    if env_created:
-        fd = os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write((target / "env.example").read_bytes())
-    envfile.restrict_env_file_permissions(env_file)
+    if env_file.exists():
+        envfile.restrict_env_file_permissions(env_file)
 
     marker = {"version": version, "files": source.files, "dirs": source.dirs}
     (target / MARKER_NAME).write_text(json.dumps(marker, indent=1, sort_keys=True) + "\n")
-    return InitResult(sorted(source.files), removed, backups, env_created)
+    return InitResult(sorted(source.files), removed, backups, config_created)

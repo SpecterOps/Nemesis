@@ -5,6 +5,7 @@ tool is read identically by the other. Secret values are never printed.
 """
 
 import hashlib
+import os
 import re
 import secrets
 import stat
@@ -193,6 +194,43 @@ def fill_random_placeholders(env_file: Path) -> list[str]:
     return filled
 
 
+SECRETS_ENV_HEADER = (
+    "# Secrets the nemesis CLI generated for this deployment (`nemesis config show --secrets` prints them).\n"
+    "# Configure Nemesis in nemesis.toml, not here; a secret set in its [secrets] table wins over this file.\n"
+)
+
+
+def secrets_env_lines(env_example: Path) -> list[str]:
+    """env.example's secret lines (those with a <N_CHAR_RANDOM_STRING> value), as .env lines."""
+    return [
+        line
+        for line in _read_lines(env_example)
+        if not line.lstrip(_SPACE).startswith("#") and RANDOM_PLACEHOLDER.search(line)
+    ]
+
+
+def create_secrets_env_file(env_file: Path, env_example: Path) -> bool:
+    """Create ENV_FILE (mode 0600) with env.example's secret placeholders only, for the nemesis CLI, unless it exists;
+    True if it was created."""
+    try:
+        fd = os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(SECRETS_ENV_HEADER + "".join(line + "\n" for line in secrets_env_lines(env_example)))
+    return True
+
+
+def ignored_settings(env_file: Path, settings: Mapping[str, str]) -> list[str]:
+    """The settings ENV_FILE gives a value other than the one the CLI passes compose (from nemesis.toml)."""
+    if not env_file.is_file():
+        return []
+    present = {line.split("=", 1)[0].strip() for line in _read_lines(env_file) if "=" in line}
+    return sorted(
+        name for name, value in settings.items() if name in present and env_file_value(env_file, name) != value
+    )
+
+
 def required_compose_settings(compose_file: Path) -> dict[str, bool]:
     """The settings COMPOSE_FILE requires: NAME -> True for ${NAME:?...} (must not be empty), False for ${NAME?...}
     (must be present, may be empty). Commented-out lines don't count."""
@@ -364,16 +402,33 @@ def nemesis_login_htpasswd(env_file: Path, environ: Mapping[str, str]) -> str:
     return f"{user}:{apr1(password, salt)}"
 
 
-def placeholders_for_compose_down(env_file: Path, names: Iterable[str], environ: Mapping[str, str]) -> dict[str, str]:
-    """Throwaway values for the required (${NAME:?}) settings that have no value.
+def placeholders_for_compose_down(
+    env_file: Path, required: Mapping[str, bool], environ: Mapping[str, str]
+) -> dict[str, str]:
+    """Throwaway values for the required settings that have none: REQUIRED maps each name to True for ${NAME:?}
+    (must not be empty) or False for ${NAME?} (must only be present, e.g. in .env as NAME="").
 
     docker compose interpolates the whole file even for `down`/`ps`, and refuses to run when a required
     value is missing, so this lets a deployment that never started (or has no .env) be torn down.
     Nothing is written to ENV_FILE.
     """
-    # A port must still parse as one (compose checks published ports even for `down`)
-    return {
-        name: "0" if name.endswith("_PORT") else "unused-by-compose-down"
-        for name in names
-        if not current_value(env_file, name, environ)
-    }
+    present = (
+        {line.split("=", 1)[0].strip() for line in _read_lines(env_file) if "=" in line}
+        if env_file.is_file()
+        else set()
+    )
+
+    def missing(name: str, non_empty: bool) -> bool:
+        if non_empty:
+            return not current_value(env_file, name, environ)
+        return name not in environ and name not in present
+
+    # Ports, CPU and memory limits must still parse (compose checks them even for `down`)
+    typed = {"_PORT": "0", "_CPUS": "1", "_MEMORY": "1g"}
+
+    def placeholder(name: str) -> str:
+        if name == "MOUNTED_CONTAINER_PATH":  # a volume source: the named volume compose.yaml declares for it
+            return "empty-mounted-containers"
+        return next((value for suffix, value in typed.items() if name.endswith(suffix)), "unused-by-compose-down")
+
+    return {name: placeholder(name) for name, non_empty in sorted(required.items()) if missing(name, non_empty)}

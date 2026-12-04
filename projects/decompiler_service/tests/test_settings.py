@@ -28,7 +28,7 @@ def test_defaults():
         1200,
         2,
     )
-    assert s.decompiler_max_function_memory_mb is None and s.symbol_stores == ""
+    assert s.decompiler_max_function_memory_mb is None and '"Microsoft"' in s.symbol_stores
     assert (s.decompiler_pdb_cache_dir, s.decompiler_pdb_cache_mb, s.kuna_path) == (
         "/var/cache/decompiler/pdb",
         4096,

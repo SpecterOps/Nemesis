@@ -39,7 +39,7 @@ The proxy always refuses:
 - destinations not on the role's list (`403`);
 - private, loopback, link-local (including cloud metadata), CGNAT and IPv6 local addresses, even when listed;
 - ports other than 443 and 80 (`EGRESS_PROXY_ALLOWED_PORTS`);
-- requests without the role's password (`407`). Nemesis generates the passwords in `.env`.
+- requests without the role's password (`407`). Nemesis generates the passwords (in `.env`).
 
 The `storage` role is the exception for private addresses. An external object store is often on the LAN (a MinIO or
 Ceph cluster), so this role has its own listener (port 3129) that may reach private addresses. It may reach only exact
@@ -51,7 +51,7 @@ for storage (`S3_PROXY_URL`, set by the start scripts), never for anything else.
 
 Nothing reaches a new destination until its host is on the right list. When you:
 
-| Change | Also update (`.env` / Helm values) | Example |
+| Change | Also update (`.env` or `nemesis.toml`'s `[egress]` / Helm values) | Example |
 |---|---|---|
 | Add or switch an LLM provider or region (LiteLLM config or UI) | `EGRESS_PROXY_LLM_ALLOW` / `egressProxy.allow.llm` | `api.openai.com`, `bedrock-runtime.us-west-2.amazonaws.com` |
 | Add or change an `APPRISE_URLS` entry | `EGRESS_PROXY_ALERTING_ALLOW` / `egressProxy.allow.alerting` | `hooks.slack.com` |
@@ -61,12 +61,23 @@ Nothing reaches a new destination until its host is on the right list. When you:
 | Use a destination port other than 443 or 80 | `EGRESS_PROXY_ALLOWED_PORTS` / `egressProxy.allowedPorts` | `443,8443` |
 | Use an external object store whose nodes or ports differ from `S3_ENDPOINT` (e.g. it redirects to other nodes) | `EGRESS_PROXY_STORAGE_ALLOW` and `EGRESS_PROXY_STORAGE_PORTS` / `egressProxy.allow.storage` and `egressProxy.storagePorts` | `minio1.corp.example,minio2.corp.example` and `9000` |
 
-Then restart Nemesis (`tools/nemesis-ctl.sh start ...` or `helm upgrade`) so the proxy picks up the new list. To find
+Then restart Nemesis (`nemesis start`, `tools/nemesis-ctl.sh start ...` or `helm upgrade`) so the proxy picks up the
+new list. To find
 a missing host, see [Seeing what was blocked](#seeing-what-was-blocked).
 
 ### Allowing destinations
 
-Set the role's `EGRESS_PROXY_<ROLE>_ALLOW` in `.env`, then start Nemesis again:
+With `nemesis start`, set the lists in `nemesis.toml` (`nemesis config init` writes one with every default, then
+`nemesis config show` to check):
+
+```toml
+[egress]
+llm = ["bedrock-runtime.us-east-1.amazonaws.com"]
+alerting = ["hooks.slack.com"]
+ports = [443]   # for every role but storage (default 443 and 80)
+```
+
+With `tools/nemesis-ctl.sh`, set the role's `EGRESS_PROXY_<ROLE>_ALLOW` in `.env`, then start Nemesis again:
 
 ```bash
 EGRESS_PROXY_LLM_ALLOW="bedrock-runtime.us-east-1.amazonaws.com,api.openai.com"
@@ -78,18 +89,9 @@ host names (`~^cdn[0-9]+\.example\.com$`: anchored with `^` and `$`, no commas, 
 write `$` as `$$`, in `.env` single-quote the value) or `*` (any public host). Prefer exact hosts: a wildcard also lets the role look up any name under
 that domain, and a regex only allows what it matches, so keep it as narrow as the names you need.
 
-With `nemesis start`, you can set the lists in `nemesis.toml` instead (`nemesis config init`, then
-`nemesis config show` to check):
-
-```toml
-[egress]
-llm = ["bedrock-runtime.us-east-1.amazonaws.com"]
-alerting = ["hooks.slack.com"]
-ports = [443]   # for every role (default 443 and 80)
-```
-
-A role in `[egress]` replaces its `.env` value. A variable set in your shell overrides both. `tools/nemesis-ctl.sh`
-reads only `.env`.
+The CLI reads only `nemesis.toml` (`.env`'s lists don't apply to it), and `tools/nemesis-ctl.sh` only `.env`. A variable
+set in your shell overrides either. Both start from the same defaults: nothing for LiteLLM, Apprise and Titus, PyPI for
+Jupyter, and Microsoft's symbol store and the Azure blob shards it redirects downloads to for symbols.
 
 Things to know:
 

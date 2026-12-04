@@ -170,7 +170,7 @@ def test_compose_service_images_use_the_image_tag_variable():
     ours = {name: svc["image"] for name, svc in services.items() if "specterops/nemesis/" in svc.get("image", "")}
     assert ours
     for name, image in ours.items():
-        assert image.endswith(":${NEMESIS_IMAGE_TAG:-latest}"), (name, image)
+        assert image.endswith(":${NEMESIS_IMAGE_TAG:?NEMESIS_IMAGE_TAG must be set}"), (name, image)
 
 
 # --- nemesis init ---
@@ -181,14 +181,16 @@ def test_init_writes_bundle_env_and_marker(tmp_path):
     result = deploy.init_deployment(
         target, make_bundle(BASE, ("auth",), {"infra/entrypoint.sh": 0o755}), "2.2.3", upgrade=False
     )
-    assert result.env_created and result.written == sorted(BASE) and not result.removed and not result.backups
+    assert result.config_created and result.written == sorted(BASE) and not result.removed and not result.backups
     for name, data in BASE.items():
         assert (target / name).read_bytes() == data
     assert (target / "infra" / "entrypoint.sh").stat().st_mode & 0o777 == 0o755
     assert (target / "infra" / "a.yaml").stat().st_mode & 0o777 == 0o644
     assert (target / "auth").is_dir()
-    assert (target / ".env").read_bytes() == BASE["env.example"]
-    assert (target / ".env").stat().st_mode & 0o777 == 0o600
+    # The configuration is nemesis.toml, its images pinned to the release; .env (secrets) is created on start
+    assert 'image_tag = "v2.2.3"' in (target / "nemesis.toml").read_text()
+    assert (target / "nemesis.toml").stat().st_mode & 0o777 == 0o600
+    assert not (target / ".env").exists()
     assert target.stat().st_mode & 0o777 == 0o700
     marker = json.loads((target / deploy.MARKER_NAME).read_text())
     assert marker["version"] == "2.2.3" and set(marker["files"]) == set(BASE)
@@ -233,7 +235,8 @@ def test_upgrade_keeps_local_state_and_changes(tmp_path):
     new = {**BASE, "infra/a.yaml": b"a: 2\n", "infra/new.yaml": b"new\n"}
     result = deploy.init_deployment(target, make_bundle(new), "2.2.4", upgrade=True)
 
-    assert (target / ".env").read_text() == "NEMESIS_PASSWORD=secret\n" and not result.env_created
+    assert (target / ".env").read_text() == "NEMESIS_PASSWORD=secret\n" and not result.config_created
+    assert 'image_tag = "v2.2.4"' in (target / "nemesis.toml").read_text()  # the pin follows the release
     assert (target / "infra" / "traefik" / "certs" / "server.key").read_text() == "key"
     assert (target / "infra" / "a.yaml").read_bytes() == b"a: 2\n"
     assert (target / "infra" / "a.yaml.local").read_bytes() == b"a: edited\n"
@@ -244,6 +247,20 @@ def test_upgrade_keeps_local_state_and_changes(tmp_path):
     assert sorted(result.removed) == ["infra/gone-edited.yaml", "infra/gone.yaml"]
     assert sorted(result.backups) == ["infra/a.yaml.local", "infra/gone-edited.yaml.local"]
     assert deploy.read_marker(target)["version"] == "2.2.4"
+
+
+def test_upgrade_keeps_an_image_tag_you_set(tmp_path):
+    target = tmp_path / "d"
+    deploy.init_deployment(target, make_bundle(BASE), "2.2.3", upgrade=False)
+    config_file = target / "nemesis.toml"
+    config_file.write_text(config_file.read_text().replace('image_tag = "v2.2.3"', 'image_tag = "sha-abc1234"'))
+    deploy.init_deployment(target, make_bundle(BASE), "2.2.4", upgrade=True)
+    assert 'image_tag = "sha-abc1234"' in config_file.read_text()
+
+
+def test_pin_image_tag_needs_the_line():
+    with pytest.raises(deploy.DeployError, match=r"no deploy\.image_tag line"):
+        deploy.pin_image_tag("[deploy]\n", "v1.0.0")
 
 
 def test_upgrade_does_not_back_up_an_unchanged_or_already_current_file(tmp_path):
@@ -363,6 +380,14 @@ def deployment_controller(target: Path, monkeypatch, cli_version: str = "2.2.3",
     return controller, recorded, messages
 
 
+def settings_deployment(target: Path, environment: str = "prod", environ: dict | None = None, **kwargs) -> Deployment:
+    """The Deployment the commands build for TARGET (its nemesis.toml over the defaults; ENVIRON's variables win)."""
+    from nemesis_cli.ctl.settings import load_effective_config
+
+    cfg, _ = load_effective_config(None, target, environ=environ or {})
+    return Deployment(environment, settings_env=config.settings_environment(cfg, environ or {}), **kwargs)
+
+
 @pytest.fixture
 def release_deployment(tmp_path):
     target = tmp_path / "d"
@@ -377,7 +402,7 @@ def compose_calls(recorded):
 def test_start_in_a_deployment_pins_images_and_skips_checkout_steps(release_deployment, monkeypatch):
     controller, recorded, messages = deployment_controller(release_deployment, monkeypatch)
     assert controller.from_bundle
-    controller.start(Deployment("prod", enrichment_replicas=1))
+    controller.start(settings_deployment(release_deployment, enrichment_replicas=1))
     (argv, env), *_ = compose_calls(recorded)
     assert argv == ["docker", "compose", "--profile", "seaweedfs", "-f", "compose.yaml", "up", "-d"]
     assert env["NEMESIS_IMAGE_TAG"] == "v2.2.3"
@@ -388,7 +413,7 @@ def test_start_in_a_deployment_pins_images_and_skips_checkout_steps(release_depl
 
 def test_stop_in_a_deployment_uses_the_same_images(release_deployment, monkeypatch):
     controller, recorded, _ = deployment_controller(release_deployment, monkeypatch)
-    controller.stop(Deployment("prod"))
+    controller.stop(settings_deployment(release_deployment))
     (argv, env), *_ = compose_calls(recorded)
     assert argv[-1] == "down" and env["NEMESIS_IMAGE_TAG"] == "v2.2.3"
 
@@ -408,35 +433,46 @@ def test_build_is_refused_in_a_deployment(release_deployment, monkeypatch):
     assert recorded == []
 
 
-@pytest.mark.parametrize("where", ["environ", "env_file"])
-def test_operator_pinned_tag_is_kept(release_deployment, monkeypatch, where):
-    extra = {"NEMESIS_IMAGE_TAG": "sha-abc1234"} if where == "environ" else {}
-    if where == "env_file":
-        with (release_deployment / ".env").open("a") as f:
-            f.write("NEMESIS_IMAGE_TAG=sha-abc1234\n")
-    controller, recorded, _ = deployment_controller(release_deployment, monkeypatch, **extra)
-    controller.stop(Deployment("prod"))
+def test_operator_pinned_tag_in_the_environment_wins(release_deployment, monkeypatch):
+    controller, recorded, _ = deployment_controller(release_deployment, monkeypatch, NEMESIS_IMAGE_TAG="sha-abc1234")
+    controller.stop(settings_deployment(release_deployment, environ={"NEMESIS_IMAGE_TAG": "sha-abc1234"}))
     (_, env), *_ = compose_calls(recorded)
-    # Not passed on the command line, so compose reads the operator's value
-    assert env.get("NEMESIS_IMAGE_TAG", "sha-abc1234") == "sha-abc1234"
+    assert env["NEMESIS_IMAGE_TAG"] == "sha-abc1234"
+
+
+def test_operator_pinned_tag_in_nemesis_toml(release_deployment, monkeypatch):
+    config_file = release_deployment / "nemesis.toml"
+    config_file.write_text(config_file.read_text().replace('image_tag = "v2.2.3"', 'image_tag = "sha-abc1234"'))
+    controller, recorded, messages = deployment_controller(release_deployment, monkeypatch)
+    controller.start(settings_deployment(release_deployment, enrichment_replicas=1))
+    (_, env), *_ = compose_calls(recorded)
+    assert env["NEMESIS_IMAGE_TAG"] == "sha-abc1234" and "Images: :sha-abc1234" in messages
 
 
 def test_development_build_deployment_uses_latest(tmp_path, monkeypatch):
     target = tmp_path / "d"
     deploy.init_deployment(target, make_bundle(BASE), "2.2.3.dev4+g1234abc", upgrade=False)
     controller, recorded, messages = deployment_controller(target, monkeypatch, cli_version="2.2.3.dev4+g1234abc")
-    controller.start(Deployment("prod", enrichment_replicas=1))
+    controller.start(settings_deployment(target, enrichment_replicas=1))
     (_, env), *_ = compose_calls(recorded)
-    assert "NEMESIS_IMAGE_TAG" not in env
-    assert any(m.startswith("Images: :latest") for m in messages)
+    assert env["NEMESIS_IMAGE_TAG"] == "latest"
+    assert "Images: :latest" in messages
 
 
 def test_start_warns_when_the_files_are_from_another_version(release_deployment, monkeypatch):
     controller, recorded, messages = deployment_controller(release_deployment, monkeypatch, cli_version="2.3.0")
-    controller.start(Deployment("prod", enrichment_replicas=1))
+    controller.start(settings_deployment(release_deployment, enrichment_replicas=1))
     assert any("files are from version 2.2.3 but this CLI is 2.3.0" in m and "--upgrade" in m for m in messages)
     # The images still match the files, not the CLI
     assert compose_calls(recorded)[0][1]["NEMESIS_IMAGE_TAG"] == "v2.2.3"
+
+
+def test_start_creates_the_secrets_env_file(release_deployment, monkeypatch):
+    (release_deployment / "env.example").write_text('NEMESIS_PASSWORD="<32_CHAR_RANDOM_STRING>"\nLOG_LEVEL="INFO"\n')
+    controller, _, _ = deployment_controller(release_deployment, monkeypatch)
+    controller.start(settings_deployment(release_deployment, enrichment_replicas=1))
+    env = (release_deployment / ".env").read_text()
+    assert "LOG_LEVEL" not in env and re.search(r'^NEMESIS_PASSWORD="[A-Za-z0-9]{32}"$', env, re.M)
 
 
 def test_checkout_is_unchanged(tmp_path, monkeypatch):
@@ -469,7 +505,7 @@ def test_init_command_default_location_then_start(outside, packaged):
     assert result.exit_code == 0, result.output
     assert f"Created the Nemesis 2.2.3 deployment in {target}" in result.output
     assert "Images: ghcr.io/specterops/nemesis/*:v2.2.3" in result.output
-    assert f"Review {target / '.env'}" in result.output
+    assert f"Review {target / 'nemesis.toml'}" in result.output
     assert "nemesis start prod\n" in result.output
     # start/stop now find it from anywhere
     started = invoke("start", "prod", "--dry-run", "--enrichment-replicas", "1")
@@ -497,7 +533,7 @@ def test_init_command_custom_dir(outside, packaged):
 def test_init_command_development_build(outside, packaged, monkeypatch):
     monkeypatch.setattr("nemesis_cli.ctl.commands.cli_version", lambda: "2.2.3.dev4+g1234abc")
     result = invoke("init")
-    assert "Images: :latest (development build" in result.output
+    assert "Images: :latest (a development build" in result.output
 
 
 def test_init_command_reports_errors_cleanly(outside, packaged):

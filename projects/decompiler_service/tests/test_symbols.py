@@ -264,28 +264,25 @@ async def test_a_blocked_redirect_names_the_host_the_proxy_refused(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("configured", ["", "   "])
-async def test_microsoft_is_seeded_and_enabled_by_default(configured):
+@pytest.mark.parametrize("configured", ["", "   ", "[]"])
+async def test_an_empty_setting_seeds_no_store(configured):
+    """No hidden default: an empty SYMBOL_STORES (or an empty list) adds nothing, Microsoft's store included."""
     pool = FakePool()
-    assert await symbols.seed_stores(pool, configured) == 1
-    assert pool.inserted == [("Microsoft", "https://msdl.microsoft.com/download/symbols", True, 100, "none", None)]
+    assert await symbols.seed_stores(pool, configured) == 0 and pool.inserted == []
 
 
 @pytest.mark.asyncio
-async def test_the_default_comes_from_an_unset_variable(monkeypatch):
+async def test_the_unset_variable_seeds_the_settings_default_microsoft_enabled(monkeypatch):
+    """The code default is env.example's value (Microsoft's public store, enabled)."""
     monkeypatch.delenv("SYMBOL_STORES", raising=False)
     pool = FakePool()
-    assert await symbols.seed_stores(pool) == 1 and pool.inserted[0][0] == "Microsoft"
+    assert await symbols.seed_stores(pool) == 1
+    assert pool.inserted == [("Microsoft", "https://msdl.microsoft.com/download/symbols", True, 10, "none", None)]
 
 
 @pytest.mark.asyncio
-async def test_an_empty_list_seeds_no_store():
-    pool = FakePool()
-    assert await symbols.seed_stores(pool, "[]") == 0 and pool.inserted == []
-
-
-@pytest.mark.asyncio
-async def test_a_disabled_default_store_stays_disabled():
+async def test_a_disabled_default_store_stays_disabled(monkeypatch):
+    monkeypatch.delenv("SYMBOL_STORES", raising=False)
     pool = FakePool([row("Microsoft", "https://msdl.microsoft.com/download/symbols", enabled=False)])
-    assert await symbols.seed_stores(pool, "") == 0
+    assert await symbols.seed_stores(pool) == 0
     assert next(r for r in pool.rows if r["name"] == "Microsoft")["enabled"] is False

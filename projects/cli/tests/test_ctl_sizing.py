@@ -1,5 +1,6 @@
 """File-enrichment replicas: CPU sizing, the generated compose override, and how start/stop/clean/status use it."""
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -397,4 +398,4 @@ def test_config_key(tmp_path, checkout):
         load_config(path)
     (checkout / "nemesis.toml").write_text("[deploy]\nenrichment_replicas = 3\n")
     shown = CliRunner().invoke(cli, ["config", "show", "--project-dir", str(checkout)])
-    assert "enrichment_replicas = 3 (prod)" in shown.output
+    assert re.search(r"^deploy\.enrichment_replicas += 3 \(prod\)", shown.output, re.M)

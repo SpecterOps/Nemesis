@@ -28,9 +28,9 @@ The connectors and `submit`/`monitor` work anywhere. `nemesis start|stop|clean` 
 prod from the prebuilt images, in a deployment made by `nemesis init` (no checkout needed):
 
 ```bash
-nemesis init                # writes compose.yaml, env.example -> .env and the mounted config to ~/.local/share/nemesis
+nemesis init                # writes compose.yaml, nemesis.toml and the mounted config to ~/.local/share/nemesis
 nemesis start prod          # from any directory; pulls the images released with this CLI version
-nemesis init --upgrade      # after upgrading the CLI: replaces the files, keeps .env and the TLS certificate
+nemesis init --upgrade      # after upgrading the CLI: replaces the files, keeps nemesis.toml, the secrets and the TLS certificate
 ```
 
 See [Deploying without a checkout](#deploying-without-a-checkout).
@@ -54,11 +54,15 @@ Monitor a directory for new files and automatically submit them to Nemesis.
 - `-w, --workers`: Number of threads for initial submission
 
 ### start / stop / clean (deploying Nemesis)
-Python versions of `tools/nemesis-ctl.sh` that take the same arguments, run the same `docker compose`
-commands, and generate missing secrets in `.env` the same way, so either tool can manage a deployment.
+Python versions of `tools/nemesis-ctl.sh` that take the same arguments and run the same `docker compose` commands.
 The bash script still works but is deprecated (it prints a warning) and will be replaced by this CLI in a future
-release. One addition is CLI-only: in prod, `start` runs extra
-file-enrichment replicas on machines with enough CPUs (see below); with one replica the commands are identical.
+release. Two things differ:
+- **Configuration.** The CLI is configured by `nemesis.toml` only (see [Configuration](#configuration)); the script
+  by `.env` (from `env.example`). Both list every setting with the same defaults. The CLI keeps just its generated
+  secrets in `.env`, creating it on the first start, so both tools share the secrets of a checkout; any other setting
+  `.env` gives is not used by the CLI (`start` names the ones that differ from `nemesis.toml`).
+- **File-enrichment replicas.** In prod, `start` runs extra file-enrichment replicas on machines with enough CPUs
+  (see below); with one replica the commands are identical.
 
 ```bash
 cd projects/cli
@@ -84,24 +88,27 @@ directory or a parent, the checkout the CLI is installed from (an editable insta
 (`$XDG_DATA_HOME/nemesis`, i.e. `~/.local/share/nemesis`) once `nemesis init` has created it.
 
 #### Deploying without a checkout
-The wheel carries everything a prod deployment reads from the repo: `compose.yaml`, `env.example`, and each file
-`compose.yaml` bind-mounts (Dapr components, Traefik and Postgres config, entrypoint scripts). Only files git tracks
-are bundled, never a generated `.env` or TLS key. `nemesis init` writes them to a deployment directory:
+The wheel carries everything a prod deployment reads from the repo: `compose.yaml`, `env.example` (for its list of
+secrets), and each file `compose.yaml` bind-mounts (Dapr components, Traefik and Postgres config, entrypoint scripts).
+Only files git tracks are bundled, never a generated `.env` or TLS key. `nemesis init` writes them to a deployment
+directory, with a `nemesis.toml` (mode 0600) to edit:
 
 ```bash
-nemesis init                                   # ~/.local/share/nemesis (mode 0700); .env from env.example (0600)
+nemesis init                                   # ~/.local/share/nemesis (mode 0700)
 nemesis init --project-dir /opt/nemesis        # or anywhere else (also $NEMESIS_PROJECT_DIR)
-nemesis start prod --monitoring --llm          # the secrets and TLS certificate are generated on first start
+nemesis start prod --monitoring --llm          # the secrets (.env) and TLS certificate are generated on first start
+nemesis config show --secrets                  # the settings, and the generated login password
 ```
 
 In a deployment:
 - Only `prod` from prebuilt images works; `dev` and `--build` need a checkout.
-- The images are pinned to the release that wrote the files (`ghcr.io/specterops/nemesis/*:v2.2.3` after
-  `nemesis init` from CLI 2.2.3), so they always match them. A development build of the CLI uses `:latest`. Setting `NEMESIS_IMAGE_TAG` in `.env` or the
-  environment overrides both.
+- The images are pinned to the release that wrote the files: `nemesis init` from CLI 2.2.3 writes
+  `image_tag = "v2.2.3"` in `nemesis.toml`'s `[deploy]` table, so they always match them. A development build of the
+  CLI writes `"latest"`. Change `image_tag` (or set `$NEMESIS_IMAGE_TAG`) to run other images.
 - `start` warns when the files are from a different version than the CLI. `nemesis init --upgrade` then rewrites
-  them: `.env`, the TLS certificate and other files of your own are kept, and a bundled file you edited is saved as
-  `<name>.local` before it is replaced. There is no data migration between versions; see the release notes.
+  them, and moves `image_tag` to the new release unless you changed it: `nemesis.toml`, `.env`, the TLS certificate
+  and other files of your own are kept, and a bundled file you edited is saved as `<name>.local` before it is
+  replaced. There is no data migration between versions; see the release notes.
 
 The CLI's Docker image is built without the repo, so it has no bundle and its `nemesis init` explains that.
 
@@ -123,24 +130,33 @@ compose override under `~/.local/state/nemesis/deployments/` that `stop`, `clean
 Starting with fewer replicas removes the extra ones. Dev always runs one instance. Stop a deployment with replicas
 using `nemesis stop`: `tools/nemesis-ctl.sh stop` doesn't know about them.
 
-Defaults for the environment, profiles and `--build` can be kept in a `nemesis.toml`, so `stop` and `clean` always
-match what `start` used. `nemesis.toml.example` at the repo root shows every setting; copy it to `nemesis.toml`
-(git-ignored), or let `uv run nemesis config init` write the same file there (`--user` writes
-`~/.config/nemesis/nemesis.toml` instead). See [Configuration](#configuration) for how files, environment variables and
-flags combine; `--no-<profile>` turns off a profile a file or variable enables.
+Every setting of a deployment lives in `nemesis.toml`: how it is run (environment, profiles, `--build`, so `stop` and
+`clean` always match what `start` used), and every service setting `env.example` lists for the bash script (log
+levels, worker counts, egress allowlists, symbol stores, the object store, ...), with the same defaults.
+`nemesis.toml.example` at the repo root lists them all, uncommented; copy it to `nemesis.toml` (git-ignored), or let
+`uv run nemesis config init` write the same file there (`--user` writes `~/.config/nemesis/nemesis.toml` instead). A
+key you remove keeps its default. See [Configuration](#configuration) for how files, environment variables and flags
+combine; `--no-<profile>` turns off a profile a file or variable enables.
 
 ```toml
 [deploy]
 environment = "prod"
 profiles = ["monitoring", "llm"]
-build = false
 wait = true               # start: wait until services are healthy
-# wait_timeout = 600       # seconds
-# phoenix_enabled = true
-# enrichment_replicas = "auto"   # prod: or a count
+
+[logging]
+level = "DEBUG"
+
+[egress]
+llm = ["bedrock-runtime.us-east-1.amazonaws.com"]
+
+[secrets]
+aws_access_key_id = "..."        # secrets are generated into .env unless set here
+aws_secret_access_key = "..."
 ```
 
-`uv run nemesis config show` (with the same arguments as `start`) prints each setting and where it came from.
+`uv run nemesis config show` (with the same arguments as `start`) prints each setting and where it came from;
+`--secrets` adds the secrets, such as the generated login password.
 
 ### Configuration
 
@@ -166,9 +182,11 @@ For `start`/`stop`/`clean`/`status`/`logs`, the `nemesis.toml` files are, highes
 | `deploy.phoenix_enabled` | `PHOENIX_ENABLED` |
 | `egress.<role>`, `egress.ports` | `EGRESS_PROXY_<ROLE>_ALLOW`, `EGRESS_PROXY_ALLOWED_PORTS` (comma-separated) |
 | `symbols.stores` | `SYMBOL_STORES` (JSON) |
+| every other key | the variable `env.example` gives it (e.g. `logging.level`: `LOG_LEVEL`; lists comma-separated) |
 
 `NEMESIS_CONFIG` and `NEMESIS_PROJECT_DIR` pick the file and the checkout. An empty variable counts as unset, except
-an `EGRESS_PROXY_*_ALLOW` one, which allows nothing. A bad value fails with the file or variable named. A variable that
+for a setting that may be empty (an `EGRESS_PROXY_*_ALLOW` one allows nothing, an empty `TIKA_USE_OCR` turns OCR
+off). A bad value fails with the file or variable named. A variable that
 looks meant for Nemesis but isn't read as written gets a warning before the command runs: an old name
 (`MYTHIC_SYNC_*`), a single underscore where nested keys need `__`, the wrong case, or a near-miss typo, each with the
 name to use instead.
@@ -180,7 +198,7 @@ The connectors read their YAML file (`-c`) the same way: `NEMESIS_MYTHIC__`, `NE
 (`~/.local/state/...`).
 
 [Settings in Three Places](https://specterops.github.io/Nemesis/configuration/) maps each `nemesis.toml` key and service setting to its
-environment variable, `.env` name and Helm value.
+`.env` (and environment variable) name and Helm value.
 
 ### Connector startup checks
 

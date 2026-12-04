@@ -6,7 +6,7 @@
   4. <project dir>/nemesis.toml
   5. $XDG_CONFIG_HOME/nemesis/nemesis.toml (default ~/.config/nemesis/nemesis.toml)
   6. $XDG_CONFIG_DIRS/nemesis/nemesis.toml (default /etc/xdg/nemesis/nemesis.toml; most important first)
-  7. built-in defaults
+  7. built-in defaults: nemesis.toml.example (config.EXAMPLE_CONFIG), which sets every setting
 
 A key set in a lower layer survives a higher layer that doesn't set it. Every layer is validated on its own
 (nemesis_cli/ctl/config.py), so errors name the file or variable that holds the bad value.
@@ -15,12 +15,16 @@ A key set in a lower layer survives a higher layer that doesn't set it. Every la
 import json
 import os
 import re
+import tomllib
 from collections.abc import Mapping
+from functools import cache
 from pathlib import Path
 from typing import Any, Literal
 
+from nemesis_cli.ctl import registry
 from nemesis_cli.ctl.config import (
     EGRESS_ROLES,
+    EXAMPLE_CONFIG,
     PROJECT_CONFIG_NAME,
     STORAGE_VARIABLES,
     ConfigError,
@@ -36,8 +40,9 @@ from nemesis_cli.settings_base import FLAG, Layer, LayeredSettings
 from pydantic import Field, PrivateAttr
 
 # Settings and the environment variable that sets each one (nemesis.toml table and key, and how its value is read).
-# The EGRESS_PROXY_*, PHOENIX_ENABLED and SYMBOL_STORES names are the ones Compose and tools/nemesis-ctl.sh use.
-_BOOL, _INT, _TEXT, _LIST, _JSON = "bool", "int", "text", "list", "json"
+# The EGRESS_PROXY_*, PHOENIX_ENABLED, SYMBOL_STORES and service setting names are the ones Compose and
+# tools/nemesis-ctl.sh use.
+_BOOL, _INT, _TEXT, _LIST, _JSON, _SERVICE = "bool", "int", "text", "list", "json", "service"
 ENV_VARS: dict[str, tuple[str, str, str]] = {
     "NEMESIS_ENVIRONMENT": ("deploy", "environment", _TEXT),
     "NEMESIS_PROFILES": ("deploy", "profiles", _LIST),
@@ -50,10 +55,13 @@ ENV_VARS: dict[str, tuple[str, str, str]] = {
     "EGRESS_PROXY_ALLOWED_PORTS": ("egress", "ports", _LIST),
     "SYMBOL_STORES": ("symbols", "stores", _JSON),
     **{name: ("storage", key, _TEXT) for key, name in STORAGE_VARIABLES.items()},
+    **{s.env: (s.table, s.key, _SERVICE) for s in registry.SETTINGS},
 }
-# Empty means "nothing allowed" for an allowlist (as Compose and the egress proxy read it); for the others it means
-# unset, like an empty variable in .env
-_EMPTY_IS_A_VALUE = {name for name, (table, _key, _kind) in ENV_VARS.items() if table == "egress"}
+# Empty means "nothing allowed" for an allowlist (as Compose and the egress proxy read it), and is a value for the
+# service settings that may be empty (TIKA_USE_OCR: off); for the others it means unset, like an empty variable in .env
+_EMPTY_IS_A_VALUE = {name for name, (table, _key, _kind) in ENV_VARS.items() if table == "egress"} | {
+    s.env for s in registry.SETTINGS if s.empty_ok or (s.kind == registry.BOOL and s.false_value == "")
+}
 _TRUE, _FALSE = ("true", "1", "yes"), ("false", "0", "no")
 
 
@@ -72,6 +80,8 @@ class DeploySettings(LayeredSettings):
     egress_ports: list[int] | None = None
     symbol_stores: list[dict[str, Any]] | None = None
     storage: dict[str, str] = Field(default_factory=dict)
+    service: dict[str, Any] = Field(default_factory=dict)
+    secrets: dict[str, str] = Field(default_factory=dict)
 
     _sources: dict[str, str] = PrivateAttr(default_factory=dict)
     _files: list[Path] = PrivateAttr(default_factory=list)
@@ -92,11 +102,17 @@ class DeploySettings(LayeredSettings):
         return ", ".join(str(f) for f in self._files) or None
 
     def source_of(self, key: str) -> str:
-        return self._sources.get(key, "default")
+        return self._sources.get(key, DEFAULT)
 
 
 def _parse(name: str, value: str, kind: str) -> object:
     """An environment variable's value as its nemesis.toml type (errors name the variable)."""
+    if kind == _SERVICE:
+        try:
+            return registry.parse(registry.BY_ENV[name], value)
+        except ValueError:
+            setting = registry.BY_ENV[name]
+            raise ConfigError(f"${name} is not a valid {setting.kind} ({setting.name}), got '{value}'") from None
     if kind == _BOOL:
         if name == "PHOENIX_ENABLED" and value not in ("true", "false"):
             # As tools/nemesis-ctl.sh reads it
@@ -141,6 +157,19 @@ def file_layer(cfg: DeployConfig) -> Layer:
     return (str(cfg.source), cfg.layer_values())
 
 
+DEFAULT = "default"
+
+
+@cache
+def _defaults() -> DeployConfig:
+    return validate_tables(tomllib.loads(EXAMPLE_CONFIG), "nemesis.toml.example", Path.cwd())
+
+
+def default_layer() -> Layer:
+    """The built-in defaults: every setting, as nemesis.toml.example (and env.example) give it."""
+    return (DEFAULT, _defaults().layer_values())
+
+
 def load_effective_config(
     config_path: Path | None,
     project_dir: Path | None,
@@ -165,7 +194,7 @@ def load_effective_config(
     if explicit is not None:
         files.append(explicit)
 
-    layers = [*(file_layer(cfg) for cfg in files), *environment_layers(environ)]
+    layers = [default_layer(), *(file_layer(cfg) for cfg in files), *environment_layers(environ)]
     flag_values = {key: value for key, value in (flags or {}).items() if value is not None}
     settings, sources = DeploySettings.from_layers(layers, flag_values)
     settings._sources = sources
@@ -173,4 +202,12 @@ def load_effective_config(
     return settings, project
 
 
-__all__ = ["FLAG", "ENV_VARS", "DeploySettings", "environment_layers", "load_effective_config"]
+__all__ = [
+    "DEFAULT",
+    "FLAG",
+    "ENV_VARS",
+    "DeploySettings",
+    "default_layer",
+    "environment_layers",
+    "load_effective_config",
+]

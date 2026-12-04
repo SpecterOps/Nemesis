@@ -165,11 +165,6 @@ check_required_settings() {
   fi
 }
 
-# The names of the settings COMPOSE_FILE requires (for `stop`/`clean` placeholders), space-separated.
-required_compose_names() {
-  required_compose_settings "$1" | sed 's/:$//' | sort -u | tr '\n' ' '
-}
-
 # Percent-encode a value for the user or password part of a URL (bytes, so UTF-8 works too).
 url_encode() {
   local LC_ALL=C value=$1 out="" char code hex i
@@ -303,19 +298,29 @@ export_nemesis_login() {
   export "NEMESIS_LOGIN_HTPASSWD=${user}:${hash}"
 }
 
+# stop/clean: throwaway values for the required settings that have none (compose interpolates the whole file even for
+# `down`). Takes required_compose_settings' entries: NAME: must not be empty, NAME (${NAME?...}) must only be present.
+# Usage: export_placeholders_for_compose_down ENV_FILE ENTRY...
 export_placeholders_for_compose_down() {
-  local env_file=$1 name value
+  local env_file=$1 entry name
   shift
-  for name in "$@"; do
-    [ -n "${!name:-}" ] && continue
-    value=""
-    [ -f "$env_file" ] && value="$(env_file_value "$env_file" "$name")"
-    [ -n "$value" ] && continue
-    # A port must still parse as one (compose checks published ports even for `down`)
-    if [[ "$name" == *_PORT ]]; then
-      export "${name}=0"
+  for entry in "$@"; do
+    name="${entry%:}"
+    if [[ "$entry" == *: ]]; then
+      [ -n "${!name:-}" ] && continue
+      [ -f "$env_file" ] && [ -n "$(env_file_value "$env_file" "$name")" ] && continue
     else
-      export "${name}=unused-by-compose-down"
+      [ -n "${!name+x}" ] && continue
+      [ -f "$env_file" ] && grep -qE "^[[:space:]]*${name}=" "$env_file" && continue
     fi
+    # Ports, CPU and memory limits must still parse (compose checks them even for `down`)
+    case "$name" in
+      *_PORT) export "${name}=0" ;;
+      *_CPUS) export "${name}=1" ;;
+      *_MEMORY) export "${name}=1g" ;;
+      # A volume source: the named volume compose.yaml declares for it
+      MOUNTED_CONTAINER_PATH) export "${name}=empty-mounted-containers" ;;
+      *) export "${name}=unused-by-compose-down" ;;
+    esac
   done
 }

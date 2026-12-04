@@ -161,7 +161,7 @@ else
   # `down` still interpolates the compose file, so supply throwaway values for the required settings that
   # .env doesn't have.
   # shellcheck disable=SC2046  # one name per word
-  export_placeholders_for_compose_down .env $(required_compose_names compose.yaml)
+  export_placeholders_for_compose_down .env $(required_compose_settings compose.yaml)
 fi
 
 # --- Build Command ---
@@ -180,12 +180,13 @@ fi
 
 if [ "$LLM" = "true" ]; then
   DOCKER_CMD+=("--profile" "llm")
-  # Checked on start only: stop/clean supply a throwaway value for every required setting .env lacks
-  if [ "$ACTION" = "start" ] && [ -n "${PHOENIX_ENABLED:-}" ] && [ "$PHOENIX_ENABLED" != "true" ] && [ "$PHOENIX_ENABLED" != "false" ]; then
-    echo "Error: PHOENIX_ENABLED must be 'true' or 'false', got '$PHOENIX_ENABLED'." >&2
+  # PHOENIX_ENABLED comes from the environment or .env, like every setting; checked on start only (stop/clean supply
+  # a throwaway value for every required setting .env lacks)
+  phoenix_enabled="${PHOENIX_ENABLED:-$(env_file_value .env PHOENIX_ENABLED)}"
+  if [ "$ACTION" = "start" ] && [ "$phoenix_enabled" != "true" ] && [ "$phoenix_enabled" != "false" ]; then
+    echo "Error: PHOENIX_ENABLED must be 'true' or 'false', got '$phoenix_enabled'." >&2
     exit 1
   fi
-  ENV_VARS+=("PHOENIX_ENABLED=${PHOENIX_ENABLED:-true}")
 fi
 
 if [ "$STORAGE_SEAWEEDFS" = "true" ]; then

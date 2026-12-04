@@ -9,6 +9,7 @@ In general, we recommend that people use the `./tools/nemesis-ctl.sh` script to 
 cp env.example .env
 vim .env
 ```
+Every setting in `.env` is required (compose refuses to start without one, naming it); keep each line, changing only its value.
 
 ### Step 2 - Pull and start the images
 
@@ -81,6 +82,7 @@ The easiest method to build + run dev images is to just use the `dev` target ins
 cp env.example .env
 vim .env
 ```
+Every setting in `.env` is required (compose refuses to start without one, naming it); keep each line, changing only its value.
 
 ### Step 2 - Build base images
 ```bash

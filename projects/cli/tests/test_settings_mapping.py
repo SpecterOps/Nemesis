@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from nemesis_cli.ctl import envfile
+from nemesis_cli.ctl import envfile, registry
 from nemesis_cli.ctl.settings import ENV_VARS
 
 REPO = Path(__file__).resolve().parents[3]
@@ -104,6 +104,14 @@ def test_service_rows(row):
     helm_default = _helm_value(helm)
     if default:
         assert str(helm_default) == default, f"{helm}: Helm's default is {helm_default!r}"
+    # The nemesis.toml key that sets the .env variable (for the CLI)
+    toml_key = _code(row[5])
+    if dotenv and dotenv != "PHOENIX_ENABLED":
+        assert toml_key == registry.BY_ENV[dotenv].name, f"{dotenv} is set by {registry.BY_ENV[dotenv].name}"
+    elif dotenv == "PHOENIX_ENABLED":
+        assert toml_key == "deploy.phoenix_enabled"
+    else:
+        assert toml_key == ""
 
 
 def test_a_missing_helm_value_is_caught():

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from nemesis_cli.ctl import envfile
 
 REPO = Path(__file__).resolve().parents[3]
 COMPOSE = REPO / "compose.yaml"
@@ -117,7 +118,8 @@ def test_slow_consumers_prefetch_only_what_they_can_work_on():
     prefetch = {name: int(meta["prefetchcount"]) for name, meta in _compose_components().items()}
     services = yaml.safe_load(COMPOSE.read_text())["services"]
     env = services["titus-scanner"]["environment"]
-    bulk = next(e for e in env if e.startswith("BULK_MAX_MESSAGES=")).split(":-", 1)[1].split("}", 1)[0]
+    assert "BULK_MAX_MESSAGES=${BULK_MAX_MESSAGES:?BULK_MAX_MESSAGES must be set}" in env
+    bulk = envfile.env_file_value(COMPOSE.parent / "env.example", "BULK_MAX_MESSAGES")  # its value
     # Titus acks a bulk batch only when all of it is scanned: hold one batch at a time
     assert prefetch["titus"] == int(bulk) <= 10
     # dotnet-service decompiles one assembly at a time

@@ -39,8 +39,10 @@ class PdbCacheSettings(ServiceSettings):
 
 class SymbolSettings(ServiceSettings):
     symbol_max_pdb_mb: PositiveInt = 1024
-    # JSON list of stores to seed; empty: Microsoft's public store, "[]": none (parsed by symbols.seed_stores)
-    symbol_stores: str = ""
+    # JSON list of stores to seed (parsed by symbols.seed_stores); empty or "[]": none
+    symbol_stores: str = (
+        '[{"name": "Microsoft", "url": "https://msdl.microsoft.com/download/symbols", "enabled": true, "priority": 10}]'
+    )
 
 
 class KunaSettings(ServiceSettings):

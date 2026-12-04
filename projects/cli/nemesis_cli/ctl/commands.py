@@ -6,13 +6,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import click
+from nemesis_cli.ctl import envfile, registry
 from nemesis_cli.ctl.compose import (
     DEFAULT_WAIT_TIMEOUT,
     Controller,
     CtlError,
     Deployment,
     ordered_profiles,
-    resolve_phoenix_enabled,
 )
 from nemesis_cli.ctl.config import (
     CONFIG_ENVVAR,
@@ -24,18 +24,17 @@ from nemesis_cli.ctl.config import (
     PROJECT_DIR_ENVVAR,
     STORAGE_VARIABLES,
     ConfigError,
-    egress_environment,
+    settings_environment,
     user_config_path,
 )
 from nemesis_cli.ctl.deploy import (
-    IMAGE_TAG_ENVVAR,
     DeployError,
     default_deployment_dir,
     image_tag,
     init_deployment,
     load_bundle,
 )
-from nemesis_cli.ctl.settings import FLAG, DeploySettings, load_effective_config
+from nemesis_cli.ctl.settings import DEFAULT, FLAG, DeploySettings, load_effective_config
 from nemesis_cli.ctl.sizing import AUTO, REPLICAS_ENVVAR, SizingError, parse_replicas
 from nemesis_cli.version import cli_version
 
@@ -111,11 +110,7 @@ def _resolve(
         )
     except ConfigError as e:
         raise click.ClickException(str(e)) from e
-    if cfg.environment is None:
-        raise click.UsageError(
-            f"Missing ENVIRONMENT ({' or '.join(ENVIRONMENTS)}); pass it, set $NEMESIS_ENVIRONMENT or set "
-            f"deploy.environment in {PROJECT_CONFIG_NAME}."
-        )
+    assert cfg.environment is not None  # the defaults set it
     profiles = set(cfg.profiles)
     for name, enabled in profile_flags.items():
         if enabled is True:
@@ -140,21 +135,26 @@ def _run(r: Resolved, dry_run: bool, action: Callable[[Controller], object]) -> 
         raise click.ClickException(str(e)) from e
 
 
+def _symbols_allow_from_stores(cfg: DeploySettings) -> bool:
+    """Symbol stores configured, but not the symbols role's allowlist: allow exactly the enabled stores' hosts."""
+    return cfg.source_of("egress_allow.symbols") == DEFAULT and cfg.source_of("symbol_stores") != DEFAULT
+
+
+def _settings_env(cfg: DeploySettings) -> dict[str, str]:
+    return settings_environment(cfg, os.environ, symbols_allow_from_stores=_symbols_allow_from_stores(cfg))
+
+
 def _deployment(r: Resolved, build: bool, wait: bool = False, replicas: int | None = None) -> Deployment:
-    try:
-        phoenix = resolve_phoenix_enabled(os.environ, r.cfg.phoenix_enabled) if "llm" in r.profiles else True
-    except CtlError as e:
-        raise click.ClickException(str(e)) from e
     timeout = r.cfg.wait_timeout or DEFAULT_WAIT_TIMEOUT
     return Deployment(
         r.environment,
         r.profiles,
         build,
-        phoenix,
         wait=wait,
         wait_timeout=timeout,
         enrichment_replicas=replicas,
-        egress_env=egress_environment(r.cfg, os.environ),
+        settings_env=_settings_env(r.cfg),
+        secrets=dict(r.cfg.secrets),
     )
 
 
@@ -308,8 +308,19 @@ def config_group():
 @_profile_options
 @_location_options
 @_start_options
+@click.option("--secrets", "show_secrets", is_flag=True, help="Also print the secrets (the login password, ...).")
 def config_show(
-    environment, monitoring, jupyter, llm, config_path, project_dir, build, wait, wait_timeout, enrichment_replicas
+    environment,
+    monitoring,
+    jupyter,
+    llm,
+    config_path,
+    project_dir,
+    build,
+    wait,
+    wait_timeout,
+    enrichment_replicas,
+    show_secrets,
 ):
     """Show the settings `start` would use with these flags, and where each one came from (a flag, an environment
     variable, a file, or the default)."""
@@ -331,40 +342,49 @@ def config_show(
         cfg.profiles = profiles
         cfg.sources["profiles"] = FLAG
 
-    def line(name: str, value: object, key: str | None = None, width: int = 15) -> None:
+    def line(name: str, value: object, key: str | None = None, width: int = 36) -> None:
         source = cfg.source_of(key) if key else None
-        click.echo(f"{name:<{width}} = {value}" + (f"  (from: {source})" if source and source != "default" else ""))
+        click.echo(f"{name:<{width}} = {value}" + (f"  (from: {source})" if source and source != DEFAULT else ""))
 
     line("project_dir", project)
-    line("config files", cfg.source or "(none found)")
-    line("environment", cfg.environment or "(not set: pass dev or prod)", "environment")
-    line("profiles", ", ".join(cfg.profiles) or "(none)", "profiles")
-    line("build", bool(cfg.build), "build")
-    line("wait", bool(cfg.wait), "wait")
-    line("wait_timeout", f"{cfg.wait_timeout or DEFAULT_WAIT_TIMEOUT}s", "wait_timeout")
-    line(
-        "phoenix_enabled", "(default: true)" if cfg.phoenix_enabled is None else cfg.phoenix_enabled, "phoenix_enabled"
-    )
+    line("config files", cfg.source or "(none found: the defaults)")
+    line("deploy.environment", cfg.environment, "environment")
+    line("deploy.profiles", ", ".join(cfg.profiles) or "(none)", "profiles")
+    line("deploy.build", bool(cfg.build), "build")
+    line("deploy.wait", bool(cfg.wait), "wait")
+    line("deploy.wait_timeout", f"{cfg.wait_timeout or DEFAULT_WAIT_TIMEOUT}s", "wait_timeout")
+    line("deploy.phoenix_enabled", bool(cfg.phoenix_enabled), "phoenix_enabled")
     replicas = AUTO if cfg.enrichment_replicas is None else cfg.enrichment_replicas
-    line("enrichment_replicas", f"{replicas} (prod)", "enrichment_replicas")
+    line("deploy.enrichment_replicas", f"{replicas} (prod)", "enrichment_replicas")
+    allow_from_stores = _symbols_allow_from_stores(cfg)
     for role in EGRESS_ROLES:
-        if role in cfg.egress_allow:
-            line(f"egress.{role}", ", ".join(cfg.egress_allow[role]) or "(nothing)", f"egress_allow.{role}", 16)
+        hosts = cfg.egress_allow.get(role, [])
+        if role == "symbols" and allow_from_stores:
+            line("egress.symbols", ", ".join(_settings_env(cfg).get("EGRESS_PROXY_SYMBOLS_ALLOW", "").split(","))
+                 + " (the enabled stores' hosts)", "symbol_stores")  # fmt: skip
         else:
-            line(f"egress.{role}", f"(not set: Compose's default, or .env EGRESS_PROXY_{role.upper()}_ALLOW)", width=16)
-    if cfg.egress_ports is not None:
-        line("egress.ports", ", ".join(str(p) for p in cfg.egress_ports), "egress_ports", 16)
-    if cfg.symbol_stores is None:
-        line("symbols.stores", "(not set: the decompiler service's default, or .env SYMBOL_STORES)")
-    else:
-        for store in cfg.symbol_stores:
-            state = "enabled" if store.get("enabled", False) else "disabled"
-            line("symbols.stores", f"{store['name']}: {store['url']} ({state})", "symbol_stores")
-    for key, name in STORAGE_VARIABLES.items():
-        if key in cfg.storage:
-            line(f"storage.{key}", cfg.storage[key], f"storage.{key}")
-        else:
-            line(f"storage.{key}", f"(not set: .env {name})")
+            line(f"egress.{role}", ", ".join(hosts) or "(nothing)", f"egress_allow.{role}")
+    line("egress.ports", ", ".join(str(p) for p in cfg.egress_ports or []), "egress_ports")
+    for store in cfg.symbol_stores or []:
+        state = "enabled" if store.get("enabled", False) else "disabled"
+        line("symbols.stores", f"{store['name']}: {store['url']} ({state})", "symbol_stores")
+    if not cfg.symbol_stores:
+        line("symbols.stores", "(none)", "symbol_stores")
+    for key in STORAGE_VARIABLES:
+        line(f"storage.{key}", cfg.storage.get(key, ""), f"storage.{key}")
+    for setting in registry.SETTINGS:
+        value = cfg.service.get(setting.env)
+        shown = registry.render(setting, value) if value is not None else "(not set)"
+        line(setting.name, shown if shown != "" else '""', f"service.{setting.env}")
+    if show_secrets:
+        env_file = project / ".env"
+        for name in registry.SECRETS:
+            if name in cfg.secrets:
+                line(f"secrets.{name.lower()}", cfg.secrets[name], f"secrets.{name}")
+            else:
+                value = envfile.env_file_value(env_file, name)
+                generated = value and not envfile.RANDOM_PLACEHOLDER.search(value)
+                line(f"secrets.{name.lower()}", value if generated else "(generated on the first start)")
 
 
 @config_group.command("init")
@@ -400,9 +420,10 @@ def config_init(user_level, force, project_dir):
 def init(project_dir, upgrade):
     """Set up a deployment directory, so start/stop/clean/status/logs work without a Nemesis checkout.
 
-    It holds compose.yaml, env.example and the config files the services mount, from this CLI's release; .env and
-    the TLS certificate are created there too. Such a deployment runs prod from the prebuilt images, pinned to the
-    same release; dev and --build need a checkout. (`nemesis config init` is different: it writes a nemesis.toml.)
+    It holds compose.yaml, the config files the services mount and a nemesis.toml to edit, from this CLI's release
+    (its deploy.image_tag pins the images to the same release); the generated secrets (.env) and the TLS certificate
+    are created there on the first start. Such a deployment runs prod from the prebuilt images; dev and --build need a
+    checkout.
     """
     target = (project_dir or default_deployment_dir()).expanduser().resolve()
     version = cli_version()
@@ -418,12 +439,12 @@ def init(project_dir, upgrade):
         click.echo(f"  Kept your changed copy as {target / backup}")
     tag = image_tag(version)
     click.echo(
-        f"  Images: ghcr.io/specterops/nemesis/*:{tag}"
+        f"  Images: ghcr.io/specterops/nemesis/*:{tag} (deploy.image_tag)"
         if tag
-        else f"  Images: :latest (development build; set {IMAGE_TAG_ENVVAR} in .env to pin them)"
+        else "  Images: :latest (a development build; set deploy.image_tag in nemesis.toml to pin them)"
     )
-    if result.env_created:
-        click.echo(f"\nReview {target / '.env'} (copied from env.example), then start Nemesis:")
+    if result.config_created:
+        click.echo(f"\nReview {target / PROJECT_CONFIG_NAME}, then start Nemesis:")
     else:
         click.echo("\nStart Nemesis with:")
     location = "" if project_dir is None else f" --project-dir {target}"

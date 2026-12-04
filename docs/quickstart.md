@@ -35,7 +35,9 @@ cp env.example .env
 ```
 Then review the values in the `.env` file with a text editor.
 
-`.env` holds every setting Nemesis uses, each explained in the file. There are no hidden defaults: every setting that isn't commented out must be set (the start script refuses to start without one, naming it), and its value is the one Nemesis uses. The Nemesis login is the user in `NEMESIS_USER` (`nemesis`) with the password in `NEMESIS_PASSWORD`.
+(With the [`nemesis` CLI](cli.md) you never edit `.env`: `nemesis init` writes a `nemesis.toml` listing the same settings, with the same defaults, and keeps only the generated secrets in `.env`; `nemesis config show --secrets` prints them.)
+
+`.env` holds every setting Nemesis uses, each explained in the file. There are no hidden defaults: every setting in it must be set (the start script refuses to start without one, naming it), and its value is the one Nemesis uses. The Nemesis login is the user in `NEMESIS_USER` (`nemesis`) with the password in `NEMESIS_PASSWORD`.
 
 There are no default passwords either: the passwords and secrets in `env.example` (PostgreSQL, RabbitMQ, SeaweedFS, Hasura, the Nemesis login, the Dapr API token, ...) are `<32_CHAR_RANDOM_STRING>` placeholders, which `./tools/nemesis-ctl.sh` replaces with random values on the first start and saves in `.env`. Read them back from `.env` when you need one (e.g. `NEMESIS_PASSWORD` to log in, `RABBITMQ_PASSWORD` for the RabbitMQ UI).
 

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from nemesis_cli.ctl import sizing
+from nemesis_cli.ctl import envfile, sizing
 from nemesis_cli.ctl.config import MICROSOFT_SYMBOL_SHARDS
 
 REPO = Path(__file__).resolve().parents[3]
@@ -325,15 +325,21 @@ def test_egress_proxy_is_hardened():
     assert svc["logging"]["driver"] == "json-file"
     assert any(t.startswith("/run/vey-proxy:") for t in svc["tmpfs"])
     env = _env(svc)
-    # Nothing allowed for LiteLLM and Apprise until configured; PyPI for Jupyter; Titus only with validation on
-    assert env["EGRESS_PROXY_LLM_ALLOW"] == "${EGRESS_PROXY_LLM_ALLOW:-}"
-    assert env["EGRESS_PROXY_ALERTING_ALLOW"] == "${EGRESS_PROXY_ALERTING_ALLOW:-}"
-    assert env["EGRESS_PROXY_JUPYTER_ALLOW"] == "${EGRESS_PROXY_JUPYTER_ALLOW-pypi.org,files.pythonhosted.org}"
-    # Microsoft's public symbol store (enabled by default) and exactly the Azure blob shards it redirects downloads to
-    # ($$: a literal $ for Compose), the same as the entrypoint's own default
-    shards = MICROSOFT_SYMBOL_SHARDS.replace("$", "$$")
-    assert env["EGRESS_PROXY_SYMBOLS_ALLOW"] == "${EGRESS_PROXY_SYMBOLS_ALLOW-msdl.microsoft.com," + shards + "}"
-    assert env["ENABLE_VALIDATION"] == "${ENABLE_VALIDATION:-false}"
+    # The allowlists come from env.example (compose has no defaults; an empty list allows nothing): nothing for
+    # LiteLLM and Apprise until configured; PyPI for Jupyter; Titus only with validation on
+    for role in ("LLM", "ALERTING", "JUPYTER", "SYMBOLS", "TITUS", "STORAGE"):
+        name = f"EGRESS_PROXY_{role}_ALLOW"
+        assert env[name] == f"${{{name}?{name} must be set}}"
+    example = REPO / "env.example"
+    assert envfile.env_file_value(example, "EGRESS_PROXY_LLM_ALLOW") == ""
+    assert envfile.env_file_value(example, "EGRESS_PROXY_ALERTING_ALLOW") == ""
+    assert envfile.env_file_value(example, "EGRESS_PROXY_JUPYTER_ALLOW") == "pypi.org,files.pythonhosted.org"
+    # Microsoft's public symbol store (enabled by default) and exactly the Azure blob shards it redirects downloads to,
+    # the same as the entrypoint's own default
+    assert (
+        envfile.env_file_value(example, "EGRESS_PROXY_SYMBOLS_ALLOW") == "msdl.microsoft.com," + MICROSOFT_SYMBOL_SHARDS
+    )
+    assert env["ENABLE_VALIDATION"] == "${ENABLE_VALIDATION:?ENABLE_VALIDATION must be set}"
     for role in ("LLM", "ALERTING", "TITUS", "JUPYTER"):
         assert env[f"EGRESS_PROXY_{role}_PASSWORD"].startswith(f"${{EGRESS_PROXY_{role}_PASSWORD:?"), role
 
@@ -484,8 +490,12 @@ def test_titus_has_no_internet_by_default():
     """Titus secret validation is off, and even when it is turned on its allowlist starts empty."""
     root = Path(__file__).resolve().parents[3]
     compose_text = (root / "compose.yaml").read_text()
-    assert "EGRESS_PROXY_TITUS_ALLOW: ${EGRESS_PROXY_TITUS_ALLOW:-}\n" in compose_text
-    assert "ENABLE_VALIDATION=${ENABLE_VALIDATION:-false}" in compose_text
+    assert (
+        "EGRESS_PROXY_TITUS_ALLOW: ${EGRESS_PROXY_TITUS_ALLOW?EGRESS_PROXY_TITUS_ALLOW must be set}\n" in compose_text
+    )
+    assert "ENABLE_VALIDATION=${ENABLE_VALIDATION:?ENABLE_VALIDATION must be set}" in compose_text
+    assert envfile.env_file_value(root / "env.example", "EGRESS_PROXY_TITUS_ALLOW") == ""
+    assert envfile.env_file_value(root / "env.example", "ENABLE_VALIDATION") == "false"
     for entrypoint in ("infra/egress-proxy/entrypoint.sh", "k8s/helm/nemesis/files/egress-proxy-entrypoint.sh"):
         assert '"titus:EGRESS_PROXY_TITUS_PASSWORD:EGRESS_PROXY_TITUS_ALLOW:" \\' in (root / entrypoint).read_text()
     values = (root / "k8s/helm/nemesis/values.yaml").read_text()
@@ -582,7 +592,7 @@ def test_compose_accepts_the_teardown_placeholders(tmp_path):
     from nemesis_cli.ctl import envfile
 
     required = envfile.required_compose_settings(COMPOSE)
-    placeholders = envfile.placeholders_for_compose_down(tmp_path / "missing.env", sorted(required), {})
+    placeholders = envfile.placeholders_for_compose_down(tmp_path / "missing.env", required, {})
     env_file = tmp_path / "placeholders.env"
     env_file.write_text("".join(f"{k}={v}\n" for k, v in placeholders.items()))
     profiles = ["--profile", "monitoring", "--profile", "jupyter", "--profile", "llm", "--profile", "seaweedfs"]

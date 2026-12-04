@@ -49,14 +49,15 @@ One run per file and backend at a time: another request gets 409 until the place
 ## Symbol stores
 
 SYMSRV-layout HTTP(S) stores in the `symbol_stores` table, one row per store, edited on the Settings page and seeded
-at startup from `SYMBOL_STORES` (a JSON list; existing rows are never overwritten). By default (`SYMBOL_STORES` unset or
-empty) that is Microsoft's public store, enabled, with `msdl.microsoft.com` and the Azure blob shards it redirects
-downloads to on the default allowlist (a regex matching exactly the shards that exist, `vsblobprodscussu1shard1`-`24`
-and `vsblobprodscussu5shard1`-`90`; a new shard shows as "blocked: add <host>" and needs the regex widened); disable it on the Settings page to stop querying it (deleting it brings
-it back at the next start), or set `SYMBOL_STORES="[]"`. A store listed in `SYMBOL_STORES` is disabled unless
-`"enabled": true`: querying a store tells it the PDB name and GUID/age of the binary. Requests go out through the egress proxy (role
-`symbols`): a store host must be on `EGRESS_PROXY_SYMBOLS_ALLOW`, or the store shows "blocked by egress proxy" on the
-Settings page.
+at startup from `SYMBOL_STORES` (a JSON list; existing rows are never overwritten; empty or `[]`: none). Its default
+(env.example, nemesis.toml.example's `[symbols] stores`, Helm's `decompilerService.env.symbolStores` and the code) is
+Microsoft's public store, enabled, with `msdl.microsoft.com` and the Azure blob shards it redirects downloads to on the
+default symbols allowlist (a regex matching exactly the shards that exist, `vsblobprodscussu1shard1`-`24` and
+`vsblobprodscussu5shard1`-`90`; a new shard shows as "blocked: add <host>" and needs the regex widened). Disable it on
+the Settings page to stop querying it (deleting it brings it back at the next start), or set `SYMBOL_STORES="[]"`
+(`stores = []`). A store is disabled unless `"enabled": true`: querying a store tells it the PDB name and GUID/age of
+the binary. Requests go out through the egress proxy (role `symbols`): a store host must be on
+`EGRESS_PROXY_SYMBOLS_ALLOW` (`[egress] symbols`), or the store shows "blocked by egress proxy" on the Settings page.
 
 ## PDB cache
 
@@ -90,6 +91,6 @@ The Decompile button lists every configured backend; one that isn't installed is
 | `DECOMPILER_JOBS` | `2` | decompiler worker processes per run |
 | `DECOMPILER_MAX_FUNCTION_SECONDS` | `60` | per function (kuna) |
 | `DECOMPILER_MAX_FUNCTION_MEMORY_MB` | unset | per function (kuna; default follows the cgroup limit) |
-| `SYMBOL_STORES` | empty: Microsoft's, enabled | stores to seed, e.g. `[{"name": "Microsoft", "url": "https://msdl.microsoft.com/download/symbols", "enabled": true, "priority": 10}]` |
+| `SYMBOL_STORES` | `[{"name": "Microsoft", "url": "https://msdl.microsoft.com/download/symbols", "enabled": true, "priority": 10}]` | stores to seed (empty or `[]`: none) |
 | `SYMBOL_MAX_PDB_MB` | `1024` | largest PDB downloaded |
 | `DECOMPILER_PDB_CACHE_MB` | `4096` | the PDB cache's size (`0`: no cache) |

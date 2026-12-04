@@ -1,7 +1,9 @@
 """`nemesis start/stop/clean` and tools/nemesis-ctl.sh must make the same docker calls and leave the same .env.
 
 Both run against a scratch copy of the repo's tools/ with a stub `docker` on PATH that records each call
-and the environment variables compose would interpolate.
+and the value compose would interpolate for each variable (the environment's, else .env's). The script reads its
+settings from .env, the CLI from nemesis.toml (its defaults are env.example's values): a test that changes a setting
+gives the script a .env line and the CLI the same value in nemesis.toml.
 """
 
 import os
@@ -48,6 +50,19 @@ RECORDED_VARS = [
     "S3_PROXY_URL",
     "EGRESS_PROXY_STORAGE_ALLOW",
     "EGRESS_PROXY_STORAGE_PORTS",
+    # Settings: the CLI passes nemesis.toml's (its defaults here), the script leaves .env's to compose
+    "LOG_LEVEL",
+    "NEMESIS_IMAGE_TAG",
+    "NEMESIS_USER",
+    "SYMBOL_STORES",
+    "EGRESS_PROXY_SYMBOLS_ALLOW",
+    "EGRESS_PROXY_JUPYTER_ALLOW",
+    "EGRESS_PROXY_ALLOWED_PORTS",
+    "TIKA_USE_OCR",
+    "PII_DETECTION_THRESHOLD",
+    "DISABLED_RULES",
+    "AWS_ACCESS_KEY_ID",
+    "STORAGE_BACKEND",
 ]
 
 STUB_DOCKER = (
@@ -55,10 +70,20 @@ STUB_DOCKER = (
 if [ "$1" = volume ]; then
   [ "${STUB_VOLUME_EXISTS:-false}" = true ] && exit 0 || exit 1
 fi
+# The value compose sees: the environment's, else .env's (unquoted), else <unset>
+value() {
+  if [ -n "${!1+x}" ]; then printf '%s' "${!1}"; return; fi
+  local line
+  line=$(grep -E "^$1=" .env 2>/dev/null | tail -n 1)
+  [ -n "$line" ] || { printf '<unset>'; return; }
+  line=${line#*=}
+  case "$line" in \\"*\\") line=${line:1:-1} ;; \\'*\\') line=${line:1:-1} ;; esac
+  printf '%s' "$line"
+}
 {
   printf 'docker'; printf ' %q' "$@"; printf '\\n'
 """
-    + "".join(f'  printf "  {v}=%q\\n" "${{{v}-<unset>}}"\n' for v in RECORDED_VARS)
+    + "".join(f'  printf "  {v}=%q\\n" "$(value {v})"\n' for v in RECORDED_VARS)
     + """} >> "$STUB_LOG"
 exit "${STUB_EXIT:-0}"
 """
@@ -83,6 +108,7 @@ def make_checkout(root: Path, env_content: str | None) -> Path:
     shutil.copy(REPO / "tools" / "lib" / "tls_cert.sh", root / "tools" / "lib")
     # The start scripts check .env against the settings compose.yaml requires
     shutil.copy(REPO / "compose.yaml", root)
+    shutil.copy(REPO / "env.example", root)
     gen = root / "tools" / "generate-version.sh"
     gen.write_text('#!/bin/bash\necho "{}" > "$1"\n')
     (root / "compose.base.yaml").write_text("")
@@ -116,10 +142,27 @@ def mask_secrets(text: str, mask_logins: bool = True) -> str:
     return re.sub(r"(\\?\$apr1\\?\$)[0-9a-f]{8}(\\?\$)[./0-9A-Za-z]{22}", r"\1<salt>\2<hash>", text)
 
 
-def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, mask_logins=True):
+# The recorded variables that are settings (the CLI passes nemesis.toml's; the script supplies placeholders for
+# stop/clean when .env lacks them)
+SETTING_VARS = {
+    "LOG_LEVEL", "NEMESIS_IMAGE_TAG", "NEMESIS_USER", "SYMBOL_STORES", "EGRESS_PROXY_SYMBOLS_ALLOW",
+    "EGRESS_PROXY_JUPYTER_ALLOW", "EGRESS_PROXY_ALLOWED_PORTS", "TIKA_USE_OCR", "PII_DETECTION_THRESHOLD",
+    "DISABLED_RULES", "AWS_ACCESS_KEY_ID", "STORAGE_BACKEND", "PHOENIX_ENABLED", "EGRESS_PROXY_STORAGE_ALLOW",
+    "EGRESS_PROXY_STORAGE_PORTS",
+}  # fmt: skip
+
+
+def without_settings(calls: str) -> str:
+    return "\n".join(line for line in calls.splitlines() if line.strip().split("=", 1)[0] not in SETTING_VARS)
+
+
+def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, mask_logins=True, toml=None):
+    """Run the script and the CLI; `toml` is the CLI checkout's nemesis.toml (the same settings as env_content)."""
     results = {}
     for impl in ("bash", "python"):
         checkout = make_checkout(tmp_path / impl, env_content)
+        if impl == "python" and toml is not None:
+            (checkout / "nemesis.toml").write_text(toml)
         log = tmp_path / f"{impl}.log"
         log.touch()
         env = {
@@ -196,7 +239,9 @@ def test_same_login_hash_for_a_set_password(tmp_path, stub_path):
     """With NEMESIS_PASSWORD (and NEMESIS_USER) in .env, both hash the login identically (compared unmasked)."""
     env = re.sub(r"^NEMESIS_USER=.*$", 'NEMESIS_USER="alice"', env_template("x"), flags=re.M)
     env = re.sub(r"^NEMESIS_PASSWORD=.*$", 'NEMESIS_PASSWORD="correct horse battery"', env, flags=re.M)
-    bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=env, mask_logins=False)
+    bash, py = run_both(
+        tmp_path, stub_path, ["start", "prod"], env_content=env, mask_logins=False, toml='[access]\nuser = "alice"\n'
+    )
     assert bash["rc"] == 0 and py == bash
     from nemesis_cli.ctl.envfile import nemesis_login_htpasswd
 
@@ -219,7 +264,8 @@ def test_both_generate_the_login_and_supply_a_placeholder_on_stop(tmp_path, stub
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl not installed")
 def test_both_create_the_same_certificate(tmp_path, stub_path):
     env = re.sub(r"^NEMESIS_URL=.*$", 'NEMESIS_URL="https://nemesis.corp.local:7443/"', env_template("x"), flags=re.M)
-    bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=env)
+    toml = '[access]\nurl = "https://nemesis.corp.local:7443/"\n'
+    bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=env, toml=toml)
     assert py == bash and bash["rc"] == 0
     described = []
     for impl in ("bash", "python"):
@@ -248,17 +294,21 @@ def test_both_refuse_invalid_phoenix(tmp_path, stub_path):
     assert bash["calls"] == py["calls"] == ""
 
 
-def test_both_refuse_start_without_env_file(tmp_path, stub_path):
+def test_without_env_file_the_script_refuses_and_the_cli_creates_one(tmp_path, stub_path):
+    """The script needs a .env copied from env.example; the CLI keeps only its generated secrets there."""
     bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=None)
-    assert bash["rc"] != 0 and py["rc"] != 0
-    assert bash["calls"] == py["calls"] == ""
+    assert bash["rc"] != 0 and bash["calls"] == ""
+    assert py["rc"] == 0, py
+    assert 'HASURA_ADMIN_SECRET="<random32>"' in py["env"] and "LOG_LEVEL" not in py["env"]
+    assert "LOG_LEVEL=INFO" in py["calls"]
 
 
 def test_both_stop_without_env_file(tmp_path, stub_path):
     bash, py = run_both(tmp_path, stub_path, ["stop", "prod"], env_content=None)
     assert bash["rc"] == py["rc"] == 0
-    assert py == bash
+    assert without_settings(py["calls"]) == without_settings(bash["calls"])
     assert "HASURA_ADMIN_SECRET=unused-by-compose-down" in py["calls"]
+    assert "LOG_LEVEL=INFO" in py["calls"]  # nemesis.toml's default
 
 
 def test_both_refuse_dollar_in_credentials(tmp_path, stub_path):
@@ -313,29 +363,35 @@ def test_both_keep_a_set_credential(tmp_path, stub_path):
         assert (tmp_path / impl / ".env").stat().st_mode & 0o777 == 0o600
 
 
-@pytest.mark.parametrize("name", ["LOG_LEVEL", "NEMESIS_USER", "APPRISE_URLS", "POSTGRES_HOST"])
-def test_both_refuse_to_start_without_a_required_setting(tmp_path, stub_path, name):
-    """No hidden defaults: a setting env.example lists but .env lacks stops both before any docker call."""
+@pytest.mark.parametrize("name", ["LOG_LEVEL", "NEMESIS_USER", "APPRISE_URLS", "POSTGRES_HOST", "TIKA_USE_OCR"])
+def test_a_setting_missing_from_dotenv_stops_the_script_not_the_cli(tmp_path, stub_path, name):
+    """No hidden defaults: a setting env.example lists but .env lacks stops the script before any docker call; the
+    CLI takes every setting from nemesis.toml (whose defaults list them all), not .env."""
     env = re.sub(rf"(?m)^{name}=.*\n", "", env_template("x"))
     bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=env)
-    assert bash["rc"] != 0 and py["rc"] != 0
-    assert bash["calls"] == py["calls"] == ""
+    assert bash["rc"] != 0 and bash["calls"] == ""
+    assert py["rc"] == 0 and py["calls"]
 
 
 def test_both_supply_placeholders_for_every_credential_on_stop(tmp_path, stub_path):
     bash, py = run_both(tmp_path, stub_path, ["stop", "prod"], env_content="")
-    assert bash["rc"] == py["rc"] == 0 and py == bash
+    assert bash["rc"] == py["rc"] == 0
+    assert without_settings(py["calls"]) == without_settings(bash["calls"])
     for name in GENERATED_CREDENTIALS:
         assert f"{name}=unused-by-compose-down" in bash["calls"], name
     bash, py = run_both(tmp_path / "set", stub_path, ["stop", "prod"], env_content='DAPR_API_TOKEN="t"\n')
-    assert py == bash
-    # A value in .env is left to compose (nothing exported for it)
-    assert "DAPR_API_TOKEN=\\<unset\\>" in bash["calls"]
+    assert without_settings(py["calls"]) == without_settings(bash["calls"])
+    # A value in .env is left to compose (no placeholder for it)
+    assert "DAPR_API_TOKEN=t" in bash["calls"]
 
 
 def external_store(endpoint: str) -> str:
     env = re.sub(r"^STORAGE_BACKEND=.*$", 'STORAGE_BACKEND="s3"', env_template("x"), flags=re.M)
     return re.sub(r"^S3_ENDPOINT=.*$", f'S3_ENDPOINT="{endpoint}"', env, flags=re.M)
+
+
+def external_store_toml(endpoint: str) -> str:
+    return f'[storage]\nbackend = "s3"\nendpoint = "{endpoint}"\n'
 
 
 def test_both_run_the_bundled_store_by_default(tmp_path, stub_path):
@@ -346,7 +402,13 @@ def test_both_run_the_bundled_store_by_default(tmp_path, stub_path):
 
 
 def test_both_reach_an_external_store_through_the_proxy(tmp_path, stub_path):
-    bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=external_store("http://10.0.0.5:9000"))
+    bash, py = run_both(
+        tmp_path,
+        stub_path,
+        ["start", "prod"],
+        env_content=external_store("http://10.0.0.5:9000"),
+        toml=external_store_toml("http://10.0.0.5:9000"),
+    )
     assert bash["rc"] == 0 and py == bash
     assert "--profile seaweedfs" not in bash["calls"]
     assert "S3_PROXY_URL=http://storage:<random32>@egress-proxy:3129" in bash["calls"]
@@ -354,14 +416,20 @@ def test_both_reach_an_external_store_through_the_proxy(tmp_path, stub_path):
     assert "EGRESS_PROXY_STORAGE_PORTS=9000" in bash["calls"]
     # stop and clean always take the bundled store's containers down
     bash, py = run_both(
-        tmp_path / "stop", stub_path, ["stop", "prod"], env_content=external_store("http://10.0.0.5:9000")
+        tmp_path / "stop",
+        stub_path,
+        ["stop", "prod"],
+        env_content=external_store("http://10.0.0.5:9000"),
+        toml=external_store_toml("http://10.0.0.5:9000"),
     )
     assert bash["rc"] == 0 and py == bash and "--profile seaweedfs" in bash["calls"]
 
 
 @pytest.mark.parametrize("endpoint", ["http://seaweedfs:8333", "s3.amazonaws.com"])
 def test_both_refuse_a_misconfigured_external_store(tmp_path, stub_path, endpoint):
-    bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=external_store(endpoint))
+    bash, py = run_both(
+        tmp_path, stub_path, ["start", "prod"], env_content=external_store(endpoint), toml=external_store_toml(endpoint)
+    )
     assert bash["rc"] != 0 and py["rc"] != 0
     assert bash["calls"] == py["calls"] == ""
 

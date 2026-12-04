@@ -19,5 +19,8 @@ def test_the_example_is_a_valid_config(tmp_path):
     copy = tmp_path / "nemesis.toml"
     copy.write_text(EXAMPLE.read_text())
     cfg = load_config(copy)
-    # As shipped it only states the defaults: no egress lists or symbol stores are set
-    assert cfg.egress_allow == {} and cfg.symbol_stores is None
+    # It sets every setting, uncommented (tests/test_ctl_registry.py checks the values against env.example)
+    assert set(cfg.egress_allow) == {"llm", "alerting", "titus", "jupyter", "symbols", "storage"}
+    assert [store["name"] for store in cfg.symbol_stores or []] == ["Microsoft"]
+    assert set(cfg.storage) == {"backend", "endpoint", "region", "bucket"}
+    assert cfg.secrets == {}  # generated, unless set

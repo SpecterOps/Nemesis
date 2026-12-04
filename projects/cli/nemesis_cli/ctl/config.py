@@ -21,7 +21,7 @@ from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 from nemesis_cli import xdg
-from nemesis_cli.ctl import deploy
+from nemesis_cli.ctl import deploy, registry
 from nemesis_cli.ctl.sizing import SizingError, parse_replicas
 
 ENVIRONMENTS = ("dev", "prod")
@@ -129,6 +129,10 @@ class DeployConfig:
     symbol_stores: list[dict[str, object]] | None = None
     # [storage]: backend, endpoint, region, bucket (only the keys set)
     storage: dict[str, str] = field(default_factory=dict)
+    # The service settings (nemesis_cli/ctl/registry.py) this layer sets: variable name -> value as TOML gives it
+    service: dict[str, object] = field(default_factory=dict)
+    # [secrets]: variable name -> value (wins over the one generated in .env)
+    secrets: dict[str, str] = field(default_factory=dict)
     source: Path | None = None  # file this was loaded from
     keys: set[str] = field(default_factory=set)
 
@@ -165,16 +169,59 @@ def load_config(path: Path) -> DeployConfig:
     return cfg
 
 
+# Every nemesis.toml table: those read here, the service settings' (registry.py) and [secrets]
+TABLES = tuple(dict.fromkeys(("deploy", "egress", "symbols", "storage", *registry.TABLES, "secrets")))
+SECRET_KEYS = {name.lower(): name for name in registry.SECRETS}
+
+
+def _table(data: dict, name: str, path: Path | str) -> dict:
+    table = data.get(name, {})
+    if not isinstance(table, dict):
+        raise ConfigError(f"{path}: [{name}] must be a table")
+    return table
+
+
+def _load_service(data: dict, cfg: DeployConfig, path: Path | str) -> dict[str, dict]:
+    """The registry's settings, from every table; returns each table without them (for the table's own keys)."""
+    rest: dict[str, dict] = {}
+    for name in TABLES:
+        table = _table(data, name, path)
+        settings = registry.keys_of(name)
+        for key, value in table.items():
+            if (setting := settings.get(key)) is None:
+                continue
+            if error := registry.check(setting, value):
+                raise ConfigError(f"{path}: {setting.name} must be {error}, got {value!r}")
+            cfg.service[setting.env] = value
+        rest[name] = {key: value for key, value in table.items() if key not in settings}
+    return rest
+
+
+def _load_secrets(secrets: dict, cfg: DeployConfig, path: Path | str) -> None:
+    if unknown := sorted(set(secrets) - set(SECRET_KEYS)):
+        raise ConfigError(f"{path}: unknown key(s) in [secrets]: {', '.join(unknown)} ({', '.join(SECRET_KEYS)})")
+    for key, value in secrets.items():
+        if not isinstance(value, str):
+            raise ConfigError(f"{path}: secrets.{key} must be a string")
+        cfg.secrets[SECRET_KEYS[key]] = value
+
+
 def validate_tables(data: dict, path: Path | str, base_dir: Path) -> DeployConfig:
-    """Validate nemesis.toml tables ([deploy], [egress], [symbols], [storage]) from a file or an environment variable; `path`
-    names the layer in error messages, `base_dir` is what a relative project_dir is relative to."""
-    deploy = data.get("deploy", {})
-    if not isinstance(deploy, dict):
-        raise ConfigError(f"{path}: [deploy] must be a table")
+    """Validate nemesis.toml's tables (TABLES) from a file or an environment variable; `path` names the layer in error
+    messages, `base_dir` is what a relative project_dir is relative to."""
+    if unknown := sorted(set(data) - set(TABLES)):
+        raise ConfigError(f"{path}: unknown table(s) {', '.join(unknown)} (tables: {', '.join(TABLES)})")
+    cfg = DeployConfig()
+    rest = _load_service(data, cfg, path)
+    _load_secrets(rest["secrets"], cfg, path)
+    for name in registry.TABLES:
+        if name not in ("deploy", "egress", "symbols", "storage") and (unknown := sorted(rest[name])):
+            known = ", ".join(registry.keys_of(name))
+            raise ConfigError(f"{path}: unknown key(s) in [{name}]: {', '.join(unknown)} ({known})")
+    deploy = rest["deploy"]
     if unknown := sorted(set(deploy) - _DEPLOY_KEYS):
         raise ConfigError(f"{path}: unknown key(s) in [deploy]: {', '.join(unknown)}")
 
-    cfg = DeployConfig()
     cfg.keys = {key for key in deploy if key in _DEPLOY_KEYS}
     if "environment" in deploy:
         _expect(deploy["environment"], str, "environment", path)
@@ -212,9 +259,13 @@ def validate_tables(data: dict, path: Path | str, base_dir: Path) -> DeployConfi
         _expect(deploy["project_dir"], str, "project_dir", path)
         # Relative paths are relative to the config file
         cfg.project_dir = (base_dir / Path(deploy["project_dir"]).expanduser()).resolve()
-    _load_egress(data.get("egress", {}), cfg, path)
-    _load_symbols(data.get("symbols", {}), cfg, path)
-    _load_storage(data.get("storage", {}), cfg, path)
+    _load_egress(rest["egress"], cfg, path)
+    _load_symbols(rest["symbols"], cfg, path)
+    _load_storage(rest["storage"], cfg, path)
+    if cfg.service:
+        cfg.keys.add("service")
+    if cfg.secrets:
+        cfg.keys.add("secrets")
     if cfg.storage:
         cfg.keys.add("storage")
     if cfg.egress_allow:
@@ -232,7 +283,8 @@ def _load_egress(egress: object, cfg: DeployConfig, path: Path | str) -> None:
         raise ConfigError(f"{path}: [egress] must be a table")
     if unknown := sorted(set(egress) - _EGRESS_KEYS):
         raise ConfigError(
-            f"{path}: unknown key(s) in [egress]: {', '.join(unknown)} (roles: {', '.join(EGRESS_ROLES)}, and ports)"
+            f"{path}: unknown key(s) in [egress]: {', '.join(unknown)} (roles: {', '.join(EGRESS_ROLES)}, ports, "
+            "storage_ports)"
         )
     for role in EGRESS_ROLES:
         if role not in egress:
@@ -266,7 +318,7 @@ def _load_symbols(symbols: object, cfg: DeployConfig, path: Path | str) -> None:
     if not isinstance(symbols, dict):
         raise ConfigError(f"{path}: [symbols] must be a table")
     if unknown := sorted(set(symbols) - {"stores"}):
-        raise ConfigError(f"{path}: unknown key(s) in [symbols]: {', '.join(unknown)} (stores)")
+        raise ConfigError(f"{path}: unknown key(s) in [symbols]: {', '.join(unknown)} (stores, max_pdb_mb)")
     if "stores" not in symbols:
         return
     stores = symbols["stores"]
@@ -319,7 +371,8 @@ def _load_storage(storage: object, cfg: DeployConfig, path: Path | str) -> None:
     if not isinstance(storage, dict):
         raise ConfigError(f"{path}: [storage] must be a table")
     if unknown := sorted(set(storage) - set(STORAGE_VARIABLES)):
-        raise ConfigError(f"{path}: unknown key(s) in [storage]: {', '.join(unknown)} ({', '.join(STORAGE_VARIABLES)})")
+        known = ", ".join([*STORAGE_VARIABLES, *registry.keys_of("storage")])
+        raise ConfigError(f"{path}: unknown key(s) in [storage]: {', '.join(unknown)} ({known})")
     for key, value in storage.items():
         if not isinstance(value, str) or not value.strip():
             raise ConfigError(f"{path}: storage.{key} must be a non-empty string, got {value!r}")
@@ -336,16 +389,18 @@ MICROSOFT_SYMBOL_SHARDS = (
 SYMBOL_STORE_REDIRECT_HOSTS = {"msdl.microsoft.com": (MICROSOFT_SYMBOL_SHARDS,)}
 
 
-class EgressValues(Protocol):
-    """The settings egress_environment reads (a DeployConfig layer, or the merged DeploySettings)."""
+class SettingsValues(Protocol):
+    """The settings settings_environment reads (a DeployConfig layer, or the merged DeploySettings)."""
 
     egress_allow: dict[str, list[str]]
     egress_ports: list[int] | None
     symbol_stores: list[dict[str, Any]] | None
     storage: dict[str, str]
+    service: dict[str, Any]
+    phoenix_enabled: bool | None
 
 
-def symbol_store_hosts(cfg: EgressValues) -> list[str]:
+def symbol_store_hosts(cfg: SettingsValues) -> list[str]:
     """The hosts of the enabled [symbols] stores, and those they redirect downloads to: the default symbols egress
     allowlist."""
     hosts = {
@@ -357,22 +412,29 @@ def symbol_store_hosts(cfg: EgressValues) -> list[str]:
     return sorted(h for h in hosts if h)
 
 
-def egress_environment(cfg: EgressValues, environ: Mapping[str, str]) -> dict[str, str]:
-    """EGRESS_PROXY_* values for Compose from [egress], SYMBOL_STORES from [symbols], and the object store's settings
-    (STORAGE_BACKEND, S3_*) from [storage]. A variable already set in
-    the environment wins (as with PHOENIX_ENABLED); either one wins over .env, which Compose reads last.
+def settings_environment(
+    cfg: SettingsValues, environ: Mapping[str, str], *, symbols_allow_from_stores: bool | None = None
+) -> dict[str, str]:
+    """The compose variables nemesis.toml sets: EGRESS_PROXY_* from [egress], SYMBOL_STORES from [symbols], the object
+    store's (STORAGE_BACKEND, S3_*) from [storage], PHOENIX_ENABLED, and every service setting (registry.py). A
+    variable already set in the environment is left out (it wins, as compose reads it); either one wins over .env.
 
-    Without an [egress] symbols list, the enabled [symbols] stores' hosts (and, for Microsoft's, the hosts it redirects
-    downloads to) become the symbols role's allowlist; another store that redirects downloads elsewhere also needs
-    those hosts in [egress] symbols."""
+    With `symbols_allow_from_stores` (default: when the layer has no [egress] symbols list), the enabled [symbols]
+    stores' hosts (and, for Microsoft's, the hosts it redirects downloads to) become the symbols role's allowlist;
+    another store that redirects downloads elsewhere also needs those hosts in [egress] symbols."""
+    if symbols_allow_from_stores is None:
+        symbols_allow_from_stores = "symbols" not in cfg.egress_allow
     env = {f"EGRESS_PROXY_{role.upper()}_ALLOW": ",".join(hosts) for role, hosts in cfg.egress_allow.items()}
     if cfg.symbol_stores is not None:
         env["SYMBOL_STORES"] = json.dumps(cfg.symbol_stores)
-        if "symbols" not in cfg.egress_allow:
+        if symbols_allow_from_stores:
             env["EGRESS_PROXY_SYMBOLS_ALLOW"] = ",".join(symbol_store_hosts(cfg))
     if cfg.egress_ports is not None:
         env["EGRESS_PROXY_ALLOWED_PORTS"] = ",".join(str(p) for p in cfg.egress_ports)
     env |= {STORAGE_VARIABLES[key]: value for key, value in cfg.storage.items()}
+    if cfg.phoenix_enabled is not None:
+        env["PHOENIX_ENABLED"] = "true" if cfg.phoenix_enabled else "false"
+    env |= {name: registry.render(registry.BY_ENV[name], value) for name, value in cfg.service.items()}
     return {name: value for name, value in env.items() if name not in environ}
 
 
@@ -430,12 +492,16 @@ def resolve_project_dir(
 
 # Also checked in as nemesis.toml.example at the repo root (tests/test_ctl_example_config.py keeps the two identical)
 EXAMPLE_CONFIG = """\
-# nemesis.toml - defaults for the nemesis CLI (`nemesis start|stop|clean`, which replaces tools/nemesis-ctl.sh).
-# Copy it to nemesis.toml (or run `nemesis config init`). Settings are layered, highest first: command-line flags,
-# environment variables (NEMESIS_ENVIRONMENT, NEMESIS_PROFILES, ...), --config/$NEMESIS_CONFIG, <checkout>/nemesis.toml,
-# ~/.config/nemesis/nemesis.toml, /etc/xdg/nemesis/nemesis.toml (XDG paths), then built-in defaults; files merge key by
-# key, and `nemesis config show` lists each value and where it came from.
-# Secrets and service settings stay in .env; this file only controls how the deployment is run.
+# nemesis.toml - the configuration of a Nemesis deployment run with the nemesis CLI (`nemesis start|stop|clean`, which
+# replaces tools/nemesis-ctl.sh). Copy it to nemesis.toml (or run `nemesis config init`) and edit it; it is the only
+# file to edit: the CLI keeps just the secrets it generates in .env.
+#
+# Every setting is listed with its default (the CLI's built-in defaults are this file, and env.example has the same
+# values for tools/nemesis-ctl.sh); a key you remove keeps its default. Settings are layered, highest first:
+# command-line flags, environment variables (NEMESIS_ENVIRONMENT, NEMESIS_PROFILES, and each setting's variable, e.g.
+# LOG_LEVEL), --config/$NEMESIS_CONFIG, <checkout>/nemesis.toml, ~/.config/nemesis/nemesis.toml,
+# /etc/xdg/nemesis/nemesis.toml (XDG paths), then the defaults; files merge key by key, and `nemesis config show` lists
+# each value and where it came from. The variable each setting sets in the services is named in env.example.
 
 [deploy]
 # Environment used when none is given on the command line: "prod" or "dev".
@@ -451,52 +517,162 @@ build = false
 # start: after the containers are up, wait until every service is healthy (or a one-shot init
 # container has finished), and fail if one exits with an error or the timeout passes.
 wait = false
-# wait_timeout = 600   # seconds
+wait_timeout = 600   # seconds
 
 # prod only: file-enrichment replicas, each with its own Dapr sidecar. "auto" sizes to the CPUs (1 up to 5 CPUs,
 # 2 at 6-7, 3 at 8-9, then 4; $NEMESIS_CPUS overrides the detected count). $NEMESIS_ENRICHMENT_REPLICAS overrides this.
-# enrichment_replicas = "auto"
+enrichment_replicas = "auto"
 
-# With the llm profile: enable Phoenix LLM tracing. $PHOENIX_ENABLED overrides this.
-# phoenix_enabled = true
+# With the llm profile: trace the agents' LLM calls to Phoenix (http://localhost:6006).
+phoenix_enabled = false
+
+# Tag of the Nemesis service images (ghcr.io/specterops/nemesis/*). `nemesis init` sets it to the CLI's release.
+image_tag = "latest"
 
 # Only useful in ~/.config/nemesis/nemesis.toml: the checkout to manage when not run from inside one.
 # project_dir = "~/Nemesis"
 
-# Destinations the egress proxy lets each role reach (docs/network.md). Host names, "*.domain" (the domain and its
-# subdomains), "~^regex$" (host names the anchored regex matches) or "*" (every public destination); private and
-# cloud-metadata addresses are always refused.
-# A role left out keeps its .env value (EGRESS_PROXY_<ROLE>_ALLOW); an empty list allows nothing.
-# $EGRESS_PROXY_<ROLE>_ALLOW in the environment overrides this. tools/nemesis-ctl.sh does not read this file.
+[access]
+# The URL users open Nemesis at, used for links in findings and alerts. Its port must match `port`.
+url = "https://localhost:7443/"
+port = 7443   # the HTTPS port Nemesis listens on
+# The Nemesis login (web UI, API and CLI); the password is generated on the first start (`nemesis config show
+# --secrets` prints it), or set it in [secrets].
+user = "nemesis"
+# More users: "user:hash" entries with apr1 (MD5) hashes, e.g. from `openssl passwd -apr1 'asdf'`.
+basic_auth_users = []
+# The Grafana URL's scheme and host (monitoring profile); Grafana is served under <this>/grafana.
+grafana_host = "https://localhost"
+
+[logging]
+level = "INFO"                    # the Nemesis services: DEBUG, INFO, WARNING or ERROR
+dapr = "info"                     # the Dapr sidecars: debug, info, warn or error
+file_enrichment_dapr = "warn"     # file-enrichment's Dapr sidecar
+workflow_runtime = "WARNING"      # the Dapr workflow runtime and client (file-enrichment, the agents)
+workflow_client = "WARNING"
+
+[processing]
+# Files processed at once by each file-enrichment container, and documents converted at once by document-conversion
+# (docs/performance.md).
+enrichment_max_parallel_workflows = 5
+documentconversion_max_parallel_workflows = 5
+max_workflow_execution_time = 300           # seconds one file's enrichment (or conversion) may take
+enrichment_module_timeout_seconds = 180     # one enrichment module on one file (below max_workflow_execution_time)
+enrichment_module_workers = 8               # enrichment module calls at once in one file-enrichment container
+max_extraction_nesting_level = 8            # levels of nested archives extracted
+default_expiration_days = 100               # days before uploaded files expire (an upload can set its own)
+# A host folder whose containers (disk images, archives) are processed as they appear (docs/containers.md); the
+# default is an empty Docker volume.
+mounted_container_path = "empty-mounted-containers"
+# PII detection in extracted text, and the confidence (0-1) a match needs
+enable_pii_detection = false
+pii_detection_threshold = 0.7
+# OCR text extraction from images/documents (significantly increases CPU use), and its languages
+# (https://github.com/tesseract-ocr/tessdata; each one installed increases the image size)
+ocr = false
+ocr_languages = "eng"
+
+[alerts]
+# Apprise URLs (https://github.com/caronc/apprise/wiki#notification-services; add "?tag=feedback" to route user
+# feedback to one). Also allow the hosts they call in [egress] alerting.
+apprise_urls = []
+# The web UI warns while free space on a SeaweedFS data disk is below this percentage (read from the metrics URL).
+disk_space_alerts_enabled = true
+disk_space_alert_threshold_percent = 5
+seaweedfs_metrics_url = "http://seaweedfs:9324/metrics"
+
+[llm]
+# LiteLLM's spending limit for the agents: USD per budget period
+max_budget = 100
+budget_duration = "30d"
+mcp_max_results = 100                        # results the chatbot's tools return at most
+phoenix_endpoint = "http://phoenix:6006/v1/traces"
+triage_consensus_threshold = 3               # agents that must agree on an alert's triage
+dotnet_analysis_run_request_limit = 25       # LLM calls one .NET program analysis may use
+dotnet_analysis_run_tokens_limit = 1000000   # and its tokens
+aws_region = "us-east-1"                     # Bedrock models' region (credentials: [secrets])
+
+[titus]
+max_concurrent_files = 2
+max_file_size_mb = 200        # the largest file scanned
+max_matches_per_file = 100
+snippet_length = 512          # context kept around each match (characters)
+# Scan inside archives (zip, jar, war, ear, apk, tar, tar.gz, 7z)
+extract_archives = true
+extract_max_file_size_mb = 10
+extract_max_total_size_mb = 1000
+extract_max_depth = 2
+# Check found credentials against their services (also allow those APIs in [egress] titus)
+enable_validation = false
+validation_workers = 4
+# Rule IDs not to scan with (np.s3.x time out on large files; np.linkedin.3 and kingfisher.jira.1 are noisy)
+disabled_rules = ["np.s3.1", "np.s3.2", "np.linkedin.3", "kingfisher.jira.1"]
+bulk_max_messages = 10            # scan requests per bulk batch
+bulk_max_await_duration_ms = 1000
+
+[decompiler]
+decompilers = ["kuna"]          # offered on the Decompile button (projects/decompiler_service/README.md)
+max_concurrent = 1              # decompilations at once
+timeout_seconds = 1200          # per decompilation
+jobs = 2                        # decompiler worker processes per decompilation
+max_function_seconds = 60
+cpus = 2                        # the container's limits
+memory = "4g"
+pdb_cache_mb = 4096             # the PDB cache (0: no cache)
+
+# Destinations the egress proxy lets each role reach (docs/network.md): host names, "*.domain" (the domain and its
+# subdomains), "~^regex$" (host names the anchored regex matches) or "*" (every public destination); an empty list
+# allows nothing. Private and cloud-metadata addresses are always refused.
 [egress]
-# llm = ["bedrock-runtime.us-east-1.amazonaws.com"]      # LiteLLM's model providers
-# alerting = ["hooks.slack.com", "*.webhook.office.com"] # Apprise notification services
-# jupyter = ["pypi.org", "files.pythonhosted.org"]
-# titus = ["api.github.com"]                             # secret validation (only with ENABLE_VALIDATION)
-# symbols = ['symbols.corp.example', '~^sym[0-9]+\\.corp\\.example$']  # symbol stores ('~^regex$': host names it matches;
-#                                                     # default: Microsoft's store and shards, or the enabled [symbols] stores' hosts)
-# storage = ["minio.corp.example"]                      # an external object store ([storage] below); exact host
-#                                                     # names or IPv4 addresses only (default: S3_ENDPOINT's host)
-# ports = [443, 80]                                      # destination ports for every role
+llm = []                                 # LiteLLM's model providers, e.g. ["bedrock-runtime.us-east-1.amazonaws.com"]
+alerting = []                            # the hosts the Apprise URLs call, e.g. ["hooks.slack.com"]
+titus = []                               # secret validation (only with enable_validation), e.g. ["api.github.com"]
+jupyter = ["pypi.org", "files.pythonhosted.org"]
+# Symbol stores: Microsoft's store and the Azure blob shards it redirects downloads to. Remove this key to allow
+# exactly the enabled [symbols] stores' hosts (and Microsoft's shards) instead.
+symbols = ['msdl.microsoft.com', '~^vsblobprodscussu(1shard([1-9]|1[0-9]|2[0-4])|5shard([1-9]|[1-8][0-9]|90))\\.blob\\.core\\.windows\\.net$']
+# An external object store ([storage]): exact host names or IPv4 addresses only, and their ports (empty: the
+# endpoint's host and port)
+storage = []
+storage_ports = []
+ports = [443, 80]                        # destination ports for every other role
 
 # Symbol stores (SYMSRV-layout HTTP(S) servers) the decompiler service queries for PDBs, added at startup when no store
 # of that name exists yet (later edits are made on the Settings page). Querying a store tells it the PDB name and
-# GUID of the binary being decompiled, so a store listed here is disabled unless enabled. Without stores (here or in
-# $SYMBOL_STORES), Microsoft's public store is added, enabled; `stores = []` adds none.
-# $SYMBOL_STORES (a JSON list) in the environment overrides this.
+# GUID of the binary being decompiled, so a store is disabled unless enabled; `stores = []` adds none. Other public
+# stores: Mozilla https://symbols.mozilla.org, Chromium https://chromium-browser-symsrv.commondatastorage.googleapis.com,
+# Intel https://software.intel.com/sites/downloads/symbols, NVIDIA https://driver-symbols.nvidia.com, Citrix
+# https://ctxsym.citrix.com/symbols. A private store can authenticate: auth_type = "bearer" or "basic", secret = "...".
 [symbols]
-# stores = [
-#   { name = "Microsoft", url = "https://msdl.microsoft.com/download/symbols", enabled = true, priority = 10 },
-#   { name = "Corp", url = "https://symbols.corp.example/symbols", enabled = true, priority = 1, auth_type = "bearer", secret = "..." },
-# ]
+stores = [
+  { name = "Microsoft", url = "https://msdl.microsoft.com/download/symbols", enabled = true, priority = 10 },
+]
+max_pdb_mb = 1024   # the largest PDB downloaded
 
-# The object store for uploaded files: the bundled SeaweedFS (the default), or any external S3-compatible store (AWS S3,
-# MinIO, Ceph, R2, ...) reached through the egress proxy's storage listener. The store's keys stay in .env
-# (S3_ACCESS_KEY, S3_SECRET_KEY), and an external bucket must already exist. A key left out keeps its .env value;
-# $STORAGE_BACKEND, $S3_ENDPOINT, $S3_REGION and $S3_BUCKET in the environment override this.
+# The object store for uploaded files: the bundled SeaweedFS, or any external S3-compatible store (AWS S3, MinIO, Ceph,
+# R2, ...) reached through the egress proxy's storage listener (set its secret key in [secrets]; an external bucket
+# must already exist).
 [storage]
-# backend = "s3"                                         # "seaweedfs" (bundled) or "s3" (external)
-# endpoint = "https://s3.us-east-1.amazonaws.com"        # http:// or https://, a host and an optional port
-# region = "us-east-1"                                   # the signing region (AWS: the bucket's region)
-# bucket = "nemesis-files"
+backend = "seaweedfs"                  # "seaweedfs" (bundled) or "s3" (external)
+endpoint = "http://seaweedfs:8333"     # http:// or https://, a host and an optional port
+region = "us-east-1"                   # the signing region (AWS: the bucket's region)
+bucket = "files"
+access_key = "nemesis"
+
+[database]
+postgres_user = "nemesis"
+postgres_host = "postgres"
+postgres_port = 5432
+postgres_db = "enrichment"
+postgres_parameters = "sslmode=disable"
+rabbitmq_user = "nemesis"
+
+# Secrets: generated on the first start and kept in .env (`nemesis config show --secrets` prints them). Set one here
+# to choose it instead, e.g. the secret key of an external object store or AWS credentials for Bedrock models. Postgres
+# and RabbitMQ keep the password they were first started with, so change those only on a new deployment.
+[secrets]
+# nemesis_password = "..."
+# s3_secret_key = "..."
+# aws_access_key_id = "..."
+# aws_secret_access_key = "..."
 """

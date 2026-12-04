@@ -33,7 +33,7 @@ services:
       - /src/libs/file_linking/.venv
       - /src/libs/nemesis_dpapi/.venv
     environment:
-      - LOG_LEVEL=${LOG_LEVEL:-DEBUG}
+      - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
 
   titus-scanner:
     image: !reset null
@@ -56,7 +56,7 @@ services:
       - /src/projects/decompiler_service/.venv
       - /src/libs/common/.venv
     environment:
-      - LOG_LEVEL=${LOG_LEVEL:-DEBUG}
+      - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
 
   dotnet-service:
     image: !reset null
@@ -74,7 +74,7 @@ services:
       dockerfile: ./projects/file_enrichment/Dockerfile
       target: dev
     environment:
-      - LOG_LEVEL=${LOG_LEVEL:-DEBUG}
+      - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
     volumes:
       - ./libs/:/src/libs/
       - ./projects/file_enrichment/file_enrichment:/src/projects/file_enrichment/file_enrichment
@@ -123,7 +123,7 @@ services:
       dockerfile: ./projects/alerting/Dockerfile
       target: dev
     environment:
-      - LOG_LEVEL=${LOG_LEVEL:-DEBUG}
+      - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
 
   agents:
     image: !reset null
@@ -132,7 +132,7 @@ services:
       dockerfile: ./projects/agents/Dockerfile
       target: dev
     environment:
-      - LOG_LEVEL=${LOG_LEVEL:-DEBUG}
+      - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
     volumes:
       - ./libs/:/src/libs/
       - ./projects/agents/agents:/src/projects/agents/agents
@@ -162,7 +162,7 @@ services:
       - /src/libs/nemesis_dpapi/.venv
     environment:
       - CLEANUP_SCHEDULE=*/3 * * * * # Test every 3 minutes
-      - LOG_LEVEL=${LOG_LEVEL:-DEBUG}
+      - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
 
   document-conversion:
     image: !reset null
@@ -171,7 +171,7 @@ services:
       dockerfile: ./projects/document_conversion/Dockerfile
       target: dev
       args:
-        - TIKA_OCR_LANGUAGES=${TIKA_OCR_LANGUAGES:-eng}
+        - TIKA_OCR_LANGUAGES=${TIKA_OCR_LANGUAGES:?TIKA_OCR_LANGUAGES must be set}
     volumes:
       - ./libs/:/src/libs/
       - ./projects/document_conversion/document_conversion:/src/projects/document_conversion/document_conversion
@@ -183,7 +183,7 @@ services:
       - /src/libs/file_linking/.venv
       - /src/libs/nemesis_dpapi/.venv
     environment:
-      - LOG_LEVEL=${LOG_LEVEL:-DEBUG}
+      - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
 
   postgres:
     # expose the port locally

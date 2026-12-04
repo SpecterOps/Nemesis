@@ -252,11 +252,16 @@ def test_the_repo_env_example_has_every_required_setting():
 
 def test_placeholders_only_for_unset(tmp_path):
     env = tmp_path / ".env"
-    env.write_text('A="set"\nB=""\n')
-    assert envfile.placeholders_for_compose_down(env, ["A", "B", "C"], {"C": "shell"}) == {
-        "B": "unused-by-compose-down"
+    env.write_text('A="set"\nB=""\nE=""\n')
+    # True: ${NAME:?} (must not be empty); False: ${NAME?} (an empty value in .env or the environment counts)
+    required = {"A": True, "B": True, "C": True, "D": False, "E": False, "F": False}
+    assert envfile.placeholders_for_compose_down(env, required, {"C": "shell", "F": ""}) == {
+        "B": "unused-by-compose-down",
+        "D": "unused-by-compose-down",
     }
-    assert envfile.placeholders_for_compose_down(tmp_path / "missing", ["A"], {}) == {"A": "unused-by-compose-down"}
+    assert envfile.placeholders_for_compose_down(tmp_path / "missing", {"A": True}, {}) == {
+        "A": "unused-by-compose-down"
+    }
 
 
 def test_warn_if_env_file_shared(tmp_path, capsys):
@@ -448,7 +453,10 @@ def test_bash_prepares_storage_the_same_way(tmp_path, content):
 
 
 def test_port_placeholders_are_numbers(tmp_path):
-    assert envfile.placeholders_for_compose_down(tmp_path / "missing", ["NEMESIS_PORT", "X"], {}) == {
+    required = {"NEMESIS_PORT": True, "DECOMPILER_CPUS": True, "DECOMPILER_MEMORY": True, "X": True}
+    assert envfile.placeholders_for_compose_down(tmp_path / "missing", required, {}) == {
         "NEMESIS_PORT": "0",
+        "DECOMPILER_CPUS": "1",
+        "DECOMPILER_MEMORY": "1g",
         "X": "unused-by-compose-down",
     }

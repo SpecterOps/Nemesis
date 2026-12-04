@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from nemesis_cli.ctl import deploy, envfile, health, sizing, tlscert
+from nemesis_cli.ctl import deploy, envfile, health, registry, sizing, tlscert
 from nemesis_cli.ctl.config import PROFILES
 from nemesis_cli.version import cli_version
 
@@ -46,7 +46,6 @@ class Deployment:
     environment: str  # "dev" | "prod"
     profiles: frozenset[str] = frozenset()
     build: bool = False
-    phoenix_enabled: bool = True
     # start only: after `up -d`, wait until every service is healthy/running (or a one-shot exited 0)
     wait: bool = False
     wait_timeout: int = DEFAULT_WAIT_TIMEOUT
@@ -56,14 +55,12 @@ class Deployment:
     # previous start created but this one doesn't
     replicas_file: Path | None = None
     remove_orphans: bool = False
-    # EGRESS_PROXY_* settings from nemesis.toml's [egress] (see config.egress_environment)
-    egress_env: dict[str, str] = field(default_factory=dict)
+    # The compose variables nemesis.toml sets (see config.settings_environment), and its [secrets]
+    settings_env: dict[str, str] = field(default_factory=dict)
+    secrets: dict[str, str] = field(default_factory=dict)
     # The bundled SeaweedFS (its compose profile): start runs it only for STORAGE_BACKEND=seaweedfs; stop, clean and
     # the other commands always include it, so its containers and volume go whichever backend was used
     seaweedfs: bool = True
-    # Tag of the ghcr.io/specterops/nemesis images (compose.yaml's ${NEMESIS_IMAGE_TAG:-latest}); set for a
-    # deployment made by `nemesis init`, to the release its files came from
-    image_tag: str | None = None
 
     @property
     def builds(self) -> bool:
@@ -95,21 +92,9 @@ def subprocess_capturer(argv: Sequence[str], env: Mapping[str, str], cwd: Path) 
     return proc.returncode, proc.stdout
 
 
-def resolve_phoenix_enabled(environ: Mapping[str, str], configured: bool | None) -> bool:
-    """$PHOENIX_ENABLED (as the bash script reads it) wins over nemesis.toml; the default is true."""
-    value = environ.get("PHOENIX_ENABLED", "")
-    if value:
-        if value not in ("true", "false"):
-            raise CtlError(f"PHOENIX_ENABLED must be 'true' or 'false', got '{value}'.")
-        return value == "true"
-    return True if configured is None else configured
-
-
 def compose_base_args(d: Deployment, *, for_build: bool) -> tuple[dict[str, str], list[str]]:
     """Environment overrides and the `docker compose ...` prefix (profiles and files) for a deployment."""
-    env: dict[str, str] = dict(d.egress_env)
-    if d.image_tag is not None:
-        env[deploy.IMAGE_TAG_ENVVAR] = d.image_tag
+    env: dict[str, str] = dict(d.settings_env)
     argv = ["docker", "compose"]
     # Same order as the bash script
     if "monitoring" in d.profiles:
@@ -119,7 +104,6 @@ def compose_base_args(d: Deployment, *, for_build: bool) -> tuple[dict[str, str]
         argv += ["--profile", "jupyter"]
     if "llm" in d.profiles:
         argv += ["--profile", "llm"]
-        env["PHOENIX_ENABLED"] = "true" if d.phoenix_enabled else "false"
     if d.seaweedfs:
         argv += ["--profile", "seaweedfs"]
     if d.environment == "prod":
@@ -179,14 +163,16 @@ class Controller:
         self.capturer = capturer
         self.clock = clock
         self.sleep = sleep
+        # nemesis.toml's settings: passed to compose, but left out of the commands shown (`nemesis config show`)
+        self.settings_names: set[str] = set()
         # A deployment made by `nemesis init`: prod from prebuilt images only (there is no source to build)
         self.from_bundle = deploy.is_deployment_dir(project_dir) and not deploy.is_checkout(project_dir)
 
     # --- helpers ---
 
     def for_deployment_dir(self, d: Deployment, *, starting: bool = False) -> Deployment:
-        """In a deployment made by `nemesis init`: refuse dev and --build, and pin the images to the release the
-        deployment's files came from, unless NEMESIS_IMAGE_TAG is already set (environment or .env)."""
+        """In a deployment made by `nemesis init`: refuse dev and --build, and warn when its files are from another
+        release than this CLI (its nemesis.toml pins the images, deploy.image_tag)."""
         if not self.from_bundle:
             return d
         if d.environment != "prod":
@@ -203,29 +189,21 @@ class Controller:
             files_version = deploy.read_marker(self.project_dir).get("version", "")
         except deploy.DeployError as e:
             raise CtlError(str(e)) from e
-        if starting and files_version != (running := cli_version()):
-            self.echo(
-                f"Warning: this deployment's files are from version {files_version or 'unknown'} but this CLI is "
-                f"{running}; run `nemesis init --upgrade` to update them."
-            )
-        if envfile.current_value(self.env_file, deploy.IMAGE_TAG_ENVVAR, self.environ):
-            return d  # pinned by the operator
-        tag = deploy.image_tag(files_version)
-        if tag is None:
-            if starting:
-                self.echo(
-                    f"Images: :latest (the deployment's files are from a development build, {files_version}, "
-                    f"which has no images of its own; set {deploy.IMAGE_TAG_ENVVAR} in .env to pin them)"
-                )
-            return d
         if starting:
+            if files_version != (running := cli_version()):
+                self.echo(
+                    f"Warning: this deployment's files are from version {files_version or 'unknown'} but this CLI is "
+                    f"{running}; run `nemesis init --upgrade` to update them."
+                )
+            tag = self.environ.get(deploy.IMAGE_TAG_ENVVAR) or d.settings_env.get(deploy.IMAGE_TAG_ENVVAR, "")
             self.echo(f"Images: :{tag}")
-        return replace(d, image_tag=tag)
+        return d
 
     def _run(self, argv: Sequence[str], extra_env: Mapping[str, str] | None = None, *, show: bool = True) -> int:
         extra_env = dict(extra_env or {})
         if show:
-            print(format_command(extra_env, argv), file=sys.stderr, flush=True)
+            shown = {k: v for k, v in extra_env.items() if k not in self.settings_names}
+            print(format_command(shown, argv), file=sys.stderr, flush=True)
         if self.dry_run:
             return 0
         return self.runner(argv, {**self.environ, **extra_env}, self.project_dir, False)
@@ -234,14 +212,33 @@ class Controller:
         if (rc := self._run(argv, extra_env)) != 0:
             raise SystemExit(rc)
 
-    def _require_env_file(self) -> None:
-        if not self.env_file.is_file():
-            raise CtlError(
-                f"Configuration file '.env' not found in {self.project_dir}\n"
-                "Please create one by copying the example file:\n\n"
-                "  cp env.example .env\n\n"
-                "Then, review and customize the variables within it before running this command again."
+    def ensure_env_file(self) -> None:
+        """The CLI's secrets live in .env: create it (env.example's secret placeholders only) if it doesn't exist."""
+        if self.env_file.is_file():
+            return
+        example = self.project_dir / "env.example"
+        if not example.is_file():
+            raise CtlError(f"{example} not found: the deployment's files are incomplete (`nemesis init --upgrade`).")
+        if self.dry_run:
+            self.echo("(dry run: .env, for the generated secrets, is not created)")
+            return
+        envfile.create_secrets_env_file(self.env_file, example)
+
+    def apply_settings(self, d: Deployment) -> None:
+        """nemesis.toml's settings and [secrets] count like the environment's (a variable already set there wins);
+        an optional secret set nowhere is empty. Warn when .env gives a setting another value: it isn't used."""
+        if ignored := envfile.ignored_settings(self.env_file, d.settings_env):
+            self.echo(
+                "Note: .env sets " + ", ".join(ignored) + ", which the nemesis CLI takes from nemesis.toml instead "
+                "(`nemesis config show` lists the values used)."
             )
+        self.environ.update(d.settings_env)
+        self.settings_names |= set(d.settings_env)
+        for name, value in d.secrets.items():
+            self.environ.setdefault(name, value)
+        for name in registry.OPTIONAL_SECRETS:
+            if name not in self.environ and not envfile.env_file_value(self.env_file, name):
+                self.environ[name] = ""
 
     @property
     def compose_file(self) -> Path:
@@ -254,7 +251,9 @@ class Controller:
         except envfile.EnvFileError as e:
             raise CtlError(str(e)) from e
         self.environ.update(env)
-        return replace(d, seaweedfs=backend == "seaweedfs")
+        # Derived from nemesis.toml's settings (an empty storage allowlist: the endpoint's host), so they replace them
+        settings = {name: env.get(name, value) for name, value in d.settings_env.items()}
+        return replace(d, seaweedfs=backend == "seaweedfs", settings_env=settings)
 
     def prepare_start_secrets(self) -> None:
         """Replace .env's <N_CHAR_RANDOM_STRING> placeholders with random secrets, check that every required setting
@@ -285,11 +284,13 @@ class Controller:
             raise CtlError(str(e)) from e
         self.environ["NEMESIS_TLS_CERT_SHA256"] = tlscert.certificate_fingerprint(certs)
 
-    def prepare_down_secrets(self) -> None:
+    def prepare_down_secrets(self, d: Deployment) -> None:
         """stop/clean/status never generate or write secrets, but compose still interpolates the file, so supply
-        throwaway values for the required settings that have none."""
+        throwaway values for the required settings that have none (nemesis.toml's settings count)."""
+        self.environ.update(d.settings_env)
+        self.settings_names |= set(d.settings_env)
         required = envfile.required_compose_settings(self.compose_file)
-        self.environ.update(envfile.placeholders_for_compose_down(self.env_file, sorted(required), self.environ))
+        self.environ.update(envfile.placeholders_for_compose_down(self.env_file, required, self.environ))
 
     def write_version_info(self) -> None:
         self.echo("Generating version information...")
@@ -347,10 +348,8 @@ class Controller:
 
     def start(self, d: Deployment) -> None:
         d = self.for_deployment_dir(d, starting=True)
-        self._require_env_file()
-        # nemesis.toml's values count like the environment's (the environment wins: egress_environment leaves out
-        # what it sets)
-        self.environ.update(d.egress_env)
+        self.ensure_env_file()
+        self.apply_settings(d)
         self.prepare_start_secrets()
         d = self.prepare_storage(d)
         self.echo(f"--- Preparing to Start Services for '{d.environment}' environment ---")
@@ -373,7 +372,7 @@ class Controller:
 
     def stop(self, d: Deployment) -> None:
         d = self.for_deployment_dir(d)
-        self.prepare_down_secrets()
+        self.prepare_down_secrets(d)
         self.echo(f"--- Preparing to Stop Services for '{d.environment}' environment ---")
         d = self.with_existing_replicas(d)
         self._execute("stop", d)
@@ -382,7 +381,7 @@ class Controller:
 
     def clean(self, d: Deployment) -> None:
         d = self.for_deployment_dir(d)
-        self.prepare_down_secrets()
+        self.prepare_down_secrets(d)
         self.echo(f"--- Preparing to Clean Services and Volumes for '{d.environment}' environment ---")
         d = self.with_existing_replicas(d)
         self._execute("clean", d)
@@ -446,7 +445,7 @@ class Controller:
     def compose(self, d: Deployment, args: Sequence[str]) -> int:
         """Run any other compose subcommand (ps, logs, ...) with the deployment's profiles and files."""
         d = self.for_deployment_dir(d)
-        self.prepare_down_secrets()
+        self.prepare_down_secrets(d)
         env, argv = compose_base_args(self.with_existing_replicas(d), for_build=False)
         return self._run([*argv, *args], env)
 

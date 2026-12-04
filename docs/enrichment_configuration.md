@@ -7,16 +7,21 @@ Several file enricment modules in Nemesis are configurable, and a few must be ex
 
 The [PII file enrichment module](https://github.com/SpecterOps/Nemesis/blob/main/libs/file_enrichment_modules/file_enrichment_modules/pii/analyzer.py) uses [Microsoft Presidio](https://github.com/microsoft/presidio) for PII detection across all scanned plaintext. Since this uses an English [spaCy machine learning model](https://spacy.io/models/en#en_core_web_lg), it is a performance hit, so PII scanning is disabled by default.
 
-To enable PII scanning, run the following, uncomment the same value in the [compose.yaml](https://github.com/SpecterOps/Nemesis/blob/main/compose.yaml), or set the value in your .env :
+To enable PII scanning, set it in `nemesis.toml` (with the `nemesis` CLI) or in your `.env` (with `tools/nemesis-ctl.sh`), then start Nemesis again:
 
-```bash
-export ENABLE_PII_DETECTION=true
+```toml
+[processing]
+enable_pii_detection = true
 ```
 
-The model takes into account context around a match, and emits a confidence score of 0.0-1.0. The default threshold is set to 0.7. To change this score, run the following, uncomment the same value in the [compose.yaml](https://github.com/SpecterOps/Nemesis/blob/main/compose.yaml), or set the value in your .env :
+```bash
+ENABLE_PII_DETECTION=true
+```
+
+The model takes into account context around a match, and emits a confidence score of 0.0-1.0. The default threshold is 0.7. To change it, set `pii_detection_threshold` in `nemesis.toml`'s `[processing]` table, or `PII_DETECTION_THRESHOLD` in your `.env`:
 
 ```bash
-export PII_DETECTION_THRESHOLD=0.5
+PII_DETECTION_THRESHOLD=0.5
 ```
 
 A higher score will return fewer false positives at the risk of increased false negatives.
@@ -26,10 +31,10 @@ Currently the PII module detects the following entity types: `CREDIT_CARD`, `US_
 
 ## Nested Archives
 
-Files extracted from an archive (or carved out of another file, such as unpacked Python from a PE) are submitted back into Nemesis with their nesting level increased by one. Files at or past `MAX_EXTRACTION_NESTING_LEVEL` (default `8`) are still enriched, but nothing more is extracted from them, so an archive that contains itself cannot be extracted forever. Set it in your `.env` or in [compose.yaml](https://github.com/SpecterOps/Nemesis/blob/main/compose.yaml):
+Files extracted from an archive (or carved out of another file, such as unpacked Python from a PE) are submitted back into Nemesis with their nesting level increased by one. Files at or past `MAX_EXTRACTION_NESTING_LEVEL` (default `8`) are still enriched, but nothing more is extracted from them, so an archive that contains itself cannot be extracted forever. Set it in `nemesis.toml` (`[processing] max_extraction_nesting_level`) or your `.env`:
 
 ```bash
-export MAX_EXTRACTION_NESTING_LEVEL=5
+MAX_EXTRACTION_NESTING_LEVEL=5
 ```
 
 ## Module Timeouts and Parser Limits
@@ -40,7 +45,7 @@ Parsers that crafted files can drive into very long runs or huge memory use (Off
 
 Office, certificate, PDF, LSASS and registry parsing runs in a small pool of reusable worker processes. A worker runs one parse at a time; one that exceeds its limits, crashes or returns too much output is killed and replaced, and workers are replaced after a set number of parses. Parses beyond the pool size wait for a free worker (the parse time limit starts when a worker takes the file, but the wait counts towards `ENRICHMENT_MODULE_TIMEOUT_SECONDS`).
 
-The first two settings below can be set in your `.env` (or the Helm values `fileEnrichment.env.moduleTimeoutSeconds` / `moduleWorkers`). The others are set in the `file-enrichment` service's `environment` in [compose.yaml](https://github.com/SpecterOps/Nemesis/blob/main/compose.yaml), or with Helm's `fileEnrichment.extraEnv`.
+The first two settings below can be set in `nemesis.toml` (`[processing] enrichment_module_timeout_seconds` / `enrichment_module_workers`), your `.env` (or the Helm values `fileEnrichment.env.moduleTimeoutSeconds` / `moduleWorkers`). The others are set in the `file-enrichment` service's `environment` in [compose.yaml](https://github.com/SpecterOps/Nemesis/blob/main/compose.yaml), or with Helm's `fileEnrichment.extraEnv`.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -78,16 +83,16 @@ The [Document Conversion service](https://github.com/SpecterOps/Nemesis/tree/mai
 |---------------------------------------------|---------------|-----------------------------------------------------------------|
 | `DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS` | 5             | Maxmimum number of parallel conversion workflows allows         |
 | `MAX_WORKFLOW_EXECUTION_TIME`               | 300           | Maximum time (in seconds) workflows can run before being killed |
-| `TIKA_USE_OCR`                              | false         | Set to `true` to enable OCR support via Tessaract               |
+| `TIKA_USE_OCR`                              | (empty)       | Any non-empty value enables OCR via Tesseract                   |
 | `TIKA_OCR_LANGUAGES`                        | eng           | Tika/Tesseract OCR languages supported.                         |
 
-If you want to have additional language packs supported (see https://github.com/tesseract-ocr/tessdata for a full list), run something like this before launching Nemesis or set the value in your `.env` file:
+With the `nemesis` CLI these are `nemesis.toml`'s `[processing]` keys (`documentconversion_max_parallel_workflows`, `max_workflow_execution_time`, `ocr = true`, `ocr_languages`); with `tools/nemesis-ctl.sh`, the variables above in `.env`. For more language packs (see https://github.com/tesseract-ocr/tessdata for a full list):
 
 ```bash
-export TIKA_OCR_LANGUAGES="eng chi_sim chi_tra jpn rus deu spa"
+TIKA_OCR_LANGUAGES="eng chi_sim chi_tra jpn rus deu spa"
 ```
 
-**NOTE:** due to Docker's ENV variable substitution, setting `TIKA_USE_OCR=false` will be interpreted as true - either removing `TIKA_USE_OCR` from an .env file or setting `TIKA_USE_OCR=""` will disable OCR (the default). Enabling OCR significantly increases CPU as it will OCR standalone images as well as all images embedded in documents.
+**NOTE:** in `.env`, any non-empty `TIKA_USE_OCR` turns OCR on (Docker's variable substitution checks only that it is set), so `TIKA_USE_OCR=false` enables it too; `TIKA_USE_OCR=""` (the default) leaves it off. `nemesis.toml`'s `ocr = true`/`false` has no such catch. Enabling OCR significantly increases CPU as it will OCR standalone images as well as all images embedded in documents.
 
 ## Titus
 

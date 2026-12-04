@@ -98,7 +98,7 @@ def test_each_layer_overrides_the_one_below(every_layer, checkout, monkeypatch):
     every_layer["system-high"].unlink()
     assert env_source() == ("dev", str(every_layer["system-low"]))
     every_layer["system-low"].unlink()
-    assert env_source() == (None, "default")
+    assert env_source() == ("prod", "default")  # nemesis.toml.example's
 
 
 def test_layers_merge_key_by_key(every_layer, checkout):
@@ -116,10 +116,11 @@ def test_egress_roles_merge_one_by_one(checkout, tmp_path, monkeypatch):
     toml(checkout / "nemesis.toml", '[egress]\nllm = ["project.example"]\n')
     monkeypatch.setenv("EGRESS_PROXY_JUPYTER_ALLOW", "pypi.org files.pythonhosted.org")
     cfg, _ = load_effective_config(None, None, cwd=checkout)
-    assert cfg.egress_allow == {
+    assert {role: cfg.egress_allow[role] for role in ("llm", "alerting", "jupyter", "titus")} == {
         "llm": ["project.example"],
         "alerting": ["hooks.slack.com"],
         "jupyter": ["pypi.org", "files.pythonhosted.org"],
+        "titus": [],  # the default
     }
     assert cfg.source_of("egress_allow.alerting") == str(tmp_path / "xdg" / "nemesis" / "nemesis.toml")
     assert cfg.source_of("egress_allow.jupyter") == "$EGRESS_PROXY_JUPYTER_ALLOW"
@@ -166,7 +167,10 @@ def test_explicit_config_is_the_highest_file_and_still_finds_the_project(checkou
 def test_every_variable_sets_its_setting(checkout, monkeypatch, name, value, attribute, expected):
     monkeypatch.setenv(name, value)
     cfg, _ = load_effective_config(None, None, cwd=checkout)
-    assert getattr(cfg, attribute) == expected
+    value = getattr(cfg, attribute)
+    if attribute == "egress_allow":  # one role; the others keep their defaults
+        value = {role: value[role] for role in expected}
+    assert value == expected
     assert name in ENV_VARS
 
 
@@ -177,7 +181,7 @@ def test_an_empty_variable_is_unset(checkout, monkeypatch, name):
     toml(checkout / "nemesis.toml", deploy(environment="prod", build=True))
     monkeypatch.setenv(name, "")
     cfg, _ = load_effective_config(None, None, cwd=checkout)
-    assert (cfg.environment, cfg.build, cfg.symbol_stores) == ("prod", True, None)
+    assert (cfg.environment, cfg.build, [s["name"] for s in cfg.symbol_stores or []]) == ("prod", True, ["Microsoft"])
 
 
 @pytest.mark.parametrize(
@@ -229,15 +233,16 @@ def test_config_show_names_each_source(checkout, tmp_path):
         env={"NEMESIS_WAIT": "true", "NEMESIS_PROFILES": "llm"},
     )
     assert result.exit_code == 0, result.output
-    out = result.output
+    shown = {line.split("=", 1)[0].strip(): line.split("=", 1)[1].strip() for line in result.output.splitlines()}
     project_file = str(checkout / "nemesis.toml")
-    assert f"environment     = prod  (from: {project_file})" in out
-    assert "build           = True  (from: flag)" in out
-    assert "wait            = True  (from: $NEMESIS_WAIT)" in out
-    assert "profiles        = llm  (from: $NEMESIS_PROFILES)" in out
-    assert f"wait_timeout    = 30s  (from: {project_file})" in out
-    assert f"egress.llm       = api.openai.com  (from: {project_file})" in out
-    assert "enrichment_replicas = auto (prod)\n" in out  # the default: no source shown
+    assert shown["deploy.environment"] == f"prod  (from: {project_file})"
+    assert shown["deploy.build"] == "True  (from: flag)"
+    assert shown["deploy.wait"] == "True  (from: $NEMESIS_WAIT)"
+    assert shown["deploy.profiles"] == "llm  (from: $NEMESIS_PROFILES)"
+    assert shown["deploy.wait_timeout"] == f"30s  (from: {project_file})"
+    assert shown["egress.llm"] == f"api.openai.com  (from: {project_file})"
+    assert shown["deploy.enrichment_replicas"] == "auto (prod)"  # the default: no source shown
+    assert shown["logging.level"] == "INFO"
 
 
 @pytest.fixture
@@ -296,14 +301,15 @@ def test_config_show_applies_profile_switches(checkout):
     toml(checkout / "nemesis.toml", deploy(environment="prod") + 'profiles = ["monitoring"]\n')
     result = invoke("config", "show", "--llm", "--no-monitoring", "--project-dir", str(checkout))
     assert result.exit_code == 0, result.output
-    assert "profiles        = llm  (from: flag)" in result.output
+    assert re.search(r"^deploy\.profiles += llm  \(from: flag\)$", result.output, re.M)
 
 
 # --- [storage] and the storage egress role ---
 
 
 def test_storage_table_and_its_environment_variables(tmp_path, monkeypatch):
-    from nemesis_cli.ctl.config import egress_environment, load_config
+    from nemesis_cli.ctl.config import load_config
+    from nemesis_cli.ctl.config import settings_environment as egress_environment
 
     for name in ("STORAGE_BACKEND", "S3_ENDPOINT"):
         monkeypatch.delenv(name, raising=False)
