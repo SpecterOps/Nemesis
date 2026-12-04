@@ -1477,6 +1477,24 @@ CREATE POLICY project_access ON projects FOR SELECT TO nemesis_api
     USING (name = ANY ((SELECT auth.current_projects())::text[]));
 GRANT SELECT ON projects TO nemesis_api;
 
+-- The chatbot's read-only role reads every project. Row-level security denies a role that no policy names, so
+-- without these chatbot_readonly would see no rows in the tables it was granted. web-api allows the chatbot only
+-- to users who may see every project (chatbot:Use requires projects:AccessAll), and the chatbot narrows its
+-- queries to the active project itself. Interim: the role goes away when the chatbot moves to the MCP server.
+DO $$
+DECLARE
+    t regclass;
+BEGIN
+    FOREACH t IN ARRAY ARRAY[
+        'files_enriched', 'enrichments', 'findings', 'file_linkings', 'findings_triage_history',
+        'plaintext_content', 'chromium.cookies', 'chromium.logins'
+    ]::regclass[] LOOP
+        EXECUTE format('DROP POLICY IF EXISTS chatbot_read_all ON %s', t);
+        EXECUTE format('CREATE POLICY chatbot_read_all ON %s FOR SELECT TO chatbot_readonly USING (true)', t);
+    END LOOP;
+END
+$$;
+
 -- Finding an object by the ID of something derived from it (web-api checks a download against the caller's projects)
 CREATE INDEX IF NOT EXISTS idx_transforms_transform_object_id ON transforms (transform_object_id);
 
