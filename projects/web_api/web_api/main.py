@@ -75,7 +75,7 @@ from web_api.connectors.routes import connections_for
 from web_api.connectors.routes import router as connectors_router
 from web_api.container_monitor import get_monitor, start_monitor, stop_monitor
 from web_api.cross_site import CrossSiteRequestBlocker
-from web_api.db import get_db_pool, user_db
+from web_api.db import get_db_pool, user_db, user_db_any_project
 from web_api.large_containers import (
     ContainerExtractionError,
     ContainerMetadataError,
@@ -609,6 +609,38 @@ async def _delete_orphaned_object(object_id: UUID) -> None:
         logger.exception("Failed to delete orphaned object", object_id=object_id)
 
 
+_OBJECT_PROJECT = """
+    SELECT project FROM files_enriched WHERE object_id = %(id)s
+    UNION SELECT project FROM files WHERE object_id = %(id)s
+    UNION SELECT fe.project FROM transforms t JOIN files_enriched fe ON fe.object_id = t.object_id
+        WHERE t.transform_object_id = %(id)s
+    LIMIT 1
+"""
+
+
+@app.get(
+    "/files/{object_id}/project",
+    dependencies=[Depends(require(Permission.FILES_READ))],
+    tags=["files"],
+    responses={404: {"model": ErrorResponse}},
+    summary="Which project a file is in",
+    description="The project of a file (or a file's transform) in any of the caller's projects, whatever project "
+    "the request names as active: the web interface uses it to offer switching to a linked file's project. 404 as "
+    "for a file that doesn't exist when the file is in none of them.",
+)
+async def get_file_project(object_id: UUID = Path(..., description="The file's object ID")) -> dict[str, str]:
+    def lookup() -> str | None:
+        with user_db_any_project().connection() as conn, conn.cursor() as cur:
+            cur.execute(_OBJECT_PROJECT, {"id": object_id})
+            row = cur.fetchone()
+            return row[0] if row else None
+
+    project = await asyncio.to_thread(lookup)
+    if project is None:
+        raise HTTPException(status_code=404, detail=f"File {object_id} not found")
+    return {"project": project}
+
+
 @app.get(
     "/files/{object_id}",
     dependencies=[Depends(require(Permission.FILES_READ))],
@@ -969,12 +1001,14 @@ async def get_status():
     """Gets the current enrichment pipeline status with metrics."""
     try:
         # Get metrics and workflow information from database
+        who = caller()
+
         def get_db_metrics():
             pool = user_db()
             with pool.connection() as conn:
                 with conn.cursor() as cur:
                     # Counts, runtimes and per-status counts in one scan (percentiles cached)
-                    metrics, status_counts = get_workflow_metrics(cur)
+                    metrics, status_counts = get_workflow_metrics(cur, (who.user_id, who.project_limit))
 
                     # Get active workflow details from database
                     cur.execute("""
@@ -2089,6 +2123,8 @@ async def chatbot_stream(
         agents_headers = await asyncio.to_thread(_agents_headers)
         # The caller's own connections to other systems (renewing tokens that ran out): never taken from the request
         body = {**request.model_dump(), "connections": await asyncio.to_thread(connections_for, caller())}
+        # The Nemesis data tools answer from the active project only (all of the user's data without one)
+        body["project"] = caller().active_project
 
         logger.debug("Proxying chatbot request to agents service", message_length=len(request.message))
 

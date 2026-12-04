@@ -4,6 +4,7 @@
 //
 // A browser can't add the token to a navigation, an <img> or a download link, so those go through the helpers at
 // the end: the bytes are fetched with the token and handed to the browser as an object URL.
+import { ACTIVE_PROJECT_HEADER, getActiveProject, projectHeaderValue } from './activeProject.js';
 import { clearSession, getToken } from './session.js';
 
 /** Paths that answer 401 for a wrong password or code, not for an expired session. */
@@ -22,12 +23,16 @@ export function sameOriginPath(input, origin = globalThis.location?.origin) {
   }
 }
 
-/** The headers of a request with the session token added (same-origin requests only). */
-export function withAuthorization(input, headers, token, origin) {
+/** The headers of a request with the session token and the active project added (same-origin requests only). */
+export function withAuthorization(input, headers, token, origin, project = '') {
   const inherited = typeof input === 'object' && input !== null && 'headers' in input ? input.headers : undefined;
   const result = new Headers(headers ?? inherited ?? undefined);
-  if (token && sameOriginPath(input, origin) !== null && !result.has('Authorization')) {
+  if (sameOriginPath(input, origin) === null) return result;
+  if (token && !result.has('Authorization')) {
     result.set('Authorization', `Bearer ${token}`);
+  }
+  if (project && !result.has(ACTIVE_PROJECT_HEADER)) {
+    result.set(ACTIVE_PROJECT_HEADER, projectHeaderValue(project));
   }
   return result;
 }
@@ -40,8 +45,9 @@ export function withAuthorization(input, headers, token, origin) {
  */
 export async function apiFetch(input, init = {}) {
   const token = getToken();
+  const headers = withAuthorization(input, init.headers, token, undefined, getActiveProject());
   // eslint-disable-next-line no-restricted-globals -- the one place the app calls fetch
-  const response = await fetch(input, { ...init, headers: withAuthorization(input, init.headers, token) });
+  const response = await fetch(input, { ...init, headers });
   const path = sameOriginPath(input);
   // Only if the session that was refused is still the current one: a slow request from before a new sign-in
   // must not end it

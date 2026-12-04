@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { apiJson } from '@/utils/api';
 import { connectorOutcome, isWebUrl } from '@/utils/connectorOutcome';
 
-import { Button, ErrorNote, formatDate, inputClass, useAction, useRows } from './shared';
+import { Button, ErrorNote, formatDate, inputClass, successClass, useAction, useRows } from './shared';
 
 // The outcome of a connection made at another server arrives in the URL fragment: read once, then removed
 const takeOutcome = () => {
@@ -49,18 +49,14 @@ const Connections = () => {
 
   return (
     <div className="space-y-3">
-      <p className="text-sm text-gray-600 dark:text-gray-400">
-        Other systems the chatbot can use as you. It gets a system&apos;s tools only while you are connected to it, and that
-        system applies your own access there. What those tools return is read by the chatbot along with Nemesis data.
-      </p>
       <ErrorNote>{action.error || connectors.error || outcome?.error}</ErrorNote>
       {outcome?.connected && (
-        <p role="status" className="text-sm text-green-700 dark:text-green-400">Connected to {outcome.connected}.</p>
+        <p role="status" className={successClass}>Connected to {outcome.connected}.</p>
       )}
       {usable.length === 0 && !connectors.loading && (
         <p className="text-sm text-gray-600 dark:text-gray-400">No connectors have been set up.</p>
       )}
-      <ul className="divide-y dark:divide-gray-700">
+      <ul className="divide-y divide-gray-200 dark:divide-gray-700">
         {usable.map((c) => (
           <li key={c.id} className="py-3 space-y-2">
             <div className="flex items-start justify-between gap-4">
@@ -73,10 +69,10 @@ const Connections = () => {
                 </div>
               </div>
               <div className="flex gap-2 shrink-0">
-                {c.connected && <Button kind="danger" disabled={action.busy} onClick={() => disconnect(c)}>Disconnect</Button>}
+                {c.connected && <Button size="sm" kind="danger" disabled={action.busy} onClick={() => disconnect(c)}>Disconnect</Button>}
                 {c.kind === 'static_bearer'
-                  ? <Button disabled={action.busy} onClick={() => { setPasting(pasting === c.id ? null : c.id); setToken(''); }}>{c.connected ? 'Replace token' : 'Connect'}</Button>
-                  : <Button kind={c.connected ? 'plain' : 'primary'} disabled={action.busy} onClick={() => connect(c)}>{c.connected ? 'Connect again' : 'Connect'}</Button>}
+                  ? <Button size="sm" disabled={action.busy} onClick={() => { setPasting(pasting === c.id ? null : c.id); setToken(''); }}>{c.connected ? 'Replace token' : 'Connect'}</Button>
+                  : <Button size="sm" kind={c.connected ? 'plain' : 'primary'} disabled={action.busy} onClick={() => connect(c)}>{c.connected ? 'Connect again' : 'Connect'}</Button>}
               </div>
             </div>
             {pasting === c.id && (

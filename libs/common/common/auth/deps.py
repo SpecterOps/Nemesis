@@ -18,7 +18,9 @@ import os
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from contextvars import ContextVar
+from dataclasses import replace
 from typing import Any
+from urllib.parse import unquote
 
 from common.auth.permissions import Permission
 from common.auth.principal import ExternalIdentity, Principal
@@ -52,6 +54,17 @@ def internal[F: Callable[..., Any]](endpoint: F) -> F:
     """Mark a route's function as callable only by the service's own Dapr sidecar."""
     setattr(endpoint, _INTERNAL, True)
     return endpoint
+
+
+# The project the web interface works in (URL-encoded: project names aren't limited to ASCII). Without it a request
+# reaches all of the caller's projects.
+ACTIVE_PROJECT_HEADER = "X-Nemesis-Project"
+
+
+def active_project(request: Request) -> str | None:
+    """The project the request names in ACTIVE_PROJECT_HEADER, or None."""
+    value = request.headers.get(ACTIVE_PROJECT_HEADER, "")
+    return unquote(value).strip() or None
 
 
 def bearer_token(request: Request) -> str | None:
@@ -129,7 +142,8 @@ class Authenticator:
                 principal = resolve_token(conn, token, self._audience)
         if principal is None:
             raise _UNAUTHENTICATED
-        return principal
+        project = active_project(request)
+        return replace(principal, active_project=project) if project is not None else principal
 
 
 _caller: ContextVar[Principal | None] = ContextVar("nemesis_caller", default=None)

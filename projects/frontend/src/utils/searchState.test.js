@@ -3,9 +3,9 @@ import test from 'node:test';
 import { emptySearchFilters, hasSearchFilters, readSearchFilters, searchReturnPath, writeSearchParams } from './searchState.js';
 
 test('query and filters round-trip through the URL', () => {
-  const filters = { pathPattern: '*.txt', sourcePattern: 'host://*', agentPattern: 'a1', project: 'P-1', dateRange: 'week' };
+  const filters = { pathPattern: '*.txt', sourcePattern: 'host://*', agentPattern: 'a1', dateRange: 'week' };
   const params = writeSearchParams('pass word', filters);
-  assert.equal(params.toString(), 'q=pass+word&path=*.txt&source=host%3A%2F%2F*&agent=a1&project=P-1&date=week');
+  assert.equal(params.toString(), 'q=pass+word&path=*.txt&source=host%3A%2F%2F*&agent=a1&date=week');
   const back = new URLSearchParams(params.toString());
   assert.equal(back.get('q'), 'pass word');
   assert.deepEqual(readSearchFilters(back), filters);

@@ -277,7 +277,7 @@ def resolved(monkeypatch):
     """What the app's authenticator resolves the request's token to (None: no valid token)."""
     from fastapi import HTTPException
 
-    state = {"principal": None, "seen": []}
+    state = {"principal": None, "seen": [], "projects": ["alpha", "b,c"], "asked": []}
 
     def resolve(request):
         state["seen"].append(request.headers.get("Authorization"))
@@ -285,7 +285,13 @@ def resolved(monkeypatch):
             raise HTTPException(status_code=401, detail="Authentication required")
         return state["principal"]
 
+    def visible_projects(conn, principal):
+        state["asked"].append(principal)
+        return state["projects"]
+
     monkeypatch.setattr(routes.authenticator, "resolve", resolve)
+    monkeypatch.setattr(routes.service, "visible_projects", visible_projects)
+    monkeypatch.setattr(routes, "get_db_pool", MagicMock())
     return state
 
 
@@ -299,6 +305,7 @@ def test_hasura_hook_names_the_caller_and_gives_everyone_the_one_role(test_clien
         "X-Hasura-Role": "user",
         "X-Hasura-User-Id": str(ADMIN.user_id),
         "X-Hasura-User-Name": "b\u00f6b",
+        "X-Hasura-Projects": '{"alpha","b,c"}',
     }
     assert response.headers["Expires"] == "Wed, 02 Jan 2030 03:04:05 GMT"  # an open subscription ends with the session
     assert resolved["seen"] == ["Bearer nms_token"]
@@ -310,7 +317,7 @@ def test_hasura_hook_gives_an_admin_no_other_role(test_client, resolved):
     with signed_in_as(None):
         response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_token"})
     assert response.json()["X-Hasura-Role"] == "user"
-    assert set(response.json()) == {"X-Hasura-Role", "X-Hasura-User-Id", "X-Hasura-User-Name"}
+    assert set(response.json()) == {"X-Hasura-Role", "X-Hasura-User-Id", "X-Hasura-User-Name", "X-Hasura-Projects"}
     assert "Expires" not in response.headers
 
 
@@ -326,6 +333,24 @@ def test_hasura_hook_ignores_role_headers_from_the_caller(test_client, resolved)
     with signed_in_as(None):
         answer = test_client.get("/auth/hasura", headers=headers).json()
     assert answer["X-Hasura-Role"] == "user" and answer["X-Hasura-User-Id"] == str(ADMIN.user_id)
+
+
+def test_hasura_hook_names_the_projects_the_request_may_see(test_client, resolved):
+    """The active project narrows what GraphQL shows: the hook names the projects that are left, and none at all
+    when the user can't reach the active project."""
+    resolved["principal"] = make_principal(Permission.FILES_READ, active_project="alpha")
+    resolved["projects"] = ["alpha"]
+    with signed_in_as(None):
+        assert (
+            test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_token"}).json()["X-Hasura-Projects"]
+            == '{"alpha"}'
+        )
+        resolved["projects"] = []
+        assert (
+            test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_token"}).json()["X-Hasura-Projects"]
+            == "{}"
+        )
+    assert [p.active_project for p in resolved["asked"]] == ["alpha", "alpha"]
 
 
 def test_hasura_hook_refuses_a_token_limited_to_projects(test_client, resolved):

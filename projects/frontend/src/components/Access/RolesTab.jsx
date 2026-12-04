@@ -1,9 +1,10 @@
+import { PlusCircle, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 
 import { useAuth } from '@/contexts/AuthContext';
 import { apiJson } from '@/utils/api';
 
-import { Button, ErrorNote, Panel, inputClass, labelClass, useAction, useRows } from './shared';
+import { Button, ErrorNote, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
 import { togglePermission } from './togglePermission.js';
 
 const PermissionBoxes = ({ catalog, selected, onChange, disabled, idPrefix }) => (
@@ -28,6 +29,7 @@ const RoleEditor = ({ role, catalog, editable, onSaved }) => {
   const [permissions, setPermissions] = useState(role.permissions);
   const [description, setDescription] = useState(role.description);
   const action = useAction();
+  const confirm = useConfirm();
   const changed = description !== role.description || permissions.join() !== catalog.map((p) => p.name).filter((p) => role.permissions.includes(p)).join();
 
   const save = () =>
@@ -36,8 +38,13 @@ const RoleEditor = ({ role, catalog, editable, onSaved }) => {
       await onSaved();
     });
 
-  const remove = () => {
-    if (!window.confirm(`Delete the role ${role.name}?`)) return;
+  const remove = async () => {
+    const sure = await confirm.ask({
+      title: `Delete the role ${role.name}?`,
+      message: 'A role that accounts still have can\'t be deleted.',
+      confirmLabel: 'Delete role',
+    });
+    if (!sure) return;
     action.run(async () => {
       await apiJson(`/api/roles/${role.id}`, { method: 'DELETE' });
       await onSaved();
@@ -46,6 +53,7 @@ const RoleEditor = ({ role, catalog, editable, onSaved }) => {
 
   return (
     <li className="py-3 space-y-2">
+      {confirm.dialog}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="font-medium text-gray-900 dark:text-gray-100">
           {role.name}
@@ -55,8 +63,8 @@ const RoleEditor = ({ role, catalog, editable, onSaved }) => {
         </p>
         {editable && (
           <div className="flex gap-2">
-            <Button kind="primary" disabled={!changed || action.busy} onClick={save}>Save</Button>
-            <Button kind="danger" disabled={action.busy} onClick={remove}>Delete</Button>
+            <Button size="sm" kind="primary" disabled={!changed || action.busy} onClick={save}>Save</Button>
+            <Button size="sm" kind="danger" disabled={action.busy} onClick={remove}>Delete</Button>
           </div>
         )}
       </div>
@@ -95,9 +103,9 @@ const RolesTab = () => {
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       {manage && (
-        <Panel title="New role">
+        <Panel title="New role" icon={PlusCircle}>
           <form onSubmit={create} className="space-y-3">
             <div className="flex flex-wrap gap-3">
               <div className="flex-1 min-w-48">
@@ -116,13 +124,18 @@ const RolesTab = () => {
         </Panel>
       )}
 
-      <Panel title="Roles">
-        <ErrorNote>{roles.error || catalog.error}</ErrorNote>
-        <p className="text-sm text-gray-600 dark:text-gray-400">
+      <Panel
+        title="Roles"
+        icon={ShieldCheck}
+        description={
+          <>
           Each account has one role. Without <span className="font-mono text-xs">projects:AccessAll</span>, a role reaches only the
           projects its holder is a member of. Built-in roles can&apos;t be changed.
-        </p>
-        <ul className="divide-y dark:divide-gray-700">
+          </>
+        }
+      >
+        <ErrorNote>{roles.error || catalog.error}</ErrorNote>
+        <ul className="divide-y divide-gray-200 dark:divide-gray-700">
           {roles.rows.map((role) => (
             <RoleEditor
               // Remount after a save, so the editor starts from what the server stored

@@ -1,11 +1,10 @@
+import { Lock, LogOut, User } from 'lucide-react';
 import { useState } from 'react';
 
+import { Button, ErrorNote, inputClass, labelClass, Panel, successClass, useAction } from '@/components/Access/shared';
+import { ActiveProjectSelect } from '@/components/shared/ProjectSelect';
 import { useAuth } from '@/contexts/AuthContext';
 import { apiJson } from '@/utils/api';
-
-import Connections from './Connections';
-import { Button, ErrorNote, Panel, inputClass, labelClass, useAction } from './shared';
-import TokenList from './TokenList';
 
 const ChangePassword = () => {
   const [current, setCurrent] = useState('');
@@ -32,7 +31,7 @@ const ChangePassword = () => {
   return (
     <form onSubmit={submit} className="space-y-3 max-w-sm">
       <ErrorNote>{action.error}</ErrorNote>
-      {done && <p role="status" className="text-sm text-green-700 dark:text-green-400">Password changed. Your other sessions were signed out.</p>}
+      {done && <p role="status" className={successClass}>Password changed. Your other sessions were signed out.</p>}
       <div>
         <label htmlFor="password-current" className={labelClass}>Current password</label>
         <input id="password-current" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} className={inputClass} required />
@@ -51,30 +50,28 @@ const ChangePassword = () => {
   );
 };
 
-const AccountPage = () => {
-  const { user, can, logout } = useAuth();
+// Who is signed in, how, and with which role
+export const ProfileSection = () => {
+  const { user, logout } = useAuth();
   return (
-    <div className="max-w-4xl mx-auto px-4 py-6 space-y-4">
-      <h1 className="text-2xl font-bold text-gray-800 dark:text-white">Your account</h1>
-      <Panel title={user.display_name || user.username} actions={<Button onClick={logout}>Sign out</Button>}>
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm text-gray-900 dark:text-gray-100">
-          <dt className="text-gray-500 dark:text-gray-400">Username</dt><dd>{user.username}</dd>
-          <dt className="text-gray-500 dark:text-gray-400">Role</dt><dd>{user.role ?? 'None: ask an administrator for access'}</dd>
-          <dt className="text-gray-500 dark:text-gray-400">Signs in with</dt>
-          <dd>{[user.has_password && 'password', user.sso && 'single sign-on'].filter(Boolean).join(', ')}</dd>
-        </dl>
-      </Panel>
-      {user.has_password && (
-        <Panel title="Password"><ChangePassword /></Panel>
-      )}
-      {can('chatbot:Use') && (
-        <Panel title="Connections"><Connections /></Panel>
-      )}
-      {can('tokens:Manage') && (
-        <Panel title="API tokens"><TokenList path="/api/tokens" /></Panel>
-      )}
-    </div>
+    <Panel icon={User} title={user.display_name || user.username} description="Your Nemesis account" actions={<Button icon={LogOut} onClick={logout}>Sign out</Button>}>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm text-gray-900 dark:text-gray-100">
+        <dt className="text-gray-500 dark:text-gray-400">Username</dt><dd>{user.username}</dd>
+        <dt className="text-gray-500 dark:text-gray-400">Role</dt><dd>{user.role ?? 'None: ask an administrator for access'}</dd>
+        <dt className="text-gray-500 dark:text-gray-400">Signs in with</dt>
+        <dd>{[user.has_password && 'password', user.sso && 'single sign-on'].filter(Boolean).join(', ')}</dd>
+        <dt className="text-gray-500 dark:text-gray-400 self-center">
+          <label htmlFor="profile-active-project">Active project</label>
+        </dt>
+        <dd>
+          <ActiveProjectSelect id="profile-active-project" className={`${inputClass} max-w-xs`} />
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Every page shows this project&apos;s data, and new data goes to it.</p>
+        </dd>
+      </dl>
+    </Panel>
   );
 };
 
-export default AccountPage;
+export const PasswordSection = () => (
+  <Panel title="Password" icon={Lock} description="Changing it signs out your other sessions"><ChangePassword /></Panel>
+);

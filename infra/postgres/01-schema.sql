@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS projects (
 );
 -- 'Alpha' and 'alpha' would be told apart everywhere but by the people using them
 CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_name_lower ON projects (lower(name));
+-- A new deployment starts with one project to work in (only when the database is created: a deleted one stays gone)
+INSERT INTO projects (name, description) VALUES ('default', 'Created with Nemesis') ON CONFLICT DO NOTHING;
 
 
 -----------------------
@@ -1330,9 +1332,13 @@ AS $$
             AND (
                 hasura_session IS NULL
                 OR hasura_session ->> 'x-hasura-role' = 'admin'
-                OR ef.project IN (
-                    SELECT pa.project FROM auth.project_access pa
-                    WHERE pa.user_id = (hasura_session ->> 'x-hasura-user-id')::uuid
+                OR (
+                    ef.project IN (
+                        SELECT pa.project FROM auth.project_access pa
+                        WHERE pa.user_id = (hasura_session ->> 'x-hasura-user-id')::uuid
+                    )
+                    -- and the projects this request may see (the active project, when one is chosen)
+                    AND ef.project = ANY ((hasura_session ->> 'x-hasura-projects')::text[])
                 )
             )
         ORDER BY ef."timestamp" DESC

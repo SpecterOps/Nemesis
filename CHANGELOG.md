@@ -31,7 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opt-in smoke test suite (`tests/smoke`)
 - User accounts with sign-in, roles and permissions: built-in Operator, Manager and Admin roles plus custom roles ([docs](docs/authentication.md))
 - Projects with assigned members; a user sees only their projects' data, in the UI, the API and GraphQL
-- Single sign-on with any OpenID Connect provider, with optional group-to-role mapping; a development Keycloak in `infra/keyclock`
+- A `default` project in a new deployment; the web interface works in one active project at a time (chosen on the Dashboard), and every page, the chatbot included, shows only its data; a link to a file in another project offers to switch
+- Single sign-on with any OpenID Connect provider, with optional group-to-role mapping; a development Keycloak in `infra/keycloak`
 - API tokens (optionally limited to projects) and service accounts for the CLI, C2 connectors and scripts
 - Optional acceptance of access tokens issued by the identity provider (`OIDC_ACCEPT_ACCESS_TOKENS`)
 - Connectors: the chatbot can use outside MCP servers as the asking user (OAuth or a pasted token)
@@ -55,7 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dapr 1.19.2, Debian 13, Java 21, Node 24, Go 1.27, .NET 11, Tika 4.2.0, Titus v1.3.0, Traefik v3.8.0, Gotenberg 9.9.0 and other upgrades
 - Workflow, database and UI performance work
 - CLI `submit`/`monitor` and the C2 connectors authenticate with an API token (`--token` / `NEMESIS_API_TOKEN`) and need `--project`; basic-auth credentials are no longer accepted
-- A project must be created (Access > Projects) before data is submitted to it
+- A project must be created (Settings > Projects) before data is submitted to it
 - `NEMESIS_USER`/`NEMESIS_PASSWORD` is the first administrator account; proxy basic auth now guards only the operations tools
 - AI agents act with the access of the user who started them; automatic triage is recorded as `triage-agent`
 - GraphQL clients send a session or API token; `username` fields are set by the server

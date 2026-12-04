@@ -1,15 +1,13 @@
 import { apiFetch } from '@/utils/api';
 import { useState } from 'react';
 import { ChevronDown, Send, CheckCircle, XCircle } from 'lucide-react';
-import ProjectSelect from '@/components/shared/ProjectSelect';
+import { ActiveProjectField, useActiveProjectOpen } from '@/components/shared/ProjectSelect';
 import { useUser } from '@/contexts/UserContext';
 
 const DpapiSubmitCredential = () => {
-  // DPAPI credentials are scoped to a project; default to the user's current project like file uploads do.
-  // Until the user edits the field, it follows the current project.
-  const { project: contextProject } = useUser();
-  const [projectOverride, setProject] = useState(/** @type {string | null} */ (null));
-  const project = projectOverride ?? (contextProject || '');
+  // DPAPI credentials are scoped to a project: the active one, like file uploads
+  const { project: activeProject } = useUser();
+  const project = useActiveProjectOpen() ? activeProject : '';
   const [credentialType, setCredentialType] = useState('password');
   const [credentialValue, setCredentialValue] = useState('');
   const [userSid, setUserSid] = useState('');
@@ -335,13 +333,7 @@ const DpapiSubmitCredential = () => {
             <label htmlFor="dpapi-project" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
               Project
             </label>
-            <ProjectSelect
-              id="dpapi-project"
-              value={project}
-              onChange={setProject}
-              className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500"
-              required
-            />
+            <ActiveProjectField id="dpapi-project" />
             <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
               The credential only decrypts master keys and data from this project.
             </p>

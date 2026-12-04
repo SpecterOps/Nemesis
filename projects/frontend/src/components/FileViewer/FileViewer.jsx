@@ -36,6 +36,7 @@ import { EncodingSelect } from './StatusBar';
 import { searchReturnPath } from '@/utils/searchState';
 import { keyboardFocusedElement } from '@/utils/inputModality';
 import { clickedTabBack, fileViewerKeyAction, isDialogOpen } from './keyboardNavigation';
+import FileInOtherProject from './FileInOtherProject';
 
 
 const MAX_VIEW_SIZE = 10 * 1024 * 1024; // 10MB preview/display limit
@@ -1565,14 +1566,20 @@ const FileViewer = () => {
 
   if (error) {
     return (
-      <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg">
-        <p className="text-red-600 dark:text-red-400">Error loading file: {error}</p>
-      </div>
+      <FileInOtherProject objectId={objectId}>
+        <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg">
+          <p className="text-red-600 dark:text-red-400">Error loading file: {error}</p>
+        </div>
+      </FileInOtherProject>
     );
   }
 
   if (!fileData) {
-    return <div className="text-gray-600 dark:text-gray-400">File not found</div>;
+    return (
+      <FileInOtherProject objectId={objectId}>
+        <div className="text-gray-600 dark:text-gray-400">File not found</div>
+      </FileInOtherProject>
+    );
   }
 
   // Get the appropriate back button text

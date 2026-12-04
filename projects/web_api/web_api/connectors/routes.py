@@ -167,8 +167,8 @@ def connect(connector_id: UUID, body: ConnectRequest, principal: CurrentPrincipa
 
 
 def _to_account_page(fragment: str) -> RedirectResponse:
-    """Back to the account page with the outcome in the fragment (which browsers don't send to any server)."""
-    response = RedirectResponse(f"{get_settings().nemesis_url}account#{fragment}", status_code=302)
+    """Back to the Connections settings with the outcome in the fragment (which browsers don't send to any server)."""
+    response = RedirectResponse(f"{get_settings().nemesis_url}settings/connections#{fragment}", status_code=302)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
@@ -178,7 +178,7 @@ def _to_account_page(fragment: str) -> RedirectResponse:
     "/connectors/oauth/callback",
     tags=["connectors"],
     summary="Finish connecting to a connector",
-    description="Where a connector's authorization server sends the browser back. Redirects to the account page.",
+    description="Where a connector's authorization server sends the browser back. Redirects to the Connections settings.",
     status_code=302,
     response_class=RedirectResponse,
 )

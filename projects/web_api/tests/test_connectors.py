@@ -440,7 +440,7 @@ def callback(test_client, query, cookie="the-state"):
 def test_the_callback_completes_the_connection_and_returns_to_the_account_page(test_client, steps):
     response = callback(test_client, "state=the-state&code=the-code")
     assert response.status_code == 302
-    assert response.headers["location"] == f"{NEMESIS}account#connector=graph"
+    assert response.headers["location"] == f"{NEMESIS}settings/connections#connector=graph"
     assert response.headers["referrer-policy"] == "no-referrer"
     assert f'{routes.STATE_COOKIE}=""' in response.headers["set-cookie"]
     assert steps.complete_oauth.call_args.args[2] == (UID, CID, "the-verifier")
@@ -450,7 +450,7 @@ def test_the_callback_completes_the_connection_and_returns_to_the_account_page(t
 @pytest.mark.parametrize("cookie", [None, "another-state"])
 def test_the_callback_in_a_browser_that_did_not_start_the_connection_is_refused(test_client, steps, cookie):
     response = callback(test_client, "state=the-state&code=the-code", cookie=cookie)
-    assert response.headers["location"] == f"{NEMESIS}account#connector_error=expired"
+    assert response.headers["location"] == f"{NEMESIS}settings/connections#connector_error=expired"
     steps.take_login.assert_not_called()
     steps.complete_oauth.assert_not_called()
 
@@ -458,7 +458,7 @@ def test_the_callback_in_a_browser_that_did_not_start_the_connection_is_refused(
 @pytest.mark.parametrize("query", ["state=the-state&error=access_denied", "state=the-state"])
 def test_the_callback_with_an_error_from_the_server_spends_the_state(test_client, steps, query):
     response = callback(test_client, query)
-    assert response.headers["location"] == f"{NEMESIS}account#connector_error=denied"
+    assert response.headers["location"] == f"{NEMESIS}settings/connections#connector_error=denied"
     steps.take_login.assert_called_once()
     steps.complete_oauth.assert_not_called()
 
@@ -466,14 +466,14 @@ def test_the_callback_with_an_error_from_the_server_spends_the_state(test_client
 def test_the_callback_with_a_spent_state_is_refused(test_client, steps):
     steps.take_login.return_value = None
     response = callback(test_client, "state=the-state&code=the-code")
-    assert response.headers["location"] == f"{NEMESIS}account#connector_error=expired"
+    assert response.headers["location"] == f"{NEMESIS}settings/connections#connector_error=expired"
     steps.complete_oauth.assert_not_called()
 
 
 def test_the_callback_reports_a_failure_as_a_short_code_without_details(test_client, steps):
     steps.complete_oauth.side_effect = service.ConnectFailed("failed", "graph: invalid_grant from 10.0.0.5")
     response = callback(test_client, "state=the-state&code=the-code")
-    assert response.headers["location"] == f"{NEMESIS}account#connector_error=failed"
+    assert response.headers["location"] == f"{NEMESIS}settings/connections#connector_error=failed"
 
 
 def test_only_users_of_the_chatbot_connect(test_client, steps):

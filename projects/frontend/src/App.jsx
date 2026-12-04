@@ -14,12 +14,10 @@ import {
   LayoutDashboard,
   Search,
   Settings,
-  ShieldCheck,
   Siren,
-  Upload,
-  UserCircle
+  Upload
 } from 'lucide-react';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useState } from 'react';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
 import { hasuraQuery, subscribeToChangeSignal } from '@/utils/hasura';
 import { Navigate, Route, BrowserRouter as Router, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
@@ -27,7 +25,7 @@ import { Navigate, Route, BrowserRouter as Router, Routes, useLocation, useNavig
 // Providers
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { TriageModeProvider } from '@/contexts/TriageModeContext';
-import { UserProvider } from '@/contexts/UserContext';
+import { UserProvider, useUser } from '@/contexts/UserContext';
 import { ThemeProvider } from './components/ThemeProvider';
 
 // Components
@@ -36,8 +34,6 @@ import Tooltip from '@/components/shared/Tooltip2';
 import LoginPage from '@/components/Auth/LoginPage';
 
 // Pages load on first visit (each is its own chunk; Monaco, sql.js, charts etc. only load where used)
-const AccessPage = lazy(() => import('./components/Access/AccessPage'));
-const AccountPage = lazy(() => import('./components/Access/AccountPage'));
 const ChatbotPage = lazy(() => import('./components/Chatbot/ChatbotPage'));
 const ChromiumDpapi = lazy(() => import('./components/ChromiumDpapi/ChromiumDpapi'));
 const Containers = lazy(() => import('./components/Containers/Containers'));
@@ -66,7 +62,7 @@ const Sidebar = ({ onCollapse }) => {
   });
   const [findingsCount, setFindingsCount] = useState(0);
   const [litellmAvailable, setLitellmAvailable] = useState(false);
-  const { user, can } = useAuth();
+  const { can } = useAuth();
   const canReadFindings = can('findings:Read');
 
   useEffect(() => {
@@ -180,8 +176,6 @@ const Sidebar = ({ onCollapse }) => {
   ].filter((item) => can(item.needs));
 
   const utilityItems = [
-    { id: 'access', label: 'Access', icon: ShieldCheck, path: '/access' },
-    { id: 'account', label: user?.username ?? 'Account', icon: UserCircle, path: '/account' },
     { id: 'settings', label: 'Settings', icon: Settings, path: '/settings' },
     { id: 'help', label: 'Help', icon: HelpCircle, path: '/help' }
   ];
@@ -190,7 +184,8 @@ const Sidebar = ({ onCollapse }) => {
     const location = useLocation();
     const navigate = useNavigate();
 
-    const isActive = location.pathname === item.path.split('?')[0];
+    const itemPath = item.path.split('?')[0];
+    const isActive = location.pathname === itemPath || (itemPath === '/settings' && location.pathname.startsWith('/settings/'));
     const isFindingsItem = item.id === 'findings';
 
     const baseClasses = `w-full flex ${isCollapsed ? 'justify-center' : ''} items-center px-3 py-3 text-left transition-colors group relative`;
@@ -318,9 +313,22 @@ const Sidebar = ({ onCollapse }) => {
 
 // Remount the viewer when navigating between files (e.g. via linked files): its fetch guards,
 // lazily loaded content and initial-tab selection are all per file and are never reset in place.
+// A redirect that keeps the URL's #fragment (connector sign-in outcomes arrive in it)
+const MovedTo = ({ path }) => {
+  const location = useLocation();
+  return <Navigate to={`${path}${location.hash}`} replace />;
+};
+
 const FileViewerRoute = () => {
   const { objectId } = useParams();
   return <FileViewer key={objectId} />;
+};
+
+// The pages show the active project's data only: they wait until it is known, and start afresh when it changes
+const ProjectScope = ({ children }) => {
+  const { project, projectsLoaded } = useUser();
+  if (!projectsLoaded) return <LoadingState message="Loading projects..." />;
+  return <Fragment key={project}>{children}</Fragment>;
 };
 
 // The signed-in application. Rendered only with a session, so no page ever asks the API as nobody.
@@ -350,9 +358,10 @@ const Shell = () => {
                       Your account has no role yet, so there is nothing to show. Ask an administrator to assign one.
                     </p>
                   )}
+                  <ProjectScope>
                   <Suspense fallback={<LoadingState message="Loading page..." />}>
                   <Routes>
-                    <Route path="/" element={can('files:Read') ? <StatsOverview /> : <AccountPage />} />
+                    <Route path="/" element={can('files:Read') ? <StatsOverview /> : <Navigate to="/settings/profile" replace />} />
                     <Route path="/login" element={<Navigate to="/" replace />} />
                     <Route path="/files" element={<FileList />} />
                     <Route path="/files/:objectId" element={<FileViewerRoute />} />
@@ -367,12 +376,15 @@ const Shell = () => {
                     <Route path="/reporting" element={<ReportingPage />} />
                     <Route path="/reporting/source/:sourceName" element={<SourceReportPage />} />
                     <Route path="/reporting/system" element={<SystemReportPage />} />
-                    <Route path="/access" element={<AccessPage />} />
-                    <Route path="/account" element={<AccountPage />} />
+                    {/* The former Access and Account pages are sections of Settings now */}
+                    <Route path="/access" element={<Navigate to="/settings/projects" replace />} />
+                    <Route path="/account" element={<MovedTo path="/settings/profile" />} />
                     <Route path="/settings" element={<SettingsPage />} />
+                    <Route path="/settings/:section" element={<SettingsPage />} />
                     <Route path="/help" element={<HelpPage />} />
                   </Routes>
                   </Suspense>
+                  </ProjectScope>
                 </main>
               </div>
             </div>

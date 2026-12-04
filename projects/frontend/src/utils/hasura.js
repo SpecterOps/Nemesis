@@ -5,6 +5,7 @@
 import { createClient } from 'graphql-ws';
 
 import { apiFetch } from './api.js';
+import { ACTIVE_PROJECT_HEADER, getActiveProject, onActiveProjectChange, projectHeaderValue } from './activeProject.js';
 import { getToken, onSessionChange } from './session.js';
 
 /**
@@ -44,12 +45,21 @@ export function getHasuraWsClient() {
       url: `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/hasura/v1/graphql`,
       connectionParams: () => {
         const token = getToken();
-        return token ? { headers: { Authorization: `Bearer ${token}` } } : {};
+        if (!token) return {};
+        const project = getActiveProject();
+        return {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            ...(project ? { [ACTIVE_PROJECT_HEADER]: projectHeaderValue(project) } : {}),
+          },
+        };
       },
       // Signed out: don't keep knocking. A dropped connection while signed in is retried as before.
       shouldRetry: () => getToken() !== null,
     });
     onSessionChange(() => sharedWsClient.terminate());
+    // The project is fixed for as long as the socket is open, like the identity
+    onActiveProjectChange(() => sharedWsClient.terminate());
   }
   return sharedWsClient;
 }

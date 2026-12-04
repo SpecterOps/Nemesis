@@ -46,6 +46,17 @@ describe('withAuthorization', () => {
   it('adds nothing when signed out', () => {
     assert.equal(withAuthorization('/api/files', undefined, null, ORIGIN).has('Authorization'), false);
   });
+
+  it('names the active project, URL-encoded', () => {
+    const headers = withAuthorization('/hasura/v1/graphql', undefined, 'nms_t', ORIGIN, 'Op Ünïcode/1');
+    assert.equal(headers.get('X-Nemesis-Project'), 'Op%20%C3%9Cn%C3%AFcode%2F1');
+  });
+
+  it('names no project when none is active, nor to another origin', () => {
+    assert.equal(withAuthorization('/api/files', undefined, 'nms_t', ORIGIN, '').has('X-Nemesis-Project'), false);
+    const elsewhere = withAuthorization('https://evil.example.test/x', undefined, 'nms_t', ORIGIN, 'alpha');
+    assert.equal(elsewhere.has('X-Nemesis-Project'), false);
+  });
 });
 
 describe('parseSession', () => {

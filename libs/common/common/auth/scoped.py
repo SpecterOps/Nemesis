@@ -26,9 +26,10 @@ _SET_CALLER = "SELECT set_config('nemesis.user_id', %s, true), set_config('nemes
 
 def set_caller(conn: Any, principal: Principal) -> None:
     """Name the caller for the connection's current transaction (and start it)."""
-    token_projects = json.dumps(list(principal.token_projects)) if principal.token_projects is not None else ""
+    limit = principal.project_limit
+    projects = json.dumps(list(limit)) if limit is not None else ""
     with conn.cursor() as cur:
-        cur.execute(_SET_CALLER, (str(principal.user_id), token_projects))
+        cur.execute(_SET_CALLER, (str(principal.user_id), projects))
 
 
 class ScopedPool:

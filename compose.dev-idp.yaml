@@ -1,4 +1,4 @@
-# Development only: single sign-on against the development identity provider in infra/keyclock (see its README).
+# Development only: single sign-on against the development identity provider in infra/keycloak (see its README).
 # Nemesis starts the same without this file. To use it, start that provider first (its network must exist), then
 # add this file to the development environment's Compose files:
 #

@@ -1389,7 +1389,7 @@
           "connectors"
         ],
         "summary": "Finish connecting to a connector",
-        "description": "Where a connector's authorization server sends the browser back. Redirects to the account page.",
+        "description": "Where a connector's authorization server sends the browser back. Redirects to the Connections settings.",
         "operationId": "oauth_callback_connectors_oauth_callback_get",
         "parameters": [
           {
@@ -1505,6 +1505,66 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/files/{object_id}/project": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Which project a file is in",
+        "description": "The project of a file (or a file's transform) in any of the caller's projects, whatever project the request names as active: the web interface uses it to offer switching to a linked file's project. 404 as for a file that doesn't exist when the file is in none of them.",
+        "operationId": "get_file_project_files__object_id__project_get",
+        "parameters": [
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "The file's object ID",
+              "title": "Object Id"
+            },
+            "description": "The file's object ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Get File Project Files  Object Id  Project Get"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
           },
           "422": {
             "description": "Validation Error",

@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { useUser } from '@/contexts/UserContext';
 import { apiJson } from '@/utils/api';
 
-import { Button, ErrorNote, cellClass, formatDate, headClass, inputClass, labelClass, useAction, useRows } from './shared';
+import { Button, cellClass, ErrorNote, formatDate, headClass, inputClass, labelClass, useAction, useConfirm, useRows } from './shared';
 
 /**
  * API tokens at `path` ('/api/tokens' for your own, '/api/users/{id}/tokens' for a service account): list, create
@@ -18,6 +18,7 @@ const TokenList = ({ path }) => {
   const [expires, setExpires] = useState('');
   const [created, setCreated] = useState(/** @type {{ name: string, token: string } | null} */ (null));
   const action = useAction();
+  const confirm = useConfirm();
 
   const create = async (e) => {
     e.preventDefault();
@@ -36,8 +37,13 @@ const TokenList = ({ path }) => {
     }
   };
 
-  const revoke = (token) => {
-    if (!window.confirm(`Revoke the token "${token.name}"? Anything using it stops working.`)) return;
+  const revoke = async (token) => {
+    const sure = await confirm.ask({
+      title: `Revoke ${token.name}?`,
+      message: 'Anything using this token stops working.',
+      confirmLabel: 'Revoke token',
+    });
+    if (!sure) return;
     action.run(async () => {
       await apiJson(`${path}/${token.id}`, { method: 'DELETE' });
       await tokens.reload();
@@ -46,6 +52,7 @@ const TokenList = ({ path }) => {
 
   return (
     <div className="space-y-3">
+      {confirm.dialog}
       <ErrorNote>{action.error || tokens.error}</ErrorNote>
 
       {created && (
@@ -55,8 +62,8 @@ const TokenList = ({ path }) => {
           </p>
           <div className="flex gap-2">
             <input readOnly value={created.token} aria-label="The new API token" className={`${inputClass} font-mono`} onFocus={(e) => e.target.select()} />
-            <Button onClick={() => navigator.clipboard?.writeText(created.token)}>Copy</Button>
-            <Button onClick={() => setCreated(null)}>Done</Button>
+            <Button size="sm" onClick={() => navigator.clipboard?.writeText(created.token)}>Copy</Button>
+            <Button size="sm" onClick={() => setCreated(null)}>Done</Button>
           </div>
         </div>
       )}
@@ -103,7 +110,7 @@ const TokenList = ({ path }) => {
                 <th className={headClass}><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
-            <tbody className="divide-y dark:divide-gray-700">
+            <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
               {tokens.rows.map((t) => (
                 <tr key={t.id} className={t.revoked_at ? 'opacity-60' : ''}>
                   <td className={cellClass}>{t.name}{t.revoked_at && ' (revoked)'}</td>
@@ -112,7 +119,7 @@ const TokenList = ({ path }) => {
                   <td className={cellClass}>{t.expires_at ? formatDate(t.expires_at) : 'Never'}</td>
                   <td className={cellClass}>{formatDate(t.last_used_at)}</td>
                   <td className={`${cellClass} text-right`}>
-                    {!t.revoked_at && <Button kind="danger" disabled={action.busy} onClick={() => revoke(t)}>Revoke</Button>}
+                    {!t.revoked_at && <Button size="sm" kind="danger" disabled={action.busy} onClick={() => revoke(t)}>Revoke</Button>}
                   </td>
                 </tr>
               ))}

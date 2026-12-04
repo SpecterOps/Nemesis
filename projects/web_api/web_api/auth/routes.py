@@ -278,12 +278,16 @@ def hasura_session(request: Request, response: Response) -> dict[str, str]:
     if principal.expires_at is not None:
         # Hasura closes a subscription's connection at this time (the token is checked only when it opens)
         response.headers["Expires"] = format_datetime(principal.expires_at.astimezone(UTC), usegmt=True)
-    # Every caller gets the one role; what they see is decided per query from these two values
+    with get_db_pool().connection() as conn:
+        projects = service.visible_projects(conn, principal)
+    # Every caller gets the one role; what they see is decided per query from these values
     # (infra/hasura/metadata/tables.yaml), against the same views the REST API's row filters use.
+    # X-Hasura-Projects narrows that to the projects this request may see: the active project when one is chosen.
     return {
         "X-Hasura-Role": "user",
         "X-Hasura-User-Id": str(principal.user_id),
         "X-Hasura-User-Name": principal.username,
+        "X-Hasura-Projects": service.pg_array(projects),
     }
 
 

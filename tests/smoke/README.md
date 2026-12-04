@@ -52,7 +52,7 @@ $PY -m pytest tests/smoke -v
 `NEMESIS_SMOKE_VERIFY_TLS=0` accepts the default self-signed certificate.
 
 `NEMESIS_API_TOKEN` is an API token of an account with the Admin role, created in the web interface under
-**Account > API tokens** and not limited to projects: the suite creates its own project, uploads to it, runs
+**Settings > API tokens** and not limited to projects: the suite creates its own project, uploads to it, runs
 enrichments, adds a YARA rule and reads the results through Hasura.
 
 ### Directly on the Docker network

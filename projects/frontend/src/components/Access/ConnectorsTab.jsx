@@ -1,8 +1,9 @@
+import { Plug, PlusCircle } from 'lucide-react';
 import { useState } from 'react';
 
 import { apiJson } from '@/utils/api';
 
-import { Button, ErrorNote, Panel, cellClass, headClass, inputClass, labelClass, useAction, useRows } from './shared';
+import { Button, cellClass, ErrorNote, headClass, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
 
 const KINDS = [
   { value: 'mcp_oauth', label: 'Users approve access at the server (OAuth)' },
@@ -10,11 +11,12 @@ const KINDS = [
 ];
 const EMPTY = { name: '', kind: 'mcp_oauth', url: '', description: '', client_id: '', client_secret: '' };
 
-// Connectors: MCP servers the chatbot can use as the user who is asking (each user connects on their account page)
+// Connectors: MCP servers the chatbot can use as the user who is asking (each user connects in Settings > Connections)
 const ConnectorsTab = () => {
   const connectors = useRows('/api/connectors');
   const [form, setForm] = useState(EMPTY);
   const action = useAction();
+  const confirm = useConfirm();
   const set = (field) => (e) => setForm((f) => ({ ...f, [field]: e.target.value }));
   const oauth = form.kind === 'mcp_oauth';
 
@@ -36,24 +38,35 @@ const ConnectorsTab = () => {
       await connectors.reload();
     });
 
-  const remove = (connector) => {
-    if (!window.confirm(`Delete ${connector.name}? Everyone's connection to it is removed.`)) return;
+  const remove = async (connector) => {
+    const sure = await confirm.ask({
+      title: `Delete ${connector.name}?`,
+      message: "Everyone's connection to it is removed.",
+      confirmLabel: 'Delete connector',
+    });
+    if (!sure) return;
     change(connector, 'DELETE');
   };
 
   return (
-    <div className="space-y-4">
-      <Panel title="Connectors">
-        <p className="text-sm text-gray-600 dark:text-gray-400">
-          MCP servers the chatbot can use as the person asking. Each person connects their own account on their account
-          page; the server then applies that person&apos;s access. The server&apos;s host (and its authorization server&apos;s)
-          must also be on the egress proxy&apos;s connectors allow-list.
-        </p>
+    <div className="space-y-6">
+      {confirm.dialog}
+      <Panel
+        title="Connectors"
+        icon={Plug}
+        description={
+          <>
+            MCP servers the chatbot can use as the person asking. Each person connects their own account on their Account
+            page; the server then applies that person&apos;s access. The server&apos;s host (and its authorization server&apos;s)
+            must also be on the egress proxy&apos;s connectors allow-list.
+          </>
+        }
+      >
         <ErrorNote>{action.error || connectors.error}</ErrorNote>
         {connectors.rows.length === 0 && !connectors.loading ? (
           <p className="text-sm text-gray-600 dark:text-gray-400">No connectors yet.</p>
         ) : (
-          <table className="w-full">
+          <table className="min-w-full">
             <thead>
               <tr>
                 <th className={headClass}>Name</th>
@@ -63,7 +76,7 @@ const ConnectorsTab = () => {
                 <th className={headClass}><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
-            <tbody className="divide-y dark:divide-gray-700">
+            <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
               {connectors.rows.map((c) => (
                 <tr key={c.id}>
                   <td className={cellClass}>
@@ -74,10 +87,10 @@ const ConnectorsTab = () => {
                   <td className={cellClass}>{c.kind === 'mcp_oauth' ? 'Approving access (OAuth)' : 'Pasting a token'}</td>
                   <td className={cellClass}>{c.enabled ? 'On' : 'Off'}</td>
                   <td className={`${cellClass} text-right whitespace-nowrap space-x-2`}>
-                    <Button disabled={action.busy} onClick={() => change(c, 'PATCH', { enabled: !c.enabled })}>
+                    <Button size="sm" disabled={action.busy} onClick={() => change(c, 'PATCH', { enabled: !c.enabled })}>
                       {c.enabled ? 'Switch off' : 'Switch on'}
                     </Button>
-                    <Button kind="danger" disabled={action.busy} onClick={() => remove(c)}>Delete</Button>
+                    <Button size="sm" kind="danger" disabled={action.busy} onClick={() => remove(c)}>Delete</Button>
                   </td>
                 </tr>
               ))}
@@ -86,7 +99,7 @@ const ConnectorsTab = () => {
         )}
       </Panel>
 
-      <Panel title="Add a connector">
+      <Panel title="Add a connector" icon={PlusCircle}>
         <form onSubmit={create} className="grid gap-3 md:grid-cols-2">
           <div>
             <label htmlFor="connector-name" className={labelClass}>Name (lowercase letters, digits, - and _)</label>

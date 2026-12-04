@@ -14,6 +14,8 @@ class Principal:
 
     Read from the database on every request, so a role change, a removed membership or a disabled account applies at
     once. `token_projects` narrows an API token to some of its owner's projects (None: no extra limit).
+    `active_project` is the project the caller chose to work in for this request (the web interface's active
+    project): it narrows what the request reads and writes further, without being a limit of the credential.
     """
 
     user_id: UUID
@@ -25,9 +27,20 @@ class Principal:
     credential_id: str  # the token's hash (session, delegated, external) or id (API token); never the token
     token_projects: tuple[str, ...] | None = None
     expires_at: datetime | None = None  # when the credential stops working by itself (None: it doesn't)
+    active_project: str | None = None
 
     def has(self, permission: Permission) -> bool:
         return permission.value in self.permissions
+
+    @property
+    def project_limit(self) -> tuple[str, ...] | None:
+        """The projects this request may reach at most (None: all of the user's): the token's limit, narrowed to
+        the active project when one is chosen."""
+        if self.active_project is None:
+            return self.token_projects
+        if self.token_projects is None:
+            return (self.active_project,)
+        return tuple(p for p in self.token_projects if p == self.active_project)
 
     @property
     def all_projects(self) -> bool:

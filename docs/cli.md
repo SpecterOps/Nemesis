@@ -116,11 +116,11 @@ does this for you through `NEMESIS_CA_FILE` and `MYTHIC_CA_FILE`, which override
 `submit`, `monitor` and the connectors authenticate to Nemesis with an **API token** (`nem_...`), sent as a bearer
 token. A token acts as its owner, with the owner's current role and projects (see [authentication](authentication.md)).
 
-- **For yourself** (`submit`, `monitor`): in the web interface open **Account > API tokens** and create a token. Pass
+- **For yourself** (`submit`, `monitor`): in the web interface open **Settings > API tokens** and create a token. Pass
   it with `-t/--token`, or better, set `NEMESIS_API_TOKEN` so it stays off the command line and out of shell history.
   `./tools/submit.sh` and `./tools/monitor_folder.sh` pass `NEMESIS_API_TOKEN` on to the container.
-- **For an unattended connector** (Mythic, Cobalt Strike, Outflank, Velociraptor): under **Access > Accounts** create a
-  service account, add it to the connector's project (**Access > Projects**), and create a token for it. Limit the
+- **For an unattended connector** (Mythic, Cobalt Strike, Outflank, Velociraptor): under **Settings > Accounts** create a
+  service account, add it to the connector's project (**Settings > Projects**), and create a token for it. Limit the
   token to that project, so a leaked token reaches nothing else. Put it in the connector's config as
   `nemesis.credential.token`.
 
@@ -196,7 +196,7 @@ Options:
   -r, --recursive        Recursively process subdirectories
   -w, --workers INTEGER  Number of worker threads  [default: 10]
   -t, --token TEXT       Nemesis API token (nem_...): create one in the web
-                         interface under Account > API tokens  [env var:
+                         interface under Settings > API tokens  [env var:
                          NEMESIS_API_TOKEN; required]
   -j, --project TEXT     Project to submit to: it must exist and the token
                          must reach it  [required]

@@ -4,6 +4,7 @@ import asyncio
 import os
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack
+from dataclasses import replace as dataclass_replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -78,6 +79,35 @@ def _connector_http_client_factory(proxy: str | None):
     return factory
 
 
+# Every Nemesis data tool (agents/mcp/tools.yaml) takes this argument and keeps to that project when it is given
+ACTIVE_PROJECT_ARG = "active_project"
+
+
+def _hide_active_project(ctx: Any, tool_defs: list[Any]) -> list[Any]:
+    """The tool definitions as the model sees them: without ACTIVE_PROJECT_ARG, which is never the model's to set."""
+    hidden = []
+    for tool_def in tool_defs:
+        schema = dict(tool_def.parameters_json_schema)
+        schema["properties"] = {k: v for k, v in schema.get("properties", {}).items() if k != ACTIVE_PROJECT_ARG}
+        if "required" in schema:
+            schema["required"] = [name for name in schema["required"] if name != ACTIVE_PROJECT_ARG]
+        hidden.append(dataclass_replace(tool_def, parameters_json_schema=schema))
+    return hidden
+
+
+def nemesis_data_toolset(url: str, project: str | None) -> Any:
+    """The Nemesis data tools at URL, answering from PROJECT only (all of the data when None). Every call's
+    ACTIVE_PROJECT_ARG is set here, whatever the model sent: a question can't reach past the active project."""
+
+    async def keep_to_project(ctx: Any, call_tool: Any, name: str, args: dict[str, Any]) -> Any:
+        args = {k: v for k, v in args.items() if k != ACTIVE_PROJECT_ARG}
+        if project is not None:
+            args[ACTIVE_PROJECT_ARG] = project
+        return await call_tool(name, args)
+
+    return MCPToolset(url, process_tool_call=keep_to_project).prepared(_hide_active_project)
+
+
 async def connection_toolsets(connections: list[Connection], stack: AsyncExitStack) -> list[Any]:
     """A toolset per connection that can be reached, each opened on STACK (which closes them).
 
@@ -113,6 +143,9 @@ class ChatbotRequest(BaseModel):
     # The asking user's own connections to other MCP servers. web-api fills this in from what the user has
     # connected; it is never taken from the user's request.
     connections: list[Connection] = []
+    # The project the user works in (the web interface's active project), filled in by web-api: the Nemesis data
+    # tools answer from it only. None: all of the data.
+    project: str | None = Field(default=None, min_length=1, max_length=255)
 
 
 class ChatbotAgent(BaseAgent):
@@ -468,7 +501,7 @@ This order ensures you check the most relevant credential sources first before f
             conversation += f"User: {request.message}\n\nAssistant:"
 
             # Connect to MCP HTTP server (genai-toolbox running on http://127.0.0.1:5000/mcp)
-            mcp_server = MCPToolset("http://127.0.0.1:5000/mcp")
+            mcp_server = nemesis_data_toolset("http://127.0.0.1:5000/mcp", request.project)
 
             async with AsyncExitStack() as connectors:
                 # The asking user's connectors, with that user's credentials

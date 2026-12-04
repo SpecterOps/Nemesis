@@ -1,7 +1,7 @@
 // src/components/FileUpload/FileUpload.tsx
 import { apiFetch } from '@/utils/api';
 import Tooltip from '@/components/shared/Tooltip2';
-import ProjectSelect from '@/components/shared/ProjectSelect';
+import { useActiveProjectOpen } from '@/components/shared/ProjectSelect';
 import { useUser } from '@/contexts/UserContext';
 import { AlertTriangle, Clock, FileText, Folder, HelpCircle, Loader2, X, MapPin, FolderArchive } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
@@ -230,22 +230,19 @@ const FileListItem: React.FC<{
 };
 
 const FileUpload: React.FC = () => {
-  const { username, project: contextProject, dataExpirationDays, dataExpirationDate } = useUser();
+  const { username, project: activeProject, projectsLoaded, dataExpirationDays, dataExpirationDate } = useUser();
+  // New files go to the active project; nothing can be uploaded while it is archived
+  const project = useActiveProjectOpen() ? activeProject : '';
   const [fileStatuses, setFileStatuses] = useState<FileUploadStatus[]>([]);
   const [filePath, setFilePath] = useState('');
   const [source, setSource] = useState('');
   const [sourceType, setSourceType] = useState('Host');
-  const [project, setProject] = useState(contextProject);
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successCount, setSuccessCount] = useState(0);
 
   const expirationTime = useExpirationTime(dataExpirationDate, dataExpirationDays);
-
-  useEffect(() => {
-    setProject(contextProject);
-  }, [contextProject]);
 
   const getFormattedPath = (basePath: string, fileName: string): string => {
     if (!basePath) return fileName;
@@ -729,30 +726,21 @@ const FileUpload: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex gap-4">
-              <div className="flex-1">
-                <label htmlFor="upload-project" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  Project <span className="text-red-500">*</span>
-                </label>
-                <ProjectSelect
-                  id="upload-project"
-                  required
-                  value={project}
-                  onChange={setProject}
-                  className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-              <div className="flex-1">
-                <InputField
-                  icon={Clock}
-                  label="Expiration Time"
-                  value={expirationTime}
-                  tooltip="Date when the data expires and Nemesis will delete it (configurable on the Settings page)."
-                  readOnly
-                />
-              </div>
-            </div>
+            <InputField
+              icon={Clock}
+              label="Expiration Time"
+              value={expirationTime}
+              tooltip="Date when the data expires and Nemesis will delete it (configurable on the Settings page)."
+              readOnly
+            />
           </div>
+
+          {/* Files go to the active project; say why nothing can be uploaded when there is none open */}
+          {projectsLoaded && !project && (
+            <p className="text-sm text-amber-700 dark:text-amber-400">
+              {activeProject ? 'The active project is archived and takes no new data.' : 'You have no project to upload to.'}
+            </p>
+          )}
 
           {error && (
             <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2">

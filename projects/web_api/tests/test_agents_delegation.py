@@ -187,3 +187,41 @@ def test_the_chatbot_stream_goes_out_as_the_caller(as_user, pool, monkeypatch):
     assert response.status_code == 200 and response.text == "hello"
     assert seen["url"] == f"{main.AGENTS_URL}/chatbot/stream"
     assert token_hash(seen["headers"]["Authorization"].split(" ")[1]) == stored_token(pool)[0]
+
+
+@pytest.mark.parametrize("active", [None, "alpha"])
+def test_the_chatbot_answers_from_the_callers_active_project(as_user, pool, monkeypatch, active):
+    """The agents get the project the web interface works in, never one named in the request body."""
+    seen = {}
+
+    class FakeStream:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        async def aiter_bytes(self):
+            yield b"ok"
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def stream(self, method, url, **kwargs):
+            seen["body"] = kwargs["json"]
+            return FakeStream()
+
+    monkeypatch.setattr(main.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(main, "connections_for", lambda principal: [])
+    caller = make_principal(Permission.CHATBOT_USE, Permission.PROJECTS_ACCESS_ALL, active_project=active)
+    with signed_in_as(caller):
+        response = as_user.post("/chatbot/stream", json={"message": "hi", "project": "beta"})
+    assert response.status_code == 200
+    assert seen["body"]["project"] == active

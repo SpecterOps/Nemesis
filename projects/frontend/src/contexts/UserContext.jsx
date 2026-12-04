@@ -1,7 +1,8 @@
 // src/contexts/UserContext.jsx
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useState } from 'react';
 
 import { useAuth } from '@/contexts/AuthContext';
+import { currentProject, setActiveProject } from '@/utils/activeProject';
 import { apiJson } from '@/utils/api';
 import { msUntilDatePasses, normalizeExpiration } from '@/utils/dataExpiration';
 
@@ -16,19 +17,6 @@ const readStored = (key) => {
   }
 };
 
-/**
- * The project to work in: the stored choice while it is still one of the user's open projects, else their only
- * project, else none (the user picks one).
- * @param {string} stored
- * @param {{ name: string, archived: boolean }[] | null} projects null while they are loading
- */
-export const currentProject = (stored, projects) => {
-  if (projects === null) return '';
-  const open = projects.filter((p) => !p.archived).map((p) => p.name);
-  if (open.includes(stored)) return stored;
-  return open.length === 1 ? open[0] : '';
-};
-
 // Rendered only for a signed-in user (see App.jsx)
 export const UserProvider = ({ children }) => {
   const { user } = useAuth();
@@ -37,6 +25,8 @@ export const UserProvider = ({ children }) => {
   const [projects, setProjects] = useState(/** @type {any[] | null} */ (null));
   const [storedProject, setStoredProject] = useState(() => readStored('project') || '');
   const project = currentProject(storedProject, projects);
+  // Before any page's effects run, so their first requests already name it
+  useLayoutEffect(() => setActiveProject(project), [project]);
 
   const reloadProjects = useCallback(async () => {
     try {

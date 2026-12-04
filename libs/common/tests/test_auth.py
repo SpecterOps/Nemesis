@@ -7,6 +7,7 @@ from uuid import UUID
 import pytest
 from common.auth.access import file_visible
 from common.auth.deps import (
+    ACTIVE_PROJECT_HEADER,
     Authenticator,
     bind_caller,
     caller,
@@ -608,3 +609,53 @@ def test_caller_is_bound_per_request_and_absent_outside_one():
     assert client.get("/open").json() == {"caller": None}
     with pytest.raises(LookupError):
         caller()
+
+
+# --- the active project ----------------------------------------------------------------------------------------
+
+
+def test_the_active_project_narrows_what_the_request_reaches():
+    assert principal_with().project_limit is None
+    assert principal_with(active_project="alpha").project_limit == ("alpha",)
+    # A token's own limit still applies: the active project must be in it
+    token = {"credential": TokenKind.API, "token_projects": ("alpha", "beta")}
+    assert principal_with(**token).project_limit == ("alpha", "beta")
+    assert principal_with(**token, active_project="beta").project_limit == ("beta",)
+    assert principal_with(**token, active_project="gamma").project_limit == ()
+
+
+def test_the_active_project_is_not_a_limit_of_the_credential():
+    """Checks about what a credential may do (create projects, use the chatbot) look at token_projects only."""
+    assert principal_with(active_project="alpha").token_projects is None
+
+
+def test_scoped_pool_narrows_to_the_active_project():
+    pool = RecordingPool()
+    with ScopedPool(pool, principal_with(active_project="alpha")).connection():
+        pass
+    assert pool.conn.cur.executed[0][1] == (str(USER_ID), '["alpha"]')
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [(None, None), ("", None), ("alpha", "alpha"), ("Op%20%C3%9Cn%C3%AFcode%2F1", "Op Ünïcode/1"), ("%20", None)],
+)
+def test_the_authenticator_reads_the_active_project_header(monkeypatch, header, expected):
+    import common.auth.deps as deps
+
+    monkeypatch.setattr(deps, "resolve_token", lambda conn, token, audience: principal_with())
+
+    @contextmanager
+    def connection():
+        yield None
+
+    app = FastAPI(dependencies=[Depends(Authenticator(connection))])
+
+    @app.get("/me", dependencies=[Depends(require())])
+    def me(request: Request):
+        return {"active": request.state.principal.active_project}
+
+    headers = {"Authorization": f"Bearer {new_token(TokenKind.SESSION)}"}
+    if header is not None:
+        headers[ACTIVE_PROJECT_HEADER] = header
+    assert TestClient(app).get("/me", headers=headers).json() == {"active": expected}

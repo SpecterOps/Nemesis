@@ -1,46 +1,95 @@
 // Small pieces shared by the access-management pages (projects, users, roles, account).
+import { AlertTriangle } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+
+import Dialog from '@/components/ui/dialog';
 
 import { apiJson } from '@/utils/api';
 
+// The same look as the Settings and YARA pages: bordered cards with an icon and a title, solid buttons, boxed alerts
 export const inputClass =
-  'w-full px-3 py-2 border rounded-md text-sm bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500';
+  'w-full px-3 py-2 border rounded-md dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500';
 export const labelClass = 'block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1';
 export const cellClass = 'px-3 py-2 text-sm text-gray-900 dark:text-gray-100 align-top';
-export const headClass = 'px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400';
+export const headClass = 'px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400';
+export const successClass = 'text-sm text-green-600 dark:text-green-400';
 
 const BUTTON_KINDS = {
-  primary: 'bg-blue-600 hover:bg-blue-700 text-white',
-  plain: 'border border-gray-300 dark:border-gray-600 text-gray-800 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700',
-  danger: 'border border-red-300 dark:border-red-700 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-900/30',
+  primary: 'bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white',
+  plain: 'bg-gray-200 hover:bg-gray-300 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-800 dark:text-gray-200',
+  danger: 'bg-red-600 hover:bg-red-700 dark:bg-red-700 dark:hover:bg-red-800 text-white',
 };
+// md: a form's or dialog's action. sm: an action on one row of a list.
+const BUTTON_SIZES = { md: 'px-4 py-2 rounded-md', sm: 'px-3 py-1 rounded text-sm' };
 
-/** @param {{ kind?: 'primary' | 'plain' | 'danger' } & import('react').ButtonHTMLAttributes<HTMLButtonElement>} props */
-export const Button = ({ kind = 'plain', className = '', type = 'button', ...props }) => (
+/** @param {{ kind?: 'primary' | 'plain' | 'danger', size?: 'md' | 'sm', icon?: import('react').ElementType } & import('react').ButtonHTMLAttributes<HTMLButtonElement>} props */
+export const Button = ({ kind = 'plain', size = 'md', icon: Icon, className = '', type = 'button', children, ...props }) => (
   <button
     type={type}
-    className={`px-3 py-1.5 rounded-md text-sm transition-colors disabled:opacity-50 ${BUTTON_KINDS[kind]} ${className}`}
+    className={`inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${BUTTON_SIZES[size]} ${BUTTON_KINDS[kind]} ${className}`}
     {...props}
-  />
+  >
+    {Icon && <Icon className="w-4 h-4" aria-hidden="true" />}
+    {children}
+  </button>
 );
 
 export const ErrorNote = ({ children }) =>
   children ? (
-    <p role="alert" className="text-sm text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-900/30 rounded-md p-3">
-      {children}
-    </p>
+    <div role="alert" className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg flex items-start gap-2">
+      <AlertTriangle className="w-5 h-5 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />
+      <span className="text-sm text-red-800 dark:text-red-300">{children}</span>
+    </div>
   ) : null;
 
-/** @param {{ title: string, actions?: import('react').ReactNode, children?: import('react').ReactNode }} props */
-export const Panel = ({ title, actions, children }) => (
-  <section className="bg-white dark:bg-dark-secondary rounded-lg shadow p-4 space-y-3">
-    <div className="flex items-center justify-between gap-4">
-      <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">{title}</h2>
-      {actions}
+/** @param {{ title: string, icon?: import('react').ElementType, description?: import('react').ReactNode, actions?: import('react').ReactNode, children?: import('react').ReactNode }} props */
+export const Panel = ({ title, icon: Icon, description, actions, children }) => (
+  <section className="bg-white dark:bg-dark-secondary rounded-lg shadow-sm border border-gray-200 dark:border-gray-700">
+    <div className="p-6">
+      <div className="flex items-center justify-between gap-4 mb-1">
+        <div className="flex items-center gap-2 min-w-0">
+          {Icon && <Icon className="w-5 h-5 shrink-0 text-gray-500 dark:text-gray-400" aria-hidden="true" />}
+          <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100 truncate">{title}</h3>
+        </div>
+        {actions}
+      </div>
+      {description && <p className="text-sm text-gray-500 dark:text-gray-400">{description}</p>}
+      <div className="mt-4 space-y-3">{children}</div>
     </div>
-    {children}
   </section>
 );
+
+/**
+ * Ask before something that can't be undone, in the app's dialog (as Settings does before deleting data).
+ * Render `dialog` once; `await ask({...})` resolves to whether the user confirmed.
+ * @returns {{ ask: (question: { title: string, message: string, confirmLabel: string }) => Promise<boolean>, dialog: import('react').ReactNode }}
+ */
+export function useConfirm() {
+  const [question, setQuestion] = useState(/** @type {any} */ (null));
+  const ask = useCallback((asked) => new Promise((resolve) => setQuestion({ ...asked, resolve })), []);
+  const answer = (confirmed) => {
+    question?.resolve(confirmed);
+    setQuestion(null);
+  };
+  const dialog = (
+    <Dialog open={question !== null} onOpenChange={() => answer(false)}>
+      {question && (
+        <div className="space-y-6 p-2">
+          <div className="flex flex-col items-center text-center">
+            <AlertTriangle className="w-12 h-12 text-red-500 mb-2" aria-hidden="true" />
+            <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">{question.title}</h2>
+            <p className="text-gray-600 dark:text-gray-400 mt-2">{question.message}</p>
+          </div>
+          <div className="flex justify-center gap-4">
+            <Button onClick={() => answer(false)}>Cancel</Button>
+            <Button kind="danger" onClick={() => answer(true)}>{question.confirmLabel}</Button>
+          </div>
+        </div>
+      )}
+    </Dialog>
+  );
+  return { ask, dialog };
+}
 
 export const formatDate = (value) => (value ? new Date(value).toLocaleString() : 'Never');
 

@@ -4,7 +4,6 @@ import { columnsCsv } from '../Chromium/tableColumns';
 /** @type {import('../Chromium/HasuraTablePage').PageColumn[]} */
 const COLUMNS = [
   { field: 'id', label: 'ID', type: 'int', width: 90, mono: true },
-  { field: 'project', label: 'Project', width: 180 },
   { field: 'guid', label: 'GUID', width: 330, mono: true },
   // `dc` is the URL parameter links have always used for this filter
   { field: 'domain_controller', label: 'Domain Controller', width: 320, placeholder: 'None', urlParam: 'dc' },

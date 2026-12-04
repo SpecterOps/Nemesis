@@ -209,14 +209,13 @@ const DocumentSearch = () => {
 
         const query = {
           query: `
-            query SearchDocuments($searchQuery: String!, $pathPattern: String!, $sourcePattern: String!, $agentPattern: String!, $project: String, $startDate: timestamptz, $endDate: timestamptz) {
+            query SearchDocuments($searchQuery: String!, $pathPattern: String!, $sourcePattern: String!, $agentPattern: String!, $startDate: timestamptz, $endDate: timestamptz) {
               search_documents(
                 args: {
                   search_query: $searchQuery,
                   path_pattern: $pathPattern,
                   source_pattern: $sourcePattern,
                   agent_pattern: $agentPattern,
-                  project_name: $project,
                   start_date: $startDate,
                   end_date: $endDate,
                   max_results: 100
@@ -228,7 +227,6 @@ const DocumentSearch = () => {
                 file_name
                 path
                 extension
-                project
                 agent_id
                 source
                 timestamp
@@ -240,7 +238,6 @@ const DocumentSearch = () => {
             pathPattern: convertWildcardToLike(debouncedFilters.pathPattern),
             sourcePattern: convertWildcardToLike(debouncedFilters.sourcePattern),
             agentPattern: convertWildcardToLike(debouncedFilters.agentPattern),
-            project: debouncedFilters.project || null,
             startDate: startDate?.toISOString() || null,
             endDate: endDate?.toISOString() || null
           }
@@ -273,7 +270,6 @@ const DocumentSearch = () => {
             file_path: result.path,
             content_preview: snippet,
             file_type: result.extension.toUpperCase(),
-            project: result.project,
             agent_id: result.agent_id,
             source: result.source,
             matched_lines: matchedLineNumbers,
@@ -392,19 +388,6 @@ const DocumentSearch = () => {
               />
             </div>
             <div>
-              <label htmlFor="search-filter-project" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                Project
-              </label>
-              <input
-                type="text"
-                id="search-filter-project"
-                value={filters.project}
-                onChange={(e) => setFilters({ ...filters, project: e.target.value })}
-                placeholder="Enter project name"
-                className="w-full p-2 border dark:border-gray-700 rounded bg-white dark:bg-dark-secondary dark:text-gray-300 transition-colors"
-              />
-            </div>
-            <div>
               <label htmlFor="search-filter-dateRange" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                 Date Range
               </label>
@@ -467,7 +450,6 @@ const DocumentSearch = () => {
                     {highlightMatchedText(result.content_preview, debouncedQuery)}
                   </pre>
                   <div className="mt-2 flex items-center gap-4 text-sm text-gray-500 dark:text-gray-400">
-                    <span>Project: {result.project}</span>
                     <span>Source: {result.source || 'Unknown'}</span>
                     <span>Agent ID: {result.agent_id}</span>
                     <span>

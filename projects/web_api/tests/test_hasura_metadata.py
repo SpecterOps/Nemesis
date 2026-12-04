@@ -21,9 +21,11 @@ SCHEMA = REPO / "infra/postgres/01-schema.sql"
 ROLE = "user"
 USER_ID = "X-Hasura-User-Id"
 USER_NAME = "X-Hasura-User-Name"
+PROJECTS = "X-Hasura-Projects"
 
-# The row's project is one of the caller's (the view auth.project_access)...
-ACCESS = {"project_access": {"user_id": {"_eq": USER_ID}}}
+# The row's project is one of the caller's (the view auth.project_access), and one this request may see (the active
+# project, when the web interface names one: the auth hook narrows X-Hasura-Projects to it)...
+ACCESS = {"project_access": {"user_id": {"_eq": USER_ID}}, "project": {"_in": PROJECTS}}
 # ...reached from the row: directly, through its file, its finding's file, or (a workflow) its submitted file
 SCOPES = {
     "project": ACCESS,
@@ -211,6 +213,7 @@ def test_search_is_limited_to_the_callers_projects_inside_the_function():
     assert "hasura_session json DEFAULT NULL" in body
     assert "FROM auth.project_access pa" in body and "hasura_session ->> 'x-hasura-user-id'" in body
     assert body.index("auth.project_access") < body.index("LIMIT max_results")  # filtered before the limit
+    assert "(hasura_session ->> 'x-hasura-projects')::text[]" in body  # and narrowed to the active project
 
 
 @pytest.mark.parametrize("name", ["tables.yaml", "functions.yaml"])

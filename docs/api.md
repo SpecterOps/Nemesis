@@ -309,7 +309,7 @@ The server's host must also be on the egress proxy's connectors allow-list.
 
 Finish connecting to a connector
 
-Where a connector's authorization server sends the browser back. Redirects to the account page.
+Where a connector's authorization server sends the browser back. Redirects to the Connections settings.
 
 **Parameters:**
 
@@ -629,6 +629,20 @@ Serve a file for an image preview. Raster images are served as their image type;
 **Parameters:**
 
 - `object_id` (string, **required**): Unique identifier of the file to show
+
+**Returns:** 200 on success
+
+---
+
+### `GET /files/{object_id}/project`
+
+Which project a file is in
+
+The project of a file (or a file's transform) in any of the caller's projects, whatever project the request names as active: the web interface uses it to offer switching to a linked file's project. 404 as for a file that doesn't exist when the file is in none of them.
+
+**Parameters:**
+
+- `object_id` (string, **required**): The file's object ID
 
 **Returns:** 200 on success
 

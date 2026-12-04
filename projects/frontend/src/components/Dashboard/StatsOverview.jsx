@@ -26,6 +26,8 @@ import {
   XAxis,
   YAxis
 } from 'recharts';
+import { ActiveProjectSelect } from '@/components/shared/ProjectSelect';
+
 import { buildQueueRows } from './queueRows';
 
 // Custom tooltip component that can be reused
@@ -607,8 +609,14 @@ const StatsOverview = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center">
+      <div className="flex flex-wrap justify-between items-center gap-3">
         <h1 className="text-2xl font-bold text-gray-800 dark:text-white mt-2 ml-2">Nemesis Dashboard</h1>
+        <div className="flex items-center gap-2 mt-2 sm:ml-auto">
+          <label htmlFor="active-project" className="text-sm font-medium text-gray-700 dark:text-gray-300">Project</label>
+          <ActiveProjectSelect
+            className="min-w-[12rem] px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+        </div>
         <div className="text-sm text-gray-500 dark:text-gray-400 flex items-center space-x-1">
           <Clock className="w-4 h-4" />
           <span>{lastUpdated ? `Last updated: ${lastUpdated.toLocaleTimeString()}` : 'Updating...'}</span>

@@ -74,9 +74,6 @@ const SourceCard = ({ project, source, totalFiles, statusCounts, onSourceClick }
             <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate" title={source}>
               {source}
             </h3>
-            <p className="text-xs text-gray-500 dark:text-gray-400 truncate" title={project}>
-              Project: {project}
-            </p>
             <p className="text-xs text-gray-500 dark:text-gray-400">
               {formatNumber(totalFiles)} files
             </p>
@@ -472,7 +469,7 @@ const FileBrowser = () => {
           )}
 
           <h1 className="text-2xl font-bold text-gray-800 dark:text-white">
-            {selectedSource ? `Files - ${selectedSource} (${selectedProject})` : 'File Browser'}
+            {selectedSource ? `Files - ${selectedSource}` : 'File Browser'}
           </h1>
         </div>
 

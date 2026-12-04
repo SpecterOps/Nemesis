@@ -1,15 +1,15 @@
-// Document search state lives in the URL (?q=&path=&source=&agent=&project=&date=) so refresh,
+// Document search state lives in the URL (?q=&path=&source=&agent=&date=) so refresh,
 // back/forward and shared links keep the query and the advanced filters.
 
-/** @typedef {{pathPattern: string, sourcePattern: string, agentPattern: string, project: string, dateRange: string}} SearchFilters */
+/** @typedef {{pathPattern: string, sourcePattern: string, agentPattern: string, dateRange: string}} SearchFilters */
 
 const FIELDS = /** @type {const} */ ({
-  pathPattern: 'path', sourcePattern: 'source', agentPattern: 'agent', project: 'project', dateRange: 'date',
+  pathPattern: 'path', sourcePattern: 'source', agentPattern: 'agent', dateRange: 'date',
 });
 const DATE_RANGES = new Set(['any', 'day', 'week', 'month']);
 
 /** @returns {SearchFilters} */
-export const emptySearchFilters = () => ({ pathPattern: '', sourcePattern: '', agentPattern: '', project: '', dateRange: 'any' });
+export const emptySearchFilters = () => ({ pathPattern: '', sourcePattern: '', agentPattern: '', dateRange: 'any' });
 
 /**
  * @param {URLSearchParams} params

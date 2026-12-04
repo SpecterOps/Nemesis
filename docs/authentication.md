@@ -17,7 +17,7 @@ Every request to Nemesis is made as a user. A user signs in with a password or t
 
 Open Nemesis (`NEMESIS_URL`, by default `https://localhost:7443/`) and sign in with a username and password, or with single sign-on when it is configured.
 
-**The first administrator.** `NEMESIS_USER` (default `nemesis`) and `NEMESIS_PASSWORD` name the first account. The password is generated on the first start; read it from `.env` (or `nemesis config show --secrets`; with Helm, from the `nemesis-secrets` Secret, key `NEMESIS_PASSWORD`). Nemesis rewrites this account from the two settings at every start, as an enabled Admin with that password, so it is always a way back in. Create every other account under **Access > Accounts**.
+**The first administrator.** `NEMESIS_USER` (default `nemesis`) and `NEMESIS_PASSWORD` name the first account. The password is generated on the first start; read it from `.env` (or `nemesis config show --secrets`; with Helm, from the `nemesis-secrets` Secret, key `NEMESIS_PASSWORD`). Nemesis rewrites this account from the two settings at every start, as an enabled Admin with that password, so it is always a way back in. Create every other account under **Settings > Accounts**.
 
 **Passwords** are at least 12 characters and stored as Argon2 hashes. After five wrong passwords in a row an account is locked for 30 seconds, and the lock doubles with each further failure up to 15 minutes. An administrator who sets a new password or re-enables the account clears the lock.
 
@@ -63,7 +63,7 @@ Three roles are built in. They are written to the database at every start and ca
 | **Manager** | Everything an Operator has, plus `projects:AccessAll`, `projects:Manage`, `reports:Read`, `chatbot:Use`, `yara:Manage`, `system:Read`. |
 | **Admin** | Every permission. |
 
-**Custom roles.** Holders of `roles:Manage` create further roles under **Access > Roles** from the permissions above.
+**Custom roles.** Holders of `roles:Manage` create further roles under **Settings > Roles** from the permissions above.
 
 Three rules limit what a role can be and who can hand it out:
 
@@ -75,12 +75,20 @@ A user without a role can sign in and do nothing.
 
 ## Projects
 
-All collected data belongs to a project. A project is created before data is sent to it, under **Access > Projects** (`projects:Manage`), and people are assigned to it there. Someone who creates a project without holding `projects:AccessAll` is assigned to it.
+All collected data belongs to a project. A new deployment starts with one project, `default`. Further projects are created before data is sent to them, under **Settings > Projects** (`projects:Manage`), and people are assigned to it there. Someone who creates a project without holding `projects:AccessAll` is assigned to it.
 
 - An upload names its project. It is refused when the project does not exist or the caller is not assigned to it.
 - A user sees the files, findings, credentials and everything derived from them only for their projects. A request for an object in another project is answered as if the object did not exist.
 - Users whose role has `projects:AccessAll` reach every project and need no assignment.
 - A project that has received data can't be deleted. It is archived instead, and its data stays readable.
+
+**The active project.** The web interface works in one project at a time, chosen on the Dashboard or under **Settings > Profile**. Every page shows only that project's data, and uploads and DPAPI credentials go to it. An archived project can be chosen to look at, but takes no new data. The choice is kept in the browser.
+
+The web interface names the active project in an `X-Nemesis-Project` header (URL-encoded) on each request. web-api narrows the request's database role to that project, and Hasura's auth hook names it in the `X-Hasura-Projects` session variable, which every row filter checks. The header only narrows: it never reaches a project the caller isn't assigned to. A client that doesn't send it (the CLI, the connectors, scripts) reaches all of the caller's projects.
+
+The chatbot answers from the active project too. Its database tools all take an `active_project` argument that the agents service sets on every call from the request web-api forwards; the model is never shown the argument and can't change it. (The chatbot reads the database as its own read-only user, and only holders of `projects:AccessAll` may use it: the active project keeps its answers to one project, it isn't what limits a user's access.)
+
+A link to a file in another of the user's projects (from an alert, say) opens the file viewer in the active project, which doesn't have the file: the viewer then offers to switch to the file's project (`GET /api/files/{object_id}/project`).
 
 The rule for who reaches which project is defined once, in the database (the views `auth.project_access` and `auth.user_permissions`). The REST API runs each request's queries as a database role that row-level security limits to the caller's projects, and Hasura's row filters use the same views. See [Hasura](hasura.md).
 
@@ -88,7 +96,7 @@ The rule for who reaches which project is defined once, in the database (the vie
 
 The CLI, the C2 connectors and scripts authenticate with an API token, sent as `Authorization: Bearer nem_...`.
 
-- **Your own tokens:** **Account > API tokens** (`tokens:Manage`). The token is shown once. Nemesis stores only its hash.
+- **Your own tokens:** **Settings > API tokens** (`tokens:Manage`). The token is shown once. Nemesis stores only its hash.
 - A token acts as its owner: it has the owner's current role and projects, and stops working when the owner is disabled or deleted.
 - A token can be **limited to some projects**. It then reaches only those, and only while its owner does.
 - A token can have an expiry date, and can be revoked at any time.
@@ -100,7 +108,7 @@ An API token can't do these things, which need a signed-in session:
 
 A token limited to some projects also can't use GraphQL, the chatbot, or create projects.
 
-**Service accounts** are for automation such as a C2 connector. An administrator creates one under **Access > Accounts** with a role and project assignments. It has no password and can't sign in; the administrator creates its API tokens there.
+**Service accounts** are for automation such as a C2 connector. An administrator creates one under **Settings > Accounts** with a role and project assignments. It has no password and can't sign in; the administrator creates its API tokens there.
 
 See the [CLI documentation](cli.md) for passing a token to `submit`, `monitor` and the connectors.
 
@@ -131,7 +139,7 @@ If the provider can't be reached when Nemesis starts, Nemesis logs the error and
 
 ### A development identity provider
 
-`infra/keyclock/` holds a Keycloak with one realm for testing single sign-on. It is a separate Compose project, and Nemesis runs the same without it. Its README has the steps. In short: start it, then add `compose.dev-idp.yaml` to the development environment's Compose files:
+`infra/keycloak/` holds a Keycloak with one realm for testing single sign-on. It is a separate Compose project, and Nemesis runs the same without it. Its README has the steps, and scenarios to walk through: signing in, group-to-role mapping, and provider access tokens as API credentials. In short: start it, then add `compose.dev-idp.yaml` to the development environment's Compose files:
 
 ```bash
 COMPOSE_FILE=compose.yaml:compose.override.yaml:compose.dev-idp.yaml nemesis start dev
@@ -165,7 +173,7 @@ A connector is an MCP server outside Nemesis that the chatbot can use as the use
 
 ### Adding a connector
 
-Holders of `connectors:Manage` add connectors under **Access > Connectors**: a name, the MCP server's URL and how users connect.
+Holders of `connectors:Manage` add connectors under **Settings > Connectors**: a name, the MCP server's URL and how users connect.
 
 | Kind | How a user connects |
 |---|---|
@@ -180,7 +188,7 @@ A connector's URL and kind can't be changed afterwards. Delete it and add anothe
 
 ### Connecting
 
-Each user connects their own account under **Account > Connections**. For `mcp_oauth` the browser goes to the server, the user approves, and the browser returns to Nemesis. **Disconnect** removes the stored credential. Access approved at the other server itself is revoked there.
+Each user connects their own account under **Settings > Connections**. For `mcp_oauth` the browser goes to the server, the user approves, and the browser returns to Nemesis. **Disconnect** removes the stored credential. Access approved at the other server itself is revoked there.
 
 While a user is connected, the chatbot gets that server's tools for that user's questions, named `<connector name>_<tool>`.
 

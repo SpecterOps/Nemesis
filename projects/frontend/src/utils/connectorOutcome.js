@@ -1,4 +1,4 @@
-// How connecting to a connector reports back: web-api sends the browser to /account with the outcome in the URL
+// How connecting to a connector reports back: web-api sends the browser to /settings/connections with the outcome in the URL
 // fragment, either `#connector=<name>` or `#connector_error=<reason>`.
 
 const MESSAGES = {

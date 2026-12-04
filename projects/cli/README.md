@@ -368,8 +368,8 @@ These are development tools, run from this directory rather than installed as co
 ## Authentication
 
 `submit`, `monitor` and the connectors authenticate to Nemesis with an API token (`nem_...`), sent as a bearer token.
-Create one in the web interface under **Account > API tokens**; for an unattended connector, create a service account
-under **Access > Accounts**, assign it to the project and create a token for it that is limited to that project.
+Create one in the web interface under **Settings > API tokens**; for an unattended connector, create a service account
+under **Settings > Accounts**, assign it to the project and create a token for it that is limited to that project.
 
 - `submit` and `monitor` take it with `-t/--token` or from `NEMESIS_API_TOKEN`.
 - Connectors take it from `nemesis.credential.token` in their YAML file (or `NEMESIS_<CONNECTOR>__NEMESIS__CREDENTIAL__TOKEN`).

@@ -124,7 +124,7 @@ class TestNemesisConfig:
             NemesisConfig(url=StrictHttpUrl("https://nemesis.local"), credential={"username": "u", "password": "p"})
         message = str(error.value)
         assert message.count(NEMESIS_TOKEN_HELP) == 1
-        assert "Account > API tokens" in message and "Access > Accounts" in message
+        assert "Settings > API tokens" in message and "Settings > Accounts" in message
         assert "Limit the token to the connector's project" in message
 
     @pytest.mark.parametrize("credential", [{}, {"token": ""}, {"token": "has space"}, {"token": "t", "username": "u"}])

@@ -69,3 +69,13 @@ def test_percentiles_with_null_result():
     cur = FakeCursor([GROUPED, [(None,)]])
     metrics, _ = ws.get_workflow_metrics(cur, now=1.0)
     assert metrics["processing_times"]["p50_seconds"] is None
+
+
+def test_percentiles_are_cached_per_view():
+    """Callers who see different rows (other projects, another active project) never get each other's figures."""
+    alpha = FakeCursor([GROUPED, [([1.0, 2.0, 3.0, 4.0],)]])
+    beta = FakeCursor([GROUPED, [([5.0, 6.0, 7.0, 8.0],)]])
+    first, _ = ws.get_workflow_metrics(alpha, view=("u", ("alpha",)), now=100.0)
+    second, _ = ws.get_workflow_metrics(beta, view=("u", ("beta",)), now=101.0)
+    assert first["processing_times"]["p50_seconds"] == 1.0
+    assert second["processing_times"]["p50_seconds"] == 5.0

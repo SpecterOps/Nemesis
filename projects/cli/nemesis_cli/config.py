@@ -86,7 +86,7 @@ class TokenCredential(BaseConfig):
 # What a connector's `nemesis.credential` must be. Shown when a config still holds a username and password.
 NEMESIS_TOKEN_HELP = (
     'Nemesis takes an API token: set `credential: {token: "nem_..."}`. Create one in the web interface under '
-    "Account > API tokens; for an unattended connector, create a service account under Access > Accounts and a "
+    "Settings > API tokens; for an unattended connector, create a service account under Settings > Accounts and a "
     "token for it. Limit the token to the connector's project."
 )
 

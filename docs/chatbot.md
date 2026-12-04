@@ -26,7 +26,7 @@ The chatbot's query tools read every project, so it is only available to users w
 
 ## Connectors
 
-The chatbot can also use MCP servers outside Nemesis, as the user who is asking. An administrator adds a connector under **Access > Connectors**, and each user connects their own account under **Account > Connections**. While connected, the chatbot gets that server's tools (named `<connector>_<tool>`) for that user's questions, and the other system applies that user's access. See [Connectors](./authentication.md#connectors), including what to consider before adding one.
+The chatbot can also use MCP servers outside Nemesis, as the user who is asking. An administrator adds a connector under **Settings > Connectors**, and each user connects their own account under **Settings > Connections**. While connected, the chatbot gets that server's tools (named `<connector>_<tool>`) for that user's questions, and the other system applies that user's access. See [Connectors](./authentication.md#connectors), including what to consider before adding one.
 
 ## MCP
 

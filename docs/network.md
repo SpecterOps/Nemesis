@@ -56,7 +56,7 @@ a network that reaches it and set `OIDC_PROXY_URL` to empty, so that web-api con
 that does this for the development provider is `compose.dev-idp.yaml`. The browser never uses the proxy: users reach
 the provider's sign-in page themselves.
 
-The `connectors` role has no such exception either. An admin adds connectors on the Access page's Connectors tab ([Connectors](authentication.md#connectors)), and none of them
+The `connectors` role has no such exception either. An admin adds connectors in Settings > Connectors ([Connectors](authentication.md#connectors)), and none of them
 is reachable until its host is on the role's list: add each connector's host, and its authorization server's host
 when that differs. The web API and the agents use the role only for those requests (`CONNECTORS_PROXY_URL`, set by
 `compose.yaml` and the chart). A connector at a private address is refused.
@@ -73,7 +73,7 @@ Nothing reaches a new destination until its host is on the right list. When you:
 | Install Jupyter packages from somewhere other than PyPI | `EGRESS_PROXY_JUPYTER_ALLOW` / `egressProxy.allow.jupyter` | `github.com,codeload.github.com` |
 | Enable or add a symbol store (Settings page, `SYMBOL_STORES` or `[symbols]`) | `EGRESS_PROXY_SYMBOLS_ALLOW` / `egressProxy.allow.symbols` | `symbols.corp.example` plus any host it redirects downloads to |
 | Turn on single sign-on or change its provider (`OIDC_ISSUER_URL` or `[sso]`) | `EGRESS_PROXY_SSO_ALLOW` / `egressProxy.allow.sso` | `login.microsoftonline.com` |
-| Add a connector (Access > Connectors) | `EGRESS_PROXY_CONNECTORS_ALLOW` / `egressProxy.allow.connectors` | `mcp.example.com,auth.example.com` |
+| Add a connector (Settings > Connectors) | `EGRESS_PROXY_CONNECTORS_ALLOW` / `egressProxy.allow.connectors` | `mcp.example.com,auth.example.com` |
 | Use a destination port other than 443 or 80 | `EGRESS_PROXY_ALLOWED_PORTS` / `egressProxy.allowedPorts` | `443,8443` |
 | Use an external object store whose nodes or ports differ from `S3_ENDPOINT` (e.g. it redirects to other nodes) | `EGRESS_PROXY_STORAGE_ALLOW` and `EGRESS_PROXY_STORAGE_PORTS` / `egressProxy.allow.storage` and `egressProxy.storagePorts` | `minio1.corp.example,minio2.corp.example` and `9000` |
 

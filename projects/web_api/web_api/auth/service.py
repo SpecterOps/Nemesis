@@ -31,6 +31,25 @@ _SEED_LOCK = "SELECT pg_advisory_xact_lock(hashtext('nemesis_auth_seed'))"
 # --- startup -------------------------------------------------------------------------------------------------
 
 
+def visible_projects(conn: Any, principal: Principal) -> list[str]:
+    """The projects PRINCIPAL's request may see: the user's projects, within the request's project limit."""
+    limit = principal.project_limit
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT project FROM auth.project_access WHERE user_id = %(user)s "
+            "AND (%(limit)s::text[] IS NULL OR project = ANY(%(limit)s::text[])) ORDER BY project",
+            {"user": principal.user_id, "limit": list(limit) if limit is not None else None},
+        )
+        return [row[0] for row in cur.fetchall()]
+
+
+def pg_array(values: list[str]) -> str:
+    """VALUES as a Postgres array literal, the form Hasura reads an array session variable in: every element
+    quoted, so commas, braces, quotes and spaces in a project name stay part of it."""
+    quoted = ('"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"' for v in values)
+    return "{" + ",".join(quoted) + "}"
+
+
 def sync_builtin_roles(conn: Any) -> None:
     """Write the built-in roles as the code defines them (several workers may start at once: serialized)."""
     with conn.cursor() as cur:

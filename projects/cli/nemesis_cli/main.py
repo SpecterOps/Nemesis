@@ -41,7 +41,7 @@ token_option = click.option(
     required=True,
     envvar="NEMESIS_API_TOKEN",
     show_envvar=True,
-    help="Nemesis API token (nem_...): create one in the web interface under Account > API tokens",
+    help="Nemesis API token (nem_...): create one in the web interface under Settings > API tokens",
 )
 ca_file_option = click.option(
     "--ca-file",

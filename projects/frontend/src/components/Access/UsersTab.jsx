@@ -1,9 +1,10 @@
+import { KeyRound, UserPlus, Users } from 'lucide-react';
 import { useState } from 'react';
 
 import { useAuth } from '@/contexts/AuthContext';
 import { apiJson } from '@/utils/api';
 
-import { Button, ErrorNote, Panel, cellClass, formatDate, headClass, inputClass, labelClass, useAction, useRows } from './shared';
+import { Button, cellClass, ErrorNote, formatDate, headClass, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
 import TokenList from './TokenList';
 
 const EMPTY = { username: '', kind: 'user', display_name: '', email: '', role: '', password: '' };
@@ -15,6 +16,7 @@ const UsersTab = () => {
   const [form, setForm] = useState(EMPTY);
   const [tokensFor, setTokensFor] = useState(/** @type {string | null} */ (null));
   const action = useAction();
+  const confirm = useConfirm();
 
   const set = (field) => (e) => setForm((f) => ({ ...f, [field]: e.target.value }));
 
@@ -42,8 +44,13 @@ const UsersTab = () => {
     if (password) update(u.id, { password });
   };
 
-  const remove = (u) => {
-    if (!window.confirm(`Delete ${u.username}? Their sessions and API tokens stop working.`)) return;
+  const remove = async (u) => {
+    const sure = await confirm.ask({
+      title: `Delete ${u.username}?`,
+      message: 'Their sessions and API tokens stop working.',
+      confirmLabel: 'Delete account',
+    });
+    if (!sure) return;
     action.run(async () => {
       await apiJson(`/api/users/${u.id}`, { method: 'DELETE' });
       await users.reload();
@@ -51,8 +58,9 @@ const UsersTab = () => {
   };
 
   return (
-    <div className="space-y-4">
-      <Panel title="New account">
+    <div className="space-y-6">
+      {confirm.dialog}
+      <Panel title="New account" icon={UserPlus}>
         <form onSubmit={create} className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
           <div>
             <label htmlFor="user-kind" className={labelClass}>Kind</label>
@@ -92,7 +100,7 @@ const UsersTab = () => {
         </form>
       </Panel>
 
-      <Panel title="Accounts">
+      <Panel title="Accounts" icon={Users}>
         <ErrorNote>{action.error || users.error || roles.error}</ErrorNote>
         <div className="overflow-x-auto">
           <table className="min-w-full">
@@ -105,7 +113,7 @@ const UsersTab = () => {
                 <th className={headClass}><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
-            <tbody className="divide-y dark:divide-gray-700">
+            <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
               {users.rows.map((u) => {
                 const self = u.id === me?.id;
                 return (
@@ -135,15 +143,15 @@ const UsersTab = () => {
                     <td className={cellClass}>{formatDate(u.last_login_at)}</td>
                     <td className={`${cellClass} text-right whitespace-nowrap space-x-2`}>
                       {u.kind === 'service' && (
-                        <Button onClick={() => setTokensFor(tokensFor === u.id ? null : u.id)} aria-expanded={tokensFor === u.id}>Tokens</Button>
+                        <Button size="sm" onClick={() => setTokensFor(tokensFor === u.id ? null : u.id)} aria-expanded={tokensFor === u.id}>Tokens</Button>
                       )}
-                      {u.kind === 'user' && !self && <Button disabled={action.busy} onClick={() => resetPassword(u)}>Set password</Button>}
+                      {u.kind === 'user' && !self && <Button size="sm" disabled={action.busy} onClick={() => resetPassword(u)}>Set password</Button>}
                       {!self && (
                         <>
-                          <Button disabled={action.busy} onClick={() => update(u.id, { disabled: !u.disabled })}>
+                          <Button size="sm" disabled={action.busy} onClick={() => update(u.id, { disabled: !u.disabled })}>
                             {u.disabled ? 'Enable' : 'Disable'}
                           </Button>
-                          <Button kind="danger" disabled={action.busy} onClick={() => remove(u)}>Delete</Button>
+                          <Button size="sm" kind="danger" disabled={action.busy} onClick={() => remove(u)}>Delete</Button>
                         </>
                       )}
                     </td>
@@ -156,7 +164,7 @@ const UsersTab = () => {
       </Panel>
 
       {tokensFor && (
-        <Panel title={`API tokens of ${users.rows.find((u) => u.id === tokensFor)?.username ?? 'the service account'}`}>
+        <Panel icon={KeyRound} title={`API tokens of ${users.rows.find((u) => u.id === tokensFor)?.username ?? 'the service account'}`}>
           <TokenList key={tokensFor} path={`/api/users/${tokensFor}/tokens`} />
         </Panel>
       )}

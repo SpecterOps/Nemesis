@@ -9,6 +9,8 @@ Two pools, for two kinds of work:
   caller's data to protect: accounts and sessions, startup, health checks, cleanup, the container monitor.
 """
 
+from dataclasses import replace
+
 from common.auth.deps import caller
 from common.auth.scoped import ScopedPool, scoped_connection_str
 from common.db import get_postgres_connection_str
@@ -48,3 +50,9 @@ def user_db() -> ScopedPool:
     """
     principal = caller()  # first: without a caller there is nothing to connect for
     return ScopedPool(_get_scoped_pool(), principal)
+
+
+def user_db_any_project() -> ScopedPool:
+    """user_db() without the narrowing to the request's active project: still only the caller's projects (and their
+    token's limit). For telling the web interface which of them an object is in, never for reading data."""
+    return ScopedPool(_get_scoped_pool(), replace(caller(), active_project=None))

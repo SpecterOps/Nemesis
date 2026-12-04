@@ -104,6 +104,8 @@
         - project_access:
             user_id:
               _eq: X-Hasura-User-Id
+          project:
+            _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -136,6 +138,8 @@
         - project_access:
             user_id:
               _eq: X-Hasura-User-Id
+          project:
+            _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -169,6 +173,8 @@
             project_access:
               user_id:
                 _eq: X-Hasura-User-Id
+            project:
+              _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -197,6 +203,8 @@
             project_access:
               user_id:
                 _eq: X-Hasura-User-Id
+            project:
+              _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -229,6 +237,8 @@
         - project_access:
             user_id:
               _eq: X-Hasura-User-Id
+          project:
+            _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -346,6 +356,8 @@
         - project_access:
             user_id:
               _eq: X-Hasura-User-Id
+          project:
+            _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -367,6 +379,8 @@
         - project_access:
             user_id:
               _eq: X-Hasura-User-Id
+          project:
+            _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -382,6 +396,8 @@
         - project_access:
             user_id:
               _eq: X-Hasura-User-Id
+          project:
+            _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -409,6 +425,8 @@
             project_access:
               user_id:
                 _eq: X-Hasura-User-Id
+            project:
+              _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -429,6 +447,8 @@
             project_access:
               user_id:
                 _eq: X-Hasura-User-Id
+            project:
+              _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -463,6 +483,8 @@
             project_access:
               user_id:
                 _eq: X-Hasura-User-Id
+            project:
+              _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -479,6 +501,8 @@
             project_access:
               user_id:
                 _eq: X-Hasura-User-Id
+            project:
+              _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -508,6 +532,8 @@
             project_access:
               user_id:
                 _eq: X-Hasura-User-Id
+            project:
+              _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -528,6 +554,8 @@
             project_access:
               user_id:
                 _eq: X-Hasura-User-Id
+            project:
+              _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -571,6 +599,8 @@
             project_access:
               user_id:
                 _eq: X-Hasura-User-Id
+            project:
+              _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -608,6 +638,8 @@
               project_access:
                 user_id:
                   _eq: X-Hasura-User-Id
+              project:
+                _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -629,6 +661,8 @@
               project_access:
                 user_id:
                   _eq: X-Hasura-User-Id
+              project:
+                _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -662,6 +696,8 @@
             project_access:
               user_id:
                 _eq: X-Hasura-User-Id
+            project:
+              _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -690,6 +726,8 @@
             project_access:
               user_id:
                 _eq: X-Hasura-User-Id
+            project:
+              _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -954,6 +992,8 @@
         - project_access:
             user_id:
               _eq: X-Hasura-User-Id
+          project:
+            _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -973,6 +1013,8 @@
         - project_access:
             user_id:
               _eq: X-Hasura-User-Id
+          project:
+            _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -1004,6 +1046,8 @@
         - project_access:
             user_id:
               _eq: X-Hasura-User-Id
+          project:
+            _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -1040,6 +1084,8 @@
         - project_access:
             user_id:
               _eq: X-Hasura-User-Id
+          project:
+            _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -1076,6 +1122,8 @@
         - project_access:
             user_id:
               _eq: X-Hasura-User-Id
+          project:
+            _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -1112,6 +1160,8 @@
         - project_access:
             user_id:
               _eq: X-Hasura-User-Id
+          project:
+            _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -1148,6 +1198,8 @@
         - project_access:
             user_id:
               _eq: X-Hasura-User-Id
+          project:
+            _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -1180,6 +1232,8 @@
         - project_access:
             user_id:
               _eq: X-Hasura-User-Id
+          project:
+            _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -1212,6 +1266,8 @@
         - project_access:
             user_id:
               _eq: X-Hasura-User-Id
+          project:
+            _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -1244,6 +1300,8 @@
         - project_access:
             user_id:
               _eq: X-Hasura-User-Id
+          project:
+            _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -1276,6 +1334,8 @@
         - project_access:
             user_id:
               _eq: X-Hasura-User-Id
+          project:
+            _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
@@ -1308,6 +1368,8 @@
         - project_access:
             user_id:
               _eq: X-Hasura-User-Id
+          project:
+            _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions

@@ -9,6 +9,7 @@ skipped unless both URLs are set:
 Every row it creates carries a random suffix and is deleted afterwards, so it can run against a development database.
 """
 
+import json
 import os
 import uuid
 from contextlib import contextmanager
@@ -241,6 +242,69 @@ def test_an_api_token_cannot_reach_a_project_its_owner_cannot(world):
     assert visible_projects(world, limited, "files_enriched") == set()
     both = as_user(world, "operator", credential=TokenKind.API, token_projects=(world["alpha"], world["beta"]))
     assert visible_projects(world, both, "files_enriched") == {world["alpha"]}
+
+
+@pytest.mark.parametrize("table", SCOPED_TABLES)
+def test_the_active_project_narrows_what_a_request_sees(world, table):
+    """The web interface's active project: a manager sees only it, and nobody reaches past their own projects."""
+    beta = world["beta"]
+    assert visible_projects(world, as_user(world, "manager", active_project=beta), table) == {beta}
+    assert visible_projects(world, as_user(world, "operator", active_project=beta), table) == set()
+
+
+def test_graphql_is_told_the_projects_the_request_may_see(world):
+    """What the Hasura hook names in X-Hasura-Projects (with and without an active project)."""
+    from web_api.auth.service import visible_projects as hook_projects
+
+    alpha, beta = world["alpha"], world["beta"]
+    with psycopg.connect(OWNER_URL) as owner:
+        ours = lambda principal: {p for p in hook_projects(owner, principal) if p in (alpha, beta)}  # noqa: E731
+        assert ours(as_user(world, "manager")) == {alpha, beta}
+        assert ours(as_user(world, "manager", active_project=beta)) == {beta}
+        assert ours(as_user(world, "operator")) == {alpha}
+        assert ours(as_user(world, "operator", active_project=beta)) == set()
+
+
+def test_document_search_keeps_to_the_projects_graphql_names(world):
+    from web_api.auth.service import pg_array
+
+    alpha, beta = world["alpha"], world["beta"]
+    with psycopg.connect(OWNER_URL) as owner:
+
+        def found(projects):
+            session = {"x-hasura-role": "user", "x-hasura-user-id": str(world["users"]["manager"])}
+            session["x-hasura-projects"] = pg_array(projects)
+            rows = owner.execute(
+                "SELECT DISTINCT project FROM search_documents('x', max_results => 1000, hasura_session => %s)",
+                (json.dumps(session),),
+            ).fetchall()
+            return {row[0] for row in rows} & {alpha, beta}
+
+        assert found([alpha, beta]) == {alpha, beta}
+        assert found([beta]) == {beta}
+        assert found([]) == set()
+
+
+def test_a_files_project_is_found_in_any_of_the_callers_projects_but_no_other(world):
+    """What the file viewer asks when a link names a file the active project doesn't have."""
+    from dataclasses import replace
+
+    from web_api.main import _OBJECT_PROJECT
+
+    alpha, beta = world["alpha"], world["beta"]
+
+    def project_of(principal, project):
+        # As user_db_any_project() connects: the caller without their active project
+        scoped = ScopedPool(OnePool(world["api"]), replace(principal, active_project=None))
+        with scoped.connection() as conn:
+            row = conn.execute(_OBJECT_PROJECT, {"id": world["objects"][project]}).fetchone()
+            return row[0] if row else None
+
+    manager_in_alpha = as_user(world, "manager", active_project=alpha)
+    assert project_of(manager_in_alpha, beta) == beta
+    assert project_of(as_user(world, "operator", active_project=alpha), beta) is None  # not one of theirs
+    limited = as_user(world, "manager", credential=TokenKind.API, token_projects=(alpha,))
+    assert project_of(limited, beta) is None  # the token's own limit still applies
 
 
 def test_removing_a_membership_applies_to_the_next_query(world):
