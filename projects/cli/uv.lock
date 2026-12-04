@@ -972,7 +972,7 @@ wheels = [
 
 [[package]]
 name = "specterops-nemesis"
-version = "2.2.3.dev386+g89256851c.d20261203"
+version = "2.2.3.dev391+gf184bc2f4.d20261203"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
