@@ -17,6 +17,7 @@ from common.state_helpers import get_file_enriched_async
 from common.storage import StorageS3
 from common.workflows.setup import workflow_activity
 from dapr.ext.workflow.workflow_activity_context import WorkflowActivityContext
+from document_conversion.activities.storage_io import downloaded
 from document_conversion.settings import TikaSettings
 
 logger = get_logger(__name__)
@@ -45,7 +46,7 @@ async def extract_text(ctx: WorkflowActivityContext, file_input: dict) -> dict |
         if not can_extract_plaintext(file_enriched.mime_type):
             return None
 
-        with storage.download(file_enriched.object_id) as temp_file:
+        async with downloaded(storage, file_enriched.object_id) as temp_file:
             extracted_text: str | None = None
             try:
                 java_file = java.File(temp_file.name)
@@ -69,7 +70,7 @@ async def extract_text(ctx: WorkflowActivityContext, file_input: dict) -> dict |
                 return None
 
             # Upload extracted text
-            object_id = storage.upload(extracted_text.encode("utf-8"))
+            object_id = await asyncio.to_thread(_upload_text, extracted_text)
 
             transform = Transform(
                 type="extracted_text",
@@ -105,6 +106,11 @@ async def extract_text(ctx: WorkflowActivityContext, file_input: dict) -> dict |
             logger.exception(f"Failed to update extract_tika_text failure in database: {str(db_error)}")
 
         raise
+
+
+def _upload_text(text: str):
+    """Encode and store the extracted text (both can take a while for a large document). Blocking."""
+    return storage.upload(text.encode("utf-8"))
 
 
 def can_extract_plaintext(mime_type: str) -> bool:

@@ -1,0 +1,87 @@
+"""extract_text: Tika reads the downloaded file, the text is stored as UTF-8, and the temp file is cleaned up."""
+
+import asyncio
+import tempfile
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
+
+import common.workflows.setup as wf_setup
+import pytest
+
+with patch("common.storage.StorageS3", MagicMock()):
+    import document_conversion.activities.extract_text as et
+
+
+class _Storage:
+    def __init__(self, source: bytes, temp_dir: str):
+        self.source = source
+        self.temp_dir = temp_dir
+        self.uploaded: list[bytes] = []
+
+    def download(self, object_id):
+        tmp = tempfile.NamedTemporaryFile(dir=self.temp_dir)  # noqa: SIM115 - returned to the caller, like StorageS3.download
+        tmp.write(self.source)
+        tmp.flush()
+        return tmp
+
+    def upload(self, data: bytes):
+        self.uploaded.append(data)
+        return uuid4()
+
+
+class _Tika:
+    """Stands in for the JVM Tika: "parses" by reading the file it is given."""
+
+    def __init__(self, fail: bool = False):
+        self.fail = fail
+        self.paths: list[str] = []
+
+    def parseToString(self, path):  # noqa: N802 - Tika's Java method name
+        self.paths.append(path)
+        if self.fail:
+            raise RuntimeError("tika blew up")
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+
+@pytest.fixture
+def run(monkeypatch, tmp_path):
+    temp_dir = tmp_path / "tmp"
+    temp_dir.mkdir()
+    tracking = SimpleNamespace(update_enrichment_results=AsyncMock())
+    monkeypatch.setattr(et.global_vars, "tracking_service", tracking)
+    monkeypatch.setattr(et.java, "File", lambda path: path, raising=False)
+
+    async def go(source: bytes, tika: _Tika):
+        monkeypatch.setattr(et, "tika_instance", tika)
+        file_enriched = SimpleNamespace(object_id=uuid4(), mime_type="text/html")
+        monkeypatch.setattr(et, "get_file_enriched_async", AsyncMock(return_value=file_enriched))
+        storage = _Storage(source, str(temp_dir))
+        monkeypatch.setattr(et, "storage", storage)
+        monkeypatch.setattr(wf_setup, "workflow_loop", asyncio.get_running_loop())
+        result = await et.extract_text()(SimpleNamespace(workflow_id="wf"), {"object_id": str(uuid4())})
+        return result, storage, tracking, sorted(p.name for p in temp_dir.iterdir())
+
+    return go
+
+
+@pytest.mark.asyncio
+async def test_extracted_text_is_stored_and_the_download_cleaned_up(run):
+    text = "<html>héllo wörld</html>"
+    tika = _Tika()
+    result, storage, tracking, leftovers = await run(text.encode("utf-8"), tika)
+    assert storage.uploaded == [text.encode("utf-8")]
+    assert result is not None and result["type"] == "extracted_text"
+    assert len(tika.paths) == 1
+    tracking.update_enrichment_results.assert_awaited_once_with(instance_id="wf", success_list=["extract_tika_text"])
+    assert leftovers == []
+
+
+@pytest.mark.asyncio
+async def test_tika_failure_records_it_stores_nothing_and_cleans_up(run):
+    result, storage, tracking, leftovers = await run(b"<html/>", _Tika(fail=True))
+    assert result is None
+    assert storage.uploaded == []
+    tracking.update_enrichment_results.assert_awaited_once_with(instance_id="wf", failure_list=["extract_tika_text"])
+    assert leftovers == []
