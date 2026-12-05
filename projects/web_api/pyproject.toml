@@ -18,6 +18,7 @@ dependencies = [
     "jinja2>=3.1.6,<4.0.0",
     "markdown-it-py>=4.0.0",
     "markupsafe>=3.0.3",
+    "mcp==2.3.0",
     "minio>=7.2.14,<8.0.0",
     "nemesis_dpapi",
     "nh3>=0.3.8",

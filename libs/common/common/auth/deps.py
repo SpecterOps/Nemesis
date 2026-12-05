@@ -15,8 +15,8 @@ each service asserts it is empty, so a new route can't ship without stating who 
 
 import hmac
 import os
-from collections.abc import Callable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Generator
+from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any
@@ -154,6 +154,20 @@ async def bind_caller(request: Request) -> None:
     handed the request, through caller(). Asynchronous on purpose: it runs in the request's own task, so the value
     is visible to the handler and to the worker threads it starts, and to no other request."""
     _caller.set(getattr(request.state, "principal", None))
+
+
+@contextmanager
+def bound_caller(principal: Principal | None) -> Generator[None]:
+    """caller() is PRINCIPAL inside the block, and what it was before once the block ends.
+
+    For entry points that aren't FastAPI routes (an ASGI app attached as a route authenticates its requests
+    itself). Enter and leave it in the same task, around the work done for the request: the value reaches that
+    work, the tasks it starts and its worker threads (asyncio.to_thread), and no other request."""
+    token = _caller.set(principal)
+    try:
+        yield
+    finally:
+        _caller.reset(token)
 
 
 def caller() -> Principal:

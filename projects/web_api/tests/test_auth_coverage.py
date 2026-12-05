@@ -11,6 +11,7 @@ from common.auth.deps import _is_internal, _is_public, route_permissions, unprot
 from common.auth.permissions import Permission
 from fastapi.routing import APIRoute
 from web_api.main import app
+from web_api.mcp.caller import McpAuth
 
 # Routes anyone can call without signing in. Adding to this list is a decision to make in review.
 PUBLIC = {
@@ -22,6 +23,16 @@ PUBLIC = {
     ("POST", "/auth/sso/token"),  # takes the one-time code of a completed sign-on
     ("GET", "/connectors/oauth/callback"),  # the browser returns by navigation; the state says whose it is
     ("GET", "/auth/hasura"),  # authenticates the caller itself: Hasura needs 401, never a redirect or 403
+}
+
+# Routes that are not FastAPI routes: the app-level dependencies don't run for them and the checks below, which go
+# by APIRoute, don't see them. Each is listed with what guards it; adding to this list is a decision to make in review.
+NON_API_ROUTES = {
+    "/openapi.json": "public: FastAPI's API description",
+    "/docs": "public: FastAPI's API docs page",
+    "/docs/oauth2-redirect": "public: part of the API docs page",
+    "/redoc": "public: FastAPI's API docs page",
+    "/mcp": "authenticates every request itself (web_api/mcp/caller.py McpAuth)",
 }
 
 
@@ -91,3 +102,22 @@ def test_data_wiping_and_account_routes_need_their_own_permissions():
         Permission.ENRICHMENTS_RUN,
         Permission.PROJECTS_ACCESS_ALL,
     }
+
+
+def test_routes_outside_fastapi_are_exactly_the_reviewed_list():
+    others = {route.path for route in app.routes if not isinstance(route, APIRoute)}
+    assert others == set(NON_API_ROUTES)
+
+
+def test_the_mcp_route_authenticates_every_request(test_client):
+    """The MCP endpoint is not an APIRoute, so the parametrized checks above skip it: it must authenticate on its
+    own (tests/mcp/ cover what it does for signed-in callers)."""
+    (route,) = [r for r in app.routes if getattr(r, "path", None) == "/mcp"]
+    assert isinstance(getattr(route, "app", None), McpAuth)
+    # The app-level authenticator replaced by a signed-in admin must not open it: it never runs for this route
+    with signed_in_as(make_principal(*Permission)):
+        for method in ("GET", "POST", "DELETE", "PUT", "PATCH"):
+            for url in ("/mcp", "/api/mcp"):
+                response = test_client.request(method, url, follow_redirects=False)
+                assert response.status_code == 401, f"{method} {url} answered {response.status_code} without a token"
+                assert response.headers["WWW-Authenticate"] == "Bearer"

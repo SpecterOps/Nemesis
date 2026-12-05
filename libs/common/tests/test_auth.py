@@ -1,5 +1,7 @@
 """common.auth: permissions and built-in roles, tokens, the token lookup, and the FastAPI dependencies."""
 
+import asyncio
+import threading
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -10,6 +12,7 @@ from common.auth.deps import (
     ACTIVE_PROJECT_HEADER,
     Authenticator,
     bind_caller,
+    bound_caller,
     caller,
     internal,
     public,
@@ -572,6 +575,65 @@ def test_an_empty_project_limit_is_a_limit_not_the_absence_of_one():
     assert pool.conn.cur.executed[0][1][1] == "[]"
 
 
+SET_CALLER = "SELECT set_config('nemesis.user_id', %s, true), set_config('nemesis.token_projects', %s, true)"
+
+
+@pytest.mark.parametrize(
+    ("options", "sql", "params"),
+    [
+        ({}, SET_CALLER, (str(USER_ID), "")),
+        ({"read_only": False, "statement_timeout_ms": None}, SET_CALLER, (str(USER_ID), "")),
+        ({"read_only": True}, SET_CALLER + ", set_config('transaction_read_only', 'on', true)", (str(USER_ID), "")),
+        (
+            {"statement_timeout_ms": 1500},
+            SET_CALLER + ", set_config('statement_timeout', %s, true)",
+            (str(USER_ID), "", "1500"),
+        ),
+        (
+            {"read_only": True, "statement_timeout_ms": 15000},
+            SET_CALLER + ", set_config('transaction_read_only', 'on', true), set_config('statement_timeout', %s, true)",
+            (str(USER_ID), "", "15000"),
+        ),
+    ],
+    ids=["defaults", "explicit-defaults", "read-only", "timeout", "read-only-and-timeout"],
+)
+def test_scoped_pool_folds_read_only_and_timeout_into_the_one_caller_statement(options, sql, params):
+    pool = RecordingPool()
+    with ScopedPool(pool, principal_with()).connection(**options) as conn:
+        conn.cursor().execute("SELECT 1")
+    # One statement before the caller's own, every setting transaction-local (true)
+    (first_sql, first_params), (second_sql, _) = pool.conn.cur.executed
+    assert (first_sql, first_params) == (sql, params)
+    assert second_sql == "SELECT 1"
+
+
+class ConnectionLevelGuard(FakeConn):
+    """Fails the test if anything sets an attribute on the connection (psycopg's read_only, autocommit, ...):
+    those outlive the transaction on a pooled connection."""
+
+    def __setattr__(self, name, value):
+        if name != "cur":
+            raise AssertionError(f"connection-level {name} was set")
+        super().__setattr__(name, value)
+
+
+def test_scoped_pool_sets_nothing_on_the_connection_itself():
+    pool = RecordingPool()
+    pool.conn = ConnectionLevelGuard([None])
+    with ScopedPool(pool, principal_with()).connection(read_only=True, statement_timeout_ms=1000):
+        pass
+    assert len(pool.conn.cur.executed) == 1
+
+
+@pytest.mark.parametrize("timeout", [0, -5, 1.5, "1000", True])
+def test_scoped_pool_refuses_a_timeout_that_is_not_a_positive_integer(timeout):
+    pool = RecordingPool()
+    with pytest.raises(ValueError, match="statement_timeout_ms"):
+        with ScopedPool(pool, principal_with()).connection(statement_timeout_ms=timeout):
+            pass
+    assert pool.conn.cur.executed == []
+
+
 def test_scoped_connection_str_swaps_only_the_login():
     owner = "postgresql://nemesis:s3cr%40t@postgres:5432/enrichment?sslmode=disable"
     assert (
@@ -609,6 +671,63 @@ def test_caller_is_bound_per_request_and_absent_outside_one():
     assert client.get("/open").json() == {"caller": None}
     with pytest.raises(LookupError):
         caller()
+
+
+def test_bound_caller_binds_for_the_block_and_restores_what_was_there():
+    alice, bob = principal_with(), principal_with(username="bob")
+    with pytest.raises(LookupError):
+        caller()
+    with bound_caller(alice):
+        assert caller() is alice
+        with bound_caller(bob):
+            assert caller() is bob
+        assert caller() is alice
+    with pytest.raises(LookupError):
+        caller()
+
+
+def test_bound_caller_resets_when_the_block_raises():
+    with pytest.raises(RuntimeError), bound_caller(principal_with()):
+        raise RuntimeError("boom")
+    with pytest.raises(LookupError):
+        caller()
+
+
+def test_bound_caller_with_none_binds_nobody():
+    with bound_caller(principal_with()), bound_caller(None), pytest.raises(LookupError):
+        caller()
+
+
+def test_bound_caller_reaches_worker_threads_and_stays_in_its_own_task():
+    async def request(principal, seen):
+        with bound_caller(principal):
+            await asyncio.sleep(0.01)  # the other request runs meanwhile
+            seen.append((caller().username, await asyncio.to_thread(lambda: caller().username)))
+
+    async def both():
+        seen = []
+        await asyncio.gather(
+            request(principal_with(username="alice"), seen), request(principal_with(username="bob"), seen)
+        )
+        return seen
+
+    assert sorted(asyncio.run(both())) == [("alice", "alice"), ("bob", "bob")]
+    # Nothing leaked into this thread's context, nor into a thread started without the request's context
+    with pytest.raises(LookupError):
+        caller()
+    errors = []
+    thread = threading.Thread(target=lambda: errors.append(_raises_lookup_error(caller)))
+    thread.start()
+    thread.join()
+    assert errors == [True]
+
+
+def _raises_lookup_error(fn) -> bool:
+    try:
+        fn()
+    except LookupError:
+        return True
+    return False
 
 
 # --- the active project ----------------------------------------------------------------------------------------

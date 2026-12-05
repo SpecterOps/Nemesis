@@ -82,6 +82,7 @@ from web_api.large_containers import (
     LargeContainerProcessor,
     normalize_container_path,
 )
+from web_api.mcp.server import create_mcp
 from web_api.models.requests import ChatbotRequest, CleanupRequest
 from web_api.models.responses import (
     ContainerStatusResponse,
@@ -154,7 +155,9 @@ async def lifespan(app: FastAPI):
             lock_file.close()
             lock_file = None
 
-    yield
+    # The MCP endpoint serves requests while its session manager runs (once per server: see web_api/mcp/server.py)
+    async with nemesis_mcp.run():
+        yield
 
     # Shutdown
     try:
@@ -250,6 +253,11 @@ dapr_app = DaprApp(app)
 
 app.include_router(auth_router)
 app.include_router(connectors_router)
+
+# The MCP server at /mcp (public URL /api/mcp). A plain route that authenticates every request itself, since the
+# app-level dependencies don't run for it (web_api/mcp/caller.py; tests/mcp/test_mcp_route.py).
+nemesis_mcp = create_mcp(get_settings().nemesis_url, authenticator.resolve)
+app.router.routes.append(nemesis_mcp.route())
 
 
 # --- what the caller may touch ---------------------------------------------------------------------------------
