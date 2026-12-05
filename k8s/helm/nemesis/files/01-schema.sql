@@ -1487,8 +1487,11 @@ GRANT SELECT ON file_listings, file_linkings TO nemesis_api;
 -- A workflow is visible when its file is (files, not files_enriched: a workflow starts before the file is enriched)
 ALTER TABLE workflows ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS project_access ON workflows;
+-- An extracted file has no files row (only files_enriched), and an upload has no files_enriched row until its workflow
+-- has started: a workflow is visible through either
 CREATE POLICY project_access ON workflows FOR SELECT TO nemesis_api
-    USING (EXISTS (SELECT 1 FROM files f WHERE f.object_id = workflows.object_id));
+    USING (EXISTS (SELECT 1 FROM files f WHERE f.object_id = workflows.object_id)
+        OR EXISTS (SELECT 1 FROM files_enriched fe WHERE fe.object_id = workflows.object_id));
 GRANT SELECT ON workflows TO nemesis_api;
 
 -- A project's own row (its description, whether it is archived) is visible to those who can access the project

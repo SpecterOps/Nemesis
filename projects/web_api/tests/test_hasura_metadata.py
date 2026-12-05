@@ -26,12 +26,14 @@ PROJECTS = "X-Hasura-Projects"
 # The row's project is one of the caller's (the view auth.project_access), and one this request may see (the active
 # project, when the web interface names one: the auth hook narrows X-Hasura-Projects to it)...
 ACCESS = {"project_access": {"user_id": {"_eq": USER_ID}}, "project": {"_in": PROJECTS}}
-# ...reached from the row: directly, through its file, its finding's file, or (a workflow) its submitted file
+# ...reached from the row: directly, through its file, its finding's file, or (a workflow) its file: the submitted one
+# (files; an upload has no files_enriched row until its workflow starts) or the processed one (files_enriched; a file
+# extracted from another has no files row)
 SCOPES = {
     "project": ACCESS,
     "file": {"files_enriched": ACCESS},
     "finding": {"finding": {"files_enriched": ACCESS}},
-    "workflow": {"file": ACCESS},
+    "workflow": {"_or": [{"file": ACCESS}, {"file_enriched": ACCESS}]},
     "global": None,  # not a project's data: only the permission is tested
 }
 

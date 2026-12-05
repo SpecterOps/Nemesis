@@ -97,7 +97,7 @@ def world():
     with owner.transaction():
         service.create_role(owner, make_principal(*Permission), lead_role, "", ["files:Read", "projects:Manage"])
     users["lead"] = user("lead", lead_role)
-    objects = {}
+    objects, children = {}, {}
     for project in (alpha, beta):
         owner.execute("INSERT INTO projects (name) VALUES (%s)", (project,))
         oid, wf = uuid.uuid4(), f"wf-{uuid.uuid4().hex}"
@@ -136,6 +136,20 @@ def world():
         owner.execute("INSERT INTO files_view_history (object_id, username) VALUES (%s, 'x')", (oid,))
         owner.execute("INSERT INTO plaintext_content (object_id, chunk_number, content) VALUES (%s, 0, 'x')", (oid,))
         owner.execute("INSERT INTO workflows (wf_id, object_id, status) VALUES (%s, %s, 'COMPLETED')", (wf, oid))
+        # A file extracted from the one above: a files_enriched row but no files row, and its own workflow
+        child = uuid.uuid4()
+        children[project] = child
+        owner.execute(
+            "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, expiration, path, file_name, "
+            "size, magic_type, mime_type, is_plaintext, is_container, hashes, originating_object_id, nesting_level) "
+            "VALUES (%s, %s, %s, %s, now(), now() + interval '1 day', '/f/c', 'c', 1, 'data', 'text/plain', true, "
+            "false, '{}', %s, 1)",
+            (child, *base[1:], oid),
+        )
+        owner.execute(
+            "INSERT INTO workflows (wf_id, object_id, status) VALUES (%s, %s, 'COMPLETED')",
+            (f"wf-{uuid.uuid4().hex}", child),
+        )
         for table in ("logins", "cookies", "history", "downloads"):
             owner.execute(
                 f"INSERT INTO chromium.{table} (source, project) VALUES (%s, %s)", (f"host://{project}", project)
@@ -157,12 +171,15 @@ def world():
 
     api = psycopg.connect(API_URL)
     try:
-        yield {"owner": owner, "api": api, "alpha": alpha, "beta": beta, "users": users, "objects": objects, "tag": tag}
+        yield {
+            "owner": owner, "api": api, "alpha": alpha, "beta": beta, "users": users, "objects": objects,
+            "children": children, "tag": tag,
+        }  # fmt: skip
     finally:
         api.close()
         for project in (alpha, beta):
             # files_enriched cascades to everything that describes a file
-            owner.execute("DELETE FROM workflows WHERE object_id = %s", (objects[project],))
+            owner.execute("DELETE FROM workflows WHERE object_id IN (%s, %s)", (objects[project], children[project]))
             for table in ("file_listings", "file_linkings", "files_enriched", "files", "container_processing", "chromium.logins", "chromium.cookies",
                           "chromium.history", "chromium.downloads", "dpapi.masterkeys"):  # fmt: skip
                 owner.execute(f"DELETE FROM {table} WHERE project = %s", (project,))
@@ -183,7 +200,8 @@ def visible_projects(world, principal, table):
         "files_feedback": "SELECT fe.project FROM files_feedback t JOIN files_enriched fe USING (object_id)",
         "files_view_history": "SELECT fe.project FROM files_view_history t JOIN files_enriched fe USING (object_id)",
         "plaintext_content": "SELECT fe.project FROM plaintext_content t JOIN files_enriched fe USING (object_id)",
-        "workflows": "SELECT f.project FROM workflows t JOIN files f USING (object_id)",
+        "workflows": "SELECT coalesce(f.project, fe.project) AS project FROM workflows t "
+        "LEFT JOIN files f USING (object_id) LEFT JOIN files_enriched fe USING (object_id)",
         "findings_triage_history": "SELECT fe.project FROM findings_triage_history t JOIN findings f USING "
         "(finding_id) JOIN files_enriched fe ON fe.object_id = f.object_id",
     }
@@ -191,6 +209,16 @@ def visible_projects(world, principal, table):
     with ScopedPool(OnePool(world["api"]), principal).connection() as conn:
         rows = conn.execute(f"SELECT DISTINCT project FROM ({sql}) q WHERE project LIKE %s", (f"rls-%-{tag}",))
         return {row[0] for row in rows.fetchall()}
+
+
+def test_the_workflow_of_an_extracted_file_is_visible_to_its_project_only(world):
+    """An extracted file has a files_enriched row but no files row: its workflow is still its project's."""
+    with ScopedPool(OnePool(world["api"]), as_user(world, "operator")).connection() as conn:
+        rows = conn.execute(
+            "SELECT object_id FROM workflows WHERE object_id IN (%s, %s)", (world["children"][world["alpha"]],
+                                                                             world["children"][world["beta"]])
+        ).fetchall()  # fmt: skip
+    assert [row[0] for row in rows] == [world["children"][world["alpha"]]]
 
 
 def as_user(world, name, **overrides):
@@ -620,7 +648,7 @@ def test_a_connection_is_stored_sealed_used_by_its_owner_only_and_gone_with_the_
     with owner.transaction():
         connector = connectors.create_connector(
             owner, users["admin"], name=name, kind="static_bearer", url="https://mcp.example.test/mcp",
-            description="", enabled=True, client_id=None, client_secret=None,
+            description="", enabled=True, client_id=None, client_secret=None, issuer=None,
         )  # fmt: skip
         connectors.connect_with_token(owner, users["operator"], connector["id"], "operator-token")
     cid = connector["id"]
@@ -654,7 +682,7 @@ def test_a_connection_is_stored_sealed_used_by_its_owner_only_and_gone_with_the_
     with pytest.raises(HTTPException) as raised, owner.transaction():
         connectors.create_connector(
             owner, users["admin"], name=name, kind="static_bearer", url="https://x.example.test", description="",
-            enabled=True, client_id=None, client_secret=None,
+            enabled=True, client_id=None, client_secret=None, issuer=None,
         )  # fmt: skip
     assert raised.value.status_code == 409
 

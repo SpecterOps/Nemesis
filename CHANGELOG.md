@@ -93,6 +93,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Various UI bugs
 - C2 connectors ignored unexpected HTTP statuses
 - Helm: Alloy crash-looped (its storage path), and Prometheus couldn't scrape the OpenTelemetry collector
+- Workflows of files extracted from archives were hidden from every user (GraphQL and the API)
 
 ### Security
 

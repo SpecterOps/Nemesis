@@ -163,18 +163,35 @@
           schema: public
         column_mapping:
           object_id: object_id
+  # A file extracted from another has no files row (only a files_enriched one), and an upload has none in files_enriched
+  # until its workflow has started: a workflow is visible through either
+  - name: file_enriched
+    using:
+      manual_configuration:
+        remote_table:
+          name: files_enriched
+          schema: public
+        column_mapping:
+          object_id: object_id
   select_permissions:
   - role: user
     permission:
       columns: '*'
       filter:
         _and:
-        - file:
-            project_access:
-              user_id:
-                _eq: X-Hasura-User-Id
-            project:
-              _in: X-Hasura-Projects
+        - _or:
+          - file:
+              project_access:
+                user_id:
+                  _eq: X-Hasura-User-Id
+              project:
+                _in: X-Hasura-Projects
+          - file_enriched:
+              project_access:
+                user_id:
+                  _eq: X-Hasura-User-Id
+              project:
+                _in: X-Hasura-Projects
         - _exists:
             _table:
               name: user_permissions
