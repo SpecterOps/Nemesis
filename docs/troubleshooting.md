@@ -59,7 +59,7 @@ Clicking the dashboards link in Grafana will bring you to a few preconfigured da
 
 ## Tracing
 
-Jaeger collects the traces of Dapr and the services, and Grafana has it as a data source (Jaeger's own UI has no route). Grafana can't search them yet: Jaeger 2.21 and later serve only the v3 query API, and Grafana's Jaeger data source still searches through the removed v1 API ([grafana-jaeger-datasource#87](https://github.com/grafana/grafana-jaeger-datasource/issues/87)). Until then, look for traces such as the `file-enrichment` service's `/TaskHubSidecarService/StartInstance` operation (the Dapr file_enrichment workflow trace) with Jaeger's UI, reached from inside the deployment. The screenshots below are from it:
+Jaeger collects the traces of Dapr and the services. Open its UI from **Help > Jaeger Tracing** (at `/jaeger`, behind the same sign-in as the other operations tools, for roles with `system:Operate`); the link searches the `file-enrichment` service's `/TaskHubSidecarService/StartInstance` operation (the Dapr file_enrichment workflow trace). Grafana has Jaeger as a data source too, but can't search its traces yet: Jaeger 2.21 and later serve only the v3 query API, and Grafana's Jaeger data source still searches through the removed v1 API ([grafana-jaeger-datasource#87](https://github.com/grafana/grafana-jaeger-datasource/issues/87)).
 
 ![Jaeger traces](images/jaeger-traces.png)
 

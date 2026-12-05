@@ -89,7 +89,7 @@ connectors); agents: the chatbot's calls to connectors (role connectors) */ -}}
   (dict "name" "grafana" "rules" (list (dict "traefik" true "ports" (list 3000))))
   (dict "name" "prometheus" "rules" (list (dict "from" (list "grafana") "ports" (list 9090))))
   (dict "name" "jaeger" "rules" (list
-    (dict "from" (list "grafana") "ports" (list 16686))
+    (dict "traefik" true "from" (list "grafana") "ports" (list 16686))
     (dict "from" (list "otel-collector") "ports" (list 4317))))
   (dict "name" "loki" "rules" (list (dict "from" (list "alloy" "grafana" "prometheus") "ports" (list 3100))))
   (dict "name" "otel-collector" "rules" (list

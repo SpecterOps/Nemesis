@@ -33,7 +33,7 @@ const allServices = [
     path: '/grafana/',
     link: '/grafana/',
     title: 'Grafana Dashboard',
-    description: 'Monitor and visualize Nemesis metrics, logs and traces',
+    description: 'Monitor and visualize Nemesis metrics and logs',
     operations: true,
     conditional: true,  // Part of monitoring profile
     subpages: [
@@ -50,6 +50,14 @@ const allServices = [
         description: 'View container logs collected by Loki'
       }
     ]
+  },
+  {
+    path: '/jaeger/',
+    link: '/jaeger/search?limit=200&lookback=24h&operation=%2FTaskHubSidecarService%2FStartInstance&service=file-enrichment',
+    title: 'Jaeger Tracing',
+    description: 'Distributed traces of Dapr components and service interactions',
+    operations: true,
+    conditional: true  // Part of monitoring profile
   },
   {
     path: '/hasura/console/',

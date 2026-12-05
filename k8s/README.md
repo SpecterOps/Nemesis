@@ -316,8 +316,9 @@ Enable optional stacks with deploy flags:
 ```
 
 When monitoring is enabled, dashboards are available at:
-- `/grafana` — Grafana dashboards (Traefik, SeaweedFS, Node Exporter); Prometheus metrics and Jaeger traces are
-  Grafana data sources (Explore), with no route of their own; Grafana can't search Jaeger 2.x traces yet
+- `/grafana` — Grafana dashboards (Traefik, SeaweedFS, Node Exporter); Prometheus metrics are a Grafana data source
+  (Explore), with no route of their own
+- `/jaeger` — Jaeger's UI for traces (Grafana's Jaeger data source can't search Jaeger 2.x traces)
 
 When LLM is enabled:
 - `/llm` — LiteLLM proxy admin UI

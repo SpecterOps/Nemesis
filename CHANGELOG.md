@@ -38,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Optional acceptance of access tokens issued by the identity provider (`OIDC_ACCEPT_ACCESS_TOKENS`)
 - Connectors: the chatbot can use outside MCP servers as the asking user (OAuth or a pasted token)
 - [Scripting](docs/scripting.md) docs: the REST and GraphQL APIs from your own code with an API token
-- Grafana has a Jaeger data source (it lists the traced services; searching traces waits on Grafana's Jaeger plugin supporting Jaeger's v3 API)
+- Grafana has a Jaeger data source (it lists the traced services; trace search stays in Jaeger's UI until Grafana's Jaeger plugin supports Jaeger's v3 API)
 
 ### Changed
 
@@ -61,7 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CLI `submit`/`monitor` and the C2 connectors authenticate with an API token (`--token` / `NEMESIS_API_TOKEN`) and need `--project`; basic-auth credentials are no longer accepted
 - A project must be created (Settings > Projects) before data is submitted to it
 - `NEMESIS_USER`/`NEMESIS_PASSWORD` is the first administrator account
-- The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura's console) need a Nemesis user with `system:Operate` instead of a separate basic-auth login ([docs](docs/authentication.md#the-operations-tools)); RabbitMQ's UI then asks for its own account and keeps an encrypted token (`RABBITMQ_UI_TOKEN_KEY`) in the browser, not the password
+- The operations tools (Grafana, Jaeger, RabbitMQ, LiteLLM, Phoenix, Hasura's console) need a Nemesis user with `system:Operate` instead of a separate basic-auth login ([docs](docs/authentication.md#the-operations-tools)); RabbitMQ's UI then asks for its own account and keeps an encrypted token (`RABBITMQ_UI_TOKEN_KEY`) in the browser, not the password
 - Grafana has no accounts: its default `admin`/`admin` login, login form and basic auth are gone; everyone is its anonymous Editor, so Explore works
 - AI agents act with the access of the user who started them; automatic triage is recorded as `triage-agent`
 - GraphQL clients send a session or API token; `username` fields are set by the server
@@ -74,7 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Self-declared username and free-text project prompt in the UI
 - HTTP basic auth at the proxy, with `BASIC_AUTH_USERS` and Helm's `credentials.basicAuthUsers`
 - Jupyter (the `jupyter` profile, `JUPYTER_PASSWORD`, its egress-proxy role); see [Scripting](docs/scripting.md) instead
-- The `/jaeger` and `/prometheus` routes; Grafana shows Prometheus' metrics
+- The `/prometheus` route; Grafana shows its metrics
 
 ### Fixed
 

@@ -2192,7 +2192,7 @@ async def get_available_services():
             # Return all services if we can't determine what's available
             return {
                 "available": True,
-                "services": ["/grafana", "/llm", "/phoenix"],
+                "services": ["/grafana", "/jaeger", "/llm", "/phoenix"],
                 "source": "fallback",
             }
 
@@ -2202,6 +2202,7 @@ async def get_available_services():
         available_services = []
         service_mapping = {
             "grafana": "/grafana",
+            "jaeger": "/jaeger",
             "litellm": "/llm",
             "phoenix": "/phoenix",
         }
@@ -2223,7 +2224,7 @@ async def get_available_services():
         # On error, return all services to avoid breaking the UI
         return {
             "available": True,
-            "services": ["/grafana", "/llm", "/phoenix"],
+            "services": ["/grafana", "/jaeger", "/llm", "/phoenix"],
             "source": "error_fallback",
         }
 

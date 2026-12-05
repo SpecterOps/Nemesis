@@ -23,7 +23,7 @@ data:
       jaeger_query:
         storage:
           traces: badger_store
-        base_path: /jaeger  # no ingress route; Grafana's jaeger datasource uses http://jaeger:16686/jaeger
+        base_path: /jaeger  # the ingress routes /jaeger here without stripping it; Grafana's data source uses it too
       healthcheckv2: {}
 
     receivers:

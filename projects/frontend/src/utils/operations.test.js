@@ -12,7 +12,7 @@ describe('toolPath', () => {
   });
 
   it('refuses everything else', () => {
-    for (const next of [null, undefined, '', 'grafana', '/grafanax', '/api/files', '/jaeger/', '//evil.example/grafana',
+    for (const next of [null, undefined, '', 'grafana', '/grafanax', '/api/files', '/prometheus/', '//evil.example/grafana',
       'https://evil.example/grafana', '/\\evil.example', '/grafana/../api']) {
       assert.equal(toolPath(next), null, String(next));
     }

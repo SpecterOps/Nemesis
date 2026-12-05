@@ -174,12 +174,12 @@ check("operations sign-in forwards only what web-api needs",
       ops_mw["forwardAuth"]["authRequestHeaders"] == ["Cookie", "Authorization", "Accept", "Sec-Fetch-Mode"])
 check("operations sign-in returns no headers to the backends", "authResponseHeaders" not in ops_mw["forwardAuth"])
 
-ops_paths = ("/hasura", "/rabbitmq", "/grafana", "/llm", "/phoenix")
+ops_paths = ("/hasura", "/rabbitmq", "/grafana", "/jaeger", "/llm", "/phoenix")
 for p in ops_paths:
     r = next(r for r in routes if r["match"] == f"PathPrefix(`{p}`)")
     check(f"{p} needs the operations sign-in first", mw_names(r)[:1] and mw_names(r)[0] in SIGN_INS)
-check("no route for /jaeger, /prometheus or /jupyter",
-      not [r for r in routes if any(p in r["match"] for p in ("/jaeger", "/prometheus", "/jupyter"))])
+check("no route for /prometheus or /jupyter",
+      not [r for r in routes if any(p in r["match"] for p in ("/prometheus", "/jupyter"))])
 check("no basic auth middleware anywhere", not [d for d in default if d["kind"] == "Middleware" and "basicAuth" in d["spec"]])
 check("no basic auth users secret", not [d for d in default if d["kind"] == "Secret" and "basic-auth" in d["metadata"]["name"]])
 

@@ -86,7 +86,7 @@ spec:
           port: 15672
 
     {{- if .Values.monitoring.enabled }}
-    # Grafana (Prometheus and Jaeger have no route: Grafana reads them in-cluster)
+    # Grafana (Prometheus has no route: Grafana reads it in-cluster)
     - match: {{ $hostMatch }}PathPrefix(`/grafana`)
       kind: Rule
       priority: 10
@@ -96,6 +96,17 @@ spec:
       services:
         - name: grafana
           port: {{ .Values.monitoring.grafana.port }}
+
+    # Jaeger's UI (base_path /jaeger): Grafana's Jaeger data source can't search Jaeger 2.x's traces
+    - match: {{ $hostMatch }}PathPrefix(`/jaeger`)
+      kind: Rule
+      priority: 10
+      middlewares:
+        - name: nemesis-operations-auth
+          namespace: {{ include "nemesis.namespace" . }}
+      services:
+        - name: jaeger
+          port: {{ .Values.monitoring.jaeger.port }}
     {{- end }}
 
     {{- if .Values.llm.enabled }}

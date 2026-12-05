@@ -1,5 +1,5 @@
-# The sign-in in front of the operations tools in routes.yml and rabbitmq.yml (Grafana, RabbitMQ, LiteLLM, Phoenix,
-# Hasura's console). They know nothing of Nemesis users and show every project's data, so Traefik asks web-api about
+# The sign-in in front of the operations tools in routes.yml and rabbitmq.yml (Grafana, Jaeger, RabbitMQ, LiteLLM,
+# Phoenix, Hasura's console). They know nothing of Nemesis users and show every project's data, so Traefik asks web-api about
 # every request to them (projects/web_api/web_api/auth/operations.py): web-api admits a browser holding the cookie
 # the web interface gets for a signed-in user with `system:Operate`, or a script with such a user's API token, and
 # sends a browser without one to the web interface's /operations page. Nemesis itself (the UI, /api, GraphQL) is not

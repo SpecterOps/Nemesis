@@ -1,7 +1,7 @@
 {{- if .Values.ingress.enabled }}
 ---
-# The sign-in in front of the operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura's console). They know
-# nothing of Nemesis users and show every project's data, so Traefik asks web-api about every request to them:
+# The sign-in in front of the operations tools (Grafana, Jaeger, RabbitMQ, LiteLLM, Phoenix, Hasura's console). They
+# know nothing of Nemesis users and show every project's data, so Traefik asks web-api about every request to them:
 # web-api admits a browser holding the cookie the web interface gets for a signed-in user with system:Operate, or a
 # script with such a user's API token, and sends a browser without one to the web interface's /operations page.
 apiVersion: traefik.io/v1alpha1

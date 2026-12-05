@@ -164,14 +164,15 @@ expected = [
     ("file-enrichment", "prometheus", 9090), ("gotenberg", "prometheus", 9464), ("file-enrichment", "prometheus", 8001),
     ("otel-collector", "file-enrichment", 4317), ("otel-collector", "gotenberg", 4317), ("jaeger", "otel-collector", 4317),
     ("loki", "alloy", 3100), ("loki", "grafana", 3100), ("prometheus", "grafana", 9090), ("jaeger", "grafana", 16686),
+    ("jaeger", TRAEFIK, 16686),  # its UI at /jaeger, behind the operations sign-in
     ("node-exporter", "prometheus", 9100), ("postgres-exporter", "prometheus", 9187), ("litellm", "agents", 4000),
 ]
 for target, src, port in expected:
     check(f"allows {src} -> {target}:{port}", allowed(edges, target, src, port))
 
 forbidden = [
-    # Prometheus and Jaeger have no ingress route: only Grafana (and Prometheus' scrapes) read them
-    ("prometheus", TRAEFIK, 9090), ("jaeger", TRAEFIK, 16686),
+    # Prometheus has no ingress route: only Grafana reads it
+    ("prometheus", TRAEFIK, 9090),
     ("pgbouncer", "gotenberg", 5432), ("rabbitmq", "gotenberg", 5672),
     ("seaweedfs", "gotenberg", 8333), ("seaweedfs", "loki", 8333), ("seaweedfs", "web-api", 9333), ("seaweedfs", "web-api", 8080),
     ("seaweedfs", "web-api", 8888), ("hasura", "file-enrichment", 8080), ("hasura", "gotenberg", 8080),
