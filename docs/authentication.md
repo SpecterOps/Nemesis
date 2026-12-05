@@ -19,13 +19,13 @@ Open Nemesis (`NEMESIS_URL`, by default `https://localhost:7443/`) and sign in w
 
 **The first administrator.** `NEMESIS_USER` (default `nemesis`) and `NEMESIS_PASSWORD` name the first account. The password is generated on the first start; read it from `.env` (or `nemesis config show --secrets`; with Helm, from the `nemesis-secrets` Secret, key `NEMESIS_PASSWORD`). Nemesis rewrites this account from the two settings at every start, as an enabled Admin with that password, so it is always a way back in. Create every other account under **Settings > Accounts**.
 
-**Passwords** are at least 12 characters and stored as Argon2 hashes. After five wrong passwords in a row an account is locked for 30 seconds, and the lock doubles with each further failure up to 15 minutes. An administrator who sets a new password or re-enables the account clears the lock.
+**Passwords** are at least 12 characters and stored as Argon2 hashes. After five wrong passwords from one client address, that address is locked out of the account for 30 seconds, and the lock doubles with each further failure up to 15 minutes. The lock applies to that address only, so someone who knows a username can't keep its owner from signing in. After 50 wrong passwords from all addresses together, the account is locked for everyone for 15 minutes, then the count starts again. An administrator who sets a new password clears every lock on the account; re-enabling it clears the account-wide one.
 
 **Sessions.** A sign-in lasts `NEMESIS_SESSION_TTL_HOURS` (default 8). There is no renewal: the user signs in again afterwards. Signing out ends the session at once, and so does disabling the account. Changing your password signs out your other sessions.
 
 **Password sign-in can be turned off.** With single sign-on configured, set `NEMESIS_LOCAL_LOGIN=false` and the server refuses every password sign-in.
 
-A user's role, projects and disabled state are read from the database on every request. A change applies to requests already signed in, including open GraphQL subscriptions.
+A user's role, projects and disabled state are read from the database on every request. A change applies to requests already signed in, including open GraphQL subscriptions. Signing out, a password change or a revoked API token ends REST access at once; an open GraphQL subscription connection is checked only when it opens, and closes within 5 minutes (the web interface reconnects by itself with its current token).
 
 ## Roles and permissions
 
@@ -48,7 +48,7 @@ A user has one role. A role is a named set of permissions.
 | `settings:Manage` | Alert settings, agent prompts, symbol stores |
 | `system:Read` | Queues, workflows, storage and service status |
 | `system:Cleanup` | Delete data |
-| `system:Operate` | Open the [operations tools](#the-operations-tools) (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura's console). Requires `projects:AccessAll`: they show every project's data |
+| `system:Operate` | Open the [operations tools](#the-operations-tools) (Grafana, RabbitMQ, LiteLLM, Phoenix; Hasura's console in development). Requires `projects:AccessAll`: they show every project's data |
 | `projects:Manage` | Create projects and assign people to them |
 | `projects:AccessAll` | Reach every project without being assigned to it |
 | `users:Manage` | Create, change, disable and delete accounts |
@@ -70,7 +70,8 @@ Three rules limit what a role can be and who can hand it out:
 
 - A user can only hand out permissions they hold themselves, whether by assigning a role or by creating or editing one.
 - A user can only change an account whose role is within their own permissions.
-- `chatbot:Use` can only be in a role that also has `projects:AccessAll`, because the chatbot's database tools are not limited by project.
+- Some permissions reach every project whatever the user's assignments, so a role can only hold them together with `projects:AccessAll`, and an API token limited to some projects can't use them: `chatbot:Use` and `system:Operate` (they read data without a project filter), `system:Cleanup` (it deletes data of every project) and `users:Manage` (it sets passwords and issues service-account tokens for accounts in any project).
+- `chatbot:Use` also needs `files:Read`, `findings:Read` and `credentials:Read`: the chatbot's tools read files, findings and decrypted credentials.
 
 A user without a role can sign in and do nothing.
 
@@ -104,10 +105,12 @@ The CLI, the C2 connectors and scripts authenticate with an API token, sent as `
 
 An API token can't do these things, which need a signed-in session:
 
-- Manage accounts, roles or API tokens, or change a password.
+- Manage accounts or roles, create API tokens, revoke another user's tokens, or change a password.
 - Manage connectors, or connect its owner to one.
 
-A token limited to some projects also can't use GraphQL, the chatbot, or create projects.
+An API token can list its owner's tokens and revoke them, so automation can retire its own credentials. It can't create tokens or read any token back.
+
+A token limited to some projects also can't use GraphQL, create projects, or use a permission that reaches every project (`chatbot:Use`, `system:Operate`, `system:Cleanup`, `users:Manage`).
 
 **Service accounts** are for automation such as a C2 connector. An administrator creates one under **Settings > Accounts** with a role and project assignments. It has no password and can't sign in; the administrator creates its API tokens there.
 
@@ -132,6 +135,10 @@ Nemesis signs users in through any OpenID Connect identity provider. It is off w
 
 **Who a sign-in is.** A user is matched by the provider's issuer and subject, never by username or email. A provider account with the same name as an existing Nemesis account is not linked to it; it becomes a new user under another name.
 
+**Removing someone at the provider.** Nemesis reads the provider's groups only at sign-in. Someone removed from the required group, moved to another group or disabled at the provider keeps their current Nemesis session (up to `NEMESIS_SESSION_TTL_HOURS`) and their API tokens until those run out, which can be never. When someone leaves, also disable their account in Nemesis: that ends their sessions and tokens at once.
+
+**Plain HTTP is refused.** `OIDC_ISSUER_URL` must be `https://`: over HTTP, anyone on the network path could replace the provider's signing keys and sign in as anyone. `NEMESIS_ALLOW_HTTP_AUTH=true` allows `http://` for a development provider (and for connectors); `compose.dev-idp.yaml` sets it.
+
 **Roles.** With `OIDC_GROUP_ROLE_MAP` empty, a new user has no role until an administrator assigns one in Nemesis. With it set, for example `{"nemesis-admins": "Admin", "nemesis-managers": "Manager", "nemesis-operators": "Operator"}`, the first entry with a group the user is in gives the role, so list the most privileged first. The provider then decides the role at every sign-in: a role changed in Nemesis is replaced at the next one, and a user in none of the groups has no role. Project assignments are always made in Nemesis.
 
 **Who may sign in.** `OIDC_REQUIRED_GROUP` admits only members of that group. `OIDC_AUTO_PROVISION=false` admits only users who already have a Nemesis account linked to the provider.
@@ -152,7 +159,7 @@ The realm's users are `dev-operator`, `dev-manager`, `dev-admin` and `dev-outsid
 
 Other systems that act for a user, such as an agent platform, may hold tokens from the identity provider rather than from Nemesis. With `OIDC_ACCEPT_ACCESS_TOKENS=true`, Nemesis also accepts an access token the provider issued for this API as a bearer token. It is off by default.
 
-- The token's audience must be `OIDC_API_AUDIENCE` (default `nemesis-api`). This must differ from `OIDC_CLIENT_ID`: an ID token's audience is the client ID, and ID tokens are never accepted.
+- The token's audience must be `OIDC_API_AUDIENCE` (default `nemesis-api`). This must differ from `OIDC_CLIENT_ID`: an ID token's audience is the client ID. Tokens that are recognisably ID tokens (an `at_hash` or `c_hash` claim, or `typ` `ID`) are refused. A provider that adds `OIDC_API_AUDIENCE` to the ID tokens it issues to other applications, without those markers, would let those applications use them here, so give the API audience only to access tokens.
 - The token says who is calling and nothing else. The user is found by issuer and subject and must have signed in to Nemesis through the provider before. Their role and projects are read from Nemesis on every request.
 - A disabled user is refused, as with any other credential.
 
@@ -183,7 +190,9 @@ Holders of `connectors:Manage` add connectors under **Settings > Connectors**: a
 
 Also list the server's host in `EGRESS_PROXY_CONNECTORS_ALLOW`, and its authorization server's host when that differs, for example `mcp.example.com,auth.example.com`. Every request to a connector goes through the egress proxy's `connectors` role, and nothing is reachable while that list is empty. See [Network Isolation and Egress Proxy](network.md).
 
-For an `mcp_oauth` connector, Nemesis finds the server's authorization server from the server's own metadata and registers itself there as a client the first time a user connects. For a server that does not register clients itself, register Nemesis there by hand with the redirect URI `<NEMESIS_URL>api/connectors/oauth/callback`, and enter the client ID (and the secret, if one was issued) when adding the connector.
+For an `mcp_oauth` connector, Nemesis finds the server's authorization server from the server's own metadata and registers itself there as a client the first time a user connects. For a server that does not register clients itself, register Nemesis there by hand with the redirect URI `<NEMESIS_URL>api/connectors/oauth/callback/<connector name>`, and enter the client ID (and the secret, if one was issued) and the issuer of the authorization server it is registered at when adding the connector. Connecting fails if the MCP server then names another authorization server, so its metadata can't send the client's secret or users' approvals elsewhere.
+
+Each connector has its own redirect URI, and Nemesis checks the issuer an authorization server names in its redirect (RFC 9207): an approval given at one connector's server can't be redeemed through another connector. Connector URLs and issuers must be `https://` unless `NEMESIS_ALLOW_HTTP_AUTH=true` (development only).
 
 A connector's URL and kind can't be changed afterwards. Delete it and add another. A connector can be switched off, which keeps users' connections but stops their use. Deleting a connector removes every user's stored credential for it.
 
@@ -210,10 +219,10 @@ While a user is connected, the chatbot gets that server's tools for that user's 
 
 ## The operations tools
 
-Grafana, RabbitMQ's management UI, LiteLLM, Phoenix and Hasura's console are for the people who run the deployment. They know nothing of Nemesis users and show every project's data, so the proxy asks web-api about every request to them and lets through only users whose role holds `system:Operate` (Admin, or a custom role with it and `projects:AccessAll`):
+Grafana, RabbitMQ's management UI, LiteLLM and Phoenix (and, in the development environment only, Hasura's console) are for the people who run the deployment. They know nothing of Nemesis users and show every project's data, so the proxy asks web-api about every request to them and lets through only users whose role holds `system:Operate` (Admin, or a custom role with it and `projects:AccessAll`):
 
 - `/grafana`, `/phoenix`, `/llm`, `/rabbitmq`
-- Hasura's console and its metadata and schema APIs: everything under `/hasura` except the GraphQL endpoint `/hasura/v1/graphql`. The console asks for the Hasura admin secret as well.
+- In development only: Hasura's console and its metadata and schema APIs, everything under `/hasura` except the GraphQL endpoint `/hasura/v1/graphql`. The console asks for the Hasura admin secret as well. Production has no route to them: the admin secret also works on the public GraphQL endpoint (where the proxy can't refuse it inside websocket messages) and never expires, so only the services hold it. See [Hasura](hasura.md).
 
 **In a browser**, open them from **Help**. A browser can't send the Nemesis session token with a page load, so the link first asks web-api for a cookie (`nemesis_operations`): `HttpOnly`, `SameSite=Strict`, sent only to the paths above, and stored by web-api as a hash. It ends with the session it came from: signing out, a password change or a disabled account ends it, and so does losing `system:Operate`, which is checked on every request. A browser that arrives at a tool without the cookie is sent to the web interface, which signs in if needed, gets the cookie and returns to the tool.
 
@@ -221,14 +230,14 @@ Grafana, RabbitMQ's management UI, LiteLLM, Phoenix and Hasura's console are for
 
 Prometheus and Tempo have no route: Grafana shows their metrics and traces.
 
-The tools still have their own logins where they have one (Hasura's admin secret, the LiteLLM master key, the RabbitMQ account), and those apply after this check. Grafana and Phoenix have none, so `system:Operate` is the only thing in front of them. Grafana has no accounts at all (no admin user, login form or basic auth): everyone who gets past the check is its anonymous Editor. That includes Explore, whose Postgres queries run as the main database user, writes included.
+The tools still have their own logins where they have one (Hasura's admin secret, the LiteLLM master key, the RabbitMQ account), and those apply after this check. Grafana and Phoenix have none, so `system:Operate` is the only thing in front of them. Grafana has no accounts at all (no admin user, login form or basic auth): everyone who gets past the check is its anonymous Editor. Grafana has no data source for the Nemesis database: an Editor can read a data source's stored credentials from Grafana's API.
 
 **RabbitMQ** asks for its own account: `RABBITMQ_USER` and `RABBITMQ_PASSWORD` (`nemesis config show --secrets`, or `.env`; in Kubernetes, `credentials.rabbitmq` and the `nemesis-secrets` Secret). It is a single administrator account shared by everyone who opens the UI, and Nemesis' services use it as well, so changing the password means restarting them too. After the login, the UI keeps a token encrypted with `RABBITMQ_UI_TOKEN_KEY` in the browser rather than the password; it expires after 8 hours. The proxy holds no RabbitMQ credentials and doesn't send the UI's `Authorization` header to web-api.
 
 ## What is not limited by project
 
 - **The chatbot's database tools** query every project. That is why `chatbot:Use` requires `projects:AccessAll`.
-- **The [operations tools](#the-operations-tools)**, including the Hasura console. That is why `system:Operate` requires `projects:AccessAll`.
+- **The [operations tools](#the-operations-tools)**, including the Hasura console in development. That is why `system:Operate` requires `projects:AccessAll`.
 - **Automatic finding triage**, which reads findings of every project as `triage-agent`.
 - **Connector tool results**, which come from another system.
 - **Global settings**: YARA rules, agent prompts, alert settings and symbol stores apply to all projects and are guarded by their permissions only.

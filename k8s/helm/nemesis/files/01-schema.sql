@@ -1123,6 +1123,18 @@ CREATE TABLE IF NOT EXISTS auth.users (
     UNIQUE (oidc_issuer, oidc_subject)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_users_username ON auth.users (lower(username));
+
+-- Wrong passwords per account and client address. Repeated failures lock out that address for that account only, so
+-- nobody can keep someone else from signing in by guessing their name; failed_logins and locked_until on auth.users
+-- are a much higher ceiling over all addresses, against guessing from many.
+CREATE TABLE IF NOT EXISTS auth.login_failures (
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    source VARCHAR(64) NOT NULL,
+    failures INTEGER NOT NULL,
+    locked_until TIMESTAMP WITH TIME ZONE,
+    last_failure_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, source)
+);
 CREATE INDEX IF NOT EXISTS idx_auth_users_role ON auth.users (role_id);
 
 -- The account that automated finding triage is recorded under (findings_triage_history.username; the agents

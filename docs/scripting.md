@@ -59,7 +59,7 @@ To upload whole folders or follow a folder for new files, use the [CLI](cli.md) 
 ## The GraphQL API
 
 Files, enrichments, findings and almost everything else the web interface shows come from GraphQL. Explore the
-schema in Hasura's console (**Help > Hasura Interface**, for operators) or by introspection. With
+schema by introspection (or in Hasura's console, in the development environment). With
 [gql](https://gql.readthedocs.io/) (`pip install "gql[requests]"`):
 
 ```python

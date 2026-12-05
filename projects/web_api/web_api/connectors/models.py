@@ -34,6 +34,12 @@ class CreateConnectorRequest(_Strict):
         "out for servers that register clients themselves (dynamic client registration)",
     )
     client_secret: str | None = Field(default=None, min_length=1, max_length=MAX_SECRET_LENGTH)
+    issuer: str | None = Field(
+        default=None,
+        max_length=2048,
+        description="`mcp_oauth` with a `client_id` only, and then required: the issuer of the authorization server "
+        "the client is registered at. Connecting fails if the MCP server names another one",
+    )
 
     @field_validator("url")
     @classmethod

@@ -33,7 +33,7 @@ k3d runs k3s inside Docker containers — ideal for local development and testin
 
 # Access Nemesis at https://localhost:7443 and sign in as the first administrator, user nemesis, with the generated password:
 #   kubectl get secret nemesis-secrets -n nemesis -o jsonpath='{.data.NEMESIS_PASSWORD}' | base64 -d
-# The operations tools (Grafana, RabbitMQ, the Hasura console, ...) admit Nemesis users with the system:Operate
+# The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix) admit Nemesis users with the system:Operate
 # permission (the administrator has it): open them from the web UI's Operations page.
 ```
 
@@ -75,7 +75,7 @@ k3s runs natively on the host — suited for VMs, bare-metal servers, and produc
 
 # Access Nemesis at https://localhost:7443 and sign in as the first administrator, user nemesis, with the generated password:
 #   kubectl get secret nemesis-secrets -n nemesis -o jsonpath='{.data.NEMESIS_PASSWORD}' | base64 -d
-# The operations tools (Grafana, RabbitMQ, the Hasura console, ...) admit Nemesis users with the system:Operate
+# The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix) admit Nemesis users with the system:Operate
 # permission (the administrator has it): open them from the web UI's Operations page.
 ```
 

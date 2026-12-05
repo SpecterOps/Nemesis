@@ -129,3 +129,12 @@ def test_the_audience_is_not_checked_while_access_tokens_are_off(monkeypatch):
     monkeypatch.setenv("OIDC_CLIENT_ID", "nemesis")
     monkeypatch.setenv("OIDC_API_AUDIENCE", "nemesis")
     assert load_settings(Settings).oidc_accept_access_tokens is False
+
+
+def test_an_http_identity_provider_is_refused_unless_allowed_for_development(monkeypatch):
+    monkeypatch.setenv("OIDC_ISSUER_URL", "http://idp.example.test/realms/x")
+    monkeypatch.setenv("OIDC_CLIENT_ID", "nemesis")
+    with pytest.raises(SettingsError, match="https"):
+        load_settings(Settings)
+    monkeypatch.setenv("NEMESIS_ALLOW_HTTP_AUTH", "true")
+    assert load_settings(Settings).oidc_issuer_url.startswith("http://")

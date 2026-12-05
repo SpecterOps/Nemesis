@@ -449,3 +449,21 @@ class TestUploadSource:
         response = _post_file(client, _metadata(source=source))
         assert response.status_code == 400
         upload_storage.upload_uploadfile.assert_not_called()
+
+
+@pytest.mark.parametrize("path", ["/files", "/containers"])
+def test_an_upload_is_refused_before_its_body_is_read(test_client, monkeypatch, path):
+    """Unauthenticated (or not allowed to upload): nothing is parsed or spooled to disk."""
+    from auth_helpers import make_principal, signed_in_as
+    from common.auth.permissions import Permission
+    from starlette.formparsers import MultiPartParser
+
+    parsed = []
+    monkeypatch.setattr(MultiPartParser, "parse", lambda self: parsed.append(self))
+    files = {"file": ("big.bin", b"x" * 1024)}
+    with signed_in_as(None):
+        assert test_client.post(path, files=files).status_code == 401
+    with signed_in_as(make_principal(Permission.FILES_READ)):
+        response = test_client.post(path, files=files)
+    assert response.status_code == 403 and "files:Upload" in response.json()["detail"]
+    assert parsed == []

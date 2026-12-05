@@ -9,7 +9,7 @@ const KINDS = [
   { value: 'mcp_oauth', label: 'Users approve access at the server (OAuth)' },
   { value: 'static_bearer', label: 'Users paste a token of theirs' },
 ];
-const EMPTY = { name: '', kind: 'mcp_oauth', url: '', description: '', client_id: '', client_secret: '' };
+const EMPTY = { name: '', kind: 'mcp_oauth', url: '', description: '', client_id: '', client_secret: '', issuer: '' };
 
 // Connectors: MCP servers the chatbot can use as the user who is asking (each user connects in Settings > Connections)
 const ConnectorsTab = () => {
@@ -23,7 +23,10 @@ const ConnectorsTab = () => {
   const create = async (e) => {
     e.preventDefault();
     const body = { name: form.name, kind: form.kind, url: form.url.trim(), description: form.description };
-    if (oauth && form.client_id) body.client_id = form.client_id;
+    if (oauth && form.client_id) {
+      body.client_id = form.client_id;
+      body.issuer = form.issuer.trim();
+    }
     if (oauth && form.client_id && form.client_secret) body.client_secret = form.client_secret;
     const ok = await action.run(() => apiJson('/api/connectors', { method: 'POST', body }));
     if (ok) {
@@ -125,12 +128,22 @@ const ConnectorsTab = () => {
               <div>
                 <label htmlFor="connector-client-id" className={labelClass}>Client ID (optional)</label>
                 <input id="connector-client-id" value={form.client_id} onChange={set('client_id')} className={inputClass} autoComplete="off" />
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Only for servers that don&apos;t register clients themselves. Leave empty otherwise.</p>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                  Only for servers that don&apos;t register clients themselves. Leave empty otherwise. Register the redirect URI{' '}
+                  <code className="break-all">{`${window.location.origin}/api/connectors/oauth/callback/${form.name || '<name>'}`}</code>.
+                </p>
               </div>
               <div>
                 <label htmlFor="connector-client-secret" className={labelClass}>Client secret (optional)</label>
                 <input id="connector-client-secret" type="password" value={form.client_secret} onChange={set('client_secret')} className={inputClass} autoComplete="off" disabled={!form.client_id} />
               </div>
+              {form.client_id && (
+                <div className="md:col-span-2">
+                  <label htmlFor="connector-issuer" className={labelClass}>Authorization server issuer</label>
+                  <input id="connector-issuer" type="url" value={form.issuer} onChange={set('issuer')} className={inputClass} required placeholder="https://login.example.com/" />
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Where the client is registered. Connecting fails if the MCP server names another authorization server.</p>
+                </div>
+              )}
             </>
           )}
           <div className="md:col-span-2">

@@ -52,8 +52,8 @@ export const AuthProvider = ({ children }) => {
         if (!cancelled) setConfig({ local_login: true, sso: false, sso_name: '' });
       }
 
-      // Back from the identity provider: the outcome is in the fragment. Remove it from the address bar first,
-      // so the one-time code is not kept in history or bookmarked.
+      // Back from the identity provider: the outcome is in the fragment (the one-time code is in a cookie the
+      // callback set). Remove it from the address bar first, so a reload doesn't try again.
       const outcome = ssoOutcome(window.location.hash);
       if (outcome) {
         window.history.replaceState(null, '', window.location.pathname === '/login' ? '/' : window.location.pathname);
@@ -61,7 +61,7 @@ export const AuthProvider = ({ children }) => {
           if (!cancelled) setError(outcome.error);
         } else {
           try {
-            setSession(await apiJson('/api/auth/sso/token', { method: 'POST', body: { code: outcome.code } }));
+            setSession(await apiJson('/api/auth/sso/token', { method: 'POST' }));
           } catch (e) {
             if (!cancelled) setError(e.message);
           }

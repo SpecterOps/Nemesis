@@ -87,6 +87,9 @@ auth:
   localLogin: "true"
   # Hours a sign-in lasts. There is no renewal: the user signs in again afterwards
   sessionTtlHours: "8"
+  # Development only: let the identity provider and connectors use plain http:// URLs (anyone on the network path
+  # can then read their secrets and users' tokens, and sign in as anyone). Keep "false"
+  allowHttpAuth: "false"
   # Single sign-on with an OpenID Connect identity provider. Register <nemesis.url>api/auth/oidc/callback as the
   # redirect URI there, and allow the provider's host in egressProxy.allow.sso. Users are matched by the provider's
   # issuer and subject (never by name or email); the first sign-in creates the user.
@@ -432,7 +435,6 @@ hasura:
     repository: hasura/graphql-engine
     tag: "v2.51.9.cli-migrations-v2"
   logLevel: warn
-  enableConsole: true
   resources:
     requests:
       cpu: 100m
@@ -456,7 +458,7 @@ ingress:
 # Dapr
 # ============================================
 dapr:
-  sidecarImage: "daprio/daprd:1.19.2"
+  sidecarImage: "daprio/daprd:1.19.3"
   logLevel: warn
   # Pubsub delivery retries (templates/dapr/resiliency.yaml): a failing subscriber is retried with exponential backoff
   # up to maxRetries, capped at maxInterval apart, then the message is dead-lettered (queues named dlq-*), never

@@ -94,7 +94,7 @@ See [Data Ingestion](./usage_guide.md#data-ingestion) for additional ways to ing
 
 ### Step 6: View Other Nemesis Services
 
-Click on the "Help" button on the bottom left to view the additionally exposed Nemesis services. Each route listed is a hyperlink to the service. The operations tools among them (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura's console) are listed only for users whose role holds `system:Operate`, such as the first administrator (`NEMESIS_USER`/`NEMESIS_PASSWORD`); see [the operations tools](authentication.md#the-operations-tools). For their own logins, refer to the environment variables set. To query Nemesis from your own code, see [Scripting](scripting.md).
+Click on the "Help" button on the bottom left to view the additionally exposed Nemesis services. Each route listed is a hyperlink to the service. The operations tools among them (Grafana, RabbitMQ, LiteLLM, Phoenix) are listed only for users whose role holds `system:Operate`, such as the first administrator (`NEMESIS_USER`/`NEMESIS_PASSWORD`); see [the operations tools](authentication.md#the-operations-tools). For their own logins, refer to the environment variables set. To query Nemesis from your own code, see [Scripting](scripting.md).
 
 **NOTE:** Grafana (with Prometheus metrics, Loki logs and Tempo traces) will only be available if you started with monitoring enabled (`--monitoring`).
 

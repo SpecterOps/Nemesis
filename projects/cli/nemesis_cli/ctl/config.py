@@ -514,6 +514,9 @@ port = 7443   # the HTTPS port Nemesis listens on
 user = "nemesis"
 local_login = true      # false: no password sign-in (single sign-on only)
 session_ttl_hours = 8   # hours a sign-in lasts
+# Development only: let the identity provider and connectors use plain http:// URLs (anyone on the network path can
+# then read their secrets and users' tokens, and sign in as anyone). Keep false.
+allow_http_auth = false
 
 [deploy]
 # Environment used when none is given on the command line: "prod" or "dev".

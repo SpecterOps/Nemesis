@@ -299,3 +299,34 @@ def test_a_server_error_during_a_refresh_does_not_cost_the_user_their_connection
 def test_an_unusable_answer_to_a_code_is_an_error(answer):
     with pytest.raises(oauth.OAuthError):
         oauth.exchange_code(Server(**{f"{AS}/token": answer}).http, SERVER, "client-1", "c", CALLBACK, "v")
+
+
+# --- the issuer in the authorization response (RFC 9207) -----------------------------------------------------
+
+
+def test_discovery_remembers_whether_the_server_names_itself_in_its_redirects():
+    server = Server(**{f"{AS}/.well-known/oauth-authorization-server": as_metadata(
+        authorization_response_iss_parameter_supported=True, scopes_supported=["read"]
+    )})  # fmt: skip
+    found = oauth.discover(server.http, MCP)
+    assert found.iss_parameter_supported is True
+    assert oauth.ServerMetadata.from_dict(found.as_dict()) == found
+
+
+@pytest.mark.parametrize(
+    "supported, iss, ok",
+    [
+        (False, None, True),  # a server that doesn't name itself
+        (False, AS, True),
+        (True, AS + "/", True),
+        (False, "https://evil.example.test", False),  # a code another server issued
+        (True, None, False),  # it said it always would
+    ],
+)
+def test_the_callback_issuer_must_be_the_connectors_authorization_server(supported, iss, ok):
+    server = oauth.ServerMetadata(**{**SERVER.as_dict(), "scopes": (), "iss_parameter_supported": supported})
+    if ok:
+        oauth.check_callback_issuer(server, iss)
+    else:
+        with pytest.raises(oauth.OAuthError):
+            oauth.check_callback_issuer(server, iss)

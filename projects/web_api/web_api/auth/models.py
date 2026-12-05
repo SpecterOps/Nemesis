@@ -37,10 +37,6 @@ class AuthConfigResponse(BaseModel):
     sso_name: str = Field(description='The identity provider\'s name, for "Sign in with ..."')
 
 
-class SsoTokenRequest(_Strict):
-    code: str = Field(min_length=1, max_length=256)
-
-
 class UserResponse(BaseModel):
     id: UUID
     username: str

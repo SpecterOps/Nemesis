@@ -9,8 +9,15 @@ networks:
   dev-host: {}
 
 services:
+  hasura:
+    environment:
+      # The console: development only (compose.yaml explains why production has none)
+      HASURA_GRAPHQL_ENABLE_CONSOLE: "true"
+
   traefik:
     environment:
+      # Hasura's console and admin APIs at /hasura, behind the operations sign-in (infra/traefik/config/routes.yml)
+      - HASURA_CONSOLE=true
       # The Vite dev server (frontend below) serves each source module and dependency chunk as its own request,
       # several hundred on the first page load, far over the production per-client limit (infra/traefik/config/auth.yml)
       - TRAEFIK_RATE_LIMIT_AVERAGE=2000

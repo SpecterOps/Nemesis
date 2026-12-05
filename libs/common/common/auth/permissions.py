@@ -34,8 +34,29 @@ class Permission(StrEnum):
     CONNECTORS_MANAGE = "connectors:Manage"
 
 
-# Permissions that read data without a project filter: a role may only hold them together with PROJECTS_ACCESS_ALL.
-REQUIRES_ALL_PROJECTS = frozenset({Permission.CHATBOT_USE, Permission.SYSTEM_OPERATE})
+# Permissions that reach every project's data, whatever the caller's memberships: a role may only hold them together
+# with PROJECTS_ACCESS_ALL, and an API token limited to some projects can't use them.
+# - chatbot:Use and system:Operate read data without a project filter.
+# - system:Cleanup deletes data of every project.
+# - users:Manage sets passwords and issues service-account tokens for accounts in any project.
+REQUIRES_ALL_PROJECTS = frozenset(
+    {Permission.CHATBOT_USE, Permission.SYSTEM_OPERATE, Permission.SYSTEM_CLEANUP, Permission.USERS_MANAGE}
+)
+
+# What each permission needs next to it in a role. The chatbot's tools read files, findings and decrypted credentials,
+# so it is only for those who may read all three.
+REQUIRES: dict[Permission, frozenset[Permission]] = {
+    p: frozenset({Permission.PROJECTS_ACCESS_ALL}) for p in REQUIRES_ALL_PROJECTS
+} | {
+    Permission.CHATBOT_USE: frozenset(
+        {
+            Permission.PROJECTS_ACCESS_ALL,
+            Permission.FILES_READ,
+            Permission.FINDINGS_READ,
+            Permission.CREDENTIALS_READ,
+        }
+    )
+}
 
 
 @dataclass(frozen=True)
@@ -85,9 +106,8 @@ def validate_permissions(names: list[str] | set[str] | frozenset[str]) -> frozen
     if unknown:
         raise ValueError(f"Unknown permission(s): {', '.join(unknown)}")
     permissions = frozenset(Permission(name) for name in names)
-    unscoped = sorted(p.value for p in permissions & REQUIRES_ALL_PROJECTS)
-    if unscoped and Permission.PROJECTS_ACCESS_ALL not in permissions:
-        raise ValueError(
-            f"{', '.join(unscoped)} is not limited to a project: it requires {Permission.PROJECTS_ACCESS_ALL.value}"
-        )
+    for permission in sorted(permissions & REQUIRES.keys()):
+        missing = sorted(p.value for p in REQUIRES[permission] - permissions)
+        if missing:
+            raise ValueError(f"{permission.value} requires {', '.join(missing)}")
     return permissions

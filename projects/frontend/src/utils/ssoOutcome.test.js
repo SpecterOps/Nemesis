@@ -5,7 +5,7 @@ import { ssoOutcome } from './ssoOutcome.js';
 
 describe('ssoOutcome', () => {
   it('reads the one-time code', () => {
-    assert.deepEqual(ssoOutcome('#sso=abc-_123'), { code: 'abc-_123' });
+    assert.deepEqual(ssoOutcome('#sso=done'), { signedIn: true });
   });
 
   it('explains a known reason and falls back for an unknown one', () => {

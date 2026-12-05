@@ -45,6 +45,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("NEMESIS_USER", "access", "user", TEXT),
     Setting("NEMESIS_LOCAL_LOGIN", "access", "local_login", BOOL),
     Setting("NEMESIS_SESSION_TTL_HOURS", "access", "session_ttl_hours", INT, minimum=1),
+    Setting("NEMESIS_ALLOW_HTTP_AUTH", "access", "allow_http_auth", BOOL),
     # [sso]
     Setting("OIDC_ISSUER_URL", "sso", "issuer_url", TEXT, empty_ok=True),
     Setting("OIDC_CLIENT_ID", "sso", "client_id", TEXT, empty_ok=True),

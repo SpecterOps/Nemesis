@@ -73,6 +73,7 @@ services:
       - NEMESIS_PASSWORD=${NEMESIS_PASSWORD:?NEMESIS_PASSWORD must be set}
       - NEMESIS_LOCAL_LOGIN=${NEMESIS_LOCAL_LOGIN:?NEMESIS_LOCAL_LOGIN must be set}
       - NEMESIS_SESSION_TTL_HOURS=${NEMESIS_SESSION_TTL_HOURS:?NEMESIS_SESSION_TTL_HOURS must be set}
+      - NEMESIS_ALLOW_HTTP_AUTH=${NEMESIS_ALLOW_HTTP_AUTH:?NEMESIS_ALLOW_HTTP_AUTH must be set}
       # Single sign-on (env.example): off while OIDC_ISSUER_URL is empty. The identity provider sends browsers back to
       # NEMESIS_URL, and is reached only through egress-proxy (role sso, EGRESS_PROXY_SSO_ALLOW)
       - NEMESIS_URL=${NEMESIS_URL:?NEMESIS_URL must be set}
@@ -118,7 +119,7 @@ services:
       rabbitmq: { condition: service_healthy }
   web-api-dapr:
     logging: *logging-config
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3"
     command:
       [
         "./daprd",
@@ -229,7 +230,7 @@ services:
           memory: 2G
   titus-scanner-dapr:
     logging: *logging-config
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3"
     command:
       [
         "./daprd",
@@ -307,7 +308,7 @@ services:
       - "5000"
   dotnet-service-dapr:
     logging: *logging-config
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3"
     command:
       [
         "./daprd",
@@ -409,7 +410,7 @@ services:
       - decompiler_pdb_cache:/var/cache/decompiler/pdb
   decompiler-service-dapr:
     logging: *logging-config
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3"
     command:
       [
         "./daprd",
@@ -501,7 +502,7 @@ services:
       rabbitmq: { condition: service_healthy }
   file-enrichment-dapr: &file-enrichment-dapr-template
     logging: *logging-config
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3"
     command:
       [
         "./daprd",
@@ -650,7 +651,7 @@ services:
       start_period: 20s
   alerting-dapr:
     logging: *logging-config
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3"
     command:
       [
         "./daprd",
@@ -725,7 +726,7 @@ services:
     healthcheck: *healthcheck-python-svc
   housekeeping-dapr:
     logging: *logging-config
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3"
     command:
       [
         "./daprd",
@@ -822,7 +823,7 @@ services:
           cpus: "2"
   document-conversion-dapr:
     logging: *logging-config
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3"
     command:
       [
         "./daprd",
@@ -944,7 +945,7 @@ services:
       retries: 3
   gotenberg-dapr:
     logging: *logging-config
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3"
     command:
       [
         "./daprd",
@@ -1130,7 +1131,10 @@ services:
       HASURA_GRAPHQL_ADMIN_SECRET: "${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set}"
       HASURA_GRAPHQL_BASE_PATH: "/hasura"
       HASURA_GRAPHQL_DATABASE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}
-      HASURA_GRAPHQL_ENABLE_CONSOLE: "true"
+      # Off: the console needs the admin secret, which also works on the public GraphQL endpoint (over HTTP and inside
+      # websocket messages, where the proxy can't refuse it) and never expires, so nobody but the services may hold
+      # it. The development environment turns the console on (compose.override.yaml).
+      HASURA_GRAPHQL_ENABLE_CONSOLE: "false"
       HASURA_GRAPHQL_ENABLE_METADATA_SYNC: "true"
       HASURA_GRAPHQL_ENABLE_TELEMETRY: "false"
       HASURA_GRAPHQL_ENABLED_LOG_TYPES: startup, http-log, webhook-log, websocket-log, query-log
@@ -1224,7 +1228,7 @@ services:
 
   scheduler:
     logging: *logging-config
-    image: "daprio/scheduler:1.19.2"
+    image: "daprio/scheduler:1.19.3"
     networks: [internal]
     command:
       [
@@ -1400,7 +1404,8 @@ services:
     environment:
       - GF_AUTH_ANONYMOUS_ENABLED=true
       # Editor, for Explore (metrics, logs, traces). Only users with system:Operate get past the proxy, and they see
-      # every project anyway; Explore's Postgres queries run as the main database user (POSTGRES_USER), writes included.
+      # every project anyway. Grafana has no database data source: an Editor can read a data source's stored URL from
+      # Grafana's API, and any container on the internal network reaches Grafana without the proxy.
       - GF_AUTH_ANONYMOUS_ORG_ROLE=Editor
       # No Grafana accounts at all: without these, Grafana's default admin/admin login would make anyone past the
       # operations sign-in (or any container on the internal network) a Grafana server admin
@@ -1409,12 +1414,9 @@ services:
       - GF_AUTH_BASIC_ENABLED=false
       - GF_SERVER_ROOT_URL=${NEMESIS_URL:?NEMESIS_URL must be set}grafana
       - GF_SERVER_SERVE_FROM_SUB_PATH=true
-      - POSTGRES_CONNECTION_STRING=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
     volumes:
       - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
       - grafana_data:/var/lib/grafana
-    depends_on:
-      postgres: { condition: service_healthy }
     healthcheck:
       test: ["CMD", "curl", "-sSf", "http://localhost:3000/"]
       interval: 10s
@@ -1494,7 +1496,7 @@ services:
   agents-dapr:
     logging: *logging-config
     profiles: ["llm"]
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3"
     command:
       [
         "./daprd",

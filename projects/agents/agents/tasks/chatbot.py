@@ -30,6 +30,8 @@ from pydantic_ai.settings import ModelSettings
 logger = structlog.get_logger(__name__)
 
 # MCP Server configuration
+# Loopback only: the tools query every project's data (decrypted credentials included) with no caller check of their
+# own, so only this process may reach them. Any other container on the network could otherwise call them directly.
 MCP_SERVER_HOST = "127.0.0.1"
 MCP_SERVER_PORT = 5000
 MCP_SERVER_URL = f"http://{MCP_SERVER_HOST}:{MCP_SERVER_PORT}/mcp"
@@ -340,7 +342,7 @@ This order ensures you check the most relevant credential sources first before f
         logger.info(
             "Starting genai-toolbox MCP HTTP server",
             tools_file=str(tools_file),
-            address=f"0.0.0.0:{MCP_SERVER_PORT}",
+            address=f"{MCP_SERVER_HOST}:{MCP_SERVER_PORT}",
         )
 
         try:
@@ -350,7 +352,9 @@ This order ensures you check the most relevant credential sources first before f
                 "--tools-file",
                 str(tools_file),
                 "--address",
-                "0.0.0.0",
+                MCP_SERVER_HOST,
+                "--port",
+                str(MCP_SERVER_PORT),
                 env=env,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -500,8 +504,8 @@ This order ensures you check the most relevant credential sources first before f
             # Add current message
             conversation += f"User: {request.message}\n\nAssistant:"
 
-            # Connect to MCP HTTP server (genai-toolbox running on http://127.0.0.1:5000/mcp)
-            mcp_server = nemesis_data_toolset("http://127.0.0.1:5000/mcp", request.project)
+            # Connect to the MCP HTTP server (genai-toolbox, on loopback)
+            mcp_server = nemesis_data_toolset(MCP_SERVER_URL, request.project)
 
             async with AsyncExitStack() as connectors:
                 # The asking user's connectors, with that user's credentials

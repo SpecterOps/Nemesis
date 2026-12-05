@@ -56,8 +56,10 @@ spec:
                 secretKeyRef:
                   name: nemesis-secrets
                   key: HASURA_DATABASE_URL
+            # No console: it needs the admin secret, which also works on the public GraphQL endpoint and never expires,
+            # so nobody but the services may hold it
             - name: HASURA_GRAPHQL_ENABLE_CONSOLE
-              value: {{ .Values.hasura.enableConsole | quote }}
+              value: "false"
             - name: HASURA_GRAPHQL_ADMIN_SECRET
               valueFrom:
                 secretKeyRef:

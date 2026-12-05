@@ -23,7 +23,9 @@ from web_api.auth.passwords import hash_password, needs_rehash, verify_password
 logger = get_logger(__name__)
 
 # After this many wrong passwords in a row the account is locked, for 30 seconds doubling up to 15 minutes
-LOCKOUT_THRESHOLD = 5
+LOCKOUT_THRESHOLD = 5  # wrong passwords from one address before that address is locked out of the account
+ACCOUNT_LOCKOUT_THRESHOLD = 50  # from all addresses together, before the account is locked for everyone
+ACCOUNT_LOCKOUT = "15 minutes"
 
 _SEED_LOCK = "SELECT pg_advisory_xact_lock(hashtext('nemesis_auth_seed'))"
 
@@ -108,20 +110,27 @@ def create_session(conn: Any, user_id: UUID, ttl_hours: int) -> tuple[str, datet
     return token, expires_at
 
 
-def login(conn: Any, username: str, password: str, ttl_hours: int) -> tuple[str, datetime] | None:
-    """A session for a correct username and password, or None.
+def login(conn: Any, username: str, password: str, ttl_hours: int, source: str) -> tuple[str, datetime] | None:
+    """A session for a correct username and password from client address SOURCE, or None.
 
     None covers every refusal (unknown user, wrong password, locked, disabled, no password set) and each costs one
     password hash, so the answer and its timing don't say which it was.
+
+    Wrong passwords lock out the address they came from, for that account only, for longer each time: someone who
+    knows a user's name can't keep them from signing in. Many more from all addresses together lock the account
+    for everyone for a while, and the count starts again after that.
     """
+    source = source[:64]
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT id, password_hash, disabled OR COALESCE(locked_until > now(), FALSE)
-            FROM auth.users WHERE lower(username) = lower(%s) AND kind = 'user'
-            FOR UPDATE
+            SELECT u.id, u.password_hash,
+                   u.disabled OR COALESCE(u.locked_until > now(), FALSE) OR COALESCE(f.locked_until > now(), FALSE)
+            FROM auth.users u LEFT JOIN auth.login_failures f ON f.user_id = u.id AND f.source = %s
+            WHERE lower(u.username) = lower(%s) AND u.kind = 'user'
+            FOR UPDATE OF u
             """,
-            (username,),
+            (source, username),
         )
         row = cur.fetchone()
         if row is None:
@@ -132,22 +141,38 @@ def login(conn: Any, username: str, password: str, ttl_hours: int) -> tuple[str,
             verify_password(None, password)
             return None
         if not verify_password(password_hash, password):
+            cur.execute("DELETE FROM auth.login_failures WHERE last_failure_at < now() - interval '1 day'")
+            cur.execute(
+                """
+                INSERT INTO auth.login_failures AS f (user_id, source, failures) VALUES (%(id)s, %(source)s, 1)
+                ON CONFLICT (user_id, source) DO UPDATE
+                SET failures = f.failures + 1,
+                    last_failure_at = now(),
+                    locked_until = CASE WHEN f.failures + 1 >= %(threshold)s THEN
+                        now() + LEAST(interval '15 minutes',
+                                      interval '30 seconds' * power(2, LEAST(f.failures + 1 - %(threshold)s, 10)))
+                    END
+                """,
+                {"id": user_id, "source": source, "threshold": LOCKOUT_THRESHOLD},
+            )
             cur.execute(
                 """
                 UPDATE auth.users
-                SET failed_logins = failed_logins + 1,
-                    locked_until = CASE WHEN failed_logins + 1 >= %(threshold)s THEN
-                        now() + LEAST(interval '15 minutes',
-                                      interval '30 seconds' * power(2, LEAST(failed_logins + 1 - %(threshold)s, 10)))
+                SET failed_logins = CASE WHEN locked_until <= now() THEN 1 ELSE failed_logins + 1 END,
+                    locked_until = CASE
+                        WHEN locked_until > now() THEN locked_until
+                        WHEN (CASE WHEN locked_until <= now() THEN 1 ELSE failed_logins + 1 END) >= %(threshold)s
+                            THEN now() + %(lockout)s::interval
                     END
                 WHERE id = %(id)s
                 """,
-                {"threshold": LOCKOUT_THRESHOLD, "id": user_id},
+                {"threshold": ACCOUNT_LOCKOUT_THRESHOLD, "lockout": ACCOUNT_LOCKOUT, "id": user_id},
             )
             return None
         if needs_rehash(password_hash):
             cur.execute("UPDATE auth.users SET password_hash = %s WHERE id = %s", (hash_password(password), user_id))
         cur.execute("UPDATE auth.users SET failed_logins = 0, locked_until = NULL WHERE id = %s", (user_id,))
+        cur.execute("DELETE FROM auth.login_failures WHERE user_id = %s AND source = %s", (user_id, source))
     return create_session(conn, user_id, ttl_hours)
 
 
@@ -407,6 +432,8 @@ def update_user(conn: Any, principal: Principal, user_id: UUID, changes: dict[st
                 "UPDATE auth.users SET password_hash = %s, failed_logins = 0, locked_until = NULL WHERE id = %s",
                 (hash_password(changes["password"]), user_id),
             )
+            # Guesses at the old password don't count against the new one
+            cur.execute("DELETE FROM auth.login_failures WHERE user_id = %s", (user_id,))
         if changes.get("disabled") or "password" in changes:
             # A disabled account is refused anyway; a reset password signs out whoever knew the old one
             cur.execute(

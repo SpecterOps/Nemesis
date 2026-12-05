@@ -26,7 +26,7 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
 {{- if $llm }}{{ $amqpClients = append $amqpClients "agents" }}{{ end }}
 {{- $pgDirect := list "pgbouncer" }}
 {{- if $llm }}{{ $pgDirect = concat $pgDirect (list "litellm" "phoenix" "agents") }}{{ end }}
-{{- if $mon }}{{ $pgDirect = concat $pgDirect (list "grafana" "postgres-exporter") }}{{ end }}
+{{- if $mon }}{{ $pgDirect = append $pgDirect "postgres-exporter" }}{{ end }}
 {{- $hasuraClients := list "alerting" }}
 {{- if $llm }}{{ $hasuraClients = append $hasuraClients "agents" }}{{ end }}
 {{- $prom := ternary (list "prometheus") (list) $mon }}

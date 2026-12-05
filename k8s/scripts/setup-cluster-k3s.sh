@@ -140,7 +140,7 @@ install_dapr() {
     helm install dapr dapr/dapr \
         --namespace dapr-system \
         --create-namespace \
-        --version 1.19.2 \
+        --version 1.19.3 \
         --set global.logAsJson=true \
         --set global.scheduler.placement.enabled=true \
         --wait --timeout 5m

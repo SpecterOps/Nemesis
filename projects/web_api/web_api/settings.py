@@ -40,6 +40,9 @@ class AuthSettings(ServiceSettings):
     nemesis_session_ttl_hours: PositiveInt = 8  # a sign-in lasts this long; there is no renewal
     nemesis_api_db_password: str = ""  # of nemesis_api, the database role a request's queries run as
     nemesis_url: str = "https://localhost:7443/"  # where browsers reach Nemesis: single sign-on returns there
+    # Development only: the identity provider and connectors' servers may be at http:// URLs. Otherwise a plaintext
+    # hop would hand anyone on the network path client secrets, users' tokens and the provider's signing keys.
+    nemesis_allow_http_auth: bool = False
 
     # Single sign-on with an OpenID Connect identity provider. Off while OIDC_ISSUER_URL is empty.
     oidc_issuer_url: str = ""
@@ -84,6 +87,10 @@ class AuthSettings(ServiceSettings):
     def _sso_is_complete(self) -> "AuthSettings":
         if self.oidc_issuer_url.strip() and not self.oidc_client_id.strip():
             raise ValueError("OIDC_CLIENT_ID is required when OIDC_ISSUER_URL is set")
+        if self.oidc_issuer_url.strip().lower().startswith("http://") and not self.nemesis_allow_http_auth:
+            raise ValueError(
+                "OIDC_ISSUER_URL must be https:// (NEMESIS_ALLOW_HTTP_AUTH=true allows http:// for development)"
+            )
         if self.oidc_accept_access_tokens:
             if not self.oidc_issuer_url.strip():
                 raise ValueError("OIDC_ACCEPT_ACCESS_TOKENS needs an identity provider: set OIDC_ISSUER_URL")

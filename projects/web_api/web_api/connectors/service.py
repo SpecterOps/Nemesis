@@ -9,6 +9,7 @@ the caller did wrong.
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from common.auth.oidc import new_pkce
@@ -19,6 +20,7 @@ from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 from web_api.connectors import oauth
 from web_api.connectors.sealing import SealError, seal, unseal
+from web_api.settings import get_settings
 
 logger = get_logger(__name__)
 
@@ -28,9 +30,16 @@ CALLBACK_PATH = "api/connectors/oauth/callback"
 CLIENT_NAME = "Nemesis"
 
 
-def redirect_uri(nemesis_url: str) -> str:
-    """Where a connector's authorization server sends the browser back."""
-    return f"{nemesis_url.rstrip('/')}/{CALLBACK_PATH}"
+def redirect_uri(nemesis_url: str, connector_name: str) -> str:
+    """Where a connector's authorization server sends the browser back. One per connector: a code meant for one
+    connector's server can't be taken to another's token endpoint, and a server that registered Nemesis for one
+    connector refuses to send its codes to another's callback."""
+    return f"{nemesis_url.rstrip('/')}/{CALLBACK_PATH}/{connector_name}"
+
+
+def plaintext_refused(url: str) -> bool:
+    """Whether URL is an http:// address Nemesis must not send credentials to (NEMESIS_ALLOW_HTTP_AUTH)."""
+    return urlsplit(url).scheme != "https" and not get_settings().nemesis_allow_http_auth
 
 
 class ConnectFailed(Exception):
@@ -102,13 +111,25 @@ def create_connector(
     enabled: bool,
     client_id: str | None,
     client_secret: str | None,
+    issuer: str | None,
 ) -> dict[str, Any]:
-    if kind != MCP_OAUTH and (client_id or client_secret):
-        raise HTTPException(status_code=422, detail="Only mcp_oauth connectors have a client ID or secret")
+    if kind != MCP_OAUTH and (client_id or client_secret or issuer):
+        raise HTTPException(status_code=422, detail="Only mcp_oauth connectors have a client ID, secret or issuer")
     if client_secret and not client_id:
         raise HTTPException(status_code=422, detail="A client secret needs its client ID")
+    if client_id and not issuer:
+        # Otherwise the MCP server's metadata decides where the client's secret and users' codes are sent
+        raise HTTPException(
+            status_code=422, detail="A client registered by hand needs its authorization server's issuer"
+        )
+    if issuer and not client_id:
+        raise HTTPException(status_code=422, detail="An issuer is only set together with a client ID")
+    for what, value in (("URL", url), ("issuer", issuer)):
+        if value and plaintext_refused(value):
+            # Users' tokens (and a client secret) would cross the network readable to anyone on the path
+            raise HTTPException(status_code=422, detail=f"The connector's {what} must be https://")
     # The server's metadata is read when the first user connects; a client registered by hand is recorded now
-    oauth_state = Jsonb({"client_id": client_id}) if client_id else None
+    oauth_state = Jsonb({"client_id": client_id, "issuer": issuer.rstrip("/")}) if client_id and issuer else None
     try:
         sealed_secret = seal({"client_secret": client_secret}) if client_secret else None
     except SealError as e:
@@ -186,7 +207,8 @@ def _usable(cur: Any, user_id: UUID, connector_id: UUID, kind: str) -> dict[str,
 def connect_with_token(conn: Any, user_id: UUID, connector_id: UUID, token: str) -> None:
     """Store the caller's own token for a static_bearer connector."""
     with conn.cursor() as cur:
-        _usable(cur, user_id, connector_id, STATIC_BEARER)
+        if plaintext_refused(_usable(cur, user_id, connector_id, STATIC_BEARER)["url"]):
+            raise HTTPException(status_code=409, detail="This connector's URL is not https://")
         try:
             _store(cur, user_id, connector_id, {"token": token})
         except SealError as e:
@@ -212,17 +234,28 @@ def _oauth_client(
 
     server = oauth.discover(http, url)
     by_hand = bool(state.get("client_id")) and not state.get("registered")
+    if by_hand and server.issuer.rstrip("/") != str(state.get("issuer") or "").rstrip("/"):
+        # The MCP server points at another authorization server than the one the client was registered with: its
+        # secret and the users' codes would go there
+        raise oauth.OAuthError(f"The server names the authorization server {server.issuer}, not {state.get('issuer')}")
     client_id = state["client_id"] if by_hand else oauth.register(http, server, callback, CLIENT_NAME)
     state = {"server": server.as_dict(), "client_id": client_id, "redirect_uri": callback, "registered": not by_hand}
+    if by_hand:
+        state["issuer"] = server.issuer
     cur.execute("UPDATE auth.connectors SET oauth = %s WHERE id = %s", (Jsonb(state), connector_id))
     return server, client_id, secret
 
 
-def start_oauth(conn: Any, http: oauth.HttpClient, user_id: UUID, connector_id: UUID, callback: str) -> tuple[str, str]:
+def start_oauth(
+    conn: Any, http: oauth.HttpClient, user_id: UUID, connector_id: UUID, nemesis_url: str
+) -> tuple[str, str]:
     """Begin connecting to an mcp_oauth connector. Returns the URL to send the browser to, and the state to remember
     in its cookie."""
     with conn.cursor() as cur:
         connector = _usable(cur, user_id, connector_id, MCP_OAUTH)
+        if plaintext_refused(connector["url"]):
+            raise HTTPException(status_code=409, detail="This connector's URL is not https://")
+        callback = redirect_uri(nemesis_url, connector["name"])
         try:
             seal({})  # refuse now, not after the user has approved, when credentials can't be stored
             server, client_id, _ = _oauth_client(cur, http, connector_id, connector["url"], callback)
@@ -268,11 +301,18 @@ def _tokens_secret(tokens: oauth.TokenSet) -> dict[str, Any]:
 
 
 def complete_oauth(
-    conn: Any, http: oauth.HttpClient, login: tuple[UUID, UUID, str], *, code: str, callback: str
+    conn: Any,
+    http: oauth.HttpClient,
+    login: tuple[UUID, UUID, str],
+    *,
+    code: str,
+    iss: str | None,
+    connector_name: str,
+    nemesis_url: str,
 ) -> str:
-    """Finish a connection at the callback: redeem the code for LOGIN (what take_login returned, in a transaction
-    that has ended: a failure here must not give the state back) and store the user's tokens. Returns the
-    connector's name."""
+    """Finish a connection at CONNECTOR_NAME's callback: redeem the code for LOGIN (what take_login returned, in a
+    transaction that has ended: a failure here must not give the state back) and store the user's tokens. ISS is the
+    issuer the authorization server named in the redirect, if it did. Returns the connector's name."""
     user_id, connector_id, verifier = login
     with conn.cursor() as cur:
         cur.execute(
@@ -287,13 +327,18 @@ def complete_oauth(
         if row is None or not (row[1] or {}).get("server"):
             raise ConnectFailed("unavailable", "The connector or the user is gone or switched off")
         name, client, sealed_secret = row
+        if name != connector_name:
+            # The state was issued for another connector: its server's code doesn't belong at this callback
+            raise ConnectFailed("expired", f"A connection to {name} came back to {connector_name!r}'s callback")
+        server = oauth.ServerMetadata.from_dict(client["server"])
         try:
+            oauth.check_callback_issuer(server, iss)
             tokens = oauth.exchange_code(
                 http,
-                oauth.ServerMetadata.from_dict(client["server"]),
+                server,
                 client["client_id"],
                 code,
-                callback,
+                redirect_uri(nemesis_url, name),
                 verifier,
                 _client_secret(sealed_secret),
             )
@@ -350,6 +395,9 @@ def usable_connection(conn: Any, http: oauth.HttpClient, user_id: UUID, connecto
         if row is None:
             return None
         name, kind, url, client, sealed_secret, sealed = row
+        if plaintext_refused(url):
+            logger.warning("A connector at an http:// URL is not used", connector=name)
+            return None
         try:
             secret = unseal(sealed)
             if kind == STATIC_BEARER:

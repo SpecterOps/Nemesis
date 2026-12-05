@@ -38,17 +38,6 @@ data:
         url: http://loki:3100
         jsonData:
           maxLines: 1000
-  postgres.yaml: |
-    apiVersion: 1
-    datasources:
-      - name: Postgres
-        type: postgres
-        url: {{ include "nemesis.postgresUrl" (dict "context" . "host" "postgres" "database" .Values.postgres.database "parameters" true) | toJson }}
-        jsonData:
-          maxOpenConns: 100
-          maxIdleConns: 100
-          connMaxLifetime: 14400
-          postgresVersion: 1000
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -141,8 +130,6 @@ spec:
               value: "{{ trimSuffix "/" .Values.nemesis.url }}/grafana"
             - name: GF_SERVER_SERVE_FROM_SUB_PATH
               value: "true"
-            - name: POSTGRES_CONNECTION_STRING
-              value: {{ include "nemesis.postgresUrl" (dict "context" . "host" "postgres" "database" .Values.postgres.database "parameters" true) | quote }}
           volumeMounts:
             - name: datasources
               mountPath: /etc/grafana/provisioning/datasources

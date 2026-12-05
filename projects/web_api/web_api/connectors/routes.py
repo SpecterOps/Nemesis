@@ -58,14 +58,10 @@ def _interactive(principal: Principal) -> None:
         raise HTTPException(status_code=403, detail="Sign in to do this: API tokens can't manage connectors")
 
 
-def _callback() -> str:
-    return service.redirect_uri(get_settings().nemesis_url)
-
-
-def _cookie_scope(callback: str) -> tuple[str, bool]:
-    """The state cookie is sent only to the callback, and only over HTTPS when Nemesis is served over it."""
-    parts = urlsplit(callback)
-    return parts.path.rsplit("/", 1)[0], parts.scheme == "https"
+def _cookie_scope() -> tuple[str, bool]:
+    """The state cookie is sent only to the callbacks, and only over HTTPS when Nemesis is served over it."""
+    parts = urlsplit(f"{get_settings().nemesis_url.rstrip('/')}/{service.CALLBACK_PATH}")
+    return parts.path, parts.scheme == "https"
 
 
 # --- the connectors ------------------------------------------------------------------------------------------
@@ -149,9 +145,8 @@ def connect(connector_id: UUID, body: ConnectRequest, principal: CurrentPrincipa
         if body.token is not None:
             service.connect_with_token(conn, principal.user_id, connector_id, body.token)
             return {"connected": True, "authorization_url": None}
-        callback = _callback()
-        url, state = service.start_oauth(conn, http_client, principal.user_id, connector_id, callback)
-    path, secure = _cookie_scope(callback)
+        url, state = service.start_oauth(conn, http_client, principal.user_id, connector_id, get_settings().nemesis_url)
+    path, secure = _cookie_scope()
     # Ties the connection to the browser that started it: someone sent a callback link has no cookie to match, so
     # their approval at the server can't end up attached to another person's Nemesis account
     response.set_cookie(
@@ -175,7 +170,7 @@ def _to_account_page(fragment: str) -> RedirectResponse:
 
 
 @router.get(
-    "/connectors/oauth/callback",
+    "/connectors/oauth/callback/{connector_name}",
     tags=["connectors"],
     summary="Finish connecting to a connector",
     description="Where a connector's authorization server sends the browser back. Redirects to the Connections settings.",
@@ -183,9 +178,10 @@ def _to_account_page(fragment: str) -> RedirectResponse:
     response_class=RedirectResponse,
 )
 @public  # the browser arrives by navigation, without a token: the state says whose connection this is
-def oauth_callback(request: Request, state: str = "", code: str = "", error: str = "") -> RedirectResponse:
-    callback = _callback()
-    path, _ = _cookie_scope(callback)
+def oauth_callback(
+    request: Request, connector_name: str, state: str = "", code: str = "", error: str = "", iss: str = ""
+) -> RedirectResponse:
+    path, _ = _cookie_scope()
 
     def finish(fragment: str) -> RedirectResponse:
         response = _to_account_page(fragment)
@@ -205,7 +201,15 @@ def oauth_callback(request: Request, state: str = "", code: str = "", error: str
         if login is None:
             raise service.ConnectFailed("expired", "Unknown, used or expired state")
         with get_db_pool().connection() as conn:
-            name = service.complete_oauth(conn, http_client, login, code=code, callback=callback)
+            name = service.complete_oauth(
+                conn,
+                http_client,
+                login,
+                code=code,
+                iss=iss or None,
+                connector_name=connector_name,
+                nemesis_url=get_settings().nemesis_url,
+            )
     except service.ConnectFailed as e:
         logger.warning("A connection was not completed", reason=e.reason, detail=str(e))
         return finish(f"connector_error={e.reason}")

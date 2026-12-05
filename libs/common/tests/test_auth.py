@@ -96,13 +96,27 @@ def test_validate_permissions_rejects_unknown_names():
         validate_permissions(["files:Read", "files:Destroy"])
 
 
-def test_validate_permissions_rejects_unscoped_permission_without_all_projects():
-    with pytest.raises(ValueError, match=r"chatbot:Use.*projects:AccessAll"):
-        validate_permissions(["chatbot:Use"])
-    assert validate_permissions(["chatbot:Use", "projects:AccessAll"]) == {
-        Permission.CHATBOT_USE,
-        Permission.PROJECTS_ACCESS_ALL,
-    }
+@pytest.mark.parametrize("permission", ["chatbot:Use", "system:Operate", "system:Cleanup", "users:Manage"])
+def test_validate_permissions_rejects_unscoped_permission_without_all_projects(permission):
+    with pytest.raises(ValueError, match=rf"{permission}.*projects:AccessAll"):
+        validate_permissions([permission, "files:Read", "findings:Read", "credentials:Read"])
+
+
+def test_the_chatbot_needs_every_read_permission_its_tools_use():
+    """Its tools read files, findings and decrypted credentials."""
+    with pytest.raises(ValueError, match=r"chatbot:Use requires credentials:Read"):
+        validate_permissions(["chatbot:Use", "projects:AccessAll", "files:Read", "findings:Read"])
+    names = ["chatbot:Use", "projects:AccessAll", "files:Read", "findings:Read", "credentials:Read"]
+    assert validate_permissions(names) == {Permission(n) for n in names}
+
+
+@pytest.mark.parametrize("permission", ["chatbot:Use", "system:Operate", "system:Cleanup", "users:Manage"])
+def test_a_token_limited_to_some_projects_cant_use_a_permission_that_reaches_every_project(permission):
+    unlimited = Principal(UUID(int=1), "admin", "user", ADMIN, frozenset(Permission), TokenKind.API, "t")
+    limited = Principal(**{**unlimited.__dict__, "token_projects": ("alpha",)})
+    assert unlimited.has(Permission(permission))
+    assert not limited.has(Permission(permission))
+    assert limited.has(Permission.FILES_READ)
 
 
 # --- tokens --------------------------------------------------------------------------------------------------

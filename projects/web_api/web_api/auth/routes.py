@@ -4,14 +4,14 @@ The handlers are synchronous (FastAPI runs them in worker threads): each is a fe
 """
 
 import secrets
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from common.auth.deps import public, require
 from common.auth.oidc import OidcError, OidcProvider
-from common.auth.permissions import REQUIRES_ALL_PROJECTS, Permission
+from common.auth.permissions import REQUIRES, Permission
 from common.auth.principal import Principal
 from common.auth.tokens import TokenKind
 from common.logger import get_logger
@@ -35,7 +35,6 @@ from web_api.auth.models import (
     ProjectResponse,
     RoleResponse,
     SessionResponse,
-    SsoTokenRequest,
     TokenResponse,
     UpdateProjectRequest,
     UpdateRoleRequest,
@@ -77,16 +76,26 @@ def auth_config() -> AuthConfigResponse:
     )
 
 
+def _client_address(request: Request) -> str:
+    """The address the request came from. Traefik replaces what a client sends in X-Forwarded-For and appends the
+    address it saw, so the last entry is that address."""
+    forwarded = request.headers.get("x-forwarded-for", "")
+    last = forwarded.rsplit(",", 1)[-1].strip()
+    return last or (request.client.host if request.client else "") or "unknown"
+
+
 @router.post(
     "/auth/login", tags=["auth"], summary="Sign in with a username and password", response_model=SessionResponse
 )
 @public
-def login(body: LoginRequest) -> SessionResponse:
+def login(body: LoginRequest, request: Request) -> SessionResponse:
     settings = get_settings()
     if not settings.nemesis_local_login:
         raise HTTPException(status_code=403, detail="Password sign-in is disabled")
     with get_db_pool().connection() as conn:
-        session = service.login(conn, body.username, body.password, settings.nemesis_session_ttl_hours)
+        session = service.login(
+            conn, body.username, body.password, settings.nemesis_session_ttl_hours, _client_address(request)
+        )
     if session is None:
         # One answer for every refusal: it doesn't say whether the account exists, is locked or is disabled
         raise HTTPException(status_code=401, detail="Invalid username or password")
@@ -95,11 +104,21 @@ def login(body: LoginRequest) -> SessionResponse:
 
 
 # --- single sign-on ------------------------------------------------------------------------------------------
-# The browser goes: /auth/oidc/login -> the identity provider -> /auth/oidc/callback -> the sign-in page with a
-# one-time code in the URL fragment -> POST /auth/sso/token, which answers with the session token. The session
-# token itself is never in a URL.
+# The browser goes: /auth/oidc/login -> the identity provider -> /auth/oidc/callback, which leaves a one-time code
+# in a cookie -> the sign-in page -> POST /auth/sso/token, which answers with the session token. Neither the code
+# nor the session token is ever in a URL.
 
 STATE_COOKIE = "nemesis_sso_state"
+MAX_SUBSCRIPTION_CONNECTION = timedelta(minutes=5)
+
+
+def _code_cookie() -> tuple[str, bool]:
+    """The cookie that carries a completed sign-in's one-time code to POST /auth/sso/token, and whether it is
+    HTTPS-only. Only the browser that signed in has it, and no page can read it or plant one: another site can't hand
+    a victim's browser the attacker's own sign-in. Over HTTPS the __Host- prefix also keeps sibling subdomains from
+    setting it."""
+    secure = urlsplit(get_settings().nemesis_url).scheme == "https"
+    return ("__Host-nemesis_sso" if secure else "nemesis_sso"), secure
 
 
 def _sso_enabled_or_404() -> None:
@@ -226,20 +245,38 @@ def oidc_callback(request: Request, state: str = "", code: str = "", error: str 
     except sso.SsoDenied as e:
         logger.warning("Single sign-on was not accepted", reason=e.reason, detail=str(e))
         return finish(f"sso_error={e.reason}")
-    return finish(f"sso={one_time}")
+    response = finish("sso=done")
+    name, secure = _code_cookie()
+    response.set_cookie(
+        name,
+        one_time,
+        max_age=int(sso.CODE_TTL.total_seconds()),
+        path="/",
+        secure=secure,
+        httponly=True,
+        samesite="lax",
+    )
+    return response
 
 
 @router.post(
     "/auth/sso/token",
     tags=["auth"],
     summary="Exchange a completed single sign-on for a session token",
-    description="The sign-in page calls this with the one-time code it was given. The code works once, for a minute.",
+    description="The sign-in page calls this after the identity provider sent the browser back. The one-time code "
+    "is in a cookie the callback set; it works once, for a minute.",
     response_model=SessionResponse,
 )
 @public
-def sso_token(body: SsoTokenRequest) -> SessionResponse:
-    with get_db_pool().connection() as conn:
-        session = sso.redeem(conn, body.code, get_settings().nemesis_session_ttl_hours)
+def sso_token(request: Request, response: Response) -> SessionResponse:
+    name, _ = _code_cookie()
+    code = request.cookies.get(name, "")
+    response.delete_cookie(name, path="/")
+    response.headers["Cache-Control"] = "no-store"
+    session = None
+    if code:
+        with get_db_pool().connection() as conn:
+            session = sso.redeem(conn, code, get_settings().nemesis_session_ttl_hours)
     if session is None:
         raise HTTPException(status_code=401, detail="The sign-in has expired: start again")
     token, expires_at = session
@@ -275,9 +312,14 @@ def hasura_session(request: Request, response: Response) -> dict[str, str]:
         # Hasura's filters know the user, not the token: a token limited to some projects would see all of its
         # owner's. Such tokens use the REST API.
         raise HTTPException(status_code=401, detail="An API token limited to some projects can't use GraphQL")
+    # Hasura checks the credential only when a subscription's connection opens, and closes it at this time. Never
+    # later than a few minutes away: a signed-out session or a revoked token then loses its open subscriptions within
+    # that time, not when the credential would have run out (never, for some API tokens). The web interface's
+    # client opens a new connection by itself, with the current token.
+    expires = datetime.now(UTC) + MAX_SUBSCRIPTION_CONNECTION
     if principal.expires_at is not None:
-        # Hasura closes a subscription's connection at this time (the token is checked only when it opens)
-        response.headers["Expires"] = format_datetime(principal.expires_at.astimezone(UTC), usegmt=True)
+        expires = min(expires, principal.expires_at.astimezone(UTC))
+    response.headers["Expires"] = format_datetime(expires, usegmt=True)
     with get_db_pool().connection() as conn:
         projects = service.visible_projects(conn, principal)
     # Every caller gets the one role; what they see is decided per query from these values
@@ -310,12 +352,7 @@ def change_password(body: ChangePasswordRequest, principal: CurrentPrincipal) ->
     dependencies=_ANY_USER,
 )
 def list_permissions() -> list[PermissionResponse]:
-    return [
-        PermissionResponse(
-            name=p.value, requires=[Permission.PROJECTS_ACCESS_ALL.value] if p in REQUIRES_ALL_PROJECTS else []
-        )
-        for p in Permission
-    ]
+    return [PermissionResponse(name=p.value, requires=sorted(r.value for r in REQUIRES.get(p, ()))) for p in Permission]
 
 
 @router.get("/roles", tags=["auth"], summary="List roles", response_model=list[RoleResponse], dependencies=_ANY_USER)
@@ -476,8 +513,11 @@ def create_service_token(user_id: UUID, body: CreateTokenRequest, principal: Cur
     status_code=204,
     dependencies=_USERS,
 )
-def revoke_user_token(user_id: UUID, token_id: UUID) -> Response:
+def revoke_user_token(user_id: UUID, token_id: UUID, principal: CurrentPrincipal) -> Response:
+    _interactive(principal)
     with get_db_pool().connection() as conn:
+        if set(service.get_user(conn, user_id)["permissions"]) - principal.permissions:
+            raise HTTPException(status_code=403, detail="You can't change an account with more access than your own")
         service.revoke_token(conn, user_id, token_id)
     return Response(status_code=204)
 

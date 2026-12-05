@@ -1,4 +1,4 @@
-"""Signing in to the operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura's console) with a Nemesis account.
+"""Signing in to the operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix; Hasura's console in development) with a Nemesis account.
 
 The tools know nothing of Nemesis users and show every project's data, so the proxy lets a request through only
 when web-api says so (Traefik's forwardAuth calls GET /auth/operations/check for every request to them):

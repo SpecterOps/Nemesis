@@ -362,12 +362,19 @@ def test_login_with_the_provider_down_returns_to_the_sign_in_page(test_client, f
     assert "set-cookie" not in response.headers
 
 
-def test_callback_hands_the_page_a_one_time_code_in_the_fragment(test_client, flow):
+def test_callback_hands_the_browser_a_one_time_code_in_a_cookie(test_client, flow):
     response = get(test_client, "/auth/oidc/callback?state=the-state&code=the-code", cookie="the-state")
-    assert response.status_code == 302 and response.headers["location"] == f"{NEMESIS}login#sso=one-time-code"
+    assert response.status_code == 302 and response.headers["location"] == f"{NEMESIS}login#sso=done"
     assert flow.steps.complete.call_args.kwargs == {"state": "the-state", "code": "the-code"}
     assert response.headers["cache-control"] == "no-store" and response.headers["referrer-policy"] == "no-referrer"
-    assert f'{routes.STATE_COOKIE}=""' in response.headers["set-cookie"]  # the cookie is removed
+    cookies = response.headers.get_list("set-cookie")
+    assert any(c.startswith(f'{routes.STATE_COOKIE}=""') for c in cookies)  # the state cookie is removed
+    # The code goes only to this browser, where no page can read it and no other site can plant one: never in the URL
+    (code_cookie,) = [c for c in cookies if c.startswith("__Host-nemesis_sso=")]
+    assert code_cookie.startswith("__Host-nemesis_sso=one-time-code;")
+    for attribute in ("HttpOnly", "Secure", "SameSite=lax", "Path=/;", "Max-Age="):
+        assert attribute in code_cookie, attribute
+    assert "one-time-code" not in response.headers["location"]
     assert not urlsplit(response.headers["location"]).query  # nothing the server would log or forward
 
 
@@ -400,21 +407,29 @@ def test_callback_reports_a_refusal_as_a_short_code_without_details(test_client,
     assert "disabled" not in response.headers["location"]
 
 
-def test_sso_token_exchanges_the_code_for_a_session(test_client, flow):
+def test_sso_token_exchanges_the_code_in_the_cookie_for_a_session(test_client, flow):
     flow.steps.redeem.return_value = ("nms_token", NOW)
     with signed_in_as(None):
-        response = test_client.post("/auth/sso/token", json={"code": "one-time-code"})
+        response = test_client.post("/auth/sso/token", headers={"Cookie": "__Host-nemesis_sso=one-time-code"})
     assert response.status_code == 200
     assert response.json() == {"token": "nms_token", "expires_at": "2026-01-01T00:00:00Z"}
     assert flow.steps.redeem.call_args.args[1:] == ("one-time-code", 8)
+    assert '__Host-nemesis_sso=""' in response.headers["set-cookie"]  # spent: the cookie goes too
 
 
 def test_sso_token_refuses_a_code_that_is_not_good(test_client, flow):
     flow.steps.redeem.return_value = None
     with signed_in_as(None):
-        assert test_client.post("/auth/sso/token", json={"code": "used"}).status_code == 401
-        assert test_client.post("/auth/sso/token", json={}).status_code == 422
-        assert test_client.post("/auth/sso/token", json={"code": ""}).status_code == 422
+        assert test_client.post("/auth/sso/token", headers={"Cookie": "__Host-nemesis_sso=used"}).status_code == 401
+
+
+def test_sso_token_ignores_a_code_in_the_body(test_client, flow):
+    """A code another site gets a victim's page to send (the attacker's own sign-in) is not taken: only the cookie
+    the callback set in this browser counts."""
+    flow.steps.redeem.return_value = ("nms_token", NOW)
+    with signed_in_as(None):
+        assert test_client.post("/auth/sso/token", json={"code": "attackers-code"}).status_code == 401
+    assert flow.steps.redeem.call_count == 0
 
 
 # --- the check at startup ------------------------------------------------------------------------------------

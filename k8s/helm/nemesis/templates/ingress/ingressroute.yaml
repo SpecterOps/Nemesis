@@ -15,8 +15,9 @@ spec:
   {{- end }}
   routes:
     # Refuse requests another site makes a logged-in browser send (CSRF); see
-    # infra/traefik/config/cross-site.yml. Plain link-clicks into the UI (outside /api) stay allowed.
-    - match: {{ $hostMatch }}(HeaderRegexp(`Sec-Fetch-Site`, `(?i)^\s*(cross-site|same-site)\s*$`) || HeaderRegexp(`Origin`, `(?i)^\s*null\s*$`)) && !((Method(`GET`) || Method(`HEAD`)) && Header(`Sec-Fetch-Mode`, `navigate`) && !PathPrefix(`/api`))
+    # infra/traefik/config/cross-site.yml. Plain link-clicks into the UI (outside /api) and to the two sign-in
+    # callbacks stay allowed.
+    - match: {{ $hostMatch }}(HeaderRegexp(`Sec-Fetch-Site`, `(?i)^\s*(cross-site|same-site)\s*$`) || HeaderRegexp(`Origin`, `(?i)^\s*null\s*$`)) && !((Method(`GET`) || Method(`HEAD`)) && Header(`Sec-Fetch-Mode`, `navigate`) && (!PathPrefix(`/api`) || (Header(`Sec-Fetch-Dest`, `document`) && (Path(`/api/auth/oidc/callback`) || PathRegexp(`^/api/connectors/oauth/callback/[a-z0-9][a-z0-9_-]*$`)))))
       kind: Rule
       priority: 100000
       middlewares:
@@ -60,19 +61,8 @@ spec:
         - name: hasura
           port: 8080
 
-    # Everything else Hasura serves (the console, the metadata and schema APIs) is for operators: the
-    # operations sign-in, then Hasura's admin secret
-    - match: {{ $hostMatch }}PathPrefix(`/hasura`)
-      kind: Rule
-      priority: 10
-      middlewares:
-        - name: nemesis-operations-auth
-          namespace: {{ include "nemesis.namespace" . }}
-        - name: nemesis-strip-hasura
-          namespace: {{ include "nemesis.namespace" . }}
-      services:
-        - name: hasura
-          port: 8080
+    # Nothing else Hasura serves (the console, the metadata and schema APIs) has a route: they need the admin secret,
+    # which only the services hold
 
     # RabbitMQ Management: the operations sign-in, then RabbitMQ's own login (credentials.rabbitmq)
     - match: {{ $hostMatch }}PathPrefix(`/rabbitmq`)

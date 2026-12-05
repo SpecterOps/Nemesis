@@ -51,6 +51,8 @@ class ServerMetadata:
     token_endpoint: str
     registration_endpoint: str | None = None
     scopes: tuple[str, ...] = ()
+    # The server names itself in the redirect back to the client (RFC 9207), so a code can't come from another one
+    iss_parameter_supported: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {**asdict(self), "scopes": list(self.scopes)}
@@ -64,6 +66,7 @@ class ServerMetadata:
             token_endpoint=data["token_endpoint"],
             registration_endpoint=data.get("registration_endpoint"),
             scopes=tuple(data.get("scopes") or ()),
+            iss_parameter_supported=bool(data.get("iss_parameter_supported", False)),
         )
 
 
@@ -201,7 +204,18 @@ def discover(http: HttpClient, resource_url: str) -> ServerMetadata:
             _checked_url(registration, "registration endpoint", allow_http=allow_http) if registration else None
         ),
         scopes=tuple(s for s in scopes if isinstance(s, str)) if isinstance(scopes, list) else (),
+        iss_parameter_supported=document.get("authorization_response_iss_parameter_supported") is True,
     )
+
+
+def check_callback_issuer(server: ServerMetadata, iss: str | None) -> None:
+    """Refuse an authorization response that another authorization server sent (RFC 9207): one naming another issuer,
+    or none from a server that said it always names itself."""
+    if iss:
+        if iss.rstrip("/") != server.issuer.rstrip("/"):
+            raise OAuthError("The authorization response came from another authorization server")
+    elif server.iss_parameter_supported:
+        raise OAuthError("The authorization response did not name its authorization server")
 
 
 # --- registration and the authorization code flow ------------------------------------------------------------

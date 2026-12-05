@@ -39,7 +39,7 @@ Dapr and KEDA are installed automatically via Helm by the setup script.
 
 # Access Nemesis at https://localhost:7443 and sign in as the first administrator, user nemesis, with the generated password:
 #   kubectl get secret nemesis-secrets -n nemesis -o jsonpath='{.data.NEMESIS_PASSWORD}' | base64 -d
-# The operations tools (Grafana, RabbitMQ, the Hasura console, ...) open from Help for users with system:Operate
+# The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix) open from Help for users with system:Operate
 # (the administrator has it)
 ```
 
@@ -83,7 +83,7 @@ Dapr and KEDA are installed automatically via Helm by the setup script.
 
 # Access Nemesis at https://localhost:7443 and sign in as the first administrator, user nemesis, with the generated password:
 #   kubectl get secret nemesis-secrets -n nemesis -o jsonpath='{.data.NEMESIS_PASSWORD}' | base64 -d
-# The operations tools (Grafana, RabbitMQ, the Hasura console, ...) open from Help for users with system:Operate
+# The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix) open from Help for users with system:Operate
 # (the administrator has it)
 ```
 
@@ -184,7 +184,7 @@ Options:
 Both `setup-cluster-k3d.sh` and `setup-cluster-k3s.sh` install the same Helm components:
 
 - **Traefik** (Helm chart v43.0.0, Traefik v3.8.0) — reverse proxy with TLS termination
-- **Dapr** (Helm chart v1.19.2) — sidecar injection, pub/sub, workflows, secrets
+- **Dapr** (Helm chart v1.19.3) — sidecar injection, pub/sub, workflows, secrets
 - **KEDA** (Helm chart v2.21.1) — event-driven autoscaling from RabbitMQ queue depth
 
 All versions are pinned for reproducibility.

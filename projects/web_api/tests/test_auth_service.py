@@ -58,51 +58,68 @@ def test_verify_password_without_a_hash_is_false_for_any_password():
 
 
 def test_login_with_the_right_password_creates_a_session():
-    conn, pool = conn_for([[(UID, HASH, False)], [], [], [], []])
+    conn, pool = conn_for([[(UID, HASH, False)], [], [], [], [], []])
 
-    session = service.login(conn, "Bob", PASSWORD, ttl_hours=8)
+    session = service.login(conn, "Bob", PASSWORD, ttl_hours=8, source="203.0.113.9")
 
     assert session is not None
     token, expires_at = session
     assert token_kind(token) is TokenKind.SESSION
     assert timedelta(hours=7, minutes=59) < expires_at - datetime.now(UTC) <= timedelta(hours=8)
     statements = sql_of(pool)
-    assert "lower(username) = lower(%s) AND kind = 'user'" in statements[0]
+    assert "lower(u.username) = lower(%s) AND u.kind = 'user'" in statements[0]
+    assert pool.executed[0][1] == ("203.0.113.9", "Bob")
     assert "failed_logins = 0, locked_until = NULL" in statements[1]
-    insert_sql, insert_params = pool.executed[3]
+    # Only this address's failures are forgotten: another one guessing stays locked out
+    assert "DELETE FROM auth.login_failures WHERE user_id = %s AND source = %s" in statements[2]
+    assert pool.executed[2][1] == (UID, "203.0.113.9")
+    insert_sql, insert_params = pool.executed[4]
     assert "INSERT INTO auth.sessions" in insert_sql
     # Only the hash is stored
     assert insert_params[0] == token_hash(token) and token not in insert_params
     assert insert_params[1] == UID
 
 
-def test_login_with_a_wrong_password_counts_the_failure_and_creates_no_session():
-    conn, pool = conn_for([[(UID, HASH, False)], []])
+def test_login_with_a_wrong_password_counts_the_failure_for_that_address_and_the_account():
+    conn, pool = conn_for([[(UID, HASH, False)], [], [], []])
 
-    assert service.login(conn, "bob", "wrong password!", ttl_hours=8) is None
+    assert service.login(conn, "bob", "wrong password!", ttl_hours=8, source="203.0.113.9") is None
 
     statements = sql_of(pool)
-    assert len(statements) == 2
-    assert "failed_logins = failed_logins + 1" in statements[1] and "locked_until" in statements[1]
-    assert pool.executed[1][1] == {"threshold": service.LOCKOUT_THRESHOLD, "id": UID}
+    assert len(statements) == 4
+    assert "DELETE FROM auth.login_failures WHERE last_failure_at" in statements[1]
+    assert "INSERT INTO auth.login_failures" in statements[2] and "locked_until" in statements[2]
+    assert pool.executed[2][1] == {"id": UID, "source": "203.0.113.9", "threshold": service.LOCKOUT_THRESHOLD}
+    # The account-wide count starts again once its lock has run out
+    assert "CASE WHEN locked_until <= now() THEN 1 ELSE failed_logins + 1 END" in statements[3]
+    assert pool.executed[3][1]["threshold"] == service.ACCOUNT_LOCKOUT_THRESHOLD > service.LOCKOUT_THRESHOLD
+
+
+def test_the_lock_is_looked_up_for_the_address_signing_in():
+    """A lock another address earned doesn't apply: guessing someone's password doesn't keep them out."""
+    conn, pool = conn_for([[(UID, HASH, False)], [], [], [], [], []])
+    service.login(conn, "bob", PASSWORD, ttl_hours=8, source="198.51.100.7")
+    first = sql_of(pool)[0]
+    assert "LEFT JOIN auth.login_failures f ON f.user_id = u.id AND f.source = %s" in first
+    assert "f.locked_until > now()" in first
 
 
 def test_login_for_an_unknown_user_is_refused():
     conn, pool = conn_for([[]])
-    assert service.login(conn, "nobody", PASSWORD, ttl_hours=8) is None
+    assert service.login(conn, "nobody", PASSWORD, ttl_hours=8, source="203.0.113.9") is None
     assert len(pool.executed) == 1
 
 
 def test_login_is_refused_for_a_locked_or_disabled_account_even_with_the_right_password():
     conn, pool = conn_for([[(UID, HASH, True)]])
-    assert service.login(conn, "bob", PASSWORD, ttl_hours=8) is None
-    # Not counted as a failure either: a locked account can't be kept locked by retrying
+    assert service.login(conn, "bob", PASSWORD, ttl_hours=8, source="203.0.113.9") is None
+    # Not counted as a failure either: a lock can't be extended by retrying while it lasts
     assert len(pool.executed) == 1
 
 
 def test_login_is_refused_for_an_account_without_a_password():
     conn, pool = conn_for([[(UID, None, False)]])
-    assert service.login(conn, "sso-only", PASSWORD, ttl_hours=8) is None
+    assert service.login(conn, "sso-only", PASSWORD, ttl_hours=8, source="203.0.113.9") is None
     assert len(pool.executed) == 1
 
 
@@ -199,12 +216,23 @@ def test_create_role_refuses_permissions_the_caller_does_not_hold():
     caller = make_principal(Permission.ROLES_MANAGE, Permission.FILES_READ)
     conn, pool = conn_for([])
     with pytest.raises(HTTPException) as e:
-        service.create_role(conn, caller, "Escalated", "", ["files:Read", "users:Manage"])
-    assert e.value.status_code == 403 and "users:Manage" in e.value.detail
+        service.create_role(conn, caller, "Escalated", "", ["files:Read", "settings:Manage"])
+    assert e.value.status_code == 403 and "settings:Manage" in e.value.detail
     assert pool.executed == []
 
 
-@pytest.mark.parametrize("permissions", [["files:Nope"], ["chatbot:Use"]])
+@pytest.mark.parametrize(
+    "permissions",
+    [
+        ["files:Nope"],
+        ["chatbot:Use"],
+        # The chatbot's tools read files, findings and credentials: it needs all three
+        ["chatbot:Use", "projects:AccessAll", "files:Read", "findings:Read"],
+        # Reach every project, so only with projects:AccessAll
+        ["system:Cleanup"],
+        ["users:Manage"],
+    ],
+)
 def test_create_role_refuses_invalid_permission_sets(permissions):
     conn, pool = conn_for([])
     with pytest.raises(HTTPException) as e:
@@ -227,7 +255,7 @@ def test_builtin_roles_cannot_be_changed_or_deleted(change):
 
 def test_a_role_holding_more_than_the_caller_cannot_be_edited_by_them():
     caller = make_principal(Permission.ROLES_MANAGE, Permission.FILES_READ)
-    conn, _ = conn_for([[role_row(permissions=("files:Read", "system:Cleanup"))]])
+    conn, _ = conn_for([[role_row(permissions=("files:Read", "settings:Manage"))]])
     with pytest.raises(HTTPException) as e:
         service.update_role(conn, caller, RID, None, ["files:Read"])
     assert e.value.status_code == 403
@@ -318,19 +346,20 @@ def test_disabling_a_user_ends_their_sessions_and_removes_their_connections_to_o
 
 
 def test_enabling_a_user_or_resetting_a_password_leaves_their_connections():
-    for changes, writes in (({"disabled": False}, 1), ({"password": "a brand new password"}, 2)):
+    for changes, writes in (({"disabled": False}, 1), ({"password": "a brand new password"}, 3)):
         conn, pool = conn_for([[user_row()], *([[]] * writes), [user_row()]])
         service.update_user(conn, ADMIN, UID, changes)
         assert not [sql for sql in sql_of(pool) if "user_connections" in sql]
 
 
 def test_resetting_a_password_clears_the_lock_and_ends_their_sessions():
-    conn, pool = conn_for([[user_row()], [], [], [user_row()]])
+    conn, pool = conn_for([[user_row()], [], [], [], [user_row()]])
     service.update_user(conn, ADMIN, UID, {"password": "a brand new password"})
     sql, params = pool.executed[1]
     assert "failed_logins = 0, locked_until = NULL" in " ".join(sql.split())
     assert verify_password(params[0], "a brand new password")
-    assert "DELETE FROM auth.sessions" in pool.executed[2][0]
+    assert pool.executed[2] == ("DELETE FROM auth.login_failures WHERE user_id = %s", (UID,))
+    assert "DELETE FROM auth.sessions" in pool.executed[3][0]
 
 
 def test_removing_a_role_sets_it_to_null():

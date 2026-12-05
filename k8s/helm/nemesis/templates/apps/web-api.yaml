@@ -62,6 +62,8 @@ spec:
               value: {{ .Values.auth.localLogin | quote }}
             - name: NEMESIS_SESSION_TTL_HOURS
               value: {{ .Values.auth.sessionTtlHours | quote }}
+            - name: NEMESIS_ALLOW_HTTP_AUTH
+              value: {{ .Values.auth.allowHttpAuth | quote }}
             # Single sign-on (auth.oidc): off while the issuer URL is empty. The identity provider sends browsers back
             # to NEMESIS_URL, and is reached only through the egress proxy (role sso)
             - name: NEMESIS_URL

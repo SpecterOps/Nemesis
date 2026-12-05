@@ -66,6 +66,7 @@ from dapr.ext.fastapi import DaprApp
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Path, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 from web_api import image_preview
 from web_api.auth import service as auth_service
 from web_api.auth.deps import authenticator
@@ -218,6 +219,26 @@ app = FastAPI(
 setup_tracing(app, "web_api")
 # Refuse requests another site makes a logged-in browser send (see web_api/cross_site.py)
 app.add_middleware(CrossSiteRequestBlocker)
+
+
+# The upload routes' bodies (files of any size) are read before any dependency runs, so the app-level authentication
+# would only refuse an unknown caller after the whole upload was spooled to disk. Check the caller first instead.
+_UPLOAD_PATHS = {"/files", "/containers", "/api/files", "/api/containers"}
+
+
+@app.middleware("http")
+async def authenticate_uploads_first(request: Request, call_next):
+    if request.method == "POST" and request.url.path in _UPLOAD_PATHS:
+        # The same authentication the route's dependency runs (honouring app.dependency_overrides, as it does)
+        authenticate = app.dependency_overrides.get(authenticator, authenticator)
+        try:
+            await run_in_threadpool(authenticate, request)
+            principal = request.state.principal
+        except HTTPException as e:
+            return JSONResponse({"detail": e.detail}, status_code=e.status_code, headers=e.headers)
+        if not principal.has(Permission.FILES_UPLOAD):
+            return JSONResponse({"detail": f"Missing permission: {Permission.FILES_UPLOAD.value}"}, status_code=403)
+    return await call_next(request)
 
 
 # Add timeout middleware for requests

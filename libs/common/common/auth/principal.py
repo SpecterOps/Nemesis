@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from common.auth.permissions import Permission
+from common.auth.permissions import REQUIRES_ALL_PROJECTS, Permission
 from common.auth.tokens import TokenKind
 
 
@@ -30,6 +30,9 @@ class Principal:
     active_project: str | None = None
 
     def has(self, permission: Permission) -> bool:
+        if permission in REQUIRES_ALL_PROJECTS and self.token_projects is not None:
+            # It reaches every project: a token limited to some must not use it
+            return False
         return permission.value in self.permissions
 
     @property

@@ -19,7 +19,7 @@ UID = UUID("00000000-0000-0000-0000-0000000000aa")
 CID = UUID("00000000-0000-0000-0000-0000000000c1")
 URL = "https://mcp.example.test/mcp"
 NEMESIS = "https://nemesis.example.test/"
-CALLBACK = "https://nemesis.example.test/api/connectors/oauth/callback"
+CALLBACK = "https://nemesis.example.test/api/connectors/oauth/callback/graph"
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 KEY = "k" * 40
 SERVER = oauth.ServerMetadata(
@@ -40,9 +40,12 @@ class Db(ScriptedDb):
 
 @pytest.fixture(autouse=True)
 def secrets_key(monkeypatch):
-    settings = SimpleNamespace(nemesis_secrets_key=KEY, nemesis_url=NEMESIS, connectors_proxy_url="")
+    settings = SimpleNamespace(
+        nemesis_secrets_key=KEY, nemesis_url=NEMESIS, connectors_proxy_url="", nemesis_allow_http_auth=False
+    )
     monkeypatch.setattr(sealing, "get_settings", lambda: settings)
     monkeypatch.setattr(routes, "get_settings", lambda: settings)
+    monkeypatch.setattr(service, "get_settings", lambda: settings)
     return settings
 
 
@@ -91,31 +94,56 @@ def test_creating_a_connector_seals_a_client_secret():
     db = Db([(CID,)], [connector_row()])
     service.create_connector(
         db, UID, name="graph", kind="mcp_oauth", url=URL, description="", enabled=True,
-        client_id="by-hand", client_secret="s3cret",
+        client_id="by-hand", client_secret="s3cret", issuer="https://auth.example.test/",
     )  # fmt: skip
     params = db.executed[0][1]
-    assert params[5].obj == {"client_id": "by-hand"}
+    assert params[5].obj == {"client_id": "by-hand", "issuer": "https://auth.example.test"}
     assert b"s3cret" not in params[6] and sealing.unseal(params[6]) == {"client_secret": "s3cret"}
 
 
 @pytest.mark.parametrize(
-    "kind, client_id, client_secret",
-    [("static_bearer", "x", None), ("static_bearer", None, "s"), ("mcp_oauth", None, "s")],
+    "kind, client_id, client_secret, issuer",
+    [
+        ("static_bearer", "x", None, None),
+        ("static_bearer", None, "s", None),
+        ("static_bearer", None, None, "https://auth.example.test"),
+        ("mcp_oauth", None, "s", None),
+        # A client registered by hand names where: otherwise the MCP server's metadata would decide
+        ("mcp_oauth", "x", "s", None),
+        ("mcp_oauth", None, None, "https://auth.example.test"),
+        # Its secret and the users' codes would cross the network in the clear
+        ("mcp_oauth", "x", "s", "http://auth.example.test"),
+    ],
 )
-def test_client_details_must_make_sense(kind, client_id, client_secret):
+def test_client_details_must_make_sense(kind, client_id, client_secret, issuer):
     with pytest.raises(HTTPException) as raised:
         service.create_connector(
             Db(), UID, name="graph", kind=kind, url=URL, description="", enabled=True,
-            client_id=client_id, client_secret=client_secret,
+            client_id=client_id, client_secret=client_secret, issuer=issuer,
         )  # fmt: skip
     assert raised.value.status_code == 422
+
+
+@pytest.mark.parametrize("kind", ["mcp_oauth", "static_bearer"])
+def test_a_connector_at_an_http_url_is_refused(kind, secrets_key):
+    def create():
+        service.create_connector(
+            Db([(CID,)], [connector_row(kind)]), UID, name="graph", kind=kind, url="http://mcp.example.test/mcp",
+            description="", enabled=True, client_id=None, client_secret=None, issuer=None,
+        )  # fmt: skip
+
+    with pytest.raises(HTTPException) as raised:
+        create()
+    assert raised.value.status_code == 422 and "https" in raised.value.detail
+    secrets_key.nemesis_allow_http_auth = True  # development
+    create()
 
 
 def test_a_taken_name_is_a_conflict():
     with pytest.raises(HTTPException) as raised:
         service.create_connector(
             Db(UniqueViolation("dup")), UID, name="graph", kind="static_bearer", url=URL, description="",
-            enabled=True, client_id=None, client_secret=None,
+            enabled=True, client_id=None, client_secret=None, issuer=None,
         )  # fmt: skip
     assert raised.value.status_code == 409
 
@@ -165,7 +193,7 @@ def server(monkeypatch):
 
 def test_the_first_connection_discovers_the_server_and_registers_once(server):
     db = Db([connector_row()], [(None, None)], [], [], [])
-    url, state = service.start_oauth(db, "http", UID, CID, CALLBACK)
+    url, state = service.start_oauth(db, "http", UID, CID, NEMESIS)
 
     server.discover.assert_called_once_with("http", URL)
     server.register.assert_called_once_with("http", SERVER, CALLBACK, "Nemesis")
@@ -179,37 +207,54 @@ def test_the_first_connection_discovers_the_server_and_registers_once(server):
 
 def test_later_connections_reuse_the_registered_client(server):
     db = Db([connector_row()], [(CLIENT, None)], [], [])
-    service.start_oauth(db, "http", UID, CID, CALLBACK)
+    service.start_oauth(db, "http", UID, CID, NEMESIS)
     server.discover.assert_not_called()
     server.register.assert_not_called()
 
 
 def test_a_client_registered_for_another_address_of_nemesis_is_registered_again(server):
     db = Db([connector_row()], [({**CLIENT, "redirect_uri": "https://old.example.test/cb"}, None)], [], [], [])
-    service.start_oauth(db, "http", UID, CID, CALLBACK)
+    service.start_oauth(db, "http", UID, CID, NEMESIS)
     server.register.assert_called_once()
 
 
 def test_a_client_id_set_by_the_administrator_is_used_without_registering(server):
-    db = Db([connector_row()], [({"client_id": "by-hand"}, None)], [], [], [])
-    url, _ = service.start_oauth(db, "http", UID, CID, CALLBACK)
+    db = Db([connector_row()], [({"client_id": "by-hand", "issuer": SERVER.issuer}, None)], [], [], [])
+    url, _ = service.start_oauth(db, "http", UID, CID, NEMESIS)
     server.register.assert_not_called()
     assert "client_id=by-hand" in url
     assert db.executed[2][1][0].obj["registered"] is False
+    assert db.executed[2][1][0].obj["issuer"] == SERVER.issuer
+
+
+def test_a_server_naming_another_authorization_server_than_the_hand_registered_client_is_refused(server):
+    """The MCP server's metadata must not send the administrator's client secret (and users' codes) elsewhere."""
+    db = Db([connector_row()], [({"client_id": "by-hand", "issuer": "https://login.example.test"}, None)])
+    with pytest.raises(HTTPException) as raised:
+        service.start_oauth(db, "http", UID, CID, NEMESIS)
+    assert raised.value.status_code == 502 and "login.example.test" in raised.value.detail
+    assert len(db.executed) == 2  # nothing stored
+
+
+def test_each_connector_has_its_own_callback(server):
+    db = Db([connector_row()], [(None, None)], [], [], [])
+    url, _ = service.start_oauth(db, "http", UID, CID, NEMESIS)
+    server.register.assert_called_once_with("http", SERVER, CALLBACK, "Nemesis")
+    assert service.redirect_uri(NEMESIS, "other") != CALLBACK
 
 
 def test_a_server_that_cannot_be_used_is_a_bad_gateway_and_stores_nothing(server):
     server.discover.side_effect = oauth.OAuthError("No authorization server metadata was found")
     db = Db([connector_row()], [(None, None)])
     with pytest.raises(HTTPException) as raised:
-        service.start_oauth(db, "http", UID, CID, CALLBACK)
+        service.start_oauth(db, "http", UID, CID, NEMESIS)
     assert raised.value.status_code == 502 and len(db.executed) == 2
 
 
 def test_connecting_is_refused_before_the_user_is_sent_away_when_nothing_could_be_stored(server, secrets_key):
     secrets_key.nemesis_secrets_key = ""
     with pytest.raises(HTTPException) as raised:
-        service.start_oauth(Db([connector_row()]), "http", UID, CID, CALLBACK)
+        service.start_oauth(Db([connector_row()]), "http", UID, CID, NEMESIS)
     assert raised.value.status_code == 503
     server.discover.assert_not_called()
 
@@ -229,7 +274,18 @@ def test_an_unknown_or_expired_state_gives_nothing(rows):
 def test_completing_redeems_the_code_and_stores_the_tokens_sealed(server):
     server.exchange_code.return_value = oauth.TokenSet("at-1", "rt-1", 2_000_000_000.0)
     db = Db([("graph", CLIENT, None)], [])
-    assert service.complete_oauth(db, "http", (UID, CID, "the-verifier"), code="the-code", callback=CALLBACK) == "graph"
+    assert (
+        service.complete_oauth(
+            db,
+            "http",
+            (UID, CID, "the-verifier"),
+            code="the-code",
+            iss=None,
+            connector_name="graph",
+            nemesis_url=NEMESIS,
+        )
+        == "graph"
+    )
 
     server.exchange_code.assert_called_once_with("http", SERVER, "client-1", "the-code", CALLBACK, "the-verifier", None)
     user_id, connector_id, blob = db.executed[1][1]
@@ -240,8 +296,32 @@ def test_completing_redeems_the_code_and_stores_the_tokens_sealed(server):
 
 def test_completing_fails_when_the_connector_or_user_is_gone(server):
     with pytest.raises(service.ConnectFailed) as raised:
-        service.complete_oauth(Db([]), "http", (UID, CID, "v"), code="c", callback=CALLBACK)
+        service.complete_oauth(
+            Db([]), "http", (UID, CID, "v"), code="c", iss=None, connector_name="graph", nemesis_url=NEMESIS
+        )
     assert raised.value.reason == "unavailable"
+    server.exchange_code.assert_not_called()
+
+
+def test_a_code_that_came_back_to_another_connectors_callback_is_not_redeemed(server):
+    """The state was issued for "graph": a code arriving at "evil"'s callback is not taken to graph's token endpoint."""
+    with pytest.raises(service.ConnectFailed) as raised:
+        service.complete_oauth(
+            Db([("graph", CLIENT, None)]), "http", (UID, CID, "v"), code="c", iss=None, connector_name="evil",
+            nemesis_url=NEMESIS,
+        )  # fmt: skip
+    assert raised.value.reason == "expired"
+    server.exchange_code.assert_not_called()
+
+
+def test_a_code_from_another_authorization_server_is_not_redeemed(server):
+    server.check_callback_issuer.side_effect = oauth.check_callback_issuer
+    with pytest.raises(service.ConnectFailed) as raised:
+        service.complete_oauth(
+            Db([("graph", CLIENT, None)]), "http", (UID, CID, "v"), code="c", iss="https://evil.example.test",
+            connector_name="graph", nemesis_url=NEMESIS,
+        )  # fmt: skip
+    assert raised.value.reason == "failed"
     server.exchange_code.assert_not_called()
 
 
@@ -249,7 +329,9 @@ def test_completing_fails_when_the_server_refuses_the_code(server):
     server.exchange_code.side_effect = oauth.OAuthError("invalid_grant")
     db = Db([("graph", CLIENT, None)])
     with pytest.raises(service.ConnectFailed) as raised:
-        service.complete_oauth(db, "http", (UID, CID, "v"), code="c", callback=CALLBACK)
+        service.complete_oauth(
+            db, "http", (UID, CID, "v"), code="c", iss=None, connector_name="graph", nemesis_url=NEMESIS
+        )
     assert raised.value.reason == "failed" and len(db.executed) == 1
 
 
@@ -324,10 +406,11 @@ def test_nothing_is_used_for_a_connection_that_is_not_there(server):
 def steps(monkeypatch):
     """The service behind the routes, replaced."""
     fake = MagicMock()
-    fake.LOGIN_TTL, fake.ConnectFailed, fake.redirect_uri = (
+    fake.LOGIN_TTL, fake.ConnectFailed, fake.redirect_uri, fake.CALLBACK_PATH = (
         service.LOGIN_TTL,
         service.ConnectFailed,
         service.redirect_uri,
+        service.CALLBACK_PATH,
     )
     connector = {
         "id": CID, "name": "graph", "kind": "mcp_oauth", "url": URL, "description": "", "enabled": True,
@@ -423,18 +506,19 @@ def test_connecting_with_oauth_returns_where_to_go_and_remembers_the_state_in_a_
         "connected": False,
         "authorization_url": "https://auth.example.test/authorize?state=the-state",
     }
-    assert steps.start_oauth.call_args.args[2:] == (MANAGER.user_id, CID, CALLBACK)
+    assert steps.start_oauth.call_args.args[2:] == (MANAGER.user_id, CID, NEMESIS)
     cookie = response.headers["set-cookie"]
     assert cookie.startswith(f"{routes.STATE_COOKIE}=the-state;")
-    assert "HttpOnly" in cookie and "Secure" in cookie and "Path=/api/connectors/oauth" in cookie
+    # Sent to every connector's callback (each has its own)
+    assert "HttpOnly" in cookie and "Secure" in cookie and "Path=/api/connectors/oauth/callback;" in cookie
     assert response.headers["cache-control"] == "no-store"
 
 
-def callback(test_client, query, cookie="the-state"):
+def callback(test_client, query, cookie="the-state", name="graph"):
     test_client.cookies.clear()
     headers = {"Cookie": f"{routes.STATE_COOKIE}={cookie}"} if cookie else {}
     with signed_in_as(None):  # the browser arrives without a token
-        return test_client.get(f"/connectors/oauth/callback?{query}", headers=headers, follow_redirects=False)
+        return test_client.get(f"/connectors/oauth/callback/{name}?{query}", headers=headers, follow_redirects=False)
 
 
 def test_the_callback_completes_the_connection_and_returns_to_the_account_page(test_client, steps):
@@ -444,7 +528,17 @@ def test_the_callback_completes_the_connection_and_returns_to_the_account_page(t
     assert response.headers["referrer-policy"] == "no-referrer"
     assert f'{routes.STATE_COOKIE}=""' in response.headers["set-cookie"]
     assert steps.complete_oauth.call_args.args[2] == (UID, CID, "the-verifier")
-    assert steps.complete_oauth.call_args.kwargs == {"code": "the-code", "callback": CALLBACK}
+    assert steps.complete_oauth.call_args.kwargs == {
+        "code": "the-code",
+        "iss": None,
+        "connector_name": "graph",
+        "nemesis_url": NEMESIS,
+    }
+
+
+def test_the_callback_passes_on_the_issuer_the_server_named(test_client, steps):
+    callback(test_client, "state=the-state&code=the-code&iss=https%3A%2F%2Fauth.example.test", name="graph")
+    assert steps.complete_oauth.call_args.kwargs["iss"] == "https://auth.example.test"
 
 
 @pytest.mark.parametrize("cookie", [None, "another-state"])

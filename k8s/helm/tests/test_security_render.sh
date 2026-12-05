@@ -172,7 +172,7 @@ check("operations sign-in forwards only what web-api needs",
       ops_mw["forwardAuth"]["authRequestHeaders"] == ["Cookie", "Authorization", "Accept", "Sec-Fetch-Mode"])
 check("operations sign-in returns no headers to the backends", "authResponseHeaders" not in ops_mw["forwardAuth"])
 
-ops_paths = ("/hasura", "/rabbitmq", "/grafana", "/llm", "/phoenix")
+ops_paths = ("/rabbitmq", "/grafana", "/llm", "/phoenix")
 for p in ops_paths:
     r = next(r for r in routes if r["match"] == f"PathPrefix(`{p}`)")
     check(f"{p} needs the operations sign-in first", mw_names(r)[:1] and mw_names(r)[0] in SIGN_INS)
@@ -180,6 +180,11 @@ check("no route for /prometheus, /jaeger, /tempo or /jupyter (Grafana shows metr
       not [r for r in routes if any(p in r["match"] for p in ("/prometheus", "/jaeger", "/tempo", "/jupyter"))])
 check("no basic auth middleware anywhere", not [d for d in default if d["kind"] == "Middleware" and "basicAuth" in d["spec"]])
 check("no basic auth users secret", not [d for d in default if d["kind"] == "Secret" and "basic-auth" in d["metadata"]["name"]])
+# Grafana's anonymous Editor can read a data source's stored URL from its API: no database credentials may reach it
+grafana_docs = [d for d in default if "grafana" in d["metadata"]["name"] and d["kind"] in ("ConfigMap", "Deployment")]
+grafana_text = json.dumps(grafana_docs)
+check("Grafana gets no database password", grafana_docs and secrets["POSTGRES_PASSWORD"] not in grafana_text)
+check("Grafana has no Postgres data source", '"type: postgres' not in grafana_text and "POSTGRES_CONNECTION_STRING" not in grafana_text)
 
 rmq_routes = [r for r in routes if "/rabbitmq" in r["match"]]
 rmq = route("PathPrefix(`/rabbitmq`)")
@@ -206,12 +211,16 @@ check("no RabbitMQ UI gate cookie machinery",
 
 # Nemesis itself is not behind the operations sign-in (users sign in to Nemesis; web-api and Hasura check every
 # request); the operations tools are
-ui, api, graphql, hasura_admin = (
-    next(r for r in routes if r["match"] == f"PathPrefix(`{p}`)") for p in ("/", "/api", "/hasura/v1/graphql", "/hasura"))
+ui, api, graphql = (
+    next(r for r in routes if r["match"] == f"PathPrefix(`{p}`)") for p in ("/", "/api", "/hasura/v1/graphql"))
 check("the UI, the API and the GraphQL endpoint have no operations sign-in",
       all(OPS not in mw_names(r) for r in (ui, api, graphql)))
-check("the rest of Hasura (console, metadata API) needs the operations sign-in",
-      mw_names(hasura_admin) == [OPS, "nemesis-strip-hasura"] and graphql["priority"] > hasura_admin["priority"])
+# The console and the metadata API need the admin secret, which also works on the GraphQL endpoint and never expires:
+# nobody but the services may hold it, so they have neither a route nor (for the console) Hasura's own switch
+check("nothing of Hasura but the GraphQL endpoint is routed",
+      [r["match"] for r in routes if "/hasura" in r["match"]] == ["PathPrefix(`/hasura/v1/graphql`)"])
+check("Hasura's console is off",
+      container_env(find(default, "Deployment", "hasura"), "hasura")["HASURA_GRAPHQL_ENABLE_CONSOLE"]["value"] == "false")
 check("every other route needs the operations sign-in",
       all(SIGN_INS & set(mw_names(r)) for r in routes if r not in (ui, api, graphql) and "Sec-Fetch-Site" not in r["match"]))
 check("the MCP endpoint is not routed", not [r for r in routes if "/mcp" in r["match"]])
