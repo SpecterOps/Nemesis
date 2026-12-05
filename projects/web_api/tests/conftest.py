@@ -4,6 +4,7 @@ Patches are applied at module level to prevent web_api.main from connecting
 to real services (Dapr, S3 storage, PostgreSQL) during import.
 """
 
+import os
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -11,8 +12,8 @@ import pytest
 
 # --- Module-level patches ---
 # These must be applied BEFORE web_api.main is imported, because it
-# instantiates StorageS3() and LargeContainerProcessor() at module scope,
-# both of which use DaprClient to fetch secrets.
+# instantiates StorageS3() and LargeContainerProcessor() at module scope, and
+# reads secrets through DaprClient.
 
 
 def _fake_get_secret(store_name, key):
@@ -29,6 +30,10 @@ _mock_dapr_client.get_secret = _fake_get_secret
 
 _mock_minio_client = MagicMock()
 _mock_minio_client.bucket_exists.return_value = True
+
+# The service's own S3 keys, which StorageS3 reads from the environment
+os.environ.setdefault("S3_ACCESS_KEY", "test")
+os.environ.setdefault("S3_SECRET_KEY", "test")
 
 # Patch DaprClient and Minio before web_api.main loads
 _dapr_patch = patch("dapr.clients.DaprClient", return_value=_mock_dapr_client)

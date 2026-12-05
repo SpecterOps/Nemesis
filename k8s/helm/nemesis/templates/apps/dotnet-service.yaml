@@ -38,7 +38,7 @@ spec:
             {{- include "nemesis.daprApiTokenEnv" . | nindent 12 }}
             - name: DAPR_HTTP_PORT
               value: "3500"
-            {{- include "nemesis.s3Env" . | nindent 12 }}
+            {{- include "nemesis.s3Env" (dict "context" . "service" "dotnet") | nindent 12 }}
           readinessProbe:
             httpGet:
               path: /health

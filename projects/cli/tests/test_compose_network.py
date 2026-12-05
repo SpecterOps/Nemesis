@@ -231,12 +231,13 @@ def test_gotenberg_is_hardened():
     assert "curl" in svc["healthcheck"]["test"]
 
 
-def test_gotenberg_sidecar_needs_no_scheduler_or_collector():
+def test_gotenberg_sidecar_needs_no_scheduler_or_collector_only_sentry():
     services = _services()
     assert services["gotenberg-dapr"]["network_mode"] == "service:gotenberg"
     command = services["gotenberg-dapr"]["command"]
     assert "--scheduler-host-address" not in command
-    assert set(services["gotenberg-dapr"].get("depends_on", {})) == {"gotenberg"}
+    # Sentry signs its mTLS certificate
+    assert set(services["gotenberg-dapr"].get("depends_on", {})) == {"gotenberg", "sentry"}
     config = yaml.safe_load((REPO / "infra/dapr/configuration/gotenberg.yaml").read_text())
     assert "tracing" not in config["spec"]
 
@@ -328,6 +329,9 @@ def test_dapr_invocation_and_scheduler_share_a_network():
         command = services[sidecar]["command"]
         if "--scheduler-host-address" in command:
             assert _effective_nets(sidecar, services) & _nets(services["scheduler"]), app
+        # Its certificate comes from Sentry
+        assert _effective_nets(sidecar, services) & _nets(services["sentry"]), app
+    assert _nets(services["scheduler"]) & _nets(services["sentry"])
 
 
 def test_dapr_resolves_app_ids_through_docker_dns():
@@ -563,8 +567,29 @@ def test_seaweedfs_and_the_scheduler_stay_reachable_on_any_network():
     network) instead of its service name."""
     root = Path(__file__).resolve().parents[3]
     compose_text = (root / "compose.yaml").read_text()
-    assert "command: server -ip.bind=0.0.0.0 " in compose_text
+    flags = _seaweedfs_flags(compose_text)
+    assert flags["-s3.ip.bind"] == flags["-metricsIp"] == "0.0.0.0"
     assert '"--override-broadcast-host-port",\n        "scheduler:50007",' in compose_text
+
+
+def _seaweedfs_flags(compose_text: str) -> dict[str, str]:
+    import yaml
+
+    command = yaml.safe_load(compose_text)["services"]["seaweedfs"]["command"].split()
+    assert command[0] == "server"
+    return dict(arg.split("=", 1) if "=" in arg else (arg, "") for arg in command[1:])
+
+
+def test_seaweedfs_serves_only_s3_and_metrics_on_the_network():
+    """The master, volume and filer servers have no authentication (the filer lists and serves every object): they
+    listen on loopback only, and the Iceberg and Lance catalogs are off. S3 checks every request's signature."""
+    root = Path(__file__).resolve().parents[3]
+    flags = _seaweedfs_flags((root / "compose.yaml").read_text())
+    assert flags["-ip"] == flags["-ip.bind"] == "127.0.0.1"
+    assert flags["-s3.port.iceberg"] == flags["-s3.port.lance"] == "0"
+    assert flags["-s3.port"] == "8333" and flags["-metricsPort"] == "9324"
+    assert not {"-iam", "-webdav", "-sftp", "-admin"} & set(flags)
+    assert not [f for f in flags if f.endswith(".ip.bind") and f != "-s3.ip.bind"]
 
 
 def test_the_default_symbols_allowlist_is_the_same_everywhere():

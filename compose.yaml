@@ -14,7 +14,8 @@ x-logging: &logging-config
 # and no published ports. Only Traefik (its published port) and egress-proxy (its way out) are also on `edge`, the one
 # network routed off the host. Nothing else reaches the internet, except through egress-proxy, which authenticates each
 # client role and allows only the destinations configured for it. Inside the host, the services are kept apart by their
-# own authentication (Dapr API token, database/broker/S3 credentials) and Gotenberg's hardening, not by networks.
+# own authentication (Dapr API token, database/broker/S3 credentials) and Gotenberg's hardening, not by networks. The
+# Dapr sidecars call each other over mTLS: Sentry signs each one's certificate for its own app ID only (sentry below).
 networks:
   # Traefik and egress-proxy only: Docker publishes ports only from a non-internal network
   edge: {}
@@ -25,7 +26,7 @@ networks:
 # Egress proxy clients (egress-proxy below): one user per role, its password generated in .env by nemesis-ctl.
 # NO_PROXY keeps loopback (each app's Dapr sidecar, gRPC included) and every Nemesis service off the proxy.
 x-egress-proxy:
-  no-proxy: &egress-no-proxy "localhost,127.0.0.1,::1,egress-proxy,web-api,file-enrichment,document-conversion,titus-scanner,dotnet-service,decompiler-service,alerting,housekeeping,gotenberg,frontend,agents,litellm,phoenix,hasura,postgres,pgbouncer,rabbitmq,seaweedfs,scheduler,traefik,otel-collector,tempo,loki,alloy,grafana,prometheus,postgres-exporter"
+  no-proxy: &egress-no-proxy "localhost,127.0.0.1,::1,egress-proxy,web-api,file-enrichment,document-conversion,titus-scanner,dotnet-service,decompiler-service,alerting,housekeeping,gotenberg,frontend,agents,litellm,phoenix,hasura,postgres,pgbouncer,rabbitmq,seaweedfs,scheduler,sentry,traefik,otel-collector,tempo,loki,alloy,grafana,prometheus,postgres-exporter"
   llm: &egress-proxy-llm "http://llm:${EGRESS_PROXY_LLM_PASSWORD_URLENC:-${EGRESS_PROXY_LLM_PASSWORD:?EGRESS_PROXY_LLM_PASSWORD must be set}}@egress-proxy:3128"
   alerting: &egress-proxy-alerting "http://alerting:${EGRESS_PROXY_ALERTING_PASSWORD_URLENC:-${EGRESS_PROXY_ALERTING_PASSWORD:?EGRESS_PROXY_ALERTING_PASSWORD must be set}}@egress-proxy:3128"
   symbols: &egress-proxy-symbols "http://symbols:${EGRESS_PROXY_SYMBOLS_PASSWORD_URLENC:-${EGRESS_PROXY_SYMBOLS_PASSWORD:?EGRESS_PROXY_SYMBOLS_PASSWORD must be set}}@egress-proxy:3128"
@@ -66,8 +67,9 @@ services:
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
-      # What the sidecar presents on the calls it makes to this app (pub/sub deliveries); other callers sign in
-      - APP_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # What the sidecar presents on the calls it makes to this app (pub/sub deliveries); other callers sign in. Its
+      # own secret, held by web-api and its sidecar only: the other apps hold DAPR_API_TOKEN
+      - APP_API_TOKEN=${DAPR_APP_API_TOKEN:?DAPR_APP_API_TOKEN must be set}
       # Signing in (env.example): the bootstrap admin account, password sign-in, how long a sign-in lasts
       - NEMESIS_USER=${NEMESIS_USER:?NEMESIS_USER must be set}
       - NEMESIS_PASSWORD=${NEMESIS_PASSWORD:?NEMESIS_PASSWORD must be set}
@@ -98,6 +100,9 @@ services:
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY_WEB_API:-}
+      - S3_SECRET_KEY=${S3_SECRET_KEY_WEB_API:-}
       - S3_REGION=${S3_REGION:?S3_REGION must be set}
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
       - S3_PROXY_URL=${S3_PROXY_URL:-}
@@ -125,6 +130,11 @@ services:
     command:
       [
         "./daprd",
+        # Sidecar-to-sidecar calls over mTLS, with a certificate from Sentry for this app ID only (it holds
+        # this app's token): the callee knows which app called
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
@@ -155,6 +165,7 @@ services:
         "5",
       ]
     volumes:
+      - ./infra/dapr/pki/web-api.token:/dapr/sentry-token:ro
       - ./infra/dapr/components/pubsub/decompiler.yaml:/dapr/components/decompiler.yaml:ro
       - ./infra/dapr/components/pubsub/files.yaml:/dapr/components/files.yaml:ro
       - ./infra/dapr/components/pubsub/workflow_monitor.yaml:/dapr/components/workflow_monitor.yaml:ro
@@ -164,10 +175,12 @@ services:
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # Sentry's root certificate (nemesis-ctl sets it from infra/dapr/pki/ca.crt) and the token that proves this
+      # sidecar's app ID to Sentry (infra/dapr/pki, made per deployment by nemesis-ctl)
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       # Sent to web-api with every call the sidecar makes to it; web-api refuses its internal routes without it
-      - APP_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
+      - APP_API_TOKEN=${DAPR_APP_API_TOKEN:?DAPR_APP_API_TOKEN must be set}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
@@ -178,6 +191,7 @@ services:
       - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
       - RABBITMQ_USER=${RABBITMQ_USER:?RABBITMQ_USER must be set}
     depends_on:
+      sentry: { condition: service_started }
       web-api: { condition: service_started }
       scheduler: { condition: service_started }
       rabbitmq: { condition: service_healthy }
@@ -196,12 +210,13 @@ services:
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY_TITUS:-}
+      - S3_SECRET_KEY=${S3_SECRET_KEY_TITUS:-}
       - S3_REGION=${S3_REGION:?S3_REGION must be set}
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
       - S3_PROXY_URL=${S3_PROXY_URL:-}
       - DAPR_HTTP_PORT=3513
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
       - LOG_LEVEL=info
       - SNIPPET_LENGTH=${SNIPPET_LENGTH:?SNIPPET_LENGTH must be set} # context length around any Titus matches
       - MAX_CONCURRENT_FILES=${TITUS_MAX_CONCURRENT_FILES:?TITUS_MAX_CONCURRENT_FILES must be set} # maximum number of concurrent files to scan
@@ -236,6 +251,10 @@ services:
     command:
       [
         "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
@@ -268,13 +287,17 @@ services:
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     volumes:
+      - ./infra/dapr/pki/titus-scanner.token:/dapr/sentry-token:ro
       - ./infra/dapr/components/pubsub/titus.yaml:/dapr/components/titus.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
       - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
       - ./infra/dapr/configuration/general_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
-    depends_on: [titus-scanner]
+    depends_on: [titus-scanner, sentry]
     network_mode: "service:titus-scanner"
 
   dotnet-service:
@@ -296,6 +319,9 @@ services:
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY_DOTNET:-}
+      - S3_SECRET_KEY=${S3_SECRET_KEY_DOTNET:-}
       - S3_REGION=${S3_REGION:?S3_REGION must be set}
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
       - S3_PROXY_URL=${S3_PROXY_URL:-}
@@ -303,8 +329,6 @@ services:
       - DAPR_PORT=3514
       - DAPR_HTTP_ENDPOINT=http://127.0.0.1:3514
       - DAPR_GRPC_ENDPOINT=http://127.0.0.1:50014
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
       - ASPNETCORE_URLS=http://0.0.0.0:5000
     expose:
       - "5000"
@@ -314,6 +338,10 @@ services:
     command:
       [
         "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
@@ -348,13 +376,17 @@ services:
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     volumes:
+      - ./infra/dapr/pki/dotnet-service.token:/dapr/sentry-token:ro
       - ./infra/dapr/components/pubsub/dotnet.yaml:/dapr/components/dotnet.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
       - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
       - ./infra/dapr/configuration/general_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
-    depends_on: [dotnet-service]
+    depends_on: [dotnet-service, sentry]
     network_mode: "service:dotnet-service"
 
   # On-demand decompilation (the Decompile button): resolves PDBs from the symbol stores (through egress-proxy, role
@@ -379,6 +411,9 @@ services:
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       STORAGE_BACKEND: ${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       S3_ENDPOINT: ${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY_DECOMPILER:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY_DECOMPILER:-}
       S3_REGION: ${S3_REGION:?S3_REGION must be set}
       S3_BUCKET: ${S3_BUCKET:?S3_BUCKET must be set}
       S3_PROXY_URL: ${S3_PROXY_URL:-}
@@ -416,6 +451,10 @@ services:
     command:
       [
         "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         "--dapr-listen-addresses",
         "127.0.0.1",
         "--dapr-internal-grpc-port",
@@ -442,8 +481,9 @@ services:
       ]
     environment:
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       - POSTGRES_HOST=${POSTGRES_HOST:?POSTGRES_HOST must be set}
@@ -452,11 +492,12 @@ services:
       - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     volumes:
+      - ./infra/dapr/pki/decompiler-service.token:/dapr/sentry-token:ro
       - ./infra/dapr/components/pubsub/decompiler.yaml:/dapr/components/decompiler.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
       - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
       - ./infra/dapr/configuration/decompiler_service_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
-    depends_on: [decompiler-service]
+    depends_on: [decompiler-service, sentry]
     network_mode: "service:decompiler-service"
 
   file-enrichment: &file-enrichment-template
@@ -476,6 +517,9 @@ services:
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       STORAGE_BACKEND: ${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       S3_ENDPOINT: ${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY_FILE_ENRICHMENT:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY_FILE_ENRICHMENT:-}
       S3_REGION: ${S3_REGION:?S3_REGION must be set}
       S3_BUCKET: ${S3_BUCKET:?S3_BUCKET must be set}
       S3_PROXY_URL: ${S3_PROXY_URL:-}
@@ -508,6 +552,10 @@ services:
     command:
       [
         "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
@@ -538,6 +586,8 @@ services:
         "5",
       ]
     volumes: &file-enrichment-dapr-volumes
+      - ./infra/dapr/pki/file-enrichment.token:/dapr/sentry-token:ro
+      - ./infra/dapr/components/workflow_access.yaml:/dapr/components/workflow_access.yaml:ro
       - ./infra/dapr/components/pubsub/alerting.yaml:/dapr/components/alerting.yaml:ro
       - ./infra/dapr/components/pubsub/decompiler.yaml:/dapr/components/decompiler.yaml:ro
       - ./infra/dapr/components/pubsub/document_conversion.yaml:/dapr/components/document_conversion.yaml:ro
@@ -553,6 +603,9 @@ services:
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       DAPR_API_TOKEN: ${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      DAPR_TRUST_ANCHORS: ${DAPR_TRUST_ANCHORS:-}
+      DAPR_SENTRY_TOKEN_FILE: /dapr/sentry-token
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
@@ -562,9 +615,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
       POSTGRES_PARAMETERS: ${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
       RABBITMQ_CONNECTION_STRING: amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
-      S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
     depends_on: &file-enrichment-dapr-depends-on
+      sentry: { condition: service_started }
       file-enrichment: { condition: service_started }
       scheduler: { condition: service_started }
       rabbitmq: { condition: service_healthy }
@@ -578,6 +630,7 @@ services:
   # file-enrichment-1-dapr:
   #   <<: *file-enrichment-dapr-template
   #   depends_on:
+  #     sentry: { condition: service_started }
   #     file-enrichment-1: { condition: service_started }
   #     scheduler: { condition: service_started }
   #     rabbitmq: { condition: service_healthy }
@@ -591,6 +644,7 @@ services:
   # file-enrichment-2-dapr:
   #   <<: *file-enrichment-dapr-template
   #   depends_on:
+  #     sentry: { condition: service_started }
   #     file-enrichment-2: { condition: service_started }
   #     scheduler: { condition: service_started }
   #     rabbitmq: { condition: service_healthy }
@@ -604,6 +658,7 @@ services:
   # file-enrichment-3-dapr:
   #   <<: *file-enrichment-dapr-template
   #   depends_on:
+  #     sentry: { condition: service_started }
   #     file-enrichment-3: { condition: service_started }
   #     scheduler: { condition: service_started }
   #     rabbitmq: { condition: service_healthy }
@@ -659,6 +714,10 @@ services:
     command:
       [
         "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
@@ -689,6 +748,7 @@ services:
         "5",
       ]
     volumes:
+      - ./infra/dapr/pki/alerting.token:/dapr/sentry-token:ro
       - ./infra/dapr/components/pubsub/alerting.yaml:/dapr/components/alerting.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
       - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
@@ -696,9 +756,13 @@ services:
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
       - HASURA_ADMIN_SECRET=${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set}
     depends_on:
+      sentry: { condition: service_started }
       alerting: { condition: service_started }
       scheduler: { condition: service_started }
       rabbitmq: { condition: service_healthy }
@@ -713,6 +777,9 @@ services:
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY_HOUSEKEEPING:-}
+      - S3_SECRET_KEY=${S3_SECRET_KEY_HOUSEKEEPING:-}
       - S3_REGION=${S3_REGION:?S3_REGION must be set}
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
       - S3_PROXY_URL=${S3_PROXY_URL:-}
@@ -734,6 +801,10 @@ services:
     command:
       [
         "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
@@ -764,6 +835,8 @@ services:
         "5",
       ]
     volumes:
+      - ./infra/dapr/pki/housekeeping.token:/dapr/sentry-token:ro
+      - ./infra/dapr/components/workflow_access.yaml:/dapr/components/workflow_access.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
       - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
       - ./infra/dapr/components/workflowstate.yaml:/dapr/components/workflowstate.yaml:ro
@@ -771,8 +844,9 @@ services:
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
@@ -782,6 +856,7 @@ services:
       - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
       - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
     depends_on:
+      sentry: { condition: service_started }
       housekeeping: { condition: service_started }
       scheduler: { condition: service_started }
       rabbitmq: { condition: service_healthy }
@@ -798,6 +873,9 @@ services:
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY_DOCUMENT_CONVERSION:-}
+      - S3_SECRET_KEY=${S3_SECRET_KEY_DOCUMENT_CONVERSION:-}
       - S3_REGION=${S3_REGION:?S3_REGION must be set}
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
       - S3_PROXY_URL=${S3_PROXY_URL:-}
@@ -831,6 +909,10 @@ services:
     command:
       [
         "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
@@ -861,6 +943,8 @@ services:
         "5",
       ]
     volumes:
+      - ./infra/dapr/pki/document-conversion.token:/dapr/sentry-token:ro
+      - ./infra/dapr/components/workflow_access.yaml:/dapr/components/workflow_access.yaml:ro
       - ./infra/dapr/components/pubsub/document_conversion.yaml:/dapr/components/document_conversion.yaml:ro
       - ./infra/dapr/components/pubsub/files.yaml:/dapr/components/files.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
@@ -870,8 +954,9 @@ services:
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
@@ -882,6 +967,7 @@ services:
       - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     depends_on:
+      sentry: { condition: service_started }
       document-conversion: { condition: service_started }
       scheduler: { condition: service_started }
       rabbitmq: { condition: service_healthy }
@@ -953,6 +1039,10 @@ services:
     command:
       [
         "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
@@ -982,12 +1072,17 @@ services:
         "5",
       ]
     volumes:
+      - ./infra/dapr/pki/gotenberg.token:/dapr/sentry-token:ro
       - ./infra/dapr/configuration/gotenberg.yaml:/dapr/configuration/config.yaml:ro
       - empty:/dapr/components:ro
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
     depends_on:
+      sentry: { condition: service_started }
       gotenberg: { condition: service_started }
     network_mode: "service:gotenberg"
 
@@ -1002,17 +1097,20 @@ services:
     image: chrislusf/seaweedfs:4.55
     networks: [internal]
     environment:
+      # The admin identity (only seaweedfs-init uses it); the entrypoint derives each service's own from them
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
       S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
+      S3_BUCKET: ${S3_BUCKET:?S3_BUCKET must be set}
     volumes:
       - seaweedfs_data:/data
       - ./infra/seaweedfs/entrypoint.sh:/entrypoint.sh:ro
     entrypoint: ["/entrypoint.sh"]
+    # Only S3 (8333, which checks every request's signature; its gRPC port 18333 serves admin calls only to local
+    # clients) and the metrics (9324) listen on the network: the master, volume and filer servers, which have no
+    # authentication of their own, listen on loopback, and the Iceberg and Lance catalogs are off.
     # 1 GB volumes: -volume.max=0 sizes the volume count from free disk / volume size, and each bucket
     # (collection) needs its own volume, so the 30 GB default left too few volumes on smaller disks
-    # -ip.bind: listen on every address, not only the one it detects, so it stays reachable if it is ever put on more
-    # than one network
-    command: server -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json -master.port=9333 -master.volumeSizeLimitMB=1024 -volume.port=8080 -volume.max=0 -metricsPort=9324 -dir=/data
+    command: server -ip=127.0.0.1 -ip.bind=127.0.0.1 -s3 -s3.ip.bind=0.0.0.0 -s3.port=8333 -s3.port.iceberg=0 -s3.port.lance=0 -s3.config=/etc/seaweedfs/s3.json -metricsIp=0.0.0.0 -metricsPort=9324 -master.port=9333 -master.volumeSizeLimitMB=1024 -volume.port=8080 -volume.max=0 -dir=/data
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8333/status"]
       interval: 30s
@@ -1247,15 +1345,58 @@ services:
         "--override-broadcast-host-port",
         "scheduler:50007",
         "--etcd-data-dir=/data",
+        # mTLS with the sidecars, with a certificate from Sentry (the token in infra/dapr/pki proves its identity)
+        "--tls-enabled",
+        "--sentry-address",
+        "sentry:50001",
+        "--trust-anchors-file",
+        "/dapr/ca.crt",
         "--enable-metrics",
         "--log-level",
         "${DAPR_LOG_LEVEL:?DAPR_LOG_LEVEL must be set}",
       ]
+    environment:
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
+      # Not read (the root certificate comes from the file): a new one recreates the Scheduler
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
     depends_on:
       postgres: { condition: service_healthy }
       scheduler-init: { condition: service_completed_successfully }
+      sentry: { condition: service_started }
     volumes:
       - scheduler_data:/data
+      - ./infra/dapr/pki/ca.crt:/dapr/ca.crt:ro
+      - ./infra/dapr/pki/dapr-scheduler.token:/dapr/sentry-token:ro
+
+  # Dapr's certificate authority. It signs a sidecar's certificate only for the app ID whose token the sidecar
+  # presents (the jwks validator, infra/dapr/sentry/config.yaml): each sidecar mounts its own token from
+  # infra/dapr/pki, which nemesis-ctl makes per deployment with the CA. So no container can get another app's
+  # certificate, and the app ID a sidecar-to-sidecar call carries, which the workflow access policy checks
+  # (infra/dapr/components/workflow_access.yaml), is proven by the caller's certificate.
+  sentry:
+    logging: *logging-config
+    image: "daprio/sentry:1.19.3"
+    networks: [internal]
+    command:
+      [
+        "./sentry",
+        "--issuer-credentials",
+        "/var/run/dapr/credentials",
+        "--config",
+        "/dapr/config.yaml",
+        "--enable-metrics",
+        "--log-level",
+        "${DAPR_LOG_LEVEL:?DAPR_LOG_LEVEL must be set}",
+      ]
+    environment:
+      # Not read (the root certificate comes from the file): a new one recreates Sentry
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+    volumes:
+      - ./infra/dapr/pki/ca.crt:/var/run/dapr/credentials/ca.crt:ro
+      - ./infra/dapr/pki/issuer.crt:/var/run/dapr/credentials/issuer.crt:ro
+      - ./infra/dapr/pki/issuer.key:/var/run/dapr/credentials/issuer.key:ro
+      - ./infra/dapr/pki/jwks.json:/var/run/dapr/credentials/jwks.json:ro
+      - ./infra/dapr/sentry/config.yaml:/dapr/config.yaml:ro
 
   # The only way out to the internet (docs/network.md): an authenticated HTTP forward proxy (CONNECT for HTTPS, no
   # TLS interception). Each client role (llm, alerting, titus, symbols, sso, connectors) has its own user and may only reach the
@@ -1464,6 +1605,9 @@ services:
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY_AGENTS:-}
+      - S3_SECRET_KEY=${S3_SECRET_KEY_AGENTS:-}
       - S3_REGION=${S3_REGION:?S3_REGION must be set}
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
       - S3_PROXY_URL=${S3_PROXY_URL:-}
@@ -1504,6 +1648,10 @@ services:
     command:
       [
         "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
@@ -1532,6 +1680,8 @@ services:
         "5",
       ]
     volumes:
+      - ./infra/dapr/pki/agents.token:/dapr/sentry-token:ro
+      - ./infra/dapr/components/workflow_access.yaml:/dapr/components/workflow_access.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
       - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
       - ./infra/dapr/components/workflowstate.yaml:/dapr/components/workflowstate.yaml:ro
@@ -1539,6 +1689,9 @@ services:
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
@@ -1549,9 +1702,8 @@ services:
       - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
       - HASURA_ADMIN_SECRET=${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
     depends_on:
+      sentry: { condition: service_started }
       agents: { condition: service_started }
       scheduler: { condition: service_started }
       rabbitmq: { condition: service_healthy }

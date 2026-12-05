@@ -16,7 +16,7 @@ spec:
       labels:
         {{- include "nemesis.selectorLabels" (dict "name" "web-api" "context" .) | nindent 8 }}
       annotations:
-        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.webApi.dapr.appId "appPort" (toString .Values.webApi.port) "config" .Values.webApi.dapr.config "sidecarImage" .Values.dapr.sidecarImage "maxRequestSizeMB" "1024") | nindent 8 }}
+        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.webApi.dapr.appId "appPort" (toString .Values.webApi.port) "config" .Values.webApi.dapr.config "sidecarImage" .Values.dapr.sidecarImage "maxRequestSizeMB" "1024" "appTokenSecret" "nemesis-dapr-app-token") | nindent 8 }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
       serviceAccountName: web-api
@@ -40,7 +40,7 @@ spec:
             - name: APP_API_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: nemesis-dapr-api-token
+                  name: nemesis-dapr-app-token
                   key: token
             - name: DAPR_HTTP_PORT
               value: "3500"
@@ -130,7 +130,7 @@ spec:
             - name: SEAWEEDFS_METRICS_URL
               value: {{ .Values.webApi.env.seaweedfsMetricsUrl | quote }}
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
-            {{- include "nemesis.s3Env" . | nindent 12 }}
+            {{- include "nemesis.s3Env" (dict "context" . "service" "web-api") | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}
             - name: HASURA_ADMIN_SECRET
               valueFrom:

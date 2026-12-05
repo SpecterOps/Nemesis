@@ -78,7 +78,7 @@ def test_proxied_client_authenticates_to_the_proxy(monkeypatch):
 
 
 def test_storage_uses_the_settings(monkeypatch):
-    """StorageS3 builds its minio client from the settings (credentials from Dapr, mocked)."""
+    """StorageS3 builds its minio client from the settings, the service's own keys included."""
     from unittest.mock import MagicMock
 
     import common.storage as storage_module
@@ -87,13 +87,28 @@ def test_storage_uses_the_settings(monkeypatch):
     monkeypatch.setenv("S3_ENDPOINT", "https://minio.corp.example:9443")
     monkeypatch.setenv("S3_REGION", "eu-west-1")
     monkeypatch.setenv("S3_BUCKET", "Nemesis-Files")
-    dapr = MagicMock()
-    dapr.__enter__.return_value.get_secret.side_effect = lambda store_name, key: MagicMock(secret={key: f"{key}-v"})
-    monkeypatch.setattr(storage_module, "DaprClient", lambda: dapr)
+    monkeypatch.setenv("S3_ACCESS_KEY", "nemesis-web-api")
+    monkeypatch.setenv("S3_SECRET_KEY", "s3cret")
     created = {}
     monkeypatch.setattr(storage_module, "Minio", lambda host, **kw: created.update(host=host, **kw) or MagicMock())
     store = storage_module.StorageS3()
     assert store.bucket_name == "nemesis-files"
     assert created["host"] == "minio.corp.example:9443" and created["secure"] is True
-    assert created["region"] == "eu-west-1" and created["access_key"] == "S3_ACCESS_KEY-v"
+    assert created["region"] == "eu-west-1"
+    assert (created["access_key"], created["secret_key"]) == ("nemesis-web-api", "s3cret")
     assert storage_module.StorageS3(bucket_name="other").bucket_name == "other"
+
+
+def test_storage_needs_the_service_keys(monkeypatch):
+    """Without its keys a service fails at startup, not on its first transfer."""
+    import common.storage as storage_module
+
+    monkeypatch.delenv("S3_ACCESS_KEY", raising=False)
+    monkeypatch.delenv("S3_SECRET_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="S3_ACCESS_KEY and S3_SECRET_KEY"):
+        storage_module.StorageS3()
+
+
+def test_storage_settings_hide_the_secret_key(monkeypatch):
+    monkeypatch.setenv("S3_SECRET_KEY", "s3cret")
+    assert "s3cret" not in repr(load_settings(StorageSettings))

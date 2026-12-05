@@ -157,6 +157,9 @@ class StorageSettings(ServiceSettings):
     s3_region: str = "us-east-1"  # the signing region (AWS: the bucket's region)
     s3_bucket: str = "files"
     s3_proxy_url: str = ""  # http://user:password@host:port, or empty for a direct connection
+    # This service's own keys (the bundled store gives each service an identity with only the access it needs)
+    s3_access_key: str = ""
+    s3_secret_key: str = Field(default="", repr=False)
 
     @field_validator("s3_endpoint")
     @classmethod
@@ -241,8 +244,6 @@ CONTAINER_ONLY: dict[str, str] = {
             "POSTGRES_PORT",
             "POSTGRES_DB",
             "POSTGRES_PARAMETERS",
-            "S3_ACCESS_KEY",
-            "S3_SECRET_KEY",
             "RABBITMQ_USER",
             "RABBITMQ_PASSWORD",
             "RABBITMQ_CONNECTION_STRING",

@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Connectors: the chatbot can use outside MCP servers as the asking user (OAuth or a pasted token)
 - [Scripting](docs/scripting.md) docs: the REST and GraphQL APIs from your own code with an API token
 - Grafana searches traces (Explore, Tempo data source); **Help > Grafana Dashboard > Traces**
+- Docker Compose: the Dapr sidecars and Scheduler use mTLS, each sidecar with a certificate for its own app ID only (Sentry, per-deployment CA and tokens in `infra/dapr/pki`); no app may operate on another app's workflows (Compose and Helm); web-api's sidecar token is its own secret, `DAPR_APP_API_TOKEN` ([docs](docs/network.md#dapr-sidecar-identities))
+- Each service has its own S3 identity in the bundled SeaweedFS, allowed only what it does on the bucket; SeaweedFS serves only S3 and metrics on the network ([docs](docs/network.md#object-store-identities))
 
 ### Changed
 

@@ -20,6 +20,8 @@ MANIFEST_NAME = "MANIFEST.json"
 
 # Read by the CLI itself rather than mounted
 EXTRA_FILES = ("compose.yaml", "env.example")
+# Made on the deployment host by `nemesis start` (the Dapr sidecars' CA and tokens): mounted, never bundled
+GENERATED_DIRS = ("infra/dapr/pki",)
 
 # Short-syntax bind mounts of a path relative to the project: `- ./infra/x.yaml:/target[:ro]`
 _MOUNT = re.compile(r"""^\s*-\s*["']?\./(\S+)""")
@@ -79,6 +81,8 @@ def select(sources: list[str], tracked: dict[str, int]) -> tuple[dict[str, int],
     files: dict[str, int] = {name: tracked[name] for name in EXTRA_FILES if name in tracked}
     empty_dirs: list[str] = []
     for source in sources:
+        if any(source.startswith(d + "/") for d in GENERATED_DIRS):
+            continue
         if _VARIABLE.search(source):
             pattern = _VARIABLE.sub("*", source)
             matched = [name for name in tracked if fnmatch.fnmatchcase(name, pattern)]

@@ -211,8 +211,35 @@ export_url_encoded_credentials() {
 # environment or ENV_FILE, so a deployment that never started (or has no .env) can still be torn down.
 # Nothing is written to ENV_FILE and nothing is generated there.
 # Usage: export_placeholders_for_compose_down ENV_FILE NAME...
+# The services with their own identity in the bundled SeaweedFS (infra/seaweedfs/entrypoint.sh, which gives each only
+# the actions it needs); compose.yaml gives each its S3_ACCESS_KEY_<NAME> and S3_SECRET_KEY_<NAME>
+S3_SERVICES=(web-api file-enrichment document-conversion agents decompiler dotnet titus housekeeping)
+
+# Export each service's S3 keys, S3_ACCESS_KEY_<NAME> and S3_SECRET_KEY_<NAME>, like nemesis_cli/ctl/envfile.py
+# s3_service_keys. The bundled SeaweedFS: the service's own identity, access key "<S3_ACCESS_KEY>-<service>" and secret
+# key the SHA-256 (hex) of "<service>:<S3_SECRET_KEY>" (the entrypoint derives the same), so no service holds the admin
+# key or another service's. An external store: its own keys, the same for every service.
+# Usage: export_s3_service_keys ENV_FILE BACKEND
+export_s3_service_keys() {
+  local env_file=$1 backend=$2 access secret service suffix
+  access="${S3_ACCESS_KEY:-}"
+  [ -n "$access" ] || access="$(env_file_value "$env_file" S3_ACCESS_KEY)"
+  secret="${S3_SECRET_KEY:-}"
+  [ -n "$secret" ] || secret="$(env_file_value "$env_file" S3_SECRET_KEY)"
+  for service in "${S3_SERVICES[@]}"; do
+    suffix="$(printf '%s' "$service" | tr 'a-z-' 'A-Z_')"
+    if [ "$backend" = seaweedfs ]; then
+      export "S3_ACCESS_KEY_${suffix}=${access}-${service}"
+      export "S3_SECRET_KEY_${suffix}=$(printf '%s:%s' "$service" "$secret" | openssl dgst -sha256 -r | cut -d' ' -f1)"
+    else
+      export "S3_ACCESS_KEY_${suffix}=${access}" "S3_SECRET_KEY_${suffix}=${secret}"
+    fi
+  done
+}
+
 # The object store (STORAGE_BACKEND), like nemesis_cli/ctl/envfile.py storage_environment. Sets STORAGE_SEAWEEDFS
 # (true: run the bundled SeaweedFS, its compose profile) and exports what compose needs:
+# - each service's S3 keys (export_s3_service_keys);
 # - the bundled SeaweedFS: no proxy, and no storage user on the egress proxy;
 # - an external store: S3_PROXY_URL (the egress proxy's storage listener, as the storage user), and the storage
 #   role's allowlist and ports from S3_ENDPOINT's host and port unless EGRESS_PROXY_STORAGE_ALLOW / _PORTS are set.
@@ -245,6 +272,7 @@ export_storage_environment() {
     fi
     STORAGE_SEAWEEDFS=true
     export S3_PROXY_URL="" EGRESS_PROXY_STORAGE_ALLOW=""
+    export_s3_service_keys "$env_file" "$backend"
     return 0
   fi
   if [ "$host" = seaweedfs ]; then
@@ -252,6 +280,7 @@ export_storage_environment() {
     return 1
   fi
   STORAGE_SEAWEEDFS=false
+  export_s3_service_keys "$env_file" "$backend"
   password="${EGRESS_PROXY_STORAGE_PASSWORD:-}"
   [ -n "$password" ] || password="$(env_file_value "$env_file" EGRESS_PROXY_STORAGE_PASSWORD)"
   export S3_PROXY_URL="http://storage:$(url_encode "$password")@egress-proxy:${STORAGE_PROXY_PORT}"

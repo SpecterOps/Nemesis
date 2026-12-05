@@ -34,13 +34,15 @@ fail_render seaweedfs-endpoint "${EXTERNAL[@]}" --set storage.s3.endpoint=http:/
 fail_render no-secret --set storage.backend=s3 --set storage.s3.endpoint=https://s3.example
 fail_render bad-backend --set storage.backend=minio
 
-python3 - "$TMP" <<'EOF'
+python3 - "$TMP" "$CHART" <<'EOF'
+import hashlib
 import sys
 from pathlib import Path
 
 import yaml
 
 tmp = Path(sys.argv[1])
+chart = Path(sys.argv[2])
 failures = 0
 
 
@@ -104,6 +106,39 @@ check("bundled: the S3 clients (and the bucket Job) reach SeaweedFS",
       seaweedfs_np is not None and "seaweedfs-init" in str(seaweedfs_np) and "dotnet-service" in str(seaweedfs_np))
 check("bundled: prometheus scrapes SeaweedFS", "seaweedfs:9324" in str(find(bundled, "ConfigMap", "prometheus-config")))
 
+# Each service's own identity: its keys in its environment, derived as the entrypoint (and the start scripts) do
+IDENTITY = {"web-api": "web-api", "file-enrichment": "file-enrichment", "document-conversion": "document-conversion",
+            "titus-scanner": "titus", "dotnet-service": "dotnet", "decompiler-service": "decompiler",
+            "housekeeping": "housekeeping", "agents": "agents"}
+keys = find(bundled, "Secret", "nemesis-secrets")["stringData"]
+master = keys["S3_SECRET_KEY"]
+for app, identity in IDENTITY.items():
+    suffix = identity.upper().replace("-", "_")
+    e = env(bundled, app)
+    check(f"bundled: {app} gets its own S3 keys",
+          (e["S3_ACCESS_KEY"], e["S3_SECRET_KEY"]) == (f"secret:S3_ACCESS_KEY_{suffix}", f"secret:S3_SECRET_KEY_{suffix}"))
+    check(f"bundled: {app}'s keys are its identity's",
+          keys[f"S3_ACCESS_KEY_{suffix}"] == f"nemesis-{identity}"
+          and keys[f"S3_SECRET_KEY_{suffix}"] == hashlib.sha256(f"{identity}:{master}".encode()).hexdigest())
+check("bundled: no app gets the admin keys",
+      not [d for d in bundled if d["kind"] in ("Deployment", "StatefulSet")
+           and {"secret:S3_ACCESS_KEY", "secret:S3_SECRET_KEY"} & set(env(bundled, d["metadata"]["name"]).values())
+           and d["metadata"]["name"] != "seaweedfs"])
+sw = find(bundled, "StatefulSet", "seaweedfs")["spec"]["template"]["spec"]["containers"][0]
+args = dict(a.split("=", 1) if "=" in a else (a, "") for a in sw["args"][1:])
+check("bundled: SeaweedFS's master, volume and filer listen on loopback",
+      args.get("-ip") == args.get("-ip.bind") == "127.0.0.1")
+check("bundled: only S3 and the metrics listen on the pod network",
+      args.get("-s3.ip.bind") == args.get("-metricsIp") == "0.0.0.0"
+      and args.get("-s3.port.iceberg") == args.get("-s3.port.lance") == "0")
+check("bundled: the SeaweedFS Service exposes S3 and the metrics only",
+      sorted(port["port"] for port in find(bundled, "Service", "seaweedfs")["spec"]["ports"]) == [8333, 9324])
+entrypoint = find(bundled, "ConfigMap", "seaweedfs-entrypoint")["data"]["entrypoint.sh"]
+check("bundled: SeaweedFS's entrypoint is the compose one",
+      entrypoint.rstrip("\n") == (chart.parents[2] / "infra/seaweedfs/entrypoint.sh").read_text().rstrip("\n")
+      and (chart / "files/seaweedfs-entrypoint.sh").read_text() == (chart.parents[2] / "infra/seaweedfs/entrypoint.sh").read_text())
+check("bundled: SeaweedFS scopes the identities to the bucket", {"name": "S3_BUCKET", "value": "files"} in sw["env"])
+
 # --- an external store on the LAN ---
 lan = docs("lan.yaml")
 check("lan: no SeaweedFS objects", not [d for d in lan if "seaweedfs" in d["metadata"]["name"] and d["kind"] != "ConfigMap"])
@@ -114,6 +149,10 @@ for app in S3_CLIENTS:
     check(f"lan: {app} reaches the store through the proxy",
           (e["STORAGE_BACKEND"], e["S3_ENDPOINT"], e["S3_BUCKET"], e["S3_REGION"], e["S3_PROXY_URL"])
           == ("s3", "http://10.0.0.5:9000", "nemesis", "eu-west-1", "secret:storage-url"))
+lan_keys = find(lan, "Secret", "nemesis-secrets")["stringData"]
+check("lan: every service uses the external store's own keys",
+      all(lan_keys[f"S3_ACCESS_KEY_{i.upper().replace('-', '_')}"] == "ak"
+          and lan_keys[f"S3_SECRET_KEY_{i.upper().replace('-', '_')}"] == "sk" for i in IDENTITY.values()))
 secret = find(lan, "Secret", "nemesis-egress-proxy")["stringData"]
 check("lan: the storage URL is the proxy's storage listener", secret["storage-url"].startswith("http://storage:")
       and secret["storage-url"].endswith("@egress-proxy:3129"))

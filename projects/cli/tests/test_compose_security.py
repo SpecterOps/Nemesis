@@ -3,6 +3,8 @@
 - No public default credentials: compose requires every password (${NAME:?}) and nemesis-ctl generates them.
 - Every Dapr sidecar requires the API token, listens on loopback only, and its secrets API serves only the
   secrets its app reads.
+- The sidecars call each other over mTLS, each with a certificate Sentry signs for its own app ID only (its own token
+  from infra/dapr/pki), and no app but its owner may operate on a workflow.
 """
 
 import re
@@ -10,7 +12,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from nemesis_cli.ctl import envfile
+from nemesis_cli.ctl import daprpki, envfile
 
 REPO = Path(__file__).resolve().parents[3]
 COMPOSE = REPO / "compose.yaml"
@@ -24,16 +26,27 @@ PG = {"POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_HOST", "POSTGRES_PORT", "P
 S3 = {"S3_ACCESS_KEY", "S3_SECRET_KEY"}
 # What each app reads through its sidecar's secrets API (grep get_secret in libs/ and projects/)
 ALLOWED_SECRETS = {
-    "web-api": PG | S3 | {"RABBITMQ_USER", "RABBITMQ_PASSWORD"},
-    "file-enrichment": PG | S3,
-    "document-conversion": PG | S3,
-    "housekeeping": PG | S3,
+    "web-api": PG | {"RABBITMQ_USER", "RABBITMQ_PASSWORD"},
+    "file-enrichment": PG,
+    "document-conversion": PG,
+    "housekeeping": PG,
     "alerting": {"HASURA_ADMIN_SECRET"},
-    "agents": PG | S3 | {"HASURA_ADMIN_SECRET", "LITELLM_ADMIN_KEY"},
+    "agents": PG | {"HASURA_ADMIN_SECRET", "LITELLM_ADMIN_KEY"},
     "titus-scanner": set(),
     "dotnet-service": set(),
-    "decompiler-service": PG | S3,
+    "decompiler-service": PG,
     "gotenberg": set(),
+}
+# The app containers that use the object store, with their identity in the bundled store (S3_SERVICES)
+S3_APPS = {
+    "web-api": "web-api",
+    "file-enrichment": "file-enrichment",
+    "document-conversion": "document-conversion",
+    "agents": "agents",
+    "decompiler-service": "decompiler",
+    "dotnet-service": "dotnet",
+    "titus-scanner": "titus",
+    "housekeeping": "housekeeping",
 }
 # Apps whose container calls its sidecar (gotenberg never does: it gets no token)
 TOKEN_APPS = set(ALLOWED_SECRETS) - {"gotenberg"}
@@ -127,6 +140,74 @@ def test_every_app_sends_the_token_and_gotenberg_gets_none():
             assert "DAPR_API_TOKEN" not in env, service_name
 
 
+TOKEN_FILE = "/dapr/sentry-token"
+
+
+def _token_mounts(svc) -> list[str]:
+    return [v.split(":")[0] for v in svc.get("volumes", []) if "/infra/dapr/pki/" in "/" + v.split(":")[0]]
+
+
+@pytest.mark.parametrize("name", sorted(_sidecars()) if COMPOSE.is_file() else [])
+def test_sidecar_uses_mtls_with_its_own_identity_only(name):
+    svc = _sidecars()[name]
+    command, env = svc["command"], _env(svc)
+    app_id = _flag(command, "--app-id")
+    assert "--enable-mtls" in command
+    assert _flag(command, "--sentry-address") == "sentry:50001"
+    # Set by nemesis-ctl from infra/dapr/pki/ca.crt (generated, so not in env.example)
+    assert env.get("DAPR_TRUST_ANCHORS") == "${DAPR_TRUST_ANCHORS:-}"
+    assert env.get("DAPR_SENTRY_TOKEN_FILE") == TOKEN_FILE
+    # Its own token, and no other
+    assert _token_mounts(svc) == [f"./infra/dapr/pki/{app_id}.token"]
+    assert f"./infra/dapr/pki/{app_id}.token:{TOKEN_FILE}:ro" in svc["volumes"]
+
+
+def test_the_pki_has_a_token_for_every_sidecar():
+    assert {_flag(svc["command"], "--app-id") for svc in _sidecars().values()} == set(daprpki.APP_IDS)
+
+
+def test_sentry_signs_only_for_a_valid_token_and_the_scheduler_uses_mtls():
+    services = _services()
+    sentry = services["sentry"]
+    config = yaml.safe_load((REPO / "infra/dapr/sentry/config.yaml").read_text())
+    # A configured validator replaces the self-hosted default (insecure: any app ID for anyone who asks)
+    assert [v["name"] for v in config["spec"]["mtls"]["tokenValidators"]] == ["jwks"]
+    assert "./infra/dapr/sentry/config.yaml:/dapr/config.yaml:ro" in sentry["volumes"]
+    assert not [m for m in _token_mounts(sentry) if m.endswith(".token")]
+    scheduler = services["scheduler"]
+    assert "--tls-enabled" in scheduler["command"]
+    assert _flag(scheduler["command"], "--sentry-address") == "sentry:50001"
+    assert _token_mounts(scheduler) == ["./infra/dapr/pki/ca.crt", "./infra/dapr/pki/dapr-scheduler.token"]
+    # Nothing else holds a token
+    holders = {n for n, svc in services.items() if any(m.endswith(".token") for m in _token_mounts(svc))}
+    assert holders == set(_sidecars()) | {"scheduler"}
+
+
+def test_only_web_api_and_its_sidecar_hold_its_app_token():
+    services = _services()
+    holders = {n for n, svc in services.items() if "DAPR_APP_API_TOKEN" in str(svc.get("environment"))}
+    assert holders == {"web-api", "web-api-dapr"}
+    for name in holders:
+        assert _env(services[name])["APP_API_TOKEN"].startswith("${DAPR_APP_API_TOKEN:?")
+    assert not [n for n, svc in services.items() if "APP_API_TOKEN" in _env(svc) and n not in holders]
+
+
+def test_no_app_may_operate_on_another_apps_workflows():
+    policy = yaml.safe_load((REPO / "infra/dapr/components/workflow_access.yaml").read_text())
+    assert policy["kind"] == "WorkflowAccessPolicy"
+    # Rules allow; none here, so only an app's own calls (always allowed) reach its workflows
+    assert not policy["spec"].get("rules")
+    mount = "./infra/dapr/components/workflow_access.yaml:/dapr/components/workflow_access.yaml:ro"
+    # Every sidecar that runs workflows (has the workflow state store) loads the policy, and the policy names it
+    hosts = {
+        _flag(svc["command"], "--app-id")
+        for svc in _sidecars().values()
+        if any("workflowstate.yaml" in v for v in svc.get("volumes", []))
+    }
+    loaders = {_flag(svc["command"], "--app-id") for svc in _sidecars().values() if mount in svc.get("volumes", [])}
+    assert hosts == loaders == set(policy["scopes"])
+
+
 def test_dotnet_uses_the_ipv4_loopback_sidecar():
     env = _env(_services()["dotnet-service"])
     assert env["DAPR_HTTP_ENDPOINT"].startswith("http://127.0.0.1:")
@@ -142,7 +223,7 @@ def test_no_public_default_credentials():
 
 SECRETS = (
     "NEMESIS_PASSWORD", "POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY", "CHATBOT_DB_PASSWORD",
-    "DAPR_API_TOKEN", "HASURA_ADMIN_SECRET", "LITELLM_ADMIN_PASSWORD", "LITELLM_SALT_KEY",
+    "DAPR_API_TOKEN", "DAPR_APP_API_TOKEN", "HASURA_ADMIN_SECRET", "LITELLM_ADMIN_PASSWORD", "LITELLM_SALT_KEY",
     "EGRESS_PROXY_LLM_PASSWORD", "EGRESS_PROXY_ALERTING_PASSWORD", "EGRESS_PROXY_TITUS_PASSWORD",
     "EGRESS_PROXY_SYMBOLS_PASSWORD", "EGRESS_PROXY_SSO_PASSWORD",
     "EGRESS_PROXY_CONNECTORS_PASSWORD", "NEMESIS_API_DB_PASSWORD", "NEMESIS_SECRETS_KEY", "RABBITMQ_UI_TOKEN_KEY",
@@ -213,3 +294,67 @@ def test_grafana_has_no_accounts():
     assert env["GF_AUTH_DISABLE_LOGIN_FORM"] == "true"
     assert env["GF_AUTH_BASIC_ENABLED"] == "false"
     assert env["GF_AUTH_ANONYMOUS_ORG_ROLE"] == "Editor"
+
+
+# --- the object store's identities ---
+
+
+def test_each_app_gets_only_its_own_s3_keys():
+    """No sidecar holds S3 keys (the apps read them from their own environment), no app holds the admin keys, and
+    each app's keys are its own identity's."""
+    services = _services()
+    assert set(S3_APPS.values()) == set(envfile.S3_SERVICES)
+    for name, svc in services.items():
+        env = _env(svc)
+        if name in S3_APPS:
+            suffix = S3_APPS[name].upper().replace("-", "_")
+            assert env["S3_ACCESS_KEY"] == f"${{S3_ACCESS_KEY_{suffix}:-}}", name
+            assert env["S3_SECRET_KEY"] == f"${{S3_SECRET_KEY_{suffix}:-}}", name
+        elif name not in ("seaweedfs", "seaweedfs-init"):
+            assert not S3 & set(env), f"{name} gets S3 keys"
+            assert not any("S3_SECRET_KEY" in value or "S3_ACCESS_KEY" in value for value in env.values()), name
+
+
+def _entrypoint_identities(tmp_path: Path, script: Path, access: str, secret: str, bucket: str) -> dict:
+    import json
+    import shutil
+    import subprocess
+
+    if not shutil.which("sh") or not shutil.which("sha256sum"):
+        pytest.skip("needs sh and sha256sum")
+    config = tmp_path / "s3.json"
+    text = script.read_text().replace("/etc/seaweedfs/s3.json", str(config)).replace('exec weed "$@"', "exit 0")
+    run = tmp_path / "entrypoint.sh"
+    run.write_text(text)
+    env = {"PATH": "/usr/bin:/bin", "S3_ACCESS_KEY": access, "S3_SECRET_KEY": secret, "S3_BUCKET": bucket}
+    subprocess.run(["sh", str(run)], env=env, check=True)
+    return {i["name"]: i for i in json.loads(config.read_text())["identities"]}
+
+
+def test_seaweedfs_gives_each_service_its_least_privilege_identity(tmp_path):
+    """The entrypoint (and Helm's copy) derives each service's keys as the start scripts do, and scopes its actions
+    to the bucket: only the admin (the bucket-creating init job) may do more."""
+    script = REPO / "infra/seaweedfs/entrypoint.sh"
+    assert script.read_bytes() == (REPO / "k8s/helm/nemesis/files/seaweedfs-entrypoint.sh").read_bytes()
+    identities = _entrypoint_identities(tmp_path, script, "nemesis", 'k"3\\y', "files")
+    assert identities.pop("admin")["credentials"] == [{"accessKey": "nemesis", "secretKey": 'k"3\\y'}]
+    keys = envfile.s3_service_keys("seaweedfs", "nemesis", 'k"3\\y')
+    assert set(identities) == set(envfile.S3_SERVICES)
+    for service, identity in identities.items():
+        suffix = service.upper().replace("-", "_")
+        assert identity["credentials"] == [
+            {"accessKey": keys[f"S3_ACCESS_KEY_{suffix}"], "secretKey": keys[f"S3_SECRET_KEY_{suffix}"]}
+        ]
+        assert all(a.endswith(":files") for a in identity["actions"]), service
+    actions = {service: {a.split(":")[0] for a in identity["actions"]} for service, identity in identities.items()}
+    assert actions["titus"] == {"Read"}
+    assert actions["housekeeping"] == {"List", "Write"}
+    assert actions["web-api"] == {"Read", "Write", "List"}
+    for service in ("file-enrichment", "document-conversion", "agents", "decompiler", "dotnet"):
+        assert actions[service] == {"Read", "Write"}, service
+
+
+def test_seaweedfs_init_alone_uses_the_admin_keys():
+    services = _services()
+    assert _env(services["seaweedfs-init"])["AWS_ACCESS_KEY_ID"] == "${S3_ACCESS_KEY}"
+    assert _env(services["seaweedfs"])["S3_BUCKET"].startswith("${S3_BUCKET:?")

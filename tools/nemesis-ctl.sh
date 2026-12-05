@@ -132,6 +132,8 @@ fi
 source "${SCRIPT_DIR}/lib/env_secrets.sh"
 # shellcheck source=lib/tls_cert.sh
 source "${SCRIPT_DIR}/lib/tls_cert.sh"
+# shellcheck source=lib/dapr_pki.sh
+source "${SCRIPT_DIR}/lib/dapr_pki.sh"
 # Egress proxy users, one per client role (infra/egress-proxy/entrypoint.sh)
 EGRESS_PROXY_PASSWORDS=(EGRESS_PROXY_LLM_PASSWORD EGRESS_PROXY_ALERTING_PASSWORD EGRESS_PROXY_TITUS_PASSWORD
   EGRESS_PROXY_SYMBOLS_PASSWORD EGRESS_PROXY_SSO_PASSWORD EGRESS_PROXY_CONNECTORS_PASSWORD
@@ -152,6 +154,9 @@ if [ "$ACTION" = "start" ]; then
   # A self-signed certificate per deployment (none ships with Nemesis); your own server.crt/server.key is kept
   ensure_tls_certificate infra/traefik/certs .env || exit 1
   export_tls_certificate_fingerprint infra/traefik/certs
+  # The Dapr sidecars' CA and per-app tokens (Sentry signs each sidecar's mTLS certificate for its own app ID)
+  ensure_dapr_pki infra/dapr/pki || exit 1
+  export_dapr_trust_anchors infra/dapr/pki
 else
   # stop/clean never generate or write secrets, and don't need the URL-encoded credentials, which only matter
   # to running services.

@@ -24,8 +24,6 @@ spec:
           - POSTGRES_PORT
           - POSTGRES_DB
           - POSTGRES_PARAMETERS
-          - S3_ACCESS_KEY
-          - S3_SECRET_KEY
           - HASURA_ADMIN_SECRET
           - LITELLM_ADMIN_KEY
   # Workflow activities and timers are driven in the sidecar instead of through scheduler reminders.

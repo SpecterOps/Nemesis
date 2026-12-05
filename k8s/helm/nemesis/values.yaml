@@ -56,6 +56,8 @@ credentials:
   oidcClientSecret: ""
   # Token the apps send to their Dapr sidecars (stored in the nemesis-dapr-api-token Secret)
   daprApiToken: ""
+  # Token web-api's sidecar presents to web-api (stored in the nemesis-dapr-app-token Secret; generated when empty)
+  daprAppApiToken: ""
   hasura:
     # Leave empty to generate a random secret on install (kept across upgrades); read it back with
     #   kubectl get secret nemesis-secrets -n <namespace> -o jsonpath='{.data.HASURA_ADMIN_SECRET}' | base64 -d

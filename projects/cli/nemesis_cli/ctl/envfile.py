@@ -4,6 +4,7 @@ A port of tools/lib/env_secrets.sh with the same parsing rules and file edits, s
 tool is read identically by the other. Secret values are never printed.
 """
 
+import hashlib
 import os
 import re
 import secrets
@@ -272,12 +273,42 @@ def url_encode(value: str) -> str:
 
 # The object store (STORAGE_BACKEND). An external store is reached through the egress proxy's storage listener.
 STORAGE_PROXY_PORT = 3129
+# The services with their own identity in the bundled SeaweedFS (infra/seaweedfs/entrypoint.sh, which gives each only
+# the actions it needs); compose.yaml gives each its S3_ACCESS_KEY_<NAME> and S3_SECRET_KEY_<NAME>
+S3_SERVICES = (
+    "web-api",
+    "file-enrichment",
+    "document-conversion",
+    "agents",
+    "decompiler",
+    "dotnet",
+    "titus",
+    "housekeeping",
+)
 _ENDPOINT_RE = re.compile(r"(https?)://([A-Za-z0-9._-]+)(:([0-9]{1,5}))?/?")
+
+
+def s3_service_keys(backend: str, access_key: str, secret_key: str) -> dict[str, str]:
+    """Each service's S3 keys, S3_ACCESS_KEY_<NAME> and S3_SECRET_KEY_<NAME>. The bundled SeaweedFS: the service's own
+    identity, access key "<S3_ACCESS_KEY>-<service>" and secret key the SHA-256 (hex) of "<service>:<S3_SECRET_KEY>"
+    (infra/seaweedfs/entrypoint.sh derives the same), so no service holds the admin key or another service's. An
+    external store: its own keys, the same for every service."""
+    keys: dict[str, str] = {}
+    for service in S3_SERVICES:
+        suffix = service.upper().replace("-", "_")
+        if backend == "seaweedfs":
+            keys[f"S3_ACCESS_KEY_{suffix}"] = f"{access_key}-{service}"
+            keys[f"S3_SECRET_KEY_{suffix}"] = hashlib.sha256(f"{service}:{secret_key}".encode()).hexdigest()
+        else:
+            keys[f"S3_ACCESS_KEY_{suffix}"] = access_key
+            keys[f"S3_SECRET_KEY_{suffix}"] = secret_key
+    return keys
 
 
 def storage_environment(env_file: Path, environ: Mapping[str, str]) -> tuple[str, dict[str, str]]:
     """The object store's backend ("seaweedfs" or "s3"), and what compose needs for it (like
     tools/lib/env_secrets.sh export_storage_environment):
+    - each service's S3 keys (s3_service_keys);
     - the bundled SeaweedFS: no proxy, and no storage user on the egress proxy;
     - an external store: S3_PROXY_URL (the proxy's storage listener, as the storage user), and the storage role's
       allowlist and ports from S3_ENDPOINT's host and port unless EGRESS_PROXY_STORAGE_ALLOW / _PORTS are set.
@@ -293,17 +324,20 @@ def storage_environment(env_file: Path, environ: Mapping[str, str]) -> tuple[str
             f"S3_ENDPOINT must be an http:// or https:// URL with a host and optional port, got '{endpoint}'"
         )
     scheme, host, port = m.group(1), m.group(2).lower(), m.group(4)
+    keys = s3_service_keys(
+        backend, current_value(env_file, "S3_ACCESS_KEY", environ), current_value(env_file, "S3_SECRET_KEY", environ)
+    )
     if backend == "seaweedfs":
         if host != "seaweedfs":
             raise EnvFileError(
                 "STORAGE_BACKEND=seaweedfs is the bundled store: S3_ENDPOINT must be http://seaweedfs:8333 "
                 "(set STORAGE_BACKEND=s3 for an external store)"
             )
-        return backend, {"S3_PROXY_URL": "", "EGRESS_PROXY_STORAGE_ALLOW": ""}
+        return backend, keys | {"S3_PROXY_URL": "", "EGRESS_PROXY_STORAGE_ALLOW": ""}
     if host == "seaweedfs":
         raise EnvFileError("STORAGE_BACKEND=s3 is an external store: set S3_ENDPOINT to its URL")
     password = current_value(env_file, "EGRESS_PROXY_STORAGE_PASSWORD", environ)
-    env = {"S3_PROXY_URL": f"http://storage:{url_encode(password)}@egress-proxy:{STORAGE_PROXY_PORT}"}
+    env = keys | {"S3_PROXY_URL": f"http://storage:{url_encode(password)}@egress-proxy:{STORAGE_PROXY_PORT}"}
     if not current_value(env_file, "EGRESS_PROXY_STORAGE_ALLOW", environ):
         env["EGRESS_PROXY_STORAGE_ALLOW"] = host
     if not current_value(env_file, "EGRESS_PROXY_STORAGE_PORTS", environ):

@@ -233,8 +233,9 @@ All services connect to `pgbouncer:5432` instead of `postgres:5432`. The `postgr
 connections Nemesis makes: Traefik (kube-system) to the routed services, each app to the data stores it uses
 (PgBouncer, RabbitMQ, SeaweedFS S3, Hasura), Dapr sidecar to sidecar on the internal gRPC port 50002 for
 service invocation, KEDA to RabbitMQ, and Prometheus/Alloy/Grafana/OpenTelemetry inside the monitoring stack.
-The Dapr sidecar API ports (3500, 50001) and the SeaweedFS master/volume/filer ports are reachable from no
-other pod. The parser pods (file-enrichment, document-conversion, titus-scanner, dotnet-service) may only
+The Dapr sidecar API ports (3500, 50001) are reachable from no other pod, and SeaweedFS's master, volume and filer
+servers listen on loopback only. Each app has its own S3 keys in its environment, allowed only what it does on the
+bucket ([Object store identities](network.md#object-store-identities)). The parser pods (file-enrichment, document-conversion, titus-scanner, dotnet-service) may only
 open connections inside the namespace, to the Dapr control plane and to DNS; Gotenberg only to DNS, its sidecar's
 Dapr control plane ports (sentry 50001, operator 6500, scheduler 50006: `networkPolicies.daprControlPlane.ports`)
 and the trace collector. The matrix is in the template; settings are under `networkPolicies`

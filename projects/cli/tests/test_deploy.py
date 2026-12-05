@@ -140,7 +140,8 @@ def test_real_bundle_covers_every_bind_mount_in_compose_yaml():
     for source in bundle.mount_sources((REPO / "compose.yaml").read_text()):
         pattern = re.sub(r"\$\{[^}]*\}", "*", source)
         covered = (
-            source in dirs
+            any(source.startswith(d + "/") for d in bundle.GENERATED_DIRS)
+            or source in dirs
             or any(Path(name).match(pattern) or name == source for name in files)
             or any(name.startswith(source + "/") for name in files)
         )
@@ -151,6 +152,8 @@ def test_real_bundle_covers_every_bind_mount_in_compose_yaml():
     # Entrypoint scripts stay executable; generated secrets never get in
     assert manifest["files"]["infra/seaweedfs/entrypoint.sh"]["mode"] == 0o755
     assert not [name for name in files if re.search(r"\.(key|pem)$|server\.crt$|(^|/)\.env$", name)]
+    # The Dapr PKI is made on the deployment host, not shipped (nor created as empty directories)
+    assert not [name for name in [*files, *dirs] if name.startswith("infra/dapr/pki")]
 
 
 # --- the image tag ---

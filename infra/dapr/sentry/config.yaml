@@ -1,0 +1,17 @@
+# Sentry's configuration (compose.yaml's sentry service). With the jwks validator in place of self-hosted Dapr's default
+# (insecure, which signs a certificate for any app ID it is asked for), Sentry signs a certificate only for a sidecar
+# whose token, signed by the key in jwks.json, names that app ID. nemesis-ctl makes the key's JWKS and the tokens in
+# infra/dapr/pki.
+apiVersion: dapr.io/v1alpha1
+kind: Configuration
+metadata:
+  name: sentry
+spec:
+  mtls:
+    enabled: true
+    workloadCertTTL: "24h"
+    allowedClockSkew: "15m"
+    tokenValidators:
+      - name: jwks
+        options:
+          source: /var/run/dapr/credentials/jwks.json

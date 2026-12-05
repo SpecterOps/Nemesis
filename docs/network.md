@@ -11,15 +11,54 @@ through the egress proxy, which allows only the destinations you list.
 | `internal` | no | every service, including `traefik` and `egress-proxy` |
 
 Services on `internal` reach each other on any port, but nothing off the host, including DNS. Most internal
-services require credentials (database, broker and S3 passwords, the Dapr API token). Some don't yet:
-
-- the Dapr sidecar-to-sidecar port and the Scheduler (no mTLS in Compose);
-- SeaweedFS's master, volume and filer ports (only its S3 port needs keys);
-- the apps' own HTTP ports (web-api, file-enrichment and the others).
+services require credentials (database, broker and S3 passwords, the Dapr API token). The Dapr sidecars and the
+Scheduler accept only mTLS connections from each other, with certificates from Dapr's Sentry (see
+[Dapr sidecar identities](#dapr-sidecar-identities)). SeaweedFS serves only S3, which needs keys (see
+[Object store identities](#object-store-identities)), and its metrics on the network. The apps' own HTTP ports
+(web-api, file-enrichment and the others) don't require credentials yet.
 
 Gotenberg, which renders attacker-supplied documents, runs locked down: non-root, read-only filesystem, no
 capabilities, memory/CPU/process limits, and only the conversion routes Nemesis uses. Its renderers may not fetch
 any URL. Code running inside it could still reach the services above.
+
+## Dapr sidecar identities
+
+The sidecars call each other over mTLS, as they do on Kubernetes. Each sidecar's certificate comes from the `sentry`
+service, and Sentry signs it only for the app ID whose token the sidecar presents: its JWKS validator
+(`infra/dapr/sentry/config.yaml`) replaces self-hosted Dapr's default, which signs a certificate for any app ID anyone
+asks for. `nemesis start` (or `tools/nemesis-ctl.sh start`) makes the certificate authority and one token per app in
+`infra/dapr/pki/` for each deployment (see its README), and each sidecar mounts only its own token. A container on
+`internal` can't call a sidecar without a certificate, and one sidecar can't pass itself off as another app.
+
+Dapr's access checks rely on that identity. The workflow access policy (`infra/dapr/components/workflow_access.yaml`;
+Helm: `templates/dapr/workflow-access-policy.yaml`) lets no app start, read, signal, terminate, purge or rerun
+another app's workflows or schedule its activities; each app runs and manages only its own.
+
+web-api is the only app that checks the token its sidecar presents (`APP_API_TOKEN`) on its internal routes. That
+token, `DAPR_APP_API_TOKEN`, is its own secret, held only by web-api and its sidecar: the other apps hold the
+Dapr API token (`DAPR_API_TOKEN`), which their sidecars accept only on loopback.
+
+## Object store identities
+
+The bundled SeaweedFS listens on the network only for S3 (8333) and its Prometheus metrics (9324). Its master, volume
+and filer servers, which check no credentials (the filer lists and serves every stored file), listen on loopback, and
+its Iceberg and Lance catalogs are off. Its S3 gRPC port takes admin calls only from inside the container.
+
+Every service that stores or reads files has its own S3 identity, allowed only what it does on the bucket
+(`infra/seaweedfs/entrypoint.sh`; Helm serves a copy):
+
+| Service | Actions |
+| --- | --- |
+| web-api | read, write (incl. delete), list |
+| file-enrichment, document-conversion, agents, decompiler, dotnet | read, write |
+| titus | read |
+| housekeeping | list, write (delete) |
+
+`S3_ACCESS_KEY` and `S3_SECRET_KEY` are the admin identity, which only the bucket-creating `seaweedfs-init` uses. A
+service's keys are derived from them: access key `<S3_ACCESS_KEY>-<service>`, secret key the SHA-256 of
+`<service>:<S3_SECRET_KEY>`. The start scripts (Helm: `nemesis-secrets`) put each service's own keys in its
+environment and no others; no Dapr sidecar holds S3 keys. With an external store (`STORAGE_BACKEND=s3`) every service
+uses the store's own keys: give Nemesis keys limited to its bucket.
 
 ## The egress proxy
 
@@ -166,5 +205,5 @@ egressProxy:
   allowed destinations.
 - Dapr's default name resolution (mDNS) doesn't work on internal networks, so the Dapr configurations resolve app IDs
   through Docker DNS (`<app-id>:50050`).
-- SeaweedFS binds every address and the Scheduler advertises its service name, so both keep working if more networks
-  are added.
+- SeaweedFS's S3 and metrics listeners bind every address and the Scheduler advertises its service name, so both keep
+  working if more networks are added.

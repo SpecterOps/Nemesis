@@ -24,7 +24,5 @@ spec:
           - POSTGRES_PORT
           - POSTGRES_DB
           - POSTGRES_PARAMETERS
-          - S3_ACCESS_KEY
-          - S3_SECRET_KEY
   metric:
     enabled: true

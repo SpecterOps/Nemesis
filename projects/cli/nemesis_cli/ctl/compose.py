@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from nemesis_cli.ctl import deploy, envfile, health, registry, sizing, tlscert
+from nemesis_cli.ctl import daprpki, deploy, envfile, health, registry, sizing, tlscert
 from nemesis_cli.ctl.config import PROFILES
 from nemesis_cli.version import cli_version
 
@@ -279,6 +279,13 @@ class Controller:
         except tlscert.CertError as e:
             raise CtlError(str(e)) from e
         self.environ["NEMESIS_TLS_CERT_SHA256"] = tlscert.certificate_fingerprint(certs)
+        # The Dapr sidecars' CA and per-app tokens (Sentry signs each sidecar's mTLS certificate for its own app ID)
+        try:
+            pki = self.project_dir / "infra" / "dapr" / "pki"
+            daprpki.ensure_dapr_pki(pki, self.echo)
+        except daprpki.PkiError as e:
+            raise CtlError(str(e)) from e
+        self.environ["DAPR_TRUST_ANCHORS"] = daprpki.trust_anchors(pki)
 
     def prepare_down_secrets(self, d: Deployment) -> None:
         """stop/clean/status never generate or write secrets, but compose still interpolates the file, so supply

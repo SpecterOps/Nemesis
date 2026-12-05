@@ -6,6 +6,8 @@ settings from .env, the CLI from nemesis.toml (its defaults are env.example's va
 gives the script a .env line and the CLI the same value in nemesis.toml.
 """
 
+import base64
+import json
 import os
 import re
 import shutil
@@ -15,6 +17,9 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from nemesis_cli.main import cli
 
 REPO = Path(__file__).resolve().parents[3]
@@ -105,6 +110,7 @@ def make_checkout(root: Path, env_content: str | None) -> Path:
     shutil.copy(REPO / "tools" / "nemesis-ctl.sh", root / "tools")
     shutil.copy(REPO / "tools" / "lib" / "env_secrets.sh", root / "tools" / "lib")
     shutil.copy(REPO / "tools" / "lib" / "tls_cert.sh", root / "tools" / "lib")
+    shutil.copy(REPO / "tools" / "lib" / "dapr_pki.sh", root / "tools" / "lib")
     # The start scripts check .env against the settings compose.yaml requires
     shutil.copy(REPO / "compose.yaml", root)
     shutil.copy(REPO / "env.example", root)
@@ -259,6 +265,40 @@ def test_both_create_the_same_certificate(tmp_path, stub_path):
     assert described[0] == described[1]
     # OpenSSL versions differ in spacing ("CN = host" vs "CN=host")
     assert re.search(r"CN ?= ?nemesis\.corp\.local", described[0]) and "DNS:nemesis.corp.local" in described[0]
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl not installed")
+def test_both_create_the_same_dapr_pki(tmp_path, stub_path):
+    bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=env_template("x"))
+    assert py == bash and bash["rc"] == 0
+    made = {}
+    for impl in ("bash", "python"):
+        pki = tmp_path / impl / "infra" / "dapr" / "pki"
+        assert pki.stat().st_mode & 0o777 == 0o700
+        made[impl] = {path.name: daprpki_identity(path) for path in sorted(pki.iterdir())}
+        assert all(path.stat().st_mode & 0o777 == 0o644 for path in pki.iterdir())
+    assert made["bash"] == made["python"]
+    assert made["bash"]["web-api.token"] == "spiffe://public/ns/default/web-api"
+    assert made["bash"]["issuer.crt"] == "O=spiffe://localhost/ns/default/dapr-sentry"
+
+
+def daprpki_identity(path: Path) -> str:
+    """What a PKI file is for: a certificate's subject, a token's subject (its signature checked against the JWKS
+    next to it), or the file's kind."""
+
+    def b64(part: str) -> bytes:
+        return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+
+    if path.suffix == ".crt":
+        return x509.load_pem_x509_certificate(path.read_bytes()).subject.rfc4514_string()
+    if path.suffix == ".token":
+        key = json.loads((path.parent / "jwks.json").read_text())["keys"][0]
+        public = rsa.RSAPublicNumbers(int.from_bytes(b64(key["e"])), int.from_bytes(b64(key["n"]))).public_key()
+        header, claims, signature = path.read_text().strip().split(".")
+        public.verify(b64(signature), f"{header}.{claims}".encode(), padding.PKCS1v15(), hashes.SHA256())
+        assert json.loads(b64(claims))["aud"] == "spiffe://localhost/ns/default/dapr-sentry"
+        return json.loads(b64(claims))["sub"]
+    return path.suffix
 
 
 def test_both_refuse_invalid_phoenix(tmp_path, stub_path):

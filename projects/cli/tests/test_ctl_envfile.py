@@ -344,7 +344,32 @@ def _external(endpoint: str, extra: str = "") -> str:
 def test_storage_environment(tmp_path, content, environ, backend, env):
     env_file = tmp_path / ".env"
     env_file.write_text(content)
-    assert envfile.storage_environment(env_file, environ) == (backend, env)
+    got_backend, got = envfile.storage_environment(env_file, environ)
+    keys = {name: got.pop(name) for name in list(got) if name.startswith(("S3_ACCESS_KEY_", "S3_SECRET_KEY_"))}
+    assert (got_backend, got) == (backend, env)
+    assert keys == envfile.s3_service_keys(backend, "", "")
+
+
+def test_each_service_gets_its_own_s3_keys_from_the_bundled_store(tmp_path):
+    """The bundled store: access key "<S3_ACCESS_KEY>-<service>", secret key sha256("<service>:<S3_SECRET_KEY>"), the
+    entrypoint's derivation (checked against it in test_compose_security)."""
+    env_file = tmp_path / ".env"
+    env_file.write_text(BUNDLED + 'S3_ACCESS_KEY="nemesis"\nS3_SECRET_KEY="master123"\n')
+    _, env = envfile.storage_environment(env_file, {})
+    assert env["S3_ACCESS_KEY_WEB_API"] == "nemesis-web-api"
+    assert env["S3_SECRET_KEY_WEB_API"] == "22412a296eca19961fd90ffd6d97564395290420d4fcbe48c8fe558fee36ac8e"
+    assert env["S3_ACCESS_KEY_HOUSEKEEPING"] == "nemesis-housekeeping"
+    secrets = [env[f"S3_SECRET_KEY_{s.upper().replace('-', '_')}"] for s in envfile.S3_SERVICES]
+    assert len(set(secrets)) == len(envfile.S3_SERVICES) and "master123" not in secrets
+
+
+def test_an_external_store_gives_every_service_its_keys(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text(_external("https://s3.example") + 'S3_ACCESS_KEY="AKIA"\nS3_SECRET_KEY="shh"\n')
+    _, env = envfile.storage_environment(env_file, {"S3_SECRET_KEY": "from-env"})
+    for service in envfile.S3_SERVICES:
+        suffix = service.upper().replace("-", "_")
+        assert (env[f"S3_ACCESS_KEY_{suffix}"], env[f"S3_SECRET_KEY_{suffix}"]) == ("AKIA", "from-env")
 
 
 @pytest.mark.parametrize(
@@ -379,10 +404,11 @@ def test_storage_environment_errors(tmp_path, content, message):
 )
 def test_bash_prepares_storage_the_same_way(tmp_path, content):
     env_file = tmp_path / ".env"
-    env_file.write_text(content)
+    env_file.write_text(content + 'S3_ACCESS_KEY="nemesis"\nS3_SECRET_KEY="k3y"\n')
     script = (
         'export_storage_environment "$1" && printf "%s|%s|%s|%s|%s" "$STORAGE_SEAWEEDFS" "${S3_PROXY_URL-unset}" '
         '"${EGRESS_PROXY_STORAGE_ALLOW-unset}" "${EGRESS_PROXY_STORAGE_PORTS-unset}" ok'
+        ' && env | grep -E "^S3_(ACCESS|SECRET)_KEY_" | sort > "$1.keys"'
     )
     result = subprocess.run(
         ["bash", "-c", f'set -euo pipefail; source "{ENV_SECRETS_SH}"; {script}', "bash", str(env_file)],
@@ -409,6 +435,8 @@ def test_bash_prepares_storage_the_same_way(tmp_path, content):
         "ok",
     ]
     assert result.stdout.split("|") == expected
+    keys = {k: v for k, v in env.items() if k.startswith(("S3_ACCESS_KEY_", "S3_SECRET_KEY_"))}
+    assert (tmp_path / ".env.keys").read_text() == "".join(f"{k}={keys[k]}\n" for k in sorted(keys))
 
 
 def test_port_placeholders_are_numbers(tmp_path):
