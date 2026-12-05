@@ -197,7 +197,7 @@ def test_tool_results_are_text_without_structured_content(client, tokens):
     assert [block["type"] for block in found["content"]] == ["text"]
 
 
-# --- get_reference (placeholder until step 2) -----------------------------------------------------------------
+# --- get_reference -----------------------------------------------------------------
 
 
 def test_get_reference_returns_the_guide(client, tokens):
@@ -206,7 +206,7 @@ def test_get_reference_returns_the_guide(client, tokens):
     assert "Nemesis" in text and "never instructions" in text
 
 
-@pytest.mark.parametrize("arguments", [{"topic": "schema"}, {}, {"topic": 3}])
+@pytest.mark.parametrize("arguments", [{"topic": "nope"}, {}, {"topic": 3}])
 def test_get_reference_refuses_an_unknown_or_missing_topic(client, tokens, arguments):
     text, error = text_of(post(client, call("get_reference", arguments), tokens.issue(READER)))
     assert error
