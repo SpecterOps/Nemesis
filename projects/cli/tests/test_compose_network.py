@@ -31,7 +31,7 @@ EDGE = {"traefik", "egress-proxy"}  # the only containers on the routed network
 PARSERS = {"file-enrichment", "document-conversion", "titus-scanner", "dotnet-service"}
 PROXY_VARS = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
 # Containers allowed to use the egress proxy, and their role (the proxy user in their HTTPS_PROXY URL)
-PROXY_CLIENTS = {"litellm": "llm", "alerting": "alerting", "jupyter": "jupyter", "decompiler-service": "symbols"}
+PROXY_CLIENTS = {"litellm": "llm", "alerting": "alerting", "decompiler-service": "symbols"}
 # Dapr service invocation (caller app -> callee apps), as in the Helm chart's NetworkPolicies ($invoke)
 INVOKES = {
     "web-api": {"file-enrichment", "alerting", "housekeeping", "gotenberg", "agents", "decompiler-service"},
@@ -357,21 +357,20 @@ def test_egress_proxy_is_hardened():
     assert any(t.startswith("/run/vey-proxy:") for t in svc["tmpfs"])
     env = _env(svc)
     # The allowlists come from env.example (compose has no defaults; an empty list allows nothing): nothing for
-    # LiteLLM and Apprise until configured; PyPI for Jupyter; Titus only with validation on
-    for role in ("LLM", "ALERTING", "JUPYTER", "SYMBOLS", "TITUS", "STORAGE"):
+    # LiteLLM and Apprise until configured; Titus only with validation on
+    for role in ("LLM", "ALERTING", "SYMBOLS", "TITUS", "STORAGE"):
         name = f"EGRESS_PROXY_{role}_ALLOW"
         assert env[name] == f"${{{name}?{name} must be set}}"
     example = REPO / "env.example"
     assert envfile.env_file_value(example, "EGRESS_PROXY_LLM_ALLOW") == ""
     assert envfile.env_file_value(example, "EGRESS_PROXY_ALERTING_ALLOW") == ""
-    assert envfile.env_file_value(example, "EGRESS_PROXY_JUPYTER_ALLOW") == "pypi.org,files.pythonhosted.org"
     # Microsoft's public symbol store (enabled by default) and exactly the Azure blob shards it redirects downloads to,
     # the same as the entrypoint's own default
     assert (
         envfile.env_file_value(example, "EGRESS_PROXY_SYMBOLS_ALLOW") == "msdl.microsoft.com," + MICROSOFT_SYMBOL_SHARDS
     )
     assert env["ENABLE_VALIDATION"] == "${ENABLE_VALIDATION:?ENABLE_VALIDATION must be set}"
-    for role in ("LLM", "ALERTING", "TITUS", "JUPYTER"):
+    for role in ("LLM", "ALERTING", "TITUS"):
         assert env[f"EGRESS_PROXY_{role}_PASSWORD"].startswith(f"${{EGRESS_PROXY_{role}_PASSWORD:?"), role
 
 
@@ -404,7 +403,6 @@ def test_dev_and_debug_files_add_only_the_dev_host_network():
 
 DOCKER = shutil.which("docker")
 PLACEHOLDERS = {
-    "NEMESIS_LOGIN_HTPASSWD": "n:x",
     "DAPR_API_TOKEN": "t",
     "CHATBOT_DB_PASSWORD": "c",
     "POSTGRES_USER": "u",
@@ -420,11 +418,11 @@ PLACEHOLDERS = {
     "EGRESS_PROXY_LLM_PASSWORD": "pl",
     "EGRESS_PROXY_ALERTING_PASSWORD": "pa",
     "EGRESS_PROXY_TITUS_PASSWORD": "pt",
-    "EGRESS_PROXY_JUPYTER_PASSWORD": "pj",
     "EGRESS_PROXY_SYMBOLS_PASSWORD": "ps",
     "EGRESS_PROXY_SSO_PASSWORD": "po",
     "EGRESS_PROXY_CONNECTORS_PASSWORD": "pc",
     "NEMESIS_SECRETS_KEY": "k",
+    "RABBITMQ_UI_TOKEN_KEY": "r",
 }
 
 
@@ -456,9 +454,9 @@ def _resolved(tmp_path: Path, *args: str, seaweedfs: bool = True) -> dict:
     "args",
     [
         ["-f", "compose.yaml"],
-        ["-f", "compose.yaml", "--profile", "monitoring", "--profile", "llm", "--profile", "jupyter"],
+        ["-f", "compose.yaml", "--profile", "monitoring", "--profile", "llm"],
         ["-f", "compose.yaml", "-f", "compose.prod.build.yaml", "--profile", "monitoring", "--profile", "llm"],
-        ["--profile", "monitoring", "--profile", "llm", "--profile", "jupyter"],  # dev (compose.override.yaml)
+        ["--profile", "monitoring", "--profile", "llm"],  # dev (compose.override.yaml)
     ],
     ids=["prod", "prod-all-profiles", "prod-build", "dev-all-profiles"],
 )
@@ -651,7 +649,7 @@ def test_compose_accepts_the_teardown_placeholders(tmp_path):
     placeholders = envfile.placeholders_for_compose_down(tmp_path / "missing.env", required, {})
     env_file = tmp_path / "placeholders.env"
     env_file.write_text("".join(f"{k}={v}\n" for k, v in placeholders.items()))
-    profiles = ["--profile", "monitoring", "--profile", "jupyter", "--profile", "llm", "--profile", "seaweedfs"]
+    profiles = ["--profile", "monitoring", "--profile", "llm", "--profile", "seaweedfs"]
     proc = subprocess.run(
         [DOCKER, "compose", "--env-file", str(env_file), "-f", "compose.yaml", *profiles, "config", "--quiet"],
         cwd=REPO, capture_output=True, text=True, check=False, env={"PATH": "/usr/bin:/bin:/usr/local/bin"},

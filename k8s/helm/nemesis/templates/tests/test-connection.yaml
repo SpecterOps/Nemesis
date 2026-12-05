@@ -51,9 +51,6 @@ spec:
           check "Loki"                loki                 {{ .Values.monitoring.loki.port }}
           check "Jaeger"              jaeger               {{ .Values.monitoring.jaeger.port }}
           {{- end }}
-          {{- if .Values.jupyter.enabled }}
-          check "Jupyter"             jupyter              {{ .Values.jupyter.port }}
-          {{- end }}
           {{- if .Values.llm.enabled }}
           check "LiteLLM"             litellm              {{ .Values.llm.litellm.port }}
           check "Phoenix"             phoenix              {{ .Values.llm.phoenix.port }}

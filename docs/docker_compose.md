@@ -15,7 +15,7 @@ Every setting in `.env` is required (compose refuses to start without one, namin
 
 The examples below show various ways you can pull and start Nemesis.
 
-**Example 1: Start production images (no monitoring/jupyter)**
+**Example 1: Start production images (no monitoring)**
 ```bash
 docker compose -f compose.yaml up -d
 ```
@@ -29,14 +29,13 @@ docker compose \
   up -d
 ```
 
-**Example 3: Start production images + monitoring + jupyter**
+**Example 3: Start production images + monitoring + LLM agents**
 ```bash
 NEMESIS_MONITORING=enabled \
 docker compose \
   -f compose.yaml \
-  -f compose.prod.build.yaml \
   --profile monitoring \
-  --profile jupyter
+  --profile llm \
   up -d
 ```
 
@@ -49,7 +48,7 @@ docker compose -f compose.base.yaml build
 ```
 
 ### Step 2 - Build & then start production images
-**Example 4: Build & then start production images without monitoring/jupyter**
+**Example 4: Build & then start production images without monitoring**
 ```bash
 docker compose \
   -f compose.yaml \
@@ -74,7 +73,7 @@ Development images are not published and must be built locally. If you make any 
 
 The easiest method to build + run dev images is to just use the `dev` target instead of `prod` with `./tools/nemesis-ctl.sh` :
 ```bash
-./tools/nemesis-ctl.sh start dev [--monitoring] [--jupyter] [--llm]
+./tools/nemesis-ctl.sh start dev [--monitoring] [--llm]
 ```
 
 ### Step 1 - Configure environment variables
@@ -90,16 +89,15 @@ docker compose -f compose.base.yaml build
 ```
 
 ### Step 3 - Build and start dev images
-**Example 6: Build and start dev images without monitoring/jupyter (implicitly merges compose.yaml and compose.override.yaml)**
+**Example 6: Build and start dev images without monitoring (implicitly merges compose.yaml and compose.override.yaml)**
 ```bash
 docker compose up -d
 ```
 
-**Example 7: Build and start dev images with monitoring + jupyter**
+**Example 7: Build and start dev images with monitoring**
 ```bash
 NEMESIS_MONITORING=enabled \
 docker compose \
   --profile monitoring \
-  --profile jupyter \
   up -d
 ```

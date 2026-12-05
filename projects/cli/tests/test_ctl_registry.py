@@ -19,7 +19,7 @@ COMPOSE_FILES = [REPO / "compose.yaml", REPO / "compose.override.yaml"]
 pytestmark = pytest.mark.skipif(not ENV_EXAMPLE.is_file(), reason="not in a Nemesis checkout")
 
 # Compose variables the start scripts compute (never in env.example or nemesis.toml)
-COMPUTED = {"NEMESIS_LOGIN_HTPASSWD", "NEMESIS_TLS_CERT_SHA256", "NEMESIS_MONITORING", "S3_PROXY_URL"}
+COMPUTED = {"NEMESIS_TLS_CERT_SHA256", "NEMESIS_MONITORING", "S3_PROXY_URL"}
 
 
 def _example_names() -> list[str]:
@@ -210,3 +210,12 @@ def test_a_missing_env_example_is_reported(tmp_path):
 
     with pytest.raises(CtlError, match=r"env\.example not found"):
         Controller(tmp_path, environ={}, echo=lambda _m: None).ensure_env_file()
+
+
+@pytest.mark.parametrize(
+    "url", ["https://nemesis.example.com", "https://nemesis.example.com/", "https://nemesis.example.com//"]
+)
+def test_url_reaches_compose_with_one_trailing_slash(url):
+    """compose appends paths to NEMESIS_URL (Grafana's root URL is ${NEMESIS_URL}grafana)."""
+    setting = next(s for s in registry.SETTINGS if s.env == "NEMESIS_URL")
+    assert registry.render(setting, url) == "https://nemesis.example.com/"

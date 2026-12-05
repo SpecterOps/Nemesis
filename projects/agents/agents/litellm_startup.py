@@ -27,7 +27,7 @@ RETRY_DELAY = 5
 TOKEN_KEY = "litellm_token"
 
 # LiteLLM reads keys only from this header (general_settings.litellm_key_header_name in its config), because
-# its /llm route sits behind the Nemesis basic auth, which uses the Authorization header.
+# scripts reach its /llm route with their Nemesis API token in the Authorization header (docs/agents.md).
 LITELLM_KEY_HEADER = "x-litellm-api-key"
 
 

@@ -136,19 +136,15 @@ required_compose_settings() {
     sed -E 's/^\$\{([A-Za-z0-9_]+)(:?)\?$/\1\2/' | sort -u
 }
 
-# Settings the start scripts compute (not read from .env), and the ones only they read (the login they hash)
-COMPUTED_SETTINGS=" NEMESIS_LOGIN_HTPASSWD "
-SCRIPT_SETTINGS="NEMESIS_USER: NEMESIS_PASSWORD:"
-
-# Fail, naming each one, when a setting compose (or the login) requires has no value in the environment or
+# Fail, naming each one, when a setting compose requires has no value in the environment or
 # ENV_FILE: Nemesis has no hidden defaults, env.example lists every one with its value.
 # Usage: check_required_settings ENV_FILE COMPOSE_FILE
 check_required_settings() {
   local env_file=$1 compose_file=$2 entry name missing=" " list=""
   # shellcheck disable=SC2046  # one name per word
-  for entry in $(required_compose_settings "$compose_file") $SCRIPT_SETTINGS; do
+  for entry in $(required_compose_settings "$compose_file"); do
     name="${entry%:}"
-    [[ "$COMPUTED_SETTINGS" == *" $name "* || "$missing" == *" $name "* ]] && continue
+    [[ "$missing" == *" $name "* ]] && continue
     if [[ "$entry" == *: ]]; then
       [ -n "${!name:-}" ] && continue
       [ -f "$env_file" ] && [ -n "$(env_file_value "$env_file" "$name")" ] && continue
@@ -269,33 +265,6 @@ export_storage_environment() {
     fi
     export EGRESS_PROXY_STORAGE_PORTS="$port"
   fi
-}
-
-# Export NEMESIS_LOGIN_HTPASSWD, the Nemesis login for Traefik's basic auth: "<user>:<apr1 hash>" from
-# NEMESIS_USER and NEMESIS_PASSWORD (shell environment first, then ENV_FILE).
-# apr1 rather than bcrypt: Traefik checks the hash on every request, and bcrypt costs ~50 ms of CPU each.
-# The salt derives from the password, so the value is the same at every start and Traefik isn't recreated.
-export_nemesis_login() {
-  local env_file=$1 user password salt hash
-  user="${NEMESIS_USER:-}"
-  [ -n "$user" ] || user="$(env_file_value "$env_file" NEMESIS_USER)"
-  password="${NEMESIS_PASSWORD:-}"
-  [ -n "$password" ] || password="$(env_file_value "$env_file" NEMESIS_PASSWORD)"
-  if [ -z "$user" ] || [ -z "$password" ]; then
-    echo "Error: NEMESIS_USER and NEMESIS_PASSWORD must be set" >&2
-    return 1
-  fi
-  if [[ "$user" == *:* ]]; then
-    echo "Error: NEMESIS_USER can't contain ':'" >&2
-    return 1
-  fi
-  salt="$(printf 'nemesis-login:%s' "$password" | openssl dgst -sha256 -r | cut -c1-8)"
-  hash="$(printf '%s\n' "$password" | openssl passwd -apr1 -salt "$salt" -stdin)"
-  if [ -z "$salt" ] || [[ "$hash" != '$apr1$'* ]]; then
-    echo "Error: could not hash NEMESIS_PASSWORD (is openssl installed?)" >&2
-    return 1
-  fi
-  export "NEMESIS_LOGIN_HTPASSWD=${user}:${hash}"
 }
 
 # stop/clean: throwaway values for the required settings that have none (compose interpolates the whole file even for

@@ -8,13 +8,12 @@ CHART="$(cd "$(dirname "${BASH_SOURCE[0]}")/../nemesis" && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-LOGIN='n:$apr1$abcdefgh$AbCdEfGhIjKlMnOpQrStUv'
 render() { # render OUTFILE [helm args...]
   local out=$1
   shift
-  helm template nemesis "$CHART" --set-string "credentials.basicAuthUsers=$LOGIN" "$@" > "$out"
+  helm template nemesis "$CHART" "$@" > "$out"
 }
-ALL=(--set llm.enabled=true --set jupyter.enabled=true --set monitoring.enabled=true)
+ALL=(--set llm.enabled=true --set monitoring.enabled=true)
 
 render "$TMP/all.yaml" "${ALL[@]}"
 render "$TMP/minimal.yaml" --set monitoring.enabled=false
@@ -184,7 +183,7 @@ check("egress.restrict=false: the pinning policy covers every pod but the proxy 
       sorted(ne_pin) == ["egress-proxy", "nemesis-dns"])
 no_proxy = policies(docs("no-proxy.yaml"))
 check("egressProxy.enabled=false: the former internet clients are pinned too",
-      not {"alerting", "litellm", "jupyter", "phoenix", "agents"} & set(no_proxy["restrict-dns-egress"]["spec"]["podSelector"]["matchExpressions"][0]["values"]))
+      not {"alerting", "litellm", "phoenix", "agents"} & set(no_proxy["restrict-dns-egress"]["spec"]["podSelector"]["matchExpressions"][0]["values"]))
 check("networkPolicies.enabled=false renders the resolver without policies",
       not kind(docs("no-np.yaml"), "NetworkPolicy") and find(docs("no-np.yaml"), "Deployment", "nemesis-dns"))
 

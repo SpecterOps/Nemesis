@@ -431,35 +431,6 @@ Every Dapr app except gotenberg, which renders attacker-influenced HTML and must
 
 
 {{/*
-Value of the cookie that admits the RabbitMQ UI's two pre-login calls (/api/version, /api/auth) and, together with
-the RabbitMQ account, the UI after its login. Derived from the Nemesis login and the RabbitMQ password, so it can't
-be computed from the RabbitMQ password alone (like infra/traefik/config/rabbitmq.yml for Docker Compose).
-*/}}
-{{- define "nemesis.rabbitmqUiGate" -}}
-{{ sha256sum (printf "nemesis-rabbitmq-ui:%s:%s" (include "nemesis.basicAuthUsers" .) (include "nemesis.rabbitmqPassword" .)) }}
-{{- end }}
-
-
-{{/*
-The Nemesis login (comma-separated user:hash entries): credentials.basicAuthUsers, else the users already in
-nemesis-basic-auth-secret (an upgrade keeps the installed login). There is no default login: fail otherwise.
-*/}}
-{{- define "nemesis.basicAuthUsers" -}}
-{{- $users := .Values.credentials.basicAuthUsers | default "" | trim -}}
-{{- if eq $users "" -}}
-{{- $existing := lookup "v1" "Secret" (include "nemesis.namespace" .) "nemesis-basic-auth-secret" -}}
-{{- if and $existing $existing.data (hasKey $existing.data "users") -}}
-{{- $users = index $existing.data "users" | b64dec | trim | splitList "\n" | join "," -}}
-{{- end -}}
-{{- end -}}
-{{- if eq $users "" -}}
-{{- fail "credentials.basicAuthUsers is required (the Nemesis login, user:apr1-hash; there is no default). k8s/scripts/deploy.sh generates one on first install, or set it to: printf 'n:%s' \"$(openssl passwd -apr1 'your-password')\"" -}}
-{{- end -}}
-{{- $users -}}
-{{- end }}
-
-
-{{/*
 A generated credential. dict: context, name (the key in the "secret" Secret, default nemesis-secrets), value (the
 value from values.yaml), length (default 48), publicDefaults (refused values).
 A set value is used as-is (a public default fails the render); otherwise the value already stored in the Secret is
@@ -501,6 +472,11 @@ every template gets the same value.
 {{/* RabbitMQ password (credentials.rabbitmq.password; generated when empty) */}}
 {{- define "nemesis.rabbitmqPassword" -}}
 {{- include "nemesis.generatedSecret" (dict "context" . "name" "RABBITMQ_PASSWORD" "value" .Values.credentials.rabbitmq.password "path" "credentials.rabbitmq.password" "publicDefaults" (list "Qwerty12345")) -}}
+{{- end }}
+
+{{/* Key RabbitMQ encrypts its management UI's login token with (credentials.rabbitmq.uiTokenKey; generated when empty) */}}
+{{- define "nemesis.rabbitmqUiTokenKey" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "name" "RABBITMQ_UI_TOKEN_KEY" "value" .Values.credentials.rabbitmq.uiTokenKey "path" "credentials.rabbitmq.uiTokenKey") -}}
 {{- end }}
 
 {{/* SeaweedFS (S3) secret key (credentials.s3.secretKey; generated when empty) */}}
@@ -572,7 +548,7 @@ secrets:
 
 {{/*
 Password of an egress proxy role (credentials.egressProxy.<role>Password; generated when empty), in the
-nemesis-egress-proxy Secret. dict: context, role (llm, alerting, titus, jupyter, symbols, sso,
+nemesis-egress-proxy Secret. dict: context, role (llm, alerting, titus, symbols, sso,
 connectors)
 */}}
 {{- define "nemesis.egressProxyPassword" -}}
@@ -592,7 +568,7 @@ Hosts never sent through the egress proxy: loopback (each app's Dapr sidecar, gR
 every Nemesis service
 */}}
 {{- define "nemesis.noProxy" -}}
-{{- $names := list "localhost" "127.0.0.1" "::1" ".svc" ".cluster.local" "egress-proxy" "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" "gotenberg" "frontend" "jupyter" "agents" "litellm" "phoenix" "hasura" "postgres" "pgbouncer" "rabbitmq" "seaweedfs" "otel-collector" "jaeger" "loki" "alloy" "grafana" "prometheus" "node-exporter" "postgres-exporter" -}}
+{{- $names := list "localhost" "127.0.0.1" "::1" ".svc" ".cluster.local" "egress-proxy" "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" "gotenberg" "frontend" "agents" "litellm" "phoenix" "hasura" "postgres" "pgbouncer" "rabbitmq" "seaweedfs" "otel-collector" "jaeger" "loki" "alloy" "grafana" "prometheus" "node-exporter" "postgres-exporter" -}}
 {{- join "," $names -}}
 {{- end }}
 

@@ -17,7 +17,6 @@ nav:
   - Usage:
     - usage_guide.md
     - enrichment_configuration.md
-    - Settings in Three Places: configuration.md
     - Users, Roles and Access: authentication.md
     - alerting.md
     - cli.md
@@ -30,11 +29,11 @@ nav:
     - DPAPI Analysis: dpapi.md
     - Container Processing: containers.md
     - reporting.md
+    - scripting.md
     - Performance Tuning: performance.md
 
   - Services:
     - hasura.md
-    - jupyter.md
     - housekeeping.md
 
   - Developer:

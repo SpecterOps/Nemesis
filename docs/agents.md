@@ -108,10 +108,10 @@ When Arize Phoenix is deployed, the Nemesis frontend will dynamically display li
 
 If the lm profile is used and LiteLLM is deployed, the Nemesis frontend will dynamically display links to the LiteLLM in the Help menu as well. Clicking on the link you can log in with `admin` and the LiteLLM master key: `sk-` followed by `LITELLM_ADMIN_PASSWORD` (generated on the first start: `nemesis config show --secrets` prints it, or read it from `.env`), or on Kubernetes `kubectl get secret nemesis-secrets -n <namespace> -o jsonpath='{.data.LITELLM_MASTER_KEY}' | base64 -d`. This interface can give you additional breakdowns for tokens and costs.
 
-The `/llm` route is behind the [infrastructure login](authentication.md#the-infrastructure-login) (HTTP basic auth at the proxy), and that login uses the `Authorization` header. LiteLLM is therefore configured (`litellm_key_header_name` in `infra/litellm/config.yml`) to read API keys from the `x-litellm-api-key` header instead. To call the LiteLLM API through Nemesis, send both:
+The `/llm` route is one of the [operations tools](authentication.md#the-operations-tools): it opens for users with `system:Operate`, and a script proves that with its Nemesis API token in the `Authorization` header. LiteLLM is therefore configured (`litellm_key_header_name` in `infra/litellm/config.yml`) to read its own API keys from the `x-litellm-api-key` header instead. To call the LiteLLM API through Nemesis, send both:
 
 ```bash
-curl -u '<nemesis user>:<password>' -H "x-litellm-api-key: Bearer sk-..." https://<nemesis>/llm/models
+curl -H "Authorization: Bearer $NEMESIS_API_TOKEN" -H "x-litellm-api-key: Bearer sk-..." https://<nemesis>/llm/models
 ```
 
 Right after logging in, the LiteLLM UI sends a few requests (`/user/available_users`, `/health/license`, `/api/plugins`) before it switches to that header, so they fail and it may show a "Failed to load users" message. The rest of the UI works normally.

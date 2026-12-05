@@ -142,10 +142,10 @@ def test_no_public_default_credentials():
 
 SECRETS = (
     "NEMESIS_PASSWORD", "POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY", "CHATBOT_DB_PASSWORD",
-    "DAPR_API_TOKEN", "HASURA_ADMIN_SECRET", "LITELLM_ADMIN_PASSWORD", "LITELLM_SALT_KEY", "JUPYTER_PASSWORD",
+    "DAPR_API_TOKEN", "HASURA_ADMIN_SECRET", "LITELLM_ADMIN_PASSWORD", "LITELLM_SALT_KEY",
     "EGRESS_PROXY_LLM_PASSWORD", "EGRESS_PROXY_ALERTING_PASSWORD", "EGRESS_PROXY_TITUS_PASSWORD",
-    "EGRESS_PROXY_JUPYTER_PASSWORD", "EGRESS_PROXY_SYMBOLS_PASSWORD", "EGRESS_PROXY_SSO_PASSWORD",
-    "EGRESS_PROXY_CONNECTORS_PASSWORD", "NEMESIS_API_DB_PASSWORD", "NEMESIS_SECRETS_KEY",
+    "EGRESS_PROXY_SYMBOLS_PASSWORD", "EGRESS_PROXY_SSO_PASSWORD",
+    "EGRESS_PROXY_CONNECTORS_PASSWORD", "NEMESIS_API_DB_PASSWORD", "NEMESIS_SECRETS_KEY", "RABBITMQ_UI_TOKEN_KEY",
 )  # fmt: skip
 
 
@@ -160,21 +160,13 @@ def test_env_example_ships_no_secret_only_placeholders():
 
 def test_every_required_setting_has_a_value_in_env_example():
     """compose refuses to start without a ${NAME:?} value, and the start scripts check them all first: env.example
-    must list each one (only the login hash is computed)."""
+    must list each one."""
     assert envfile.missing_settings(REPO / "env.example", COMPOSE, {}) == []
     required = envfile.required_compose_settings(COMPOSE)
     assert {"LOG_LEVEL", "ENRICHMENT_MAX_PARALLEL_WORKFLOWS", "DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS"} <= set(
         required
     )
     assert required["APPRISE_URLS"] is False  # may be empty
-
-
-def test_bash_and_python_compute_and_read_the_same_settings():
-    text = (REPO / "tools/lib/env_secrets.sh").read_text()
-    computed = re.search(r'^COMPUTED_SETTINGS="([^"]*)"', text, re.M).group(1).split()
-    script = re.search(r'^SCRIPT_SETTINGS="([^"]*)"', text, re.M).group(1).split()
-    assert set(computed) == envfile.COMPUTED_SETTINGS
-    assert {name.rstrip(":"): name.endswith(":") for name in script} == envfile.SCRIPT_SETTINGS
 
 
 def test_chatbot_password_is_set_from_the_environment_not_the_schema():
@@ -191,15 +183,33 @@ def test_chatbot_password_is_set_from_the_environment_not_the_schema():
     assert postgres["CHATBOT_DB_PASSWORD"].startswith("${CHATBOT_DB_PASSWORD:?")
 
 
-def test_rabbitmq_account_alone_never_passes_the_nemesis_login():
-    text = (REPO / "infra/traefik/config/rabbitmq.yml").read_text()
-    rabbit_htpasswd = '{{ htpasswd (env "RABBITMQ_USER") (env "RABBITMQ_PASSWORD") | quote }}'
-    auth = text[text.index("    rabbitmq-auth:") : text.index("    rabbitmq-session-auth:")]
-    assert rabbit_htpasswd not in auth
-    session = text[text.index("    rabbitmq-session-auth:") : text.index("    rabbitmq-credentials:")]
-    assert rabbit_htpasswd in session
-    # The session route (the only one using it) requires the gate cookie, which doesn't derive from the
-    # RabbitMQ password alone
-    assert text.count("[rabbitmq-session-auth,") == 1
-    assert "rule: PathPrefix(`/rabbitmq`) && {{ $gateCookie }}" in text
-    assert '(env "NEMESIS_LOGIN_HTPASSWD") (env "RABBITMQ_PASSWORD")' in text
+def test_rabbitmq_ui_requires_the_operations_sign_in_then_its_own_login():
+    """The proxy checks the operations cookie only (the UI's Authorization header carries RabbitMQ's token, which
+    web-api must not see) and holds no RabbitMQ credentials: the user logs in to RabbitMQ."""
+    config = yaml.safe_load((REPO / "infra/traefik/config/rabbitmq.yml").read_text())["http"]
+    assert config["routers"]["rabbitmq-ui"]["middlewares"] == ["rabbitmq-operations-auth"]
+    check = config["middlewares"]["rabbitmq-operations-auth"]["forwardAuth"]
+    # auth.yml's Go template expressions ({{ env ... }}) aren't YAML
+    auth_text = re.sub(r"\{\{.*?\}\}", "0", (REPO / "infra/traefik/config/auth.yml").read_text())
+    auth = yaml.safe_load(auth_text)["http"]["middlewares"]
+    assert check["address"] == auth["operations-auth"]["forwardAuth"]["address"]
+    assert check["authRequestHeaders"] == ["Cookie", "Accept", "Sec-Fetch-Mode"]
+    assert "authResponseHeaders" not in check
+    assert not {"RABBITMQ_USER", "RABBITMQ_PASSWORD"} & set(_env(_services()["traefik"]))
+
+
+def test_rabbitmq_ui_token_is_encrypted():
+    """The UI keeps an encrypted token in localStorage, not base64(user:password)."""
+    conf = (REPO / "infra/rabbitmq/rabbitmq.conf").read_text()
+    assert "management.credential_encryption_secret = $(RABBITMQ_UI_TOKEN_KEY)" in conf
+    assert _env(_services()["rabbitmq"])["RABBITMQ_UI_TOKEN_KEY"].startswith("${RABBITMQ_UI_TOKEN_KEY:?")
+    assert (REPO / "k8s/helm/nemesis/files/rabbitmq.conf").read_text() == conf
+
+
+def test_grafana_has_no_accounts():
+    """Anonymous Editors only: Grafana's default admin/admin would make anyone past the operations sign-in an admin."""
+    env = _env(_services()["grafana"])
+    assert env["GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION"] == "true"
+    assert env["GF_AUTH_DISABLE_LOGIN_FORM"] == "true"
+    assert env["GF_AUTH_BASIC_ENABLED"] == "false"
+    assert env["GF_AUTH_ANONYMOUS_ORG_ROLE"] == "Editor"

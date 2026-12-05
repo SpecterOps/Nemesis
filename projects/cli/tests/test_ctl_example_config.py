@@ -20,7 +20,7 @@ def test_the_example_is_a_valid_config(tmp_path):
     copy.write_text(EXAMPLE.read_text())
     cfg = load_config(copy)
     # It sets every setting, uncommented (tests/test_ctl_registry.py checks the values against env.example)
-    assert set(cfg.egress_allow) == {"llm", "alerting", "titus", "jupyter", "symbols", "sso", "connectors", "storage"}
+    assert set(cfg.egress_allow) == {"llm", "alerting", "titus", "symbols", "sso", "connectors", "storage"}
     assert [store["name"] for store in cfg.symbol_stores or []] == ["Microsoft"]
     assert set(cfg.storage) == {"backend", "endpoint", "region", "bucket"}
     assert cfg.secrets == {}  # generated, unless set

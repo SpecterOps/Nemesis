@@ -7,20 +7,15 @@ CHART="$(cd "$(dirname "${BASH_SOURCE[0]}")/../nemesis" && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-# There is no default login: every render passes one (apr1, as deploy.sh generates)
-LOGIN='n:$apr1$abcdefgh$AbCdEfGhIjKlMnOpQrStUv'
-
 render() { # render OUTFILE [helm args...]
   local out=$1
   shift
-  helm template nemesis "$CHART" --set llm.enabled=true --set jupyter.enabled=true \
-    --set monitoring.enabled=true --set-string "credentials.basicAuthUsers=$LOGIN" "$@" > "$out"
+  helm template nemesis "$CHART" --set llm.enabled=true --set monitoring.enabled=true "$@" > "$out"
 }
 
 render "$TMP/default.yaml"
-render "$TMP/two-users.yaml" --set-string "credentials.basicAuthUsers=$LOGIN\\,bob:\$apr1\$x\$y"
-# Without a login (and no installed one to keep), rendering must fail
-if helm template nemesis "$CHART" > "$TMP/no-login.out" 2>&1; then echo "no-login render succeeded" > "$TMP/no-login.status"; else echo "failed" > "$TMP/no-login.status"; fi
+# The plain chart (no optional stacks) renders without any setting
+helm template nemesis "$CHART" > "$TMP/minimal.yaml"
 render "$TMP/explicit.yaml" --set credentials.litellm.adminPassword=custom --set credentials.litellm.saltKey=sk-salt
 render "$TMP/legacy.yaml" --set llm.litellm.env.litellmAdminPassword=legacy
 render "$TMP/hosted.yaml" --set ingress.host=nemesis.example
@@ -87,12 +82,18 @@ check("explicit saltKey is used", explicit["LITELLM_SALT_KEY"] == "sk-salt")
 legacy = find(docs("legacy.yaml"), "Secret", "nemesis-secrets")["stringData"]
 check("legacy llm.litellm.env.litellmAdminPassword is honored", legacy["LITELLM_MASTER_KEY"] == "sk-legacy")
 
-# --- NEM-SEC-011: Jupyter and Grafana ---
-jupyter_env = container_env(find(default, "Deployment", "jupyter"), "jupyter")
-check("jupyter does not receive the Hasura admin secret", "HASURA_ADMIN_SECRET" not in jupyter_env)
-check("jupyter still gets the Hasura URL", "HASURA_GRAPHQL_URL" in jupyter_env)
+# --- NEM-SEC-011: Grafana ---
 grafana_env = container_env(find(default, "Deployment", "grafana"), "grafana")
-check("grafana anonymous users are not Editors", grafana_env["GF_AUTH_ANONYMOUS_ORG_ROLE"]["value"] == "Viewer")
+web_api_c = next(c for c in find(default, "Deployment", "web-api")["spec"]["template"]["spec"]["containers"] if c["name"] == "web-api")
+check("web-api probes use the public /healthz (/system/health needs a signed-in user)",
+      web_api_c["readinessProbe"]["httpGet"]["path"] == "/healthz" and web_api_c["livenessProbe"]["httpGet"]["path"] == "/healthz")
+check("grafana anonymous users are Editors (Explore; only system:Operate gets past the proxy)",
+      grafana_env["GF_AUTH_ANONYMOUS_ORG_ROLE"]["value"] == "Editor")
+check("grafana has no accounts (no default admin/admin, no login form, no basic auth)",
+      grafana_env["GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION"]["value"] == "true"
+      and grafana_env["GF_AUTH_DISABLE_LOGIN_FORM"]["value"] == "true" and grafana_env["GF_AUTH_BASIC_ENABLED"]["value"] == "false")
+check("grafana queries Jaeger's api/v3 (Jaeger 2.x has no v1 API)",
+      grafana_env["GF_FEATURE_TOGGLES_ENABLE"]["value"] == "jaegerEnableGrpcEndpoint")
 
 # --- NEM-SEC-007: Gotenberg must not reach Dapr/Kubernetes secrets ---
 deployments = [d for d in default if d["kind"] == "Deployment"]
@@ -149,11 +150,12 @@ for component in ("nemesis-secret-store", "statestore"):
     check(f"{component} is scoped and excludes gotenberg", scopes and "gotenberg" not in scopes)
     check(f"{component} keeps every other Dapr app", scopes == dapr_apps - {"gotenberg"})
 
-# --- /rabbitmq and /llm behind the Nemesis login ---
-import base64
-import hashlib
+# --- The operations tools behind the operations sign-in (web-api decides; forwardAuth) ---
 
 routes = find(default, "IngressRoute", "nemesis-ingress")["spec"]["routes"]
+OPS = "nemesis-operations-auth"
+# The same check for the RabbitMQ UI, forwarding only the cookie
+SIGN_INS = {OPS, "nemesis-rabbitmq-operations-auth"}
 
 
 def route(match_part):
@@ -164,63 +166,69 @@ def mw_names(r):
     return [m["name"] for m in r.get("middlewares", [])]
 
 
+ops_mw = find(default, "Middleware", OPS)["spec"]
+check("operations sign-in is a forwardAuth to web-api's /auth/operations/check",
+      set(ops_mw) == {"forwardAuth"}
+      and ops_mw["forwardAuth"]["address"] == "http://web-api.nemesis.svc.cluster.local:8000/auth/operations/check")
+check("operations sign-in forwards only what web-api needs",
+      ops_mw["forwardAuth"]["authRequestHeaders"] == ["Cookie", "Authorization", "Accept", "Sec-Fetch-Mode"])
+check("operations sign-in returns no headers to the backends", "authResponseHeaders" not in ops_mw["forwardAuth"])
+
+ops_paths = ("/hasura", "/rabbitmq", "/grafana", "/llm", "/phoenix")
+for p in ops_paths:
+    r = next(r for r in routes if r["match"] == f"PathPrefix(`{p}`)")
+    check(f"{p} needs the operations sign-in first", mw_names(r)[:1] and mw_names(r)[0] in SIGN_INS)
+check("no route for /jaeger, /prometheus or /jupyter",
+      not [r for r in routes if any(p in r["match"] for p in ("/jaeger", "/prometheus", "/jupyter"))])
+check("no basic auth middleware anywhere", not [d for d in default if d["kind"] == "Middleware" and "basicAuth" in d["spec"]])
+check("no basic auth users secret", not [d for d in default if d["kind"] == "Secret" and "basic-auth" in d["metadata"]["name"]])
+
+rmq_routes = [r for r in routes if "/rabbitmq" in r["match"]]
 rmq = route("PathPrefix(`/rabbitmq`)")
-check("rabbitmq route needs a login first", mw_names(rmq)[:1] == ["nemesis-rabbitmq-auth"])
+check("one rabbitmq route", rmq_routes == [rmq] and rmq["match"] == "PathPrefix(`/rabbitmq`)")
+check("rabbitmq route: only the operations sign-in (then RabbitMQ's own login)",
+      mw_names(rmq) == ["nemesis-rabbitmq-operations-auth"])
 RMQ_PASSWORD = secrets["RABBITMQ_PASSWORD"]
 check("rabbitmq password is generated (no public default)", len(RMQ_PASSWORD) >= 32 and RMQ_PASSWORD != "Qwerty12345")
-rmq_auth = find(default, "Middleware", "nemesis-rabbitmq-auth")["spec"]["basicAuth"]
-check("rabbitmq login accepts only the Nemesis users", rmq_auth["secret"] == "nemesis-basic-auth-secret" and rmq_auth["removeHeader"] is True)
-session_users = find(default, "Secret", "nemesis-rabbitmq-session-auth-secret")["stringData"]["users"].split()
-nemesis_users = find(default, "Secret", "nemesis-basic-auth-secret")["stringData"]["users"].split()
-check("the Nemesis login is the one passed in (no built-in default)", nemesis_users == ["n:$apr1$abcdefgh$AbCdEfGhIjKlMnOpQrStUv"])
-check("rabbitmq session login accepts the Nemesis users", all(u in session_users for u in nemesis_users))
-check("rendering without a login fails", (tmp / "no-login.status").read_text().strip() == "failed"
-      and "credentials.basicAuthUsers is required" in (tmp / "no-login.out").read_text())
-two = load(tmp / "two-users.yaml") if "load" in globals() else [d for d in yaml.safe_load_all((tmp / "two-users.yaml").read_text()) if d]
-two_users = next(d for d in two if d["kind"] == "Secret" and d["metadata"]["name"] == "nemesis-basic-auth-secret")["stringData"]["users"]
-check("several users become one line each (Traefik's secret format)", two_users.split("\n")[:2] == ["n:$apr1$abcdefgh$AbCdEfGhIjKlMnOpQrStUv", "bob:$apr1$x$y"])
-check("rabbitmq session login accepts the RabbitMQ account (bcrypt)", any(u.startswith("nemesis:$2a$") for u in session_users))
-check("rabbitmq route swaps in the RabbitMQ credentials", "nemesis-rabbitmq-credentials" in mw_names(rmq))
-creds = find(default, "Middleware", "nemesis-rabbitmq-credentials")["spec"]["headers"]["customRequestHeaders"]
-check(
-    "credentials middleware carries user:password from values",
-    base64.b64decode(creds["Authorization"].removeprefix("Basic ")).decode() == "nemesis:" + RMQ_PASSWORD,
-)
-public = route("/rabbitmq/api/version")
-check("public rabbitmq route covers only version and auth", public["match"].count("Path(") == 2 and "PathPrefix" not in public["match"])
-check("public rabbitmq route wins over the prefix route", public["priority"] > rmq["priority"])
-check("public rabbitmq route strips credentials", mw_names(public) == ["nemesis-rabbitmq-anonymous"])
-anon = find(default, "Middleware", "nemesis-rabbitmq-anonymous")["spec"]["headers"]["customRequestHeaders"]
-check("anonymous middleware removes Authorization", anon == {"Authorization": ""})
-page = route("Path(`/rabbitmq/index.html`)")
-check("rabbitmq UI page needs a login first", mw_names(page)[:2] == ["nemesis-rabbitmq-auth", "nemesis-rabbitmq-credentials"])
-check("rabbitmq UI page wins over the prefix route", rmq["priority"] < page["priority"] < public["priority"])
-check("rabbitmq UI page sets the gate cookie", "nemesis-rabbitmq-ui-gate-cookie" in mw_names(page))
-set_cookie = find(default, "Middleware", "nemesis-rabbitmq-ui-gate-cookie")["spec"]["headers"]["customResponseHeaders"]["Set-Cookie"]
-gate = set_cookie.split(";")[0].removeprefix("nemesis_rabbitmq_ui=")
-check("gate cookie is Secure, HttpOnly, SameSite=Strict, scoped to /rabbitmq",
-      all(a in set_cookie for a in ("Path=/rabbitmq", "Secure", "HttpOnly", "SameSite=Strict")))
-check("gate cookie derives from the Nemesis login and the RabbitMQ password",
-      gate == hashlib.sha256(f"nemesis-rabbitmq-ui:{nemesis_users[0]}:{RMQ_PASSWORD}".encode()).hexdigest())
-session = next(r for r in routes if r["match"].endswith("PathPrefix(`/rabbitmq`) && HeaderRegexp(`Cookie`, `(^|;\\s*)nemesis_rabbitmq_ui=" + gate + "\\s*(;|$)`)"))
-check("RabbitMQ account accepted only on the route that requires the gate cookie",
-      mw_names(session) == ["nemesis-rabbitmq-session-auth", "nemesis-rabbitmq-credentials"])
-check("session route outranks the prefix route but not the page", rmq["priority"] < session["priority"] < page["priority"])
-session_mw = find(default, "Middleware", "nemesis-rabbitmq-session-auth")["spec"]["basicAuth"]
-check("session auth reads the session users and hides the login", session_mw == {"secret": "nemesis-rabbitmq-session-auth-secret", "removeHeader": True})
-check("no other route accepts the RabbitMQ account",
-      [r for r in routes if "nemesis-rabbitmq-session-auth" in mw_names(r)] == [session])
-check("public rabbitmq route requires the gate cookie", f"nemesis_rabbitmq_ui={gate}" in public["match"] and "HeaderRegexp(`Cookie`" in public["match"])
-# Nemesis itself is not behind the proxy login (users sign in to Nemesis; web-api and Hasura check every request);
-# the operations tools are
+rmq_mw = find(default, "Middleware", "nemesis-rabbitmq-operations-auth")["spec"]["forwardAuth"]
+check("rabbitmq sign-in asks web-api like the other tools", rmq_mw["address"] == ops_mw["forwardAuth"]["address"])
+check("rabbitmq sign-in forwards the cookie, never the UI's Authorization header",
+      rmq_mw["authRequestHeaders"] == ["Cookie", "Accept", "Sec-Fetch-Mode"] and "authResponseHeaders" not in rmq_mw)
+check("the proxy holds no RabbitMQ credentials",
+      not [d for d in default if d["kind"] == "Middleware" and "headers" in d["spec"]
+           and "Authorization" in (d["spec"]["headers"].get("customRequestHeaders") or {})])
+rmq_env = {e["name"]: e for e in find(default, "StatefulSet", "rabbitmq")["spec"]["template"]["spec"]["containers"][0]["env"]}
+check("rabbitmq gets the UI token key from the secret",
+      rmq_env["RABBITMQ_UI_TOKEN_KEY"]["valueFrom"]["secretKeyRef"] == {"name": "nemesis-secrets", "key": "RABBITMQ_UI_TOKEN_KEY"})
+check("rabbitmq.conf encrypts the UI token with it",
+      "management.credential_encryption_secret = $(RABBITMQ_UI_TOKEN_KEY)" in find(default, "ConfigMap", "rabbitmq-config")["data"]["rabbitmq.conf"])
+check("no RabbitMQ UI gate cookie machinery",
+      not [d for d in default if d["kind"] in ("Middleware", "Secret") and any(
+          x in d["metadata"]["name"] for x in ("rabbitmq-auth", "rabbitmq-session", "rabbitmq-anonymous", "gate-cookie"))])
+
+# Nemesis itself is not behind the operations sign-in (users sign in to Nemesis; web-api and Hasura check every
+# request); the operations tools are
 ui, api, graphql, hasura_admin = (
     next(r for r in routes if r["match"] == f"PathPrefix(`{p}`)") for p in ("/", "/api", "/hasura/v1/graphql", "/hasura"))
-check("the UI, the API and the GraphQL endpoint have no proxy login",
-      all("nemesis-basic-auth" not in mw_names(r) for r in (ui, api, graphql)))
-check("the rest of Hasura (console, metadata API) needs the infrastructure login",
-      mw_names(hasura_admin) == ["nemesis-basic-auth", "nemesis-strip-hasura"] and graphql["priority"] > hasura_admin["priority"])
-check("every other route needs the infrastructure login", all("nemesis-basic-auth" in mw_names(r) for r in routes if r not in (public, rmq, page, session, ui, api, graphql) and "Sec-Fetch-Site" not in r["match"]))
+check("the UI, the API and the GraphQL endpoint have no operations sign-in",
+      all(OPS not in mw_names(r) for r in (ui, api, graphql)))
+check("the rest of Hasura (console, metadata API) needs the operations sign-in",
+      mw_names(hasura_admin) == [OPS, "nemesis-strip-hasura"] and graphql["priority"] > hasura_admin["priority"])
+check("every other route needs the operations sign-in",
+      all(SIGN_INS & set(mw_names(r)) for r in routes if r not in (ui, api, graphql) and "Sec-Fetch-Site" not in r["match"]))
 check("the MCP endpoint is not routed", not [r for r in routes if "/mcp" in r["match"]])
+hosted_routes = find(docs("hosted.yaml"), "IngressRoute", "nemesis-ingress")["spec"]["routes"]
+check("with ingress.host, the operations routes keep the operations sign-in",
+      all(mw_names(r)[:1] and mw_names(r)[0] in SIGN_INS for r in hosted_routes if any(f"PathPrefix(`{p}`)" in r["match"] for p in ops_paths)
+          and "/hasura/v1/graphql" not in r["match"]))
+minimal = docs("minimal.yaml")
+check("the plain chart still has the operations sign-in", find(minimal, "Middleware", OPS)["spec"]["forwardAuth"])
+
+# --- Grafana reads Jaeger and Prometheus in-cluster ---
+ds = find(default, "ConfigMap", "grafana-datasources")["data"]
+jaeger_ds = yaml.safe_load(ds["jaeger.yaml"])["datasources"][0]
+check("grafana has a jaeger datasource on the in-cluster service",
+      jaeger_ds["type"] == "jaeger" and jaeger_ds["access"] == "proxy" and jaeger_ds["url"] == "http://jaeger:16686/jaeger")
 
 # --- log shipping (Alloy): node log files only, no Kubernetes API access ---
 alloy = find(default, "DaemonSet", "alloy")["spec"]["template"]["spec"]
@@ -329,8 +337,6 @@ check("dapr-sidecars scrape every sidecar pod", jobs["dapr-sidecars"]["kubernete
 check("pod discovery is limited to the Nemesis namespace", all(len(sd["namespaces"]["names"]) == 1 for j in jobs.values() for sd in j.get("kubernetes_sd_configs", [])))
 check("traefik metrics come from kube-system", jobs["traefik"]["static_configs"][0]["targets"] == ["traefik-metrics.kube-system.svc.cluster.local:9100"])
 
-llm = route("PathPrefix(`/llm`)")
-check("llm route needs the Nemesis login", "nemesis-basic-auth" in mw_names(llm))
 litellm_cfg = yaml.safe_load(find(default, "ConfigMap", "litellm-config")["data"]["config.yml"])
 check("litellm reads keys from x-litellm-api-key", litellm_cfg["general_settings"]["litellm_key_header_name"] == "x-litellm-api-key")
 check("litellm trusts forwarded proto", litellm_env["FORWARDED_ALLOW_IPS"]["value"] == "*")

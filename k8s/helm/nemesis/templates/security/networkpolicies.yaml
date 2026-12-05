@@ -29,7 +29,6 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
 {{- if $mon }}{{ $pgDirect = concat $pgDirect (list "grafana" "postgres-exporter") }}{{ end }}
 {{- $hasuraClients := list "alerting" }}
 {{- if $llm }}{{ $hasuraClients = append $hasuraClients "agents" }}{{ end }}
-{{- if .Values.jupyter.enabled }}{{ $hasuraClients = append $hasuraClients "jupyter" }}{{ end }}
 {{- $prom := ternary (list "prometheus") (list) $mon }}
 {{- /* Dapr service invocation: callee -> callers (each app also reaches its own replicas for workflow actors) */ -}}
 {{- $invoke := dict
@@ -68,15 +67,11 @@ egress proxy's storage listener instead (below) */ -}}
     (dict "from" (append $prom "web-api") "ports" (list 9324))
     (dict "from" (list "seaweedfs")))) }}
 {{- end }}
-{{- if .Values.jupyter.enabled }}
-{{- $matrix = append $matrix (dict "name" "jupyter" "rules" (list (dict "traefik" true "ports" (list $v.jupyter.port)))) }}
-{{- end }}
 {{- /* The egress proxy: only its clients (each authenticates as its own role) */ -}}
 {{- /* web-api: the identity provider of single sign-on (role sso) and the connectors' OAuth requests (role
 connectors); agents: the chatbot's calls to connectors (role connectors) */ -}}
 {{- $proxyClients := list "alerting" "titus-scanner" "decompiler-service" "web-api" }}
 {{- if $llm }}{{ $proxyClients = concat $proxyClients (list "litellm" "agents") }}{{ end }}
-{{- if .Values.jupyter.enabled }}{{ $proxyClients = append $proxyClients "jupyter" }}{{ end }}
 {{- if $v.egressProxy.enabled }}
 {{- $proxyRules := list (dict "from" $proxyClients "ports" (list $v.egressProxy.port)) }}
 {{- if not $bundledStore }}{{ $proxyRules = append $proxyRules (dict "from" $s3Clients "ports" (list $v.egressProxy.storagePort)) }}{{ end }}
@@ -92,9 +87,9 @@ connectors); agents: the chatbot's calls to connectors (role connectors) */ -}}
   (dict "name" "gotenberg" "rules" (list (dict "from" $prom "ports" (list $v.gotenberg.metricsPort))))
   (dict "name" "file-enrichment" "rules" (list (dict "from" $prom "ports" (list $v.fileEnrichment.port))))
   (dict "name" "grafana" "rules" (list (dict "traefik" true "ports" (list 3000))))
-  (dict "name" "prometheus" "rules" (list (dict "traefik" true "from" (list "grafana") "ports" (list 9090))))
+  (dict "name" "prometheus" "rules" (list (dict "from" (list "grafana") "ports" (list 9090))))
   (dict "name" "jaeger" "rules" (list
-    (dict "traefik" true "ports" (list 16686))
+    (dict "from" (list "grafana") "ports" (list 16686))
     (dict "from" (list "otel-collector") "ports" (list 4317))))
   (dict "name" "loki" "rules" (list (dict "from" (list "alloy" "grafana" "prometheus") "ports" (list 3100))))
   (dict "name" "otel-collector" "rules" (list
@@ -193,7 +188,6 @@ spec:
       ports:
         {{- $testPorts := list 5432 5672 15672 8333 8080 $v.webApi.port $v.fileEnrichment.port $v.documentConversion.port $v.gotenberg.port $v.frontend.port }}
         {{- if $mon }}{{ $testPorts = concat $testPorts (list $v.monitoring.prometheus.port $v.monitoring.grafana.port $v.monitoring.loki.port $v.monitoring.jaeger.port) }}{{ end }}
-        {{- if .Values.jupyter.enabled }}{{ $testPorts = append $testPorts $v.jupyter.port }}{{ end }}
         {{- if $llm }}{{ $testPorts = concat $testPorts (list $v.llm.litellm.port $v.llm.phoenix.port) }}{{ end }}
         {{- range $p := $testPorts | uniq }}
         - protocol: TCP
@@ -205,14 +199,12 @@ Egress: the parser pods (they open attacker-supplied files) may only reach this 
 control plane and DNS (the internal resolver with internalDns.enabled), plus networkPolicies.egress.extraCidrs /
 the per-app extra rules. Gotenberg renders attacker-influenced documents and gets less: DNS, its sidecar's Dapr
 control plane ports (sentry, operator, scheduler) and the trace collector.
-With the egress proxy, the pods that used to reach the internet directly (alerting, Jupyter, LiteLLM, Phoenix,
-agents) get the parsers' rules too, and only the egress proxy reaches the internet (never the private ranges).
+With the egress proxy, the pods that used to reach the internet directly (alerting, LiteLLM, Phoenix, agents) get the parsers' rules too, and only the egress proxy reaches the internet (never the private ranges).
 */ -}}
 {{- if $np.egress.restrict }}
 {{- $parsers := dict "file-enrichment" "fileEnrichment" "document-conversion" "documentConversion" "titus-scanner" "titusScanner" "dotnet-service" "dotnetService" "decompiler-service" "decompilerService" "gotenberg" "gotenberg" }}
 {{- if $v.egressProxy.enabled }}
 {{- $_ := set $parsers "alerting" "alerting" }}
-{{- if .Values.jupyter.enabled }}{{ $_ := set $parsers "jupyter" "jupyter" }}{{ end }}
 {{- if $llm }}{{ $_ := set $parsers "litellm" "litellm" }}{{ $_ := set $parsers "phoenix" "phoenix" }}{{ $_ := set $parsers "agents" "agents" }}{{ end }}
 {{- end }}
 {{- range $app := keys $parsers | sortAlpha }}
@@ -353,7 +345,6 @@ the egress proxy (and the cluster's own components) query kube-dns. Port ranges 
 {{- $restricted = concat $restricted (list "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "gotenberg") }}
 {{- if $v.egressProxy.enabled }}
 {{- $restricted = append $restricted "alerting" }}
-{{- if .Values.jupyter.enabled }}{{ $restricted = append $restricted "jupyter" }}{{ end }}
 {{- if $llm }}{{ $restricted = concat $restricted (list "litellm" "phoenix" "agents") }}{{ end }}
 {{- end }}
 {{- end }}

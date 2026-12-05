@@ -7,13 +7,12 @@ CHART="$(cd "$(dirname "${BASH_SOURCE[0]}")/../nemesis" && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-LOGIN='n:$apr1$abcdefgh$AbCdEfGhIjKlMnOpQrStUv'
 render() { # render OUTFILE [helm args...]
   local out=$1
   shift
-  helm template nemesis "$CHART" --set-string "credentials.basicAuthUsers=$LOGIN" "$@" > "$out"
+  helm template nemesis "$CHART" "$@" > "$out"
 }
-ALL=(--set llm.enabled=true --set jupyter.enabled=true --set monitoring.enabled=true)
+ALL=(--set llm.enabled=true --set monitoring.enabled=true)
 
 render "$TMP/all.yaml" "${ALL[@]}"
 render "$TMP/minimal.yaml" --set monitoring.enabled=false
@@ -141,8 +140,7 @@ expected = [
     ("frontend", TRAEFIK, 3000), ("web-api", TRAEFIK, 8000), ("hasura", TRAEFIK, 8080),
     # Hasura asks web-api who each GraphQL caller is
     ("web-api", "hasura", 8000),
-    ("rabbitmq", TRAEFIK, 15672), ("grafana", TRAEFIK, 3000), ("prometheus", TRAEFIK, 9090),
-    ("jaeger", TRAEFIK, 16686), ("jupyter", TRAEFIK, 8888), ("litellm", TRAEFIK, 4000),
+    ("rabbitmq", TRAEFIK, 15672), ("grafana", TRAEFIK, 3000), ("litellm", TRAEFIK, 4000),
     ("phoenix", TRAEFIK, 6006),
     # data stores
     ("pgbouncer", "web-api", 5432), ("pgbouncer", "file-enrichment", 5432), ("pgbouncer", "hasura", 5432),
@@ -155,7 +153,7 @@ expected = [
     ("seaweedfs", "file-enrichment", 8333), ("seaweedfs", "web-api", 8333), ("seaweedfs", "titus-scanner", 8333),
     ("seaweedfs", "dotnet-service", 8333), ("seaweedfs", "seaweedfs-init", 8333),
     ("seaweedfs", "housekeeping", 8333), ("seaweedfs", "prometheus", 9324), ("seaweedfs", "web-api", 9324),
-    ("hasura", "alerting", 8080), ("hasura", "agents", 8080), ("hasura", "jupyter", 8080),
+    ("hasura", "alerting", 8080), ("hasura", "agents", 8080),
     # Dapr service invocation (internal gRPC)
     ("file-enrichment", "web-api", 50002), ("housekeeping", "web-api", 50002), ("alerting", "web-api", 50002),
     ("agents", "web-api", 50002), ("agents", "alerting", 50002), ("agents", "file-enrichment", 50002),
@@ -165,18 +163,19 @@ expected = [
     # observability
     ("file-enrichment", "prometheus", 9090), ("gotenberg", "prometheus", 9464), ("file-enrichment", "prometheus", 8001),
     ("otel-collector", "file-enrichment", 4317), ("otel-collector", "gotenberg", 4317), ("jaeger", "otel-collector", 4317),
-    ("loki", "alloy", 3100), ("loki", "grafana", 3100), ("prometheus", "grafana", 9090),
+    ("loki", "alloy", 3100), ("loki", "grafana", 3100), ("prometheus", "grafana", 9090), ("jaeger", "grafana", 16686),
     ("node-exporter", "prometheus", 9100), ("postgres-exporter", "prometheus", 9187), ("litellm", "agents", 4000),
 ]
 for target, src, port in expected:
     check(f"allows {src} -> {target}:{port}", allowed(edges, target, src, port))
 
 forbidden = [
-    ("postgres", "jupyter", 5432), ("pgbouncer", "jupyter", 5432), ("pgbouncer", "gotenberg", 5432),
-    ("rabbitmq", "jupyter", 5672), ("rabbitmq", "gotenberg", 5672), ("seaweedfs", "jupyter", 8333),
+    # Prometheus and Jaeger have no ingress route: only Grafana (and Prometheus' scrapes) read them
+    ("prometheus", TRAEFIK, 9090), ("jaeger", TRAEFIK, 16686),
+    ("pgbouncer", "gotenberg", 5432), ("rabbitmq", "gotenberg", 5672),
     ("seaweedfs", "gotenberg", 8333), ("seaweedfs", "loki", 8333), ("seaweedfs", "web-api", 9333), ("seaweedfs", "web-api", 8080),
     ("seaweedfs", "web-api", 8888), ("hasura", "file-enrichment", 8080), ("hasura", "gotenberg", 8080),
-    ("web-api", "jupyter", 8000), ("file-enrichment", "jupyter", 50002), ("web-api", "gotenberg", 50002),
+    ("web-api", "gotenberg", 50002),
     ("file-enrichment", "web-api", 8001), ("litellm", "file-enrichment", 4000), ("postgres", TRAEFIK, 5432),
 ]
 for target, src, port in forbidden:
@@ -199,7 +198,7 @@ DNS_POLICIES = {"allow-nemesis-dns", "restrict-dns-egress"}
 egress = restrict_egress(objs)
 parsers = {"file-enrichment", "document-conversion", "titus-scanner", "dotnet-service", "decompiler-service", "gotenberg"}
 # Pods that used to reach the internet directly: now only through the egress proxy
-proxied = {"alerting", "jupyter", "litellm", "phoenix", "agents"}
+proxied = {"alerting", "litellm", "phoenix", "agents"}
 check(f"egress is restricted for every parser pod, every former internet client and the proxy (got {sorted(egress)})",
       set(egress) == parsers | proxied | {"egress-proxy"})
 
@@ -229,7 +228,7 @@ check("egress-proxy: the internet rule excludes the private, link-local and CGNA
       excepts and {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "127.0.0.0/8"} <= excepts[0])
 others_with_internet = [a for a, n in egress.items() if a != "egress-proxy" and any(x.startswith("cidr:0.0.0.0") for x, _ in egress_peers(n))]
 check("only the egress proxy has internet egress", not others_with_internet)
-for client in ("alerting", "titus-scanner", "litellm", "jupyter", "web-api", "agents"):
+for client in ("alerting", "titus-scanner", "litellm", "web-api", "agents"):
     check(f"allows {client} -> egress-proxy:3128", allowed(edges, "egress-proxy", client, 3128))
 for other in ("phoenix", "housekeeping", "file-enrichment", "gotenberg", "hasura", "frontend"):
     check(f"denies {other} -> egress-proxy:3128", not allowed(edges, "egress-proxy", other, 3128))
@@ -252,16 +251,15 @@ def env_of(name, container=0):
 proxy_env = env_of("egress-proxy")
 check("egress-proxy: llm and alerting allow nothing by default",
       proxy_env["EGRESS_PROXY_LLM_ALLOW"]["value"] == "" and proxy_env["EGRESS_PROXY_ALERTING_ALLOW"]["value"] == "")
-check("egress-proxy: jupyter allows PyPI by default",
-      proxy_env["EGRESS_PROXY_JUPYTER_ALLOW"]["value"] == "pypi.org,files.pythonhosted.org")
+check("egress-proxy: no jupyter role", not [k for k in proxy_env if "JUPYTER" in k])
 check("egress-proxy: titus only with validation (off by default)", proxy_env["ENABLE_VALIDATION"]["value"] == "false")
 check("egress-proxy: passwords come from the nemesis-egress-proxy Secret",
       all(proxy_env[f"EGRESS_PROXY_{r}_PASSWORD"]["valueFrom"]["secretKeyRef"]["name"] == "nemesis-egress-proxy"
-          for r in ("LLM", "ALERTING", "TITUS", "JUPYTER", "SSO", "CONNECTORS")))
+          for r in ("LLM", "ALERTING", "TITUS", "SSO", "CONNECTORS")))
 check("egress-proxy: the sso role exists and allows nothing by default", proxy_env["EGRESS_PROXY_SSO_ALLOW"]["value"] == "")
 check("egress-proxy: the connectors role exists and allows nothing by default",
       proxy_env["EGRESS_PROXY_CONNECTORS_ALLOW"]["value"] == "")
-for name, role in (("alerting", "alerting"), ("litellm", "llm"), ("jupyter", "jupyter")):
+for name, role in (("alerting", "alerting"), ("litellm", "llm")):
     env = env_of(name)
     check(f"{name}: HTTPS_PROXY is its role's proxy URL",
           all(env[k]["valueFrom"]["secretKeyRef"] == {"name": "nemesis-egress-proxy", "key": f"{role}-url"}
@@ -296,7 +294,7 @@ for name in ("web-api", "file-enrichment", "document-conversion", "dotnet-servic
 secret = next(d for d in kind(objs, "Secret") if d["metadata"]["name"] == "nemesis-egress-proxy")
 check("the proxy URLs carry the generated passwords",
       all(secret["stringData"][f"{r}-url"] == f"http://{r}:{secret['stringData'][f'EGRESS_PROXY_{r.upper()}_PASSWORD']}@egress-proxy:3128"
-          for r in ("llm", "alerting", "titus", "jupyter", "sso", "connectors")))
+          for r in ("llm", "alerting", "titus", "sso", "connectors")))
 script = next(d for d in kind(objs, "ConfigMap") if d["metadata"]["name"] == "egress-proxy")["data"]["entrypoint.sh"]
 check("the entrypoint ConfigMap is infra/egress-proxy/entrypoint.sh",
       script.rstrip("\n") == (repo / "infra/egress-proxy/entrypoint.sh").read_text().rstrip("\n"))

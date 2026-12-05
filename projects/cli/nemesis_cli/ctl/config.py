@@ -25,7 +25,7 @@ from nemesis_cli.ctl import deploy, registry
 from nemesis_cli.ctl.sizing import SizingError, parse_replicas
 
 ENVIRONMENTS = ("dev", "prod")
-PROFILES = ("monitoring", "jupyter", "llm")
+PROFILES = ("monitoring", "llm")
 
 CONFIG_ENVVAR = "NEMESIS_CONFIG"
 PROJECT_DIR_ENVVAR = "NEMESIS_PROJECT_DIR"
@@ -47,7 +47,7 @@ _DEPLOY_KEYS = {
 
 # [egress]: destinations each egress-proxy role may reach (infra/egress-proxy/entrypoint.sh), passed to Compose as
 # EGRESS_PROXY_<ROLE>_ALLOW / EGRESS_PROXY_ALLOWED_PORTS
-EGRESS_ROLES = ("llm", "alerting", "titus", "jupyter", "symbols", "sso", "connectors", "storage")
+EGRESS_ROLES = ("llm", "alerting", "titus", "symbols", "sso", "connectors", "storage")
 _EGRESS_KEYS = {*EGRESS_ROLES, "ports"}
 # The entrypoint's HOST_RE: a host name, "*.domain" (the domain and its subdomains) or "*" (every public destination)
 _LABEL = r"[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?"
@@ -503,11 +503,23 @@ EXAMPLE_CONFIG = """\
 # /etc/xdg/nemesis/nemesis.toml (XDG paths), then the defaults; files merge key by key, and `nemesis config show` lists
 # each value and where it came from. The variable each setting sets in the services is named in env.example.
 
+[access]
+# The URL users open Nemesis at, used for links in findings and alerts (Grafana is served at <url>grafana). Its port
+# must match `port`.
+url = "https://localhost:7443/"
+port = 7443   # the HTTPS port Nemesis listens on
+# The first administrator account; its password is generated on the first start (`nemesis config show --secrets`
+# prints it), or set it in [secrets]. Nemesis rewrites this account from these values at every start. Create the
+# other users in the web UI.
+user = "nemesis"
+local_login = true      # false: no password sign-in (single sign-on only)
+session_ttl_hours = 8   # hours a sign-in lasts
+
 [deploy]
 # Environment used when none is given on the command line: "prod" or "dev".
 environment = "prod"
 
-# Profiles to enable for start/stop/clean: "monitoring", "jupyter", "llm".
+# Profiles to enable for start/stop/clean: "monitoring", "llm".
 # Keeping them here means stop/clean always match what start used.
 profiles = []
 
@@ -531,21 +543,6 @@ image_tag = "latest"
 
 # Only useful in ~/.config/nemesis/nemesis.toml: the checkout to manage when not run from inside one.
 # project_dir = "~/Nemesis"
-
-[access]
-# The URL users open Nemesis at, used for links in findings and alerts. Its port must match `port`.
-url = "https://localhost:7443/"
-port = 7443   # the HTTPS port Nemesis listens on
-# The first administrator account; its password is generated on the first start (`nemesis config show --secrets`
-# prints it), or set it in [secrets]. Nemesis rewrites this account from these values at every start. Create the
-# other users in the web UI.
-user = "nemesis"
-local_login = true      # false: no password sign-in (single sign-on only)
-session_ttl_hours = 8   # hours a sign-in lasts
-# More users: "user:hash" entries with apr1 (MD5) hashes, e.g. from `openssl passwd -apr1 'asdf'`.
-basic_auth_users = []
-# The Grafana URL's scheme and host (monitoring profile); Grafana is served under <this>/grafana.
-grafana_host = "https://localhost"
 
 # Single sign-on with an OpenID Connect provider (off while issuer_url is empty). Register Nemesis with the provider
 # as a web application (authorization code flow with PKCE) whose redirect URI is <url>api/auth/oidc/callback, and
@@ -653,7 +650,6 @@ pdb_cache_mb = 4096             # the PDB cache (0: no cache)
 llm = []                                 # LiteLLM's model providers, e.g. ["bedrock-runtime.us-east-1.amazonaws.com"]
 alerting = []                            # the hosts the Apprise URLs call, e.g. ["hooks.slack.com"]
 titus = []                               # secret validation (only with enable_validation), e.g. ["api.github.com"]
-jupyter = ["pypi.org", "files.pythonhosted.org"]
 # Symbol stores: Microsoft's store and the Azure blob shards it redirects downloads to. Remove this key to allow
 # exactly the enabled [symbols] stores' hosts (and Microsoft's shards) instead.
 symbols = ['msdl.microsoft.com', '~^vsblobprodscussu(1shard([1-9]|1[0-9]|2[0-4])|5shard([1-9]|[1-8][0-9]|90))\\.blob\\.core\\.windows\\.net$']

@@ -15,6 +15,7 @@ from web_api.main import app
 # Routes anyone can call without signing in. Adding to this list is a decision to make in review.
 PUBLIC = {
     ("HEAD", "/healthz"),
+    ("GET", "/healthz"),
     ("GET", "/auth/config"),
     ("POST", "/auth/login"),
     ("GET", "/auth/oidc/login"),
@@ -22,6 +23,7 @@ PUBLIC = {
     ("POST", "/auth/sso/token"),  # takes the one-time code of a completed sign-on
     ("GET", "/connectors/oauth/callback"),  # the browser returns by navigation; the state says whose it is
     ("GET", "/auth/hasura"),  # authenticates the caller itself: Hasura needs 401, never a redirect or 403
+    ("GET", "/auth/operations/check"),  # the proxy's check for the operations tools: authenticates the caller itself
 }
 
 
@@ -87,6 +89,7 @@ def test_data_wiping_and_account_routes_need_their_own_permissions():
     assert declared[("POST", "/files")] == {Permission.FILES_UPLOAD}
     assert declared[("GET", "/files/{object_id}")] == {Permission.FILES_READ}
     assert declared[("POST", "/chatbot/stream")] == {Permission.CHATBOT_USE}
+    assert declared[("POST", "/auth/operations")] == {Permission.SYSTEM_OPERATE}
     assert declared[("POST", "/enrichments/{enrichment_name}/bulk")] == {
         Permission.ENRICHMENTS_RUN,
         Permission.PROJECTS_ACCESS_ALL,

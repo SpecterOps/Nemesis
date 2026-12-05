@@ -4,7 +4,6 @@ A port of tools/lib/env_secrets.sh with the same parsing rules and file edits, s
 tool is read identically by the other. Secret values are never printed.
 """
 
-import hashlib
 import os
 import re
 import secrets
@@ -151,9 +150,6 @@ def set_env_file_value(env_file: Path, name: str, value: str) -> None:
 RANDOM_PLACEHOLDER = re.compile(r"<([0-9]+)_CHAR_RANDOM_STRING>")
 _ALNUM = string.ascii_letters + string.digits
 _REQUIRED = re.compile(r"\$\{([A-Za-z0-9_]+)(:?)\?")
-# Settings the start scripts compute (not read from .env), and the ones only they read (the login they hash)
-COMPUTED_SETTINGS = frozenset({"NEMESIS_LOGIN_HTPASSWD"})
-SCRIPT_SETTINGS = {"NEMESIS_USER": True, "NEMESIS_PASSWORD": True}
 
 
 def random_alnum(n: int) -> str:
@@ -246,13 +242,10 @@ def required_compose_settings(compose_file: Path) -> dict[str, bool]:
 
 
 def missing_settings(env_file: Path, compose_file: Path, environ: Mapping[str, str]) -> list[str]:
-    """The settings compose (or the login) requires that have no value in ENVIRON or ENV_FILE, in name order."""
+    """The settings compose requires that have no value in ENVIRON or ENV_FILE, in name order."""
     lines = _read_lines(env_file) if env_file.is_file() else []
-    required = {**required_compose_settings(compose_file), **SCRIPT_SETTINGS}
     missing = []
-    for name, non_empty in sorted(required.items()):
-        if name in COMPUTED_SETTINGS:
-            continue
+    for name, non_empty in sorted(required_compose_settings(compose_file).items()):
         if non_empty:
             if current_value(env_file, name, environ):
                 continue
@@ -340,66 +333,6 @@ def url_encoded_credentials(env_file: Path, names: Iterable[str], environ: Mappi
             f"{' '.join(bad)} contain(s) '$', which docker compose expands inside .env values. Use a value without '$'."
         )
     return encoded
-
-
-_APR1_ALPHABET = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-
-
-def apr1(password: str, salt: str) -> str:
-    """Apache's MD5-based htpasswd hash ($apr1$), as `openssl passwd -apr1 -salt SALT` computes it."""
-    pw, salt_b, magic = password.encode(), salt.encode()[:8], b"$apr1$"
-    ctx = hashlib.md5(pw + magic + salt_b)
-    alternate = hashlib.md5(pw + salt_b + pw).digest()
-    for remaining in range(len(pw), 0, -16):
-        ctx.update(alternate[: min(16, remaining)])
-    bits = len(pw)
-    while bits:
-        ctx.update(b"\0" if bits & 1 else pw[:1])
-        bits >>= 1
-    digest = ctx.digest()
-    for i in range(1000):
-        round_ = hashlib.md5(pw if i & 1 else digest)
-        if i % 3:
-            round_.update(salt_b)
-        if i % 7:
-            round_.update(pw)
-        round_.update(digest if i & 1 else pw)
-        digest = round_.digest()
-
-    def to64(value: int, length: int) -> str:
-        out = ""
-        for _ in range(length):
-            out += _APR1_ALPHABET[value & 0x3F]
-            value >>= 6
-        return out
-
-    d = digest
-    encoded = (
-        to64((d[0] << 16) | (d[6] << 8) | d[12], 4)
-        + to64((d[1] << 16) | (d[7] << 8) | d[13], 4)
-        + to64((d[2] << 16) | (d[8] << 8) | d[14], 4)
-        + to64((d[3] << 16) | (d[9] << 8) | d[15], 4)
-        + to64((d[4] << 16) | (d[10] << 8) | d[5], 4)
-        + to64(d[11], 2)
-    )
-    return f"$apr1${salt_b.decode()}${encoded}"
-
-
-def nemesis_login_htpasswd(env_file: Path, environ: Mapping[str, str]) -> str:
-    """NEMESIS_LOGIN_HTPASSWD for Traefik's basic auth: "<user>:<apr1 hash>" from NEMESIS_USER and
-    NEMESIS_PASSWORD (environment first, then .env), like tools/lib/env_secrets.sh.
-
-    apr1 rather than bcrypt: Traefik checks the hash on every request, and bcrypt costs ~50 ms of CPU each. The
-    salt derives from the password, so the value is the same at every start and Traefik isn't recreated.
-    """
-    user = current_value(env_file, "NEMESIS_USER", environ)
-    password = current_value(env_file, "NEMESIS_PASSWORD", environ)
-    if not user or not password:
-        raise EnvFileError("NEMESIS_USER and NEMESIS_PASSWORD must be set")
-    if ":" in user:
-        raise EnvFileError("NEMESIS_USER can't contain ':'")
-    salt = hashlib.sha256(f"nemesis-login:{password}".encode("utf-8", "surrogateescape")).hexdigest()[:8]
-    return f"{user}:{apr1(password, salt)}"
 
 
 def placeholders_for_compose_down(

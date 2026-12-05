@@ -32,17 +32,17 @@ Nemesis is organized as a multi-service monorepo:
 # Start production services
 ./tools/nemesis-ctl.sh start prod
 
-# Start with monitoring, jupyter, and LLM support
-./tools/nemesis-ctl.sh start prod --monitoring --jupyter --llm
+# Start with monitoring and LLM support
+./tools/nemesis-ctl.sh start prod --monitoring --llm
 
 # Start development environment (always builds)
 ./tools/nemesis-ctl.sh start dev
 
 # Stop services (use same flags as start)
-./tools/nemesis-ctl.sh stop prod --monitoring --jupyter --llm
+./tools/nemesis-ctl.sh stop prod --monitoring --llm
 
 # Stop and remove volumes
-./tools/nemesis-ctl.sh clean prod --monitoring --jupyter --llm
+./tools/nemesis-ctl.sh clean prod --monitoring --llm
 ```
 
 ### Development Setup
@@ -148,7 +148,6 @@ projects/           # Microservices
 ├── alerting/       # Apprise-based notification service
 ├── housekeeping/   # Cleanup/retention service
 ├── agents/         # AI-powered alert triage
-├── jupyter/        # Jupyter notebook service
 ├── dotnet_service/ # .NET assembly analysis service
 ├── titus_scanner/  # Secret scanning with Titus
 ├── velociraptor_connector/ # Velociraptor integration

@@ -25,6 +25,8 @@ class Setting:
     empty_ok: bool = False  # text/list: "" (or []) is a value
     # bool: the compose value for false (TIKA_USE_OCR is on whenever it is non-empty)
     false_value: str = "false"
+    # text: passed to compose ending in exactly one "/" (compose appends paths to it, e.g. NEMESIS_URL's grafana)
+    trailing_slash: bool = False
 
     @property
     def name(self) -> str:
@@ -38,13 +40,11 @@ SETTINGS: tuple[Setting, ...] = (
     # [deploy]
     Setting("NEMESIS_IMAGE_TAG", "deploy", "image_tag", TEXT, "tag of the ghcr.io/specterops/nemesis images"),
     # [access]
-    Setting("NEMESIS_URL", "access", "url", TEXT),
+    Setting("NEMESIS_URL", "access", "url", TEXT, trailing_slash=True),
     Setting("NEMESIS_PORT", "access", "port", INT, minimum=1, maximum=65535),
     Setting("NEMESIS_USER", "access", "user", TEXT),
     Setting("NEMESIS_LOCAL_LOGIN", "access", "local_login", BOOL),
     Setting("NEMESIS_SESSION_TTL_HOURS", "access", "session_ttl_hours", INT, minimum=1),
-    Setting("BASIC_AUTH_USERS", "access", "basic_auth_users", LIST, empty_ok=True),
-    Setting("EXTERNAL_HOST", "access", "grafana_host", TEXT),
     # [sso]
     Setting("OIDC_ISSUER_URL", "sso", "issuer_url", TEXT, empty_ok=True),
     Setting("OIDC_CLIENT_ID", "sso", "client_id", TEXT, empty_ok=True),
@@ -148,6 +148,7 @@ SECRETS: tuple[str, ...] = (
     "NEMESIS_PASSWORD",
     "S3_SECRET_KEY",
     "RABBITMQ_PASSWORD",
+    "RABBITMQ_UI_TOKEN_KEY",
     "POSTGRES_PASSWORD",
     "CHATBOT_DB_PASSWORD",
     "NEMESIS_API_DB_PASSWORD",
@@ -159,12 +160,10 @@ SECRETS: tuple[str, ...] = (
     "EGRESS_PROXY_LLM_PASSWORD",
     "EGRESS_PROXY_ALERTING_PASSWORD",
     "EGRESS_PROXY_TITUS_PASSWORD",
-    "EGRESS_PROXY_JUPYTER_PASSWORD",
     "EGRESS_PROXY_SYMBOLS_PASSWORD",
     "EGRESS_PROXY_SSO_PASSWORD",
     "EGRESS_PROXY_CONNECTORS_PASSWORD",
     "EGRESS_PROXY_STORAGE_PASSWORD",
-    "JUPYTER_PASSWORD",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
     "OIDC_CLIENT_SECRET",
@@ -214,6 +213,8 @@ def render(setting: Setting, value: object) -> str:
         return ",".join(str(v) for v in value)  # ty: ignore[not-iterable]
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
+    if setting.trailing_slash:
+        return str(value).rstrip("/") + "/"
     return str(value)
 
 

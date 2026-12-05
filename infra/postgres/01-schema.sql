@@ -1142,6 +1142,15 @@ CREATE TABLE IF NOT EXISTS auth.sessions (
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth.sessions (user_id);
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth.sessions (expires_at);
 
+-- The cookie a browser session gets to open the operations tools (web_api/auth/operations.py). It ends with its
+-- session: signing out, a password change or a removed account delete the session and, with it, this row.
+CREATE TABLE IF NOT EXISTS auth.operations_passes (
+    token_sha256 CHAR(64) PRIMARY KEY,
+    session_sha256 CHAR(64) NOT NULL REFERENCES auth.sessions(token_sha256) ON DELETE CASCADE,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_operations_passes_session ON auth.operations_passes (session_sha256);
+
 -- Single sign-on in progress. A row lives for minutes and is used once.
 --   oidc_logins: a browser was sent to the identity provider; the callback needs the PKCE verifier and the nonce.
 --   sso_codes:   the callback succeeded; the page exchanges this code (it travels in a URL) for a session token.

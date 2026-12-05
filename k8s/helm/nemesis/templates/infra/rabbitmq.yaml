@@ -59,6 +59,12 @@ spec:
                   key: RABBITMQ_PASSWORD
             - name: RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS
               value: "-rabbitmq_management path_prefix \"/rabbitmq\""
+            # Encrypts the management UI's login token (files/rabbitmq.conf)
+            - name: RABBITMQ_UI_TOKEN_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-secrets
+                  key: RABBITMQ_UI_TOKEN_KEY
             - name: RABBITMQ_NODENAME
               value: "rabbit@localhost"
           volumeMounts:

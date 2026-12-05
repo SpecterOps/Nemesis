@@ -34,7 +34,7 @@ RECORDED_VARS = [
     "POSTGRES_PASSWORD_URLENC",
     "RABBITMQ_USER_URLENC",
     "RABBITMQ_PASSWORD_URLENC",
-    "NEMESIS_LOGIN_HTPASSWD",
+    "NEMESIS_PASSWORD",
     "NEMESIS_TLS_CERT_SHA256",
     "POSTGRES_PASSWORD",
     "RABBITMQ_PASSWORD",
@@ -44,9 +44,8 @@ RECORDED_VARS = [
     "EGRESS_PROXY_LLM_PASSWORD",
     "EGRESS_PROXY_ALERTING_PASSWORD",
     "EGRESS_PROXY_TITUS_PASSWORD",
-    "EGRESS_PROXY_JUPYTER_PASSWORD",
     "EGRESS_PROXY_LLM_PASSWORD_URLENC",
-    "EGRESS_PROXY_JUPYTER_PASSWORD_URLENC",
+    "EGRESS_PROXY_TITUS_PASSWORD_URLENC",
     "S3_PROXY_URL",
     "EGRESS_PROXY_STORAGE_ALLOW",
     "EGRESS_PROXY_STORAGE_PORTS",
@@ -56,7 +55,6 @@ RECORDED_VARS = [
     "NEMESIS_USER",
     "SYMBOL_STORES",
     "EGRESS_PROXY_SYMBOLS_ALLOW",
-    "EGRESS_PROXY_JUPYTER_ALLOW",
     "EGRESS_PROXY_ALLOWED_PORTS",
     "TIKA_USE_OCR",
     "PII_DETECTION_THRESHOLD",
@@ -131,22 +129,18 @@ def stub_path(tmp_path):
     return bin_dir
 
 
-def mask_secrets(text: str, mask_logins: bool = True) -> str:
-    """Random secrets differ between runs (and so does the login hashed from a random password); keep their shape."""
+def mask_secrets(text: str) -> str:
+    """Random secrets differ between runs; keep their shape."""
     text = re.sub(r"(?<![A-Za-z0-9])[A-Za-z0-9]{32}(?![A-Za-z0-9])", "<random32>", text)
     # Each checkout gets its own certificate
-    text = re.sub(r"(?:[0-9A-F]{2}\\?:){31}[0-9A-F]{2}", "<cert-sha256>", text)
-    if not mask_logins:
-        return text
-    # printf %q escapes the $ signs of the hash in the stub log
-    return re.sub(r"(\\?\$apr1\\?\$)[0-9a-f]{8}(\\?\$)[./0-9A-Za-z]{22}", r"\1<salt>\2<hash>", text)
+    return re.sub(r"(?:[0-9A-F]{2}\\?:){31}[0-9A-F]{2}", "<cert-sha256>", text)
 
 
 # The recorded variables that are settings (the CLI passes nemesis.toml's; the script supplies placeholders for
 # stop/clean when .env lacks them)
 SETTING_VARS = {
     "LOG_LEVEL", "NEMESIS_IMAGE_TAG", "NEMESIS_USER", "SYMBOL_STORES", "EGRESS_PROXY_SYMBOLS_ALLOW",
-    "EGRESS_PROXY_JUPYTER_ALLOW", "EGRESS_PROXY_ALLOWED_PORTS", "TIKA_USE_OCR", "PII_DETECTION_THRESHOLD",
+    "EGRESS_PROXY_ALLOWED_PORTS", "TIKA_USE_OCR", "PII_DETECTION_THRESHOLD",
     "DISABLED_RULES", "AWS_ACCESS_KEY_ID", "STORAGE_BACKEND", "PHOENIX_ENABLED", "EGRESS_PROXY_STORAGE_ALLOW",
     "EGRESS_PROXY_STORAGE_PORTS",
 }  # fmt: skip
@@ -156,7 +150,7 @@ def without_settings(calls: str) -> str:
     return "\n".join(line for line in calls.splitlines() if line.strip().split("=", 1)[0] not in SETTING_VARS)
 
 
-def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, mask_logins=True, toml=None):
+def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, toml=None):
     """Run the script and the CLI; `toml` is the CLI checkout's nemesis.toml (the same settings as env_content)."""
     results = {}
     for impl in ("bash", "python"):
@@ -197,7 +191,7 @@ def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, mask_log
         env_file = checkout / ".env"
         results[impl] = {
             "rc": rc,
-            "calls": mask_secrets(log.read_text(), mask_logins),
+            "calls": mask_secrets(log.read_text()),
             "env": mask_secrets(env_file.read_text()) if env_file.exists() else None,
             "version": (checkout / "version.json").exists(),
         }
@@ -210,10 +204,10 @@ def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, mask_log
         ["start", "prod"],
         ["start", "prod", "--build"],
         ["start", "dev"],
-        ["start", "prod", "--monitoring", "--jupyter", "--llm"],
+        ["start", "prod", "--monitoring", "--llm"],
         ["start", "dev", "--llm"],
         ["stop", "prod"],
-        ["stop", "prod", "--monitoring", "--jupyter", "--llm"],
+        ["stop", "prod", "--monitoring", "--llm"],
         ["clean", "dev", "--monitoring"],
         ["clean", "prod", "--llm"],
     ],
@@ -235,30 +229,14 @@ def test_same_result_with_phoenix_env(tmp_path, stub_path):
     assert "PHOENIX_ENABLED=false" in bash["calls"]
 
 
-def test_same_login_hash_for_a_set_password(tmp_path, stub_path):
-    """With NEMESIS_PASSWORD (and NEMESIS_USER) in .env, both hash the login identically (compared unmasked)."""
-    env = re.sub(r"^NEMESIS_USER=.*$", 'NEMESIS_USER="alice"', env_template("x"), flags=re.M)
-    env = re.sub(r"^NEMESIS_PASSWORD=.*$", 'NEMESIS_PASSWORD="correct horse battery"', env, flags=re.M)
-    bash, py = run_both(
-        tmp_path, stub_path, ["start", "prod"], env_content=env, mask_logins=False, toml='[access]\nuser = "alice"\n'
-    )
-    assert bash["rc"] == 0 and py == bash
-    from nemesis_cli.ctl.envfile import nemesis_login_htpasswd
-
-    expected = nemesis_login_htpasswd(tmp_path / "python" / ".env", {})
-    assert expected.startswith("alice:$apr1$")
-    assert "NEMESIS_LOGIN_HTPASSWD=" + expected.replace("$", "\\$") in bash["calls"]
-
-
-def test_both_generate_the_login_and_supply_a_placeholder_on_stop(tmp_path, stub_path):
+def test_both_generate_the_admin_password_and_supply_a_placeholder_on_stop(tmp_path, stub_path):
     env = env_template("x")
     bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=env)
     assert py == bash
     assert 'NEMESIS_PASSWORD="<random32>"' in bash["env"]
-    assert "NEMESIS_LOGIN_HTPASSWD=nemesis:" in bash["calls"]
-    bash, py = run_both(tmp_path / "stop", stub_path, ["stop", "prod"], env_content=env)
-    assert py == bash
-    assert "NEMESIS_LOGIN_HTPASSWD=unused-by-compose-down" in bash["calls"]
+    bash, py = run_both(tmp_path / "stop", stub_path, ["stop", "prod"], env_content="")
+    assert without_settings(py["calls"]) == without_settings(bash["calls"])
+    assert "NEMESIS_PASSWORD=unused-by-compose-down" in bash["calls"]
 
 
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl not installed")
@@ -332,7 +310,6 @@ GENERATED_CREDENTIALS = [
     "EGRESS_PROXY_LLM_PASSWORD",
     "EGRESS_PROXY_ALERTING_PASSWORD",
     "EGRESS_PROXY_TITUS_PASSWORD",
-    "EGRESS_PROXY_JUPYTER_PASSWORD",
 ]
 
 
@@ -342,7 +319,7 @@ def test_both_generate_every_credential_for_a_fresh_env_example(tmp_path, stub_p
     env = (REPO / "env.example").read_text()
     bash, py = run_both(tmp_path, stub_path, ["start", "prod", "--llm"], env_content=env)
     assert bash["rc"] == 0 and py == bash
-    for name in GENERATED_CREDENTIALS + ["HASURA_ADMIN_SECRET", "NEMESIS_PASSWORD", "JUPYTER_PASSWORD"]:
+    for name in GENERATED_CREDENTIALS + ["HASURA_ADMIN_SECRET", "NEMESIS_PASSWORD"]:
         assert f'{name}="<random32>"' in bash["env"], name
     assert 'LITELLM_SALT_KEY="sk-<random32>"' in bash["env"]
     assert "RANDOM_STRING" not in re.sub(r"(?m)^#.*$", "", bash["env"])
@@ -438,7 +415,7 @@ def test_both_refuse_a_misconfigured_external_store(tmp_path, stub_path, endpoin
 def test_both_stop_with_every_profile_and_an_old_env(tmp_path, stub_path, action):
     """A .env without the required settings (e.g. one from before they were required) can still be torn down."""
     bash, py = run_both(
-        tmp_path, stub_path, [action, "prod", "--monitoring", "--jupyter", "--llm"], env_content='DAPR_API_TOKEN="t"\n'
+        tmp_path, stub_path, [action, "prod", "--monitoring", "--llm"], env_content='DAPR_API_TOKEN="t"\n'
     )
     assert bash["rc"] == py["rc"] == 0, bash
     assert "--profile seaweedfs" in bash["calls"]

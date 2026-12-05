@@ -1,8 +1,12 @@
+import { useAuth } from '@/contexts/AuthContext';
 import { apiFetch } from '@/utils/api';
+import { operationsLink } from '@/utils/operations';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useState, useEffect } from 'react';
 import LoadingSpinner from '../shared/LoadingSpinner';
 
+// The operations tools (operations: true) open through the /operations page, which signs the browser in to them
+// (utils/operations.js); only users whose role holds system:Operate see them. They show every project's data.
 const allServices = [
   {
     path: '/api/',
@@ -29,8 +33,8 @@ const allServices = [
     path: '/grafana/',
     link: '/grafana/',
     title: 'Grafana Dashboard',
-    description: 'Monitor and visualize Nemesis metrics and logs',
-    credential: 'GRAFANA_ADMIN_USER:GRAFANA_ADMIN_PASSWORD',
+    description: 'Monitor and visualize Nemesis metrics, logs and traces',
+    operations: true,
     conditional: true,  // Part of monitoring profile
     subpages: [
       {
@@ -53,56 +57,43 @@ const allServices = [
     title: 'Hasura Interface',
     description: 'Explore and query Nemesis data through the Hasura GraphQL interface',
     credential: 'HASURA_ADMIN_SECRET',
+    operations: true,
     alwaysShow: true  // Core service, always available
-  },
-  {
-    path: '/jupyter/',
-    link: '/jupyter/',
-    title: 'Jupyter Notebooks',
-    description: 'Jupyter notebooks for interacting with Nemesis data.',
-    credential: 'JUPYTER_PASSWORD',
-    conditional: true  // Part of jupyter profile
-  },
-  {
-    path: '/jaeger/',
-    link: '/jaeger/search?limit=200&lookback=24h&maxDuration&minDuration&operation=%2FTaskHubSidecarService%2FStartInstance&service=file-enrichment',
-    title: 'Jaeger Tracing',
-    description: 'Distributed tracing viewer for Dapr components and service interactions',
-    conditional: true  // Part of monitoring profile
-  },
-  {
-    path: '/prometheus/',
-    link: '/prometheus/',
-    title: 'Prometheus Dashboard',
-    description: 'Raw Nemesis metrics and performance data',
-    conditional: true  // Part of monitoring profile
   },
   {
     path: '/phoenix/',
     link: '/phoenix/',
     title: 'Arize Phoenix',
     description: 'LLM observability and tracing for AI agents',
-    conditional: true  // Part of monitoring profile
+    operations: true,
+    conditional: true  // Part of llm profile
   },
   {
     path: '/rabbitmq/',
     link: '/rabbitmq/#/queues',
     title: 'RabbitMQ Dashboard',
     description: 'Monitor and manage message queues and exchanges',
-    credential: 'The RabbitMQ credentials (RABBITMQ_USER / RABBITMQ_PASSWORD)',
+    credential: 'The RabbitMQ account (RABBITMQ_USER / RABBITMQ_PASSWORD; nemesis config show --secrets)',
+    operations: true,
     alwaysShow: true  // Core service, always available
   },
   {
     path: '/llm/',
-    link: 'llm/sso/key/generate',
+    link: '/llm/sso/key/generate',
     title: 'LiteLLM',
     description: 'LiteLLM proxy interface',
     credential: 'admin:sk-LITELLM_ADMIN_PASSWORD',
+    operations: true,
     conditional: true  // Part of llm profile
   }
 ];
 
+/** Where a link goes: an operations tool through the /operations page, which signs the browser in to it first. */
+const href = (service, link) => (service.operations ? operationsLink(link) : link);
+
 const HelpPage = () => {
+  const { can } = useAuth();
+  const mayOperate = can('system:Operate');
   const [services, setServices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -125,6 +116,9 @@ const HelpPage = () => {
         
         // Filter services based on what's available
         const filteredServices = allServices.filter(service => {
+          if (service.operations && !mayOperate) {
+            return false;
+          }
           // Always show core services
           if (service.alwaysShow) {
             return true;
@@ -144,14 +138,14 @@ const HelpPage = () => {
         console.error('Error fetching available services:', err);
         setError(err.message);
         // On error, show all services to avoid breaking the UI
-        setServices(allServices);
+        setServices(allServices.filter(service => mayOperate || !service.operations));
       } finally {
         setLoading(false);
       }
     };
     
     fetchAvailableServices();
-  }, []);
+  }, [mayOperate]);
 
   if (loading) {
     return (
@@ -204,7 +198,7 @@ const HelpPage = () => {
                 <div className="p-2 pt-1 rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors">
                   <div className="space-y-2">
                     <a
-                      href={service.link}
+                      href={href(service, service.link)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="block cursor-pointer space-y-2"
@@ -234,7 +228,7 @@ const HelpPage = () => {
                         {service.subpages.map((doc) => (
                           <a
                             key={doc.path}
-                            href={doc.link}
+                            href={href(service, doc.link)}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="block mt-2 group"

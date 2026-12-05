@@ -104,15 +104,6 @@ services:
       - ./projects/frontend/vite.config.js:/app/vite.config.js:ro
       - ./version.json:/version.json:ro
 
-  jupyter:
-    image: !reset null
-    # To develop jupyter itself, you would add a `build` block here
-    # Since it's already using `build` in the base, this override isn't strictly
-    # necessary unless you change the target or add more dev volumes.
-    build:
-      context: .
-      dockerfile: ./projects/jupyter/Dockerfile
-
   alerting:
     image: !reset null
     build:

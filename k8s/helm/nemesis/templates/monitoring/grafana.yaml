@@ -16,6 +16,14 @@ data:
         url: http://prometheus:9090/prometheus/
         isDefault: true
         editable: true
+  jaeger.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: jaeger
+        type: jaeger
+        access: proxy
+        url: http://jaeger:{{ .Values.monitoring.jaeger.port }}/jaeger
+        editable: true
   loki.yaml: |
     apiVersion: 1
     datasources:
@@ -115,12 +123,21 @@ spec:
               value: {{ .Values.monitoring.grafana.env.anonymousEnabled | quote }}
             - name: GF_AUTH_ANONYMOUS_ORG_ROLE
               value: {{ .Values.monitoring.grafana.env.anonymousOrgRole | quote }}
-            - name: GF_SERVER_DOMAIN
-              value: {{ .Values.nemesis.url | quote }}
+            # No Grafana accounts at all: without these, Grafana's default admin/admin login would make anyone past
+            # the operations sign-in (or any pod that reaches Grafana) a Grafana server admin
+            - name: GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION
+              value: "true"
+            - name: GF_AUTH_DISABLE_LOGIN_FORM
+              value: "true"
+            - name: GF_AUTH_BASIC_ENABLED
+              value: "false"
             - name: GF_SERVER_ROOT_URL
-              value: "{{ .Values.nemesis.url }}grafana"
+              value: "{{ trimSuffix "/" .Values.nemesis.url }}/grafana"
             - name: GF_SERVER_SERVE_FROM_SUB_PATH
               value: "true"
+            # The Jaeger data source queries Jaeger's api/v3: Jaeger 2.x no longer serves the v1 API the plugin uses
+            - name: GF_FEATURE_TOGGLES_ENABLE
+              value: jaegerEnableGrpcEndpoint
             - name: POSTGRES_CONNECTION_STRING
               value: {{ include "nemesis.postgresUrl" (dict "context" . "host" "postgres" "database" .Values.postgres.database "parameters" true) | quote }}
           volumeMounts:

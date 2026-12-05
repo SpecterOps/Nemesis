@@ -69,6 +69,7 @@ from pydantic import ValidationError
 from web_api import image_preview
 from web_api.auth import service as auth_service
 from web_api.auth.deps import authenticator
+from web_api.auth.operations import router as operations_router
 from web_api.auth.routes import check_sso_at_startup
 from web_api.auth.routes import router as auth_router
 from web_api.connectors.routes import connections_for
@@ -249,6 +250,7 @@ container_processor = LargeContainerProcessor()
 dapr_app = DaprApp(app)
 
 app.include_router(auth_router)
+app.include_router(operations_router)
 app.include_router(connectors_router)
 
 
@@ -1798,10 +1800,11 @@ async def healthcheck():
     return result
 
 
-@app.head("/healthz", include_in_schema=False)
+@app.api_route("/healthz", methods=["GET", "HEAD"], include_in_schema=False)
 @public
 async def liveness():
-    """Liveness only (Docker healthcheck): the process is up and serving requests."""
+    """Liveness only (Docker healthcheck, Kubernetes probes): the process is up and serving requests. Public, unlike
+    /system/health, so probes need no credentials."""
     return {"status": "healthy"}
 
 
@@ -2189,7 +2192,7 @@ async def get_available_services():
             # Return all services if we can't determine what's available
             return {
                 "available": True,
-                "services": ["/grafana", "/jaeger", "/prometheus", "/jupyter", "/llm"],
+                "services": ["/grafana", "/llm", "/phoenix"],
                 "source": "fallback",
             }
 
@@ -2199,9 +2202,6 @@ async def get_available_services():
         available_services = []
         service_mapping = {
             "grafana": "/grafana",
-            "jaeger": "/jaeger",
-            "prometheus": "/prometheus",
-            "jupyter": "/jupyter",
             "litellm": "/llm",
             "phoenix": "/phoenix",
         }
@@ -2223,7 +2223,7 @@ async def get_available_services():
         # On error, return all services to avoid breaking the UI
         return {
             "available": True,
-            "services": ["/grafana", "/jaeger", "/prometheus", "/jupyter", "/llm"],
+            "services": ["/grafana", "/llm", "/phoenix"],
             "source": "error_fallback",
         }
 

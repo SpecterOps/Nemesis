@@ -32,10 +32,7 @@ from common.settings import CONTAINER_ONLY, env_name
 from pydantic_settings import BaseSettings
 
 # Helm values rendering every optional component (the same flags as k8s/helm/tests/*_render.sh)
-HELM_RENDER_ARGS = (
-    "--set", "llm.enabled=true", "--set", "jupyter.enabled=true", "--set", "monitoring.enabled=true",
-    "--set-string", "credentials.basicAuthUsers=contract:$apr1$contract$test",
-)  # fmt: skip
+HELM_RENDER_ARGS = ("--set", "llm.enabled=true", "--set", "monitoring.enabled=true")
 FROM_SECRET = object()  # a Helm variable set with valueFrom (a secret or field reference)
 _DEFAULT = re.compile(r"^\$\{(\w+):?-([^${}]*)\}$")  # ${NAME:-default} / ${NAME-default}, the whole value
 # Values each deployment chooses for itself (compose: a port per service; Helm: one per pod; monitoring on or off)

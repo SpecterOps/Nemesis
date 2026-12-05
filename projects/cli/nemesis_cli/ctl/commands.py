@@ -40,7 +40,6 @@ from nemesis_cli.version import cli_version
 
 _PROFILE_HELP = {
     "monitoring": "the monitoring profile (Grafana, Prometheus)",
-    "jupyter": "the Jupyter profile",
     "llm": "the LLM services profile",
 }
 
@@ -222,7 +221,6 @@ def _start_flags(build, wait, wait_timeout, enrichment_replicas) -> dict[str, ob
 def start(
     environment,
     monitoring,
-    jupyter,
     llm,
     dry_run,
     config_path,
@@ -237,7 +235,7 @@ def start(
         config_path,
         project_dir,
         environment,
-        {"monitoring": monitoring, "jupyter": jupyter, "llm": llm},
+        {"monitoring": monitoring, "llm": llm},
         _start_flags(build, wait, wait_timeout, enrichment_replicas),
     )
     _describe(r)
@@ -257,9 +255,9 @@ _hidden_build = click.option("--build", is_flag=True, hidden=True, expose_value=
 @click.command(epilog=_EPILOG)
 @_deploy_options
 @_hidden_build
-def stop(environment, monitoring, jupyter, llm, dry_run, config_path, project_dir):
+def stop(environment, monitoring, llm, dry_run, config_path, project_dir):
     """Stop and remove the services (containers and networks). Use the same profiles as `start`."""
-    r = _resolve(config_path, project_dir, environment, {"monitoring": monitoring, "jupyter": jupyter, "llm": llm})
+    r = _resolve(config_path, project_dir, environment, {"monitoring": monitoring, "llm": llm})
     _describe(r)
     _run(r, dry_run, lambda c: c.stop(_deployment(r, False)))
 
@@ -267,18 +265,18 @@ def stop(environment, monitoring, jupyter, llm, dry_run, config_path, project_di
 @click.command(epilog=_EPILOG)
 @_deploy_options
 @_hidden_build
-def clean(environment, monitoring, jupyter, llm, dry_run, config_path, project_dir):
+def clean(environment, monitoring, llm, dry_run, config_path, project_dir):
     """Stop and remove the services AND delete their data volumes."""
-    r = _resolve(config_path, project_dir, environment, {"monitoring": monitoring, "jupyter": jupyter, "llm": llm})
+    r = _resolve(config_path, project_dir, environment, {"monitoring": monitoring, "llm": llm})
     _describe(r)
     _run(r, dry_run, lambda c: c.clean(_deployment(r, False)))
 
 
 @click.command(epilog=_EPILOG)
 @_deploy_options
-def status(environment, monitoring, jupyter, llm, dry_run, config_path, project_dir):
+def status(environment, monitoring, llm, dry_run, config_path, project_dir):
     """Show the state of the services (docker compose ps)."""
-    r = _resolve(config_path, project_dir, environment, {"monitoring": monitoring, "jupyter": jupyter, "llm": llm})
+    r = _resolve(config_path, project_dir, environment, {"monitoring": monitoring, "llm": llm})
     rc = _run(r, dry_run, lambda c: c.compose(_deployment(r, False), ["ps"]))
     raise SystemExit(rc)
 
@@ -312,7 +310,6 @@ def config_group():
 def config_show(
     environment,
     monitoring,
-    jupyter,
     llm,
     config_path,
     project_dir,
@@ -333,7 +330,7 @@ def config_show(
     except ConfigError as e:
         raise click.ClickException(str(e)) from e
     profiles = list(cfg.profiles)
-    for name, enabled in {"monitoring": monitoring, "jupyter": jupyter, "llm": llm}.items():
+    for name, enabled in {"monitoring": monitoring, "llm": llm}.items():
         if enabled is True and name not in profiles:
             profiles.append(name)
         elif enabled is False and name in profiles:

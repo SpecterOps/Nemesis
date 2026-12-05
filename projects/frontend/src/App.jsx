@@ -46,6 +46,7 @@ const FileUpload = lazy(() => import('./components/FileUpload/FileUpload'));
 const FileViewer = lazy(() => import('./components/FileViewer/FileViewer'));
 const FindingsListContainer = lazy(() => import('./components/Findings/FindingsList'));
 const HelpPage = lazy(() => import('./components/Help/HelpPage'));
+const OperationsPage = lazy(() => import('./components/Help/OperationsPage'));
 const ReportingPage = lazy(() => import('./components/Reporting/ReportingPage'));
 const SourceReportPage = lazy(() => import('./components/Reporting/SourceReportPage'));
 const SystemReportPage = lazy(() => import('./components/Reporting/SystemReportPage'));
@@ -429,6 +430,7 @@ const Shell = () => {
                     <Route path="/settings" element={<SettingsPage />} />
                     <Route path="/settings/:section" element={<SettingsPage />} />
                     <Route path="/help" element={<HelpPage />} />
+                    <Route path="/operations" element={<OperationsPage />} />
                   </Routes>
                   </Suspense>
                   </ProjectScope>

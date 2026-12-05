@@ -25,10 +25,9 @@ networks:
 # Egress proxy clients (egress-proxy below): one user per role, its password generated in .env by nemesis-ctl.
 # NO_PROXY keeps loopback (each app's Dapr sidecar, gRPC included) and every Nemesis service off the proxy.
 x-egress-proxy:
-  no-proxy: &egress-no-proxy "localhost,127.0.0.1,::1,egress-proxy,web-api,file-enrichment,document-conversion,titus-scanner,dotnet-service,decompiler-service,alerting,housekeeping,gotenberg,frontend,jupyter,agents,litellm,phoenix,hasura,postgres,pgbouncer,rabbitmq,seaweedfs,scheduler,traefik,otel-collector,jaeger,loki,alloy,grafana,prometheus,node-exporter,cadvisor,postgres-exporter"
+  no-proxy: &egress-no-proxy "localhost,127.0.0.1,::1,egress-proxy,web-api,file-enrichment,document-conversion,titus-scanner,dotnet-service,decompiler-service,alerting,housekeeping,gotenberg,frontend,agents,litellm,phoenix,hasura,postgres,pgbouncer,rabbitmq,seaweedfs,scheduler,traefik,otel-collector,jaeger,loki,alloy,grafana,prometheus,node-exporter,cadvisor,postgres-exporter"
   llm: &egress-proxy-llm "http://llm:${EGRESS_PROXY_LLM_PASSWORD_URLENC:-${EGRESS_PROXY_LLM_PASSWORD:?EGRESS_PROXY_LLM_PASSWORD must be set}}@egress-proxy:3128"
   alerting: &egress-proxy-alerting "http://alerting:${EGRESS_PROXY_ALERTING_PASSWORD_URLENC:-${EGRESS_PROXY_ALERTING_PASSWORD:?EGRESS_PROXY_ALERTING_PASSWORD must be set}}@egress-proxy:3128"
-  jupyter: &egress-proxy-jupyter "http://jupyter:${EGRESS_PROXY_JUPYTER_PASSWORD_URLENC:-${EGRESS_PROXY_JUPYTER_PASSWORD:?EGRESS_PROXY_JUPYTER_PASSWORD must be set}}@egress-proxy:3128"
   symbols: &egress-proxy-symbols "http://symbols:${EGRESS_PROXY_SYMBOLS_PASSWORD_URLENC:-${EGRESS_PROXY_SYMBOLS_PASSWORD:?EGRESS_PROXY_SYMBOLS_PASSWORD must be set}}@egress-proxy:3128"
 
 # Settings used only in paths and names, not passed to a container, listed here so a missing one stops compose too:
@@ -618,33 +617,6 @@ services:
       timeout: 10s
       retries: 3
 
-  jupyter:
-    logging: *logging-config
-    profiles: ["jupyter"]
-    image: ghcr.io/specterops/nemesis/jupyter:${NEMESIS_IMAGE_TAG:?NEMESIS_IMAGE_TAG must be set}
-    networks: [internal]
-    depends_on: [postgres, hasura, egress-proxy]
-    environment:
-      # No HASURA_ADMIN_SECRET: notebooks query as a Nemesis user, with an API token the user pastes in, so code
-      # running in Jupyter sees that user's projects and cannot reach admin-only APIs (run_sql, metadata).
-      HASURA_GRAPHQL_URL: http://hasura:8080/v1/graphql
-      JUPYTER_PASSWORD: ${JUPYTER_PASSWORD:?JUPYTER_PASSWORD must be set}
-      # pip and notebooks reach the internet only through egress-proxy, role jupyter (EGRESS_PROXY_JUPYTER_ALLOW,
-      # by default PyPI)
-      HTTPS_PROXY: *egress-proxy-jupyter
-      HTTP_PROXY: *egress-proxy-jupyter
-      https_proxy: *egress-proxy-jupyter
-      http_proxy: *egress-proxy-jupyter
-      NO_PROXY: *egress-no-proxy
-      no_proxy: *egress-no-proxy
-    volumes:
-      - "./projects/jupyter/notebooks:/home/jovyan/work"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8888/jupyter/api"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-
   alerting:
     image: ghcr.io/specterops/nemesis/alerting:${NEMESIS_IMAGE_TAG:?NEMESIS_IMAGE_TAG must be set}
     networks: [internal]
@@ -1073,6 +1045,8 @@ services:
       - RABBITMQ_DEFAULT_USER=${RABBITMQ_USER:?RABBITMQ_USER must be set}
       - RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=-rabbitmq_management path_prefix "/rabbitmq"
       - RABBITMQ_NODENAME=rabbit@rabbitmq-node # have to do this for persistence reasons
+      # Encrypts the management UI's login token (infra/rabbitmq/rabbitmq.conf)
+      - RABBITMQ_UI_TOKEN_KEY=${RABBITMQ_UI_TOKEN_KEY:?RABBITMQ_UI_TOKEN_KEY must be set}
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
       - ./infra/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
@@ -1166,10 +1140,10 @@ services:
       # A request without the admin secret is a user's: Hasura asks web-api who it is (forwarding the request's
       # Authorization header) and refuses it without a valid token. Every user gets the role `user`, whose
       # permissions in infra/hasura/metadata/tables.yaml show only their projects; no SQL/metadata API.
-      # Services and Jupyter keep using the admin secret on hasura:8080.
+      # Services keep using the admin secret on hasura:8080.
       HASURA_GRAPHQL_AUTH_HOOK: http://web-api:8000/auth/hasura
       HASURA_GRAPHQL_AUTH_HOOK_MODE: GET
-      # The UI and Jupyter reach Hasura from the same origin (/hasura via Traefik) or server-side, so
+      # The UI reaches Hasura from the same origin (/hasura via Traefik), and scripts aren't browsers, so
       # no CORS headers: pages on other sites can't call it from a browser
       HASURA_GRAPHQL_DISABLE_CORS: "true"
     volumes:
@@ -1182,8 +1156,9 @@ services:
     command:
       # - "--log.level=DEBUG"
       - "--log.level=WARN"
-      # Access log (JSON, to stdout; Alloy ships it to Loki with --monitoring): who requested what, and failed
-      # logins (401). Request headers are dropped by default, so the Authorization header is never logged.
+      # Access log (JSON, to stdout; Alloy ships it to Loki with --monitoring): who requested what, and refused
+      # requests (401). Request headers are dropped by default, so the Authorization header and cookies are never
+      # logged.
       - "--accesslog=true"
       - "--accesslog.format=json"
       - "--accesslog.fields.headers.defaultmode=drop"
@@ -1198,11 +1173,11 @@ services:
       # Drop request headers whose names alias another one (X_Auth_User or X.Auth.User for X-Auth-User), so a client
       # can't smuggle a header that a backend reads under the name of a header Traefik manages
       - "--entrypoints.websecure.http.aliasheadersstrategy=delete"
-      # Per-client request rate limit on every route (auth.yml), so the login can't be guessed at full speed
+      # Per-client request rate limit on every route (auth.yml), so sign-ins and tokens can't be guessed at full speed
       - "--entrypoints.websecure.http.middlewares=rate-limit@file"
       - "--entrypoints.metrics.http.aliasheadersstrategy=delete"
       # Encoded characters in request paths: no backend needs an encoded NUL or backslash, so reject those; keep the
-      # rest, which the RabbitMQ UI (vhost "/" as %2F) and Jupyter (file names) put into paths
+      # rest, which the RabbitMQ UI (vhost "/" as %2F) puts into paths
       - "--entrypoints.websecure.http.encodedcharacters.allowencodednullcharacter=false"
       - "--entrypoints.websecure.http.encodedcharacters.allowencodedbackslash=false"
       - "--entrypoints.websecure.http.encodedcharacters.allowencodedslash=true"
@@ -1222,21 +1197,12 @@ services:
       - "--metrics.prometheus.entrypoint=metrics"
       - "--metrics.prometheus.addrouterslabels=true"
     environment:
-      # Used by infra/traefik/config/auth.yml (the infrastructure login, for the operations tools)
-      # The infrastructure login: NEMESIS_USER / NEMESIS_PASSWORD from .env, hashed by tools/nemesis-ctl.sh (or the CLI)
-      - NEMESIS_LOGIN_HTPASSWD=${NEMESIS_LOGIN_HTPASSWD:?start Nemesis with tools/nemesis-ctl.sh, which sets the login from NEMESIS_PASSWORD in .env}
-      # Optional extra users (user:apr1-hash, comma-separated)
-      - BASIC_AUTH_USERS=${BASIC_AUTH_USERS?BASIC_AUTH_USERS must be set}
       # Fingerprint of infra/traefik/certs/server.crt (set by nemesis-ctl.sh): Traefik loads the certificate only at
       # startup, so a new certificate changes this value and makes compose recreate Traefik
       - NEMESIS_TLS_CERT_SHA256=${NEMESIS_TLS_CERT_SHA256:-}
       - NEMESIS_PORT=${NEMESIS_PORT:?NEMESIS_PORT must be set}
-      # Used by infra/traefik/config/rabbitmq.yml to log the RabbitMQ UI in behind the infrastructure login
-      - RABBITMQ_USER=${RABBITMQ_USER:?RABBITMQ_USER must be set}
-      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
     ports: ["${NEMESIS_PORT:?NEMESIS_PORT must be set}:443"]
     volumes:
-      - ./auth:/auth:ro
       - ./infra/traefik/certs:/certs:ro
       - ./infra/traefik/config:/config:ro
 
@@ -1284,7 +1250,7 @@ services:
       - scheduler_data:/data
 
   # The only way out to the internet (docs/network.md): an authenticated HTTP forward proxy (CONNECT for HTTPS, no
-  # TLS interception). Each client role (llm, alerting, titus, jupyter, symbols, sso, connectors) has its own user and may only reach the
+  # TLS interception). Each client role (llm, alerting, titus, symbols, sso, connectors) has its own user and may only reach the
   # destinations in its EGRESS_PROXY_<ROLE>_ALLOW list; private, loopback, link-local and CGNAT addresses (the
   # Nemesis services, cloud metadata, the LAN) are refused whatever the list says. Every request is logged to stdout.
   egress-proxy:
@@ -1308,7 +1274,6 @@ services:
       EGRESS_PROXY_LLM_PASSWORD: ${EGRESS_PROXY_LLM_PASSWORD:?EGRESS_PROXY_LLM_PASSWORD must be set}
       EGRESS_PROXY_ALERTING_PASSWORD: ${EGRESS_PROXY_ALERTING_PASSWORD:?EGRESS_PROXY_ALERTING_PASSWORD must be set}
       EGRESS_PROXY_TITUS_PASSWORD: ${EGRESS_PROXY_TITUS_PASSWORD:?EGRESS_PROXY_TITUS_PASSWORD must be set}
-      EGRESS_PROXY_JUPYTER_PASSWORD: ${EGRESS_PROXY_JUPYTER_PASSWORD:?EGRESS_PROXY_JUPYTER_PASSWORD must be set}
       EGRESS_PROXY_SYMBOLS_PASSWORD: ${EGRESS_PROXY_SYMBOLS_PASSWORD:?EGRESS_PROXY_SYMBOLS_PASSWORD must be set}
       EGRESS_PROXY_SSO_PASSWORD: ${EGRESS_PROXY_SSO_PASSWORD:?EGRESS_PROXY_SSO_PASSWORD must be set}
       EGRESS_PROXY_CONNECTORS_PASSWORD: ${EGRESS_PROXY_CONNECTORS_PASSWORD:?EGRESS_PROXY_CONNECTORS_PASSWORD must be set}
@@ -1320,8 +1285,6 @@ services:
       # Titus secret validation calls many services' APIs; the titus user exists only while ENABLE_VALIDATION is on
       EGRESS_PROXY_TITUS_ALLOW: ${EGRESS_PROXY_TITUS_ALLOW?EGRESS_PROXY_TITUS_ALLOW must be set}
       ENABLE_VALIDATION: ${ENABLE_VALIDATION:?ENABLE_VALIDATION must be set}
-      # pip in Jupyter; set it empty to allow nothing
-      EGRESS_PROXY_JUPYTER_ALLOW: ${EGRESS_PROXY_JUPYTER_ALLOW?EGRESS_PROXY_JUPYTER_ALLOW must be set}
       # Symbol stores the decompiler service queries for PDBs (their hosts, plus the hosts they redirect downloads to)
       # Microsoft's public symbol store (seeded and enabled by default) and the Azure blob shards it redirects downloads
       # to: exactly the storage accounts that exist (vsblobprodscussu1shard1-24, vsblobprodscussu5shard1-90)
@@ -1436,13 +1399,18 @@ services:
     networks: [internal]
     environment:
       - GF_AUTH_ANONYMOUS_ENABLED=true
-      # Viewer, not Editor: Explore (ad-hoc Loki/Postgres queries over every container's logs) stays off
-      - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
-      # - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?}
-      # - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-nemesis}
-      - GF_SERVER_DOMAIN=${EXTERNAL_HOST:?EXTERNAL_HOST must be set}
-      - GF_SERVER_ROOT_URL=${EXTERNAL_HOST:?EXTERNAL_HOST must be set}/grafana
+      # Editor, for Explore (metrics, logs, traces). Only users with system:Operate get past the proxy, and they see
+      # every project anyway; Explore's Postgres queries run as the main database user (POSTGRES_USER), writes included.
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Editor
+      # No Grafana accounts at all: without these, Grafana's default admin/admin login would make anyone past the
+      # operations sign-in (or any container on the internal network) a Grafana server admin
+      - GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION=true
+      - GF_AUTH_DISABLE_LOGIN_FORM=true
+      - GF_AUTH_BASIC_ENABLED=false
+      - GF_SERVER_ROOT_URL=${NEMESIS_URL:?NEMESIS_URL must be set}grafana
       - GF_SERVER_SERVE_FROM_SUB_PATH=true
+      # The Jaeger data source queries Jaeger's api/v3: Jaeger 2.x no longer serves the v1 API the plugin uses by default
+      - GF_FEATURE_TOGGLES_ENABLE=jaegerEnableGrpcEndpoint
       - POSTGRES_CONNECTION_STRING=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
     volumes:
       - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro

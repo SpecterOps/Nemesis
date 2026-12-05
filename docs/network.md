@@ -23,14 +23,13 @@ any URL. Code running inside it could still reach the services above.
 
 ## The egress proxy
 
-Eight roles may use the proxy. Each client logs in as its own role:
+Seven roles may use the proxy. Each client logs in as its own role:
 
 | Role | Used by | Allowed by default |
 |------|---------|--------------------|
 | `llm` | LiteLLM (model providers) | nothing |
 | `alerting` | alerting (Apprise notifications) | nothing |
 | `titus` | Titus secret validation (only with `ENABLE_VALIDATION=true`) | nothing |
-| `jupyter` | Jupyter (`pip`) | `pypi.org`, `files.pythonhosted.org` |
 | `symbols` | decompiler-service (PDBs from symbol stores) | `msdl.microsoft.com` and its Azure blob download shards, exactly those that exist (a regex: `vsblobprodscussu1shard1`-`24`, `vsblobprodscussu5shard1`-`90`); Microsoft's public store is enabled by default. With `nemesis start` and `[symbols]` stores: their hosts |
 | `sso` | web-api (the single sign-on provider: its metadata, signing keys and token endpoint; only with `OIDC_ISSUER_URL` set) | nothing |
 | `connectors` | web-api (a connector's OAuth requests: its metadata, client registration and token endpoint) and agents (the chatbot's calls to the connectors' MCP servers) | nothing |
@@ -70,7 +69,6 @@ Nothing reaches a new destination until its host is on the right list. When you:
 | Add or switch an LLM provider or region (LiteLLM config or UI) | `EGRESS_PROXY_LLM_ALLOW` / `egressProxy.allow.llm` | `api.openai.com`, `bedrock-runtime.us-west-2.amazonaws.com` |
 | Add or change an `APPRISE_URLS` entry | `EGRESS_PROXY_ALERTING_ALLOW` / `egressProxy.allow.alerting` | `hooks.slack.com` |
 | Turn on Titus secret validation (`ENABLE_VALIDATION=true`) | `EGRESS_PROXY_TITUS_ALLOW` / `egressProxy.allow.titus` | `api.github.com,slack.com` |
-| Install Jupyter packages from somewhere other than PyPI | `EGRESS_PROXY_JUPYTER_ALLOW` / `egressProxy.allow.jupyter` | `github.com,codeload.github.com` |
 | Enable or add a symbol store (Settings page, `SYMBOL_STORES` or `[symbols]`) | `EGRESS_PROXY_SYMBOLS_ALLOW` / `egressProxy.allow.symbols` | `symbols.corp.example` plus any host it redirects downloads to |
 | Turn on single sign-on or change its provider (`OIDC_ISSUER_URL` or `[sso]`) | `EGRESS_PROXY_SSO_ALLOW` / `egressProxy.allow.sso` | `login.microsoftonline.com` |
 | Add a connector (Settings > Connectors) | `EGRESS_PROXY_CONNECTORS_ALLOW` / `egressProxy.allow.connectors` | `mcp.example.com,auth.example.com` |
@@ -106,8 +104,8 @@ write `$` as `$$`, in `.env` single-quote the value) or `*` (any public host). P
 that domain, and a regex only allows what it matches, so keep it as narrow as the names you need.
 
 The CLI reads only `nemesis.toml` (`.env`'s lists don't apply to it), and `tools/nemesis-ctl.sh` only `.env`. A variable
-set in your shell overrides either. Both start from the same defaults: nothing for LiteLLM, Apprise and Titus, PyPI for
-Jupyter, and Microsoft's symbol store and the Azure blob shards it redirects downloads to for symbols.
+set in your shell overrides either. Both start from the same defaults: nothing for LiteLLM, Apprise and Titus, and
+Microsoft's symbol store and the Azure blob shards it redirects downloads to for symbols.
 
 Things to know:
 
@@ -162,7 +160,7 @@ egressProxy:
 
 - The proxy is [VEY](https://github.com/VEY-OSS/vey) `vey-proxy` (`CONNECT` for HTTPS, no TLS interception), configured
   from the environment by `infra/egress-proxy/entrypoint.sh`. It runs as `nobody` with a read-only filesystem.
-- LiteLLM, alerting and Jupyter get `HTTPS_PROXY`/`HTTP_PROXY`; `NO_PROXY` keeps loopback and every Nemesis service off
+- LiteLLM and alerting get `HTTPS_PROXY`/`HTTP_PROXY`; `NO_PROXY` keeps loopback and every Nemesis service off
   the proxy. Titus sets the proxy variables itself, only while validation is on.
 - Docker's DNS doesn't forward external names for containers on internal networks only. The proxy resolves only
   allowed destinations.

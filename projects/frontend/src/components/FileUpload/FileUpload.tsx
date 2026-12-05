@@ -615,6 +615,18 @@ const FileUpload: React.FC = () => {
           <p className="text-gray-600 dark:text-gray-400 mt-1">
             <strong>Note:</strong> <em>ZIPs/containers are not auto-extracted, but this can be triggered when analyzing the file.</em>
           </p>
+          <p className="text-sm text-gray-600 dark:text-gray-400 mt-2">
+            You can upload data into Nemesis using its CLI, C2 connectors, or its API. See{' '}
+            <a
+              href="https://specterops.github.io/Nemesis/usage_guide/#data-ingestion"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              Data Ingestion
+            </a>{' '}
+            for details.
+          </p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-6">

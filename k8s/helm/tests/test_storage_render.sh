@@ -8,13 +8,12 @@ CHART="$(cd "$(dirname "${BASH_SOURCE[0]}")/../nemesis" && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-LOGIN='n:$apr1$abcdefgh$AbCdEfGhIjKlMnOpQrStUv'
 render() { # render OUTFILE [helm args...]
   local out=$1
   shift
-  helm template nemesis "$CHART" --set-string "credentials.basicAuthUsers=$LOGIN" "$@" > "$out"
+  helm template nemesis "$CHART" "$@" > "$out"
 }
-ALL=(--set llm.enabled=true --set jupyter.enabled=true --set monitoring.enabled=true)
+ALL=(--set llm.enabled=true --set monitoring.enabled=true)
 EXTERNAL=(--set storage.backend=s3 --set-string credentials.s3.accessKey=ak --set-string credentials.s3.secretKey=sk)
 
 render "$TMP/bundled.yaml" "${ALL[@]}"

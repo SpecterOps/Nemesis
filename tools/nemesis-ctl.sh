@@ -42,7 +42,6 @@ Environments:
 Options:
   --build         Build images before starting (not for 'stop' or 'clean' actions).
   --monitoring    Enable the monitoring profile (Grafana, Prometheus).
-  --jupyter       Enable the Jupyter profile.
   --llm           Enable the LLM services profile.
 
 Examples:
@@ -94,7 +93,6 @@ fi
 
 BUILD=false
 MONITORING=false
-JUPYTER=false
 LLM=false
 
 # Parse optional flags
@@ -102,7 +100,6 @@ while [[ "$#" -gt 0 ]]; do
   case $1 in
     --build) BUILD=true; shift ;;
     --monitoring) MONITORING=true; shift ;;
-    --jupyter) JUPYTER=true; shift ;;
     --llm) LLM=true; shift ;;
     *) echo "Unknown option: $1" >&2; echo "" >&2; usage ;;
   esac
@@ -137,22 +134,21 @@ source "${SCRIPT_DIR}/lib/env_secrets.sh"
 source "${SCRIPT_DIR}/lib/tls_cert.sh"
 # Egress proxy users, one per client role (infra/egress-proxy/entrypoint.sh)
 EGRESS_PROXY_PASSWORDS=(EGRESS_PROXY_LLM_PASSWORD EGRESS_PROXY_ALERTING_PASSWORD EGRESS_PROXY_TITUS_PASSWORD
-  EGRESS_PROXY_JUPYTER_PASSWORD EGRESS_PROXY_SYMBOLS_PASSWORD EGRESS_PROXY_SSO_PASSWORD
-  EGRESS_PROXY_CONNECTORS_PASSWORD EGRESS_PROXY_STORAGE_PASSWORD)
+  EGRESS_PROXY_SYMBOLS_PASSWORD EGRESS_PROXY_SSO_PASSWORD EGRESS_PROXY_CONNECTORS_PASSWORD
+  EGRESS_PROXY_STORAGE_PASSWORD)
 # The bundled SeaweedFS's compose profile: start runs it only for STORAGE_BACKEND=seaweedfs (export_storage_environment);
 # stop and clean always include it, so its containers and volume go whichever backend was used
 STORAGE_SEAWEEDFS=true
 if [ "$ACTION" = "start" ]; then
   # env.example's secrets are <N_CHAR_RANDOM_STRING> placeholders: replace them with random values, saved in .env
   fill_random_placeholders .env || exit 1
-  # Every setting compose (or the login) needs must be in .env: there are no hidden defaults
+  # Every setting compose needs must be in .env: there are no hidden defaults
   check_required_settings .env compose.yaml || exit 1
   # The object store: the bundled SeaweedFS, or an external store through the egress proxy's storage listener
   export_storage_environment .env || exit 1
   warn_if_env_file_shared .env
   export_url_encoded_credentials .env POSTGRES_USER POSTGRES_PASSWORD RABBITMQ_USER RABBITMQ_PASSWORD \
     "${EGRESS_PROXY_PASSWORDS[@]}" || exit 1
-  export_nemesis_login .env || exit 1
   # A self-signed certificate per deployment (none ships with Nemesis); your own server.crt/server.key is kept
   ensure_tls_certificate infra/traefik/certs .env || exit 1
   export_tls_certificate_fingerprint infra/traefik/certs
@@ -173,10 +169,6 @@ declare -a ENV_VARS=()
 if [ "$MONITORING" = "true" ]; then
   ENV_VARS+=("NEMESIS_MONITORING=enabled")
   DOCKER_CMD+=("--profile" "monitoring")
-fi
-
-if [ "$JUPYTER" = "true" ]; then
-  DOCKER_CMD+=("--profile" "jupyter")
 fi
 
 if [ "$LLM" = "true" ]; then

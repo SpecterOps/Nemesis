@@ -39,9 +39,8 @@ Dapr and KEDA are installed automatically via Helm by the setup script.
 
 # Access Nemesis at https://localhost:7443 and sign in as the first administrator, user nemesis, with the generated password:
 #   kubectl get secret nemesis-secrets -n nemesis -o jsonpath='{.data.NEMESIS_PASSWORD}' | base64 -d
-# The operations tools (Grafana, Jupyter, RabbitMQ, the Hasura console, ...) are behind a separate login, user nemesis
-# with the password deploy.sh prints on first install:
-#   kubectl get secret nemesis-login -n nemesis -o jsonpath='{.data.password}' | base64 -d
+# The operations tools (Grafana, RabbitMQ, the Hasura console, ...) open from Help for users with system:Operate
+# (the administrator has it)
 ```
 
 ### Teardown
@@ -84,9 +83,8 @@ Dapr and KEDA are installed automatically via Helm by the setup script.
 
 # Access Nemesis at https://localhost:7443 and sign in as the first administrator, user nemesis, with the generated password:
 #   kubectl get secret nemesis-secrets -n nemesis -o jsonpath='{.data.NEMESIS_PASSWORD}' | base64 -d
-# The operations tools (Grafana, Jupyter, RabbitMQ, the Hasura console, ...) are behind a separate login, user nemesis
-# with the password deploy.sh prints on first install:
-#   kubectl get secret nemesis-login -n nemesis -o jsonpath='{.data.password}' | base64 -d
+# The operations tools (Grafana, RabbitMQ, the Hasura console, ...) open from Help for users with system:Operate
+# (the administrator has it)
 ```
 
 ### Teardown
@@ -244,12 +242,12 @@ in `values.yaml` (`enabled`, the Traefik namespace, `extraIngressFrom`, `egress.
 `egress.extraRules` per app).
 
 Nothing but the **egress proxy** (`egressProxy` in `values.yaml`, see [Network Isolation and the Egress
-Proxy](network.md)) reaches the internet. LiteLLM (model providers), alerting (Apprise), Jupyter (`pip`) and
+Proxy](network.md)) reaches the internet. LiteLLM (model providers), alerting (Apprise) and
 Titus secret validation use it, each as its own user that may only reach the hosts listed under
-`egressProxy.allow` (nothing for LiteLLM and alerting by default, PyPI for Jupyter, nothing for Titus, whose user exists
+`egressProxy.allow` (nothing for LiteLLM and alerting by default, nothing for Titus, whose user exists
 only while `titusScanner.env.enableValidation` is `"true"`); the proxy refuses private, loopback, link-local and CGNAT
 destinations whatever the list says. Its users' passwords are generated into the `nemesis-egress-proxy` Secret. The
-pods that used to reach the internet directly (alerting, Jupyter, LiteLLM, Phoenix, agents) get the parsers' egress
+pods that used to reach the internet directly (alerting, LiteLLM, Phoenix, agents) get the parsers' egress
 rules, and only the proxy's policy allows `0.0.0.0/0` (minus `egressProxy.blockedCidrs`) on `egressProxy.allowedPorts`.
 For example, for OpenAI models and Slack notifications:
 
@@ -412,7 +410,6 @@ The following will be added in future updates:
 
 - **Monitoring stack** (Grafana, Prometheus, Jaeger, Loki) — toggle: `monitoring.enabled`
 - **LLM stack** (LiteLLM, Phoenix, Agents) — toggle: `llm.enabled`
-- **Jupyter** — toggle: `jupyter.enabled`
 
 The `values.yaml` toggles exist but no templates are generated yet.
 

@@ -55,9 +55,6 @@ jobs:
           - name: housekeeping
             context: .
             dockerfile: ./projects/housekeeping/Dockerfile
-          - name: jupyter
-            context: .
-            dockerfile: ./projects/jupyter/Dockerfile
           - name: web-api
             context: .
             dockerfile: ./projects/web_api/Dockerfile
@@ -145,7 +142,6 @@ jobs:
           - decompiler-service
           - file-enrichment
           - frontend
-          - jupyter
           - alerting
           - agents
           - cli

@@ -48,7 +48,7 @@ def _scope(**headers):
 
 
 def test_api_clients_without_browser_headers_are_allowed(client):
-    # CLI, C2 connectors, Jupyter, Dapr, health checks: no Sec-Fetch-Site / Origin
+    # CLI, C2 connectors, scripts, Dapr, health checks: no Sec-Fetch-Site / Origin
     assert client.post("/files").status_code == 200
     assert client.get("/reports/system/pdf").status_code == 200
     assert client.calls == ["upload", "report"]

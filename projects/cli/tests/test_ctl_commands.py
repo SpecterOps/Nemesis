@@ -144,7 +144,7 @@ def test_bad_project_dir_is_rejected(tmp_path, checkout):
             {"NEMESIS_MONITORING": "enabled", "PHOENIX_ENABLED": "false"},
             ["--profile", "monitoring", "--profile", "llm", "--profile", "seaweedfs", "-f", "compose.yaml", "down"],
         ),
-        ("clean", Deployment("dev", frozenset({"jupyter"})), {}, ["--profile", "jupyter", "--profile", "seaweedfs", "down", "--volumes"]),
+        ("clean", Deployment("dev", frozenset({"llm"})), {}, ["--profile", "llm", "--profile", "seaweedfs", "down", "--volumes"]),
     ],
 )  # fmt: skip
 def test_compose_command(action, deployment, expected_env, expected_argv):
@@ -158,24 +158,12 @@ def test_compose_command(action, deployment, expected_env, expected_argv):
 
 def test_stop_uses_config_profiles_and_flags_override(checkout, calls, monkeypatch):
     monkeypatch.chdir(checkout)
-    write_toml(checkout / "nemesis.toml", '[deploy]\nenvironment = "prod"\nprofiles = ["monitoring", "jupyter"]\n')
-    result = invoke("stop", "--no-jupyter", "--llm")
+    write_toml(checkout / "nemesis.toml", '[deploy]\nenvironment = "prod"\nprofiles = ["monitoring"]\n')
+    result = invoke("stop", "--no-monitoring", "--llm")
     assert result.exit_code == 0, result.output
     argv, env = calls[-1]
-    assert argv == [
-        "docker",
-        "compose",
-        "--profile",
-        "monitoring",
-        "--profile",
-        "llm",
-        "--profile",
-        "seaweedfs",
-        "-f",
-        "compose.yaml",
-        "down",
-    ]
-    assert env["NEMESIS_MONITORING"] == "enabled"
+    assert argv == ["docker", "compose", "--profile", "llm", "--profile", "seaweedfs", "-f", "compose.yaml", "down"]
+    assert "NEMESIS_MONITORING" not in env
 
 
 def test_cli_environment_overrides_config(checkout, calls):
@@ -264,12 +252,12 @@ def test_dry_run_runs_nothing_and_writes_nothing(checkout, calls):
 def test_status_and_logs(checkout, calls):
     # stop/status/logs supply throwaway values for the settings compose.yaml requires
     (checkout / "compose.yaml").write_text("x: ${HASURA_ADMIN_SECRET:?must be set}\n")
-    assert invoke("status", "prod", "--jupyter", "--project-dir", str(checkout)).exit_code == 0
+    assert invoke("status", "prod", "--llm", "--project-dir", str(checkout)).exit_code == 0
     assert calls[-1][0] == [
         "docker",
         "compose",
         "--profile",
-        "jupyter",
+        "llm",
         "--profile",
         "seaweedfs",
         "-f",
@@ -318,13 +306,13 @@ def test_egress_config_parsed(tmp_path):
         write_toml(
             tmp_path / "n.toml",
             '[egress]\nllm = ["bedrock-runtime.us-east-1.amazonaws.com", "API.OpenAI.com"]\n'
-            'alerting = ["*.webhook.office.com"]\njupyter = []\nports = [443]\n',
+            'alerting = ["*.webhook.office.com"]\ntitus = []\nports = [443]\n',
         )
     )
     assert cfg.egress_allow == {
         "llm": ["bedrock-runtime.us-east-1.amazonaws.com", "api.openai.com"],
         "alerting": ["*.webhook.office.com"],
-        "jupyter": [],
+        "titus": [],
     }
     assert cfg.egress_ports == [443]
 
@@ -394,7 +382,9 @@ def test_start_passes_egress_allowlists_to_compose(checkout, calls, monkeypatch)
         shown.output,
         re.M,
     )
-    assert re.search(r"^egress\.jupyter += pypi\.org, files\.pythonhosted\.org$", shown.output, re.M)  # the default
+    assert re.search(
+        r"^egress\.symbols += msdl\.microsoft\.com, ~\^vsblobprodscussu\S*\$$", shown.output, re.M
+    )  # the default
 
 
 def test_example_config_egress_section_lists_every_default(checkout):
@@ -404,7 +394,6 @@ def test_example_config_egress_section_lists_every_default(checkout):
         "llm": [],
         "alerting": [],
         "titus": [],
-        "jupyter": ["pypi.org", "files.pythonhosted.org"],
         "symbols": ["msdl.microsoft.com", MICROSOFT_SYMBOL_SHARDS],
         "sso": [],
         "connectors": [],

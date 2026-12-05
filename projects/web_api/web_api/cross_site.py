@@ -1,11 +1,11 @@
 """Reject browser requests that another site triggered (CSRF / cross-site navigation).
 
-Nemesis sits behind Traefik basic auth, and browsers attach those cached credentials to requests a
-different site makes them send (a form POST to /api/files, a link to /api/reports/system/pdf).
-Browsers label every request with where it came from (`Sec-Fetch-Site`, and `Origin` on most
-non-GET requests); requests from the Nemesis UI itself are `same-origin`, typed URLs and bookmarks
-are `none`. API clients (the CLI, C2 connectors, Jupyter, Dapr and health checks) send neither
-header, so they are unaffected.
+The API authenticates with a bearer token a browser never adds by itself, so this is defense in depth: should a
+credential the browser sends on its own ever reach the API, a request another site makes it send (a form POST to
+/api/files, a link to /api/reports/system/pdf) is still refused. Browsers label every request with where it came
+from (`Sec-Fetch-Site`, and `Origin` on most non-GET requests); requests from the Nemesis UI itself are
+`same-origin`, typed URLs and bookmarks are `none`. API clients (the CLI, C2 connectors, scripts, Dapr and health
+checks) send neither header, so they are unaffected.
 """
 
 from urllib.parse import urlsplit

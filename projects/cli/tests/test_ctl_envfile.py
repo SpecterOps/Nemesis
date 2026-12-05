@@ -181,7 +181,8 @@ services:
       - C=${C:-default}
       - URL=postgresql://${USER_URLENC:-${PG_USER:?}}@${HOST:?host}:5432
       - BOTH=${B:?}
-      - LOGIN=${NEMESIS_LOGIN_HTPASSWD:?}
+      - ADMIN=${NEMESIS_USER:?}
+      - ADMIN_PASSWORD=${NEMESIS_PASSWORD:?}
       - S3=${S3_KEY?}
 """
 
@@ -190,7 +191,8 @@ def test_required_compose_settings(tmp_path):
     compose = tmp_path / "compose.yaml"
     compose.write_text(COMPOSE_SAMPLE)
     assert envfile.required_compose_settings(compose) == {
-        "A": True, "B": True, "PG_USER": True, "HOST": True, "NEMESIS_LOGIN_HTPASSWD": True, "S3_KEY": False,
+        "A": True, "B": True, "PG_USER": True, "HOST": True, "NEMESIS_USER": True, "NEMESIS_PASSWORD": True,
+        "S3_KEY": False,
     }  # fmt: skip
     assert envfile.required_compose_settings(tmp_path / "none.yaml") == {}
 
@@ -273,49 +275,6 @@ def test_warn_if_env_file_shared(tmp_path, capsys):
     env.chmod(0o600)
     envfile.warn_if_env_file_shared(env)
     assert capsys.readouterr().err == ""
-
-
-# --- the Nemesis login for Traefik ---
-
-
-@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl not installed")
-@pytest.mark.parametrize(
-    ("password", "salt"),
-    [("pw", "saltsalt"), ("correct horse", "9efa0ad6"), ("", "abc"), ("x" * 40, "12345678"), ("pässwörd", "zzzzzzzz")],
-)
-def test_apr1_matches_openssl(password, salt):
-    expected = subprocess.run(
-        ["openssl", "passwd", "-apr1", "-salt", salt, "-stdin"],
-        input=password + "\n",
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-    assert envfile.apr1(password, salt) == expected
-
-
-def test_login_is_stable(tmp_path):
-    env = tmp_path / ".env"
-    env.write_text('NEMESIS_USER="n"\nNEMESIS_PASSWORD="s3cret"\n')
-    login = envfile.nemesis_login_htpasswd(env, {})
-    assert login.startswith("n:$apr1$") and login == envfile.nemesis_login_htpasswd(env, {})
-    other = envfile.nemesis_login_htpasswd(env, {"NEMESIS_PASSWORD": "different", "NEMESIS_USER": "bob"})
-    assert other.startswith("bob:$apr1$") and other.split("$")[2] != login.split("$")[2]  # salt follows the password
-
-
-@pytest.mark.parametrize(
-    ("content", "message"),
-    [
-        ("", "NEMESIS_USER and NEMESIS_PASSWORD must be set"),
-        ('NEMESIS_PASSWORD="p"\n', "NEMESIS_USER and NEMESIS_PASSWORD must be set"),  # no default user
-        ('NEMESIS_USER="a:b"\nNEMESIS_PASSWORD="p"\n', "can't contain"),
-    ],
-)
-def test_login_errors(tmp_path, content, message):
-    env = tmp_path / ".env"
-    env.write_text(content)
-    with pytest.raises(envfile.EnvFileError, match=message):
-        envfile.nemesis_login_htpasswd(env, {})
 
 
 def test_renamed_names_warn_from_env_file_or_environment(tmp_path, capsys):

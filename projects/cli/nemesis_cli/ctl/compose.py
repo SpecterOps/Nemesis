@@ -24,15 +24,12 @@ EGRESS_PROXY_PASSWORDS = (
     "EGRESS_PROXY_LLM_PASSWORD",
     "EGRESS_PROXY_ALERTING_PASSWORD",
     "EGRESS_PROXY_TITUS_PASSWORD",
-    "EGRESS_PROXY_JUPYTER_PASSWORD",
     "EGRESS_PROXY_SYMBOLS_PASSWORD",
     "EGRESS_PROXY_SSO_PASSWORD",
     "EGRESS_PROXY_CONNECTORS_PASSWORD",
     "EGRESS_PROXY_STORAGE_PASSWORD",
 )
 
-# Derived at start from NEMESIS_PASSWORD; also required by compose.yaml
-NEMESIS_LOGIN = "NEMESIS_LOGIN_HTPASSWD"
 URL_CREDENTIALS = ("POSTGRES_USER", "POSTGRES_PASSWORD", "RABBITMQ_USER", "RABBITMQ_PASSWORD", *EGRESS_PROXY_PASSWORDS)
 DEFAULT_WAIT_TIMEOUT = 600  # seconds
 WAIT_POLL_INTERVAL = 2.0
@@ -101,8 +98,6 @@ def compose_base_args(d: Deployment, *, for_build: bool) -> tuple[dict[str, str]
     if "monitoring" in d.profiles:
         env["NEMESIS_MONITORING"] = "enabled"
         argv += ["--profile", "monitoring"]
-    if "jupyter" in d.profiles:
-        argv += ["--profile", "jupyter"]
     if "llm" in d.profiles:
         argv += ["--profile", "llm"]
     if d.seaweedfs:
@@ -265,7 +260,7 @@ class Controller:
                 self.echo("(dry run: secrets in .env are not generated)")
             else:
                 envfile.fill_random_placeholders(self.env_file)
-            # Every setting compose (or the login) needs must be in .env: there are no hidden defaults
+            # Every setting compose needs must be in .env: there are no hidden defaults
             envfile.check_required_settings(self.env_file, self.compose_file, self.environ)
         except envfile.EnvFileError as e:
             raise CtlError(str(e)) from e
@@ -274,7 +269,6 @@ class Controller:
         envfile.warn_if_env_file_shared(self.env_file)
         try:
             self.environ.update(envfile.url_encoded_credentials(self.env_file, URL_CREDENTIALS, self.environ))
-            self.environ[NEMESIS_LOGIN] = envfile.nemesis_login_htpasswd(self.env_file, self.environ)
         except envfile.EnvFileError as e:
             raise CtlError(str(e)) from e
         # A self-signed certificate per deployment (none ships with Nemesis); your own server.crt/server.key is kept

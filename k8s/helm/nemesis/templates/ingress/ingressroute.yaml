@@ -28,10 +28,10 @@ spec:
         - name: frontend
           port: {{ .Values.frontend.port }}
 
-    # Nemesis itself (the UI, /api and the GraphQL endpoint) has no login at the proxy: users sign in to Nemesis,
+    # Nemesis itself (the UI, /api and the GraphQL endpoint) has no sign-in at the proxy: users sign in to Nemesis,
     # and web-api and Hasura refuse every request without a valid session or API token. The operations tools
-    # below know nothing of Nemesis users and see every project's data: they keep the infrastructure login
-    # (nemesis-basic-auth).
+    # below know nothing of Nemesis users and see every project's data: Traefik asks web-api about every request
+    # to them (nemesis-operations-auth), which admits only users with the system:Operate permission.
 
     # Frontend (root)
     - match: {{ $hostMatch }}PathPrefix(`/`)
@@ -61,12 +61,12 @@ spec:
           port: 8080
 
     # Everything else Hasura serves (the console, the metadata and schema APIs) is for operators: the
-    # infrastructure login, then Hasura's admin secret
+    # operations sign-in, then Hasura's admin secret
     - match: {{ $hostMatch }}PathPrefix(`/hasura`)
       kind: Rule
       priority: 10
       middlewares:
-        - name: nemesis-basic-auth
+        - name: nemesis-operations-auth
           namespace: {{ include "nemesis.namespace" . }}
         - name: nemesis-strip-hasura
           namespace: {{ include "nemesis.namespace" . }}
@@ -74,106 +74,28 @@ spec:
         - name: hasura
           port: 8080
 
-    # RabbitMQ Management: Nemesis login, then the RabbitMQ credentials are swapped in
+    # RabbitMQ Management: the operations sign-in, then RabbitMQ's own login (credentials.rabbitmq)
     - match: {{ $hostMatch }}PathPrefix(`/rabbitmq`)
       kind: Rule
       priority: 10
       middlewares:
-        - name: nemesis-rabbitmq-auth
-          namespace: {{ include "nemesis.namespace" . }}
-        - name: nemesis-rabbitmq-credentials
-          namespace: {{ include "nemesis.namespace" . }}
-      services:
-        - name: rabbitmq
-          port: 15672
-
-    # The RabbitMQ UI after its login (the RabbitMQ account in the Authorization header): only with the cookie the
-    # UI page sets, so only for a browser that passed the Nemesis login
-    - match: {{ $hostMatch }}PathPrefix(`/rabbitmq`) && HeaderRegexp(`Cookie`, `(^|;\s*)nemesis_rabbitmq_ui={{ include "nemesis.rabbitmqUiGate" . }}\s*(;|$)`)
-      kind: Rule
-      priority: 12
-      middlewares:
-        - name: nemesis-rabbitmq-session-auth
-          namespace: {{ include "nemesis.namespace" . }}
-        - name: nemesis-rabbitmq-credentials
-          namespace: {{ include "nemesis.namespace" . }}
-      services:
-        - name: rabbitmq
-          port: 15672
-
-    # The RabbitMQ UI page: also hands the browser the cookie for the two endpoints below
-    - match: {{ $hostMatch }}(Path(`/rabbitmq`) || Path(`/rabbitmq/`) || Path(`/rabbitmq/index.html`))
-      kind: Rule
-      priority: 15
-      middlewares:
-        - name: nemesis-rabbitmq-auth
-          namespace: {{ include "nemesis.namespace" . }}
-        - name: nemesis-rabbitmq-credentials
-          namespace: {{ include "nemesis.namespace" . }}
-        - name: nemesis-rabbitmq-ui-gate-cookie
-          namespace: {{ include "nemesis.namespace" . }}
-      services:
-        - name: rabbitmq
-          port: 15672
-
-    # RabbitMQ endpoints the UI loads before its login form ("Authorization: null"): only with the cookie the
-    # UI page sets, so only for a browser that passed the login; they get no credentials
-    - match: {{ $hostMatch }}(Path(`/rabbitmq/api/version`) || Path(`/rabbitmq/api/auth`)) && HeaderRegexp(`Cookie`, `(^|;\s*)nemesis_rabbitmq_ui={{ include "nemesis.rabbitmqUiGate" . }}\s*(;|$)`)
-      kind: Rule
-      priority: 20
-      middlewares:
-        - name: nemesis-rabbitmq-anonymous
+        - name: nemesis-rabbitmq-operations-auth
           namespace: {{ include "nemesis.namespace" . }}
       services:
         - name: rabbitmq
           port: 15672
 
     {{- if .Values.monitoring.enabled }}
-    # Grafana
+    # Grafana (Prometheus and Jaeger have no route: Grafana reads them in-cluster)
     - match: {{ $hostMatch }}PathPrefix(`/grafana`)
       kind: Rule
       priority: 10
       middlewares:
-        - name: nemesis-basic-auth
+        - name: nemesis-operations-auth
           namespace: {{ include "nemesis.namespace" . }}
       services:
         - name: grafana
           port: {{ .Values.monitoring.grafana.port }}
-
-    # Prometheus
-    - match: {{ $hostMatch }}PathPrefix(`/prometheus`)
-      kind: Rule
-      priority: 10
-      middlewares:
-        - name: nemesis-basic-auth
-          namespace: {{ include "nemesis.namespace" . }}
-      services:
-        - name: prometheus
-          port: {{ .Values.monitoring.prometheus.port }}
-
-    # Jaeger
-    - match: {{ $hostMatch }}PathPrefix(`/jaeger`)
-      kind: Rule
-      priority: 10
-      middlewares:
-        - name: nemesis-basic-auth
-          namespace: {{ include "nemesis.namespace" . }}
-      services:
-        - name: jaeger
-          port: {{ .Values.monitoring.jaeger.port }}
-    {{- end }}
-
-    {{- if .Values.jupyter.enabled }}
-    # Jupyter
-    - match: {{ $hostMatch }}PathPrefix(`/jupyter`)
-      kind: Rule
-      priority: 10
-      middlewares:
-        - name: nemesis-basic-auth
-          namespace: {{ include "nemesis.namespace" . }}
-      services:
-        - name: jupyter
-          port: {{ .Values.jupyter.port }}
     {{- end }}
 
     {{- if .Values.llm.enabled }}
@@ -182,7 +104,7 @@ spec:
       kind: Rule
       priority: 10
       middlewares:
-        - name: nemesis-basic-auth
+        - name: nemesis-operations-auth
           namespace: {{ include "nemesis.namespace" . }}
       services:
         - name: litellm
@@ -193,7 +115,7 @@ spec:
       kind: Rule
       priority: 10
       middlewares:
-        - name: nemesis-basic-auth
+        - name: nemesis-operations-auth
           namespace: {{ include "nemesis.namespace" . }}
         - name: nemesis-strip-phoenix
           namespace: {{ include "nemesis.namespace" . }}

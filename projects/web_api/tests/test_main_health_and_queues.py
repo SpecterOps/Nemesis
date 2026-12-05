@@ -56,6 +56,8 @@ class TestSystemHealth:
     def test_healthz_liveness_does_not_touch_dependencies(self, client, checks):
         response = client.head("/healthz")
         assert response.status_code == 200
+        # Kubernetes' httpGet probes send GET
+        assert client.get("/healthz").status_code == 200
         checks[0].assert_not_called()
         checks[1].assert_not_called()
 

@@ -10,7 +10,7 @@ Every request to Nemesis is made as a user. A user signs in with a password or t
 - [Access tokens from the identity provider](#access-tokens-from-the-identity-provider)
 - [Agents](#agents)
 - [Connectors](#connectors)
-- [The infrastructure login](#the-infrastructure-login)
+- [The operations tools](#the-operations-tools)
 - [What is not limited by project](#what-is-not-limited-by-project)
 
 ## Signing in
@@ -48,6 +48,7 @@ A user has one role. A role is a named set of permissions.
 | `settings:Manage` | Alert settings, agent prompts, symbol stores |
 | `system:Read` | Queues, workflows, storage and service status |
 | `system:Cleanup` | Delete data |
+| `system:Operate` | Open the [operations tools](#the-operations-tools) (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura's console). Requires `projects:AccessAll`: they show every project's data |
 | `projects:Manage` | Create projects and assign people to them |
 | `projects:AccessAll` | Reach every project without being assigned to it |
 | `users:Manage` | Create, change, disable and delete accounts |
@@ -207,21 +208,27 @@ While a user is connected, the chatbot gets that server's tools for that user's 
 - Tool results from a connector are not limited by Nemesis project. What a user sees there is decided by the other system.
 - Only users with `chatbot:Use` use connectors, and they reach every Nemesis project already.
 
-## The infrastructure login
+## The operations tools
 
-The operations tools know nothing of Nemesis users and show every project's data. They stay behind a separate login at the proxy (HTTP basic auth):
+Grafana, RabbitMQ's management UI, LiteLLM, Phoenix and Hasura's console are for the people who run the deployment. They know nothing of Nemesis users and show every project's data, so the proxy asks web-api about every request to them and lets through only users whose role holds `system:Operate` (Admin, or a custom role with it and `projects:AccessAll`):
 
-- `/grafana`, `/prometheus`, `/jaeger`, `/jupyter`, `/phoenix`, `/llm`, `/rabbitmq`
+- `/grafana`, `/phoenix`, `/llm`, `/rabbitmq`
 - Hasura's console and its metadata and schema APIs: everything under `/hasura` except the GraphQL endpoint `/hasura/v1/graphql`. The console asks for the Hasura admin secret as well.
 
-With Docker Compose this login is `NEMESIS_USER` / `NEMESIS_PASSWORD` (the same pair as the first administrator), plus any entries in `BASIC_AUTH_USERS`. With Helm it is `credentials.basicAuthUsers`, separate from the first administrator's password: `k8s/scripts/deploy.sh` generates one on the first install and stores the password in the `nemesis-login` secret, while the administrator's password (`credentials.admin.password`) is `NEMESIS_PASSWORD` in the `nemesis-secrets` Secret.
+**In a browser**, open them from **Help**. A browser can't send the Nemesis session token with a page load, so the link first asks web-api for a cookie (`nemesis_operations`): `HttpOnly`, `SameSite=Strict`, sent only to the paths above, and stored by web-api as a hash. It ends with the session it came from: signing out, a password change or a disabled account ends it, and so does losing `system:Operate`, which is checked on every request. A browser that arrives at a tool without the cookie is sent to the web interface, which signs in if needed, gets the cookie and returns to the tool.
 
-Give this login only to people who run the deployment. It is not a Nemesis account, and Nemesis roles and projects don't apply behind it.
+**From a script**, send an API token of a user with `system:Operate` (not limited to projects) as `Authorization: Bearer nem_...`. This doesn't work for `/rabbitmq`: the `Authorization` header there carries RabbitMQ's own login, so the proxy checks only the cookie. Reach RabbitMQ's HTTP API from inside the deployment instead.
+
+Prometheus and Jaeger have no route: Grafana shows Prometheus' metrics. Jaeger's traces are a Grafana data source, but grafana can't search them yet: Jaeger 2.21 and later serve only the v3 query API, and Grafana's Jaeger data source still searches through the removed v1 API ([grafana-jaeger-datasource#87](https://github.com/grafana/grafana-jaeger-datasource/issues/87)).
+
+The tools still have their own logins where they have one (Hasura's admin secret, the LiteLLM master key, the RabbitMQ account), and those apply after this check. Grafana and Phoenix have none, so `system:Operate` is the only thing in front of them. Grafana has no accounts at all (no admin user, login form or basic auth): everyone who gets past the check is its anonymous Editor. That includes Explore, whose Postgres queries run as the main database user, writes included.
+
+**RabbitMQ** asks for its own account: `RABBITMQ_USER` and `RABBITMQ_PASSWORD` (`nemesis config show --secrets`, or `.env`; in Kubernetes, `credentials.rabbitmq` and the `nemesis-secrets` Secret). It is a single administrator account shared by everyone who opens the UI, and Nemesis' services use it as well, so changing the password means restarting them too. After the login, the UI keeps a token encrypted with `RABBITMQ_UI_TOKEN_KEY` in the browser rather than the password; it expires after 8 hours. The proxy holds no RabbitMQ credentials and doesn't send the UI's `Authorization` header to web-api.
 
 ## What is not limited by project
 
 - **The chatbot's database tools** query every project. That is why `chatbot:Use` requires `projects:AccessAll`.
-- **The operations tools** behind the infrastructure login, including Jupyter and the Hasura console.
+- **The [operations tools](#the-operations-tools)**, including the Hasura console. That is why `system:Operate` requires `projects:AccessAll`.
 - **Automatic finding triage**, which reads findings of every project as `triage-agent`.
 - **Connector tool results**, which come from another system.
 - **Global settings**: YARA rules, agent prompts, alert settings and symbol stores apply to all projects and are guarded by their permissions only.

@@ -57,8 +57,3 @@ llm:
 #       awsAccessKeyId: "REPLACE_WITH_AWS_ACCESS_KEY_ID"
 #       awsSecretAccessKey: "REPLACE_WITH_AWS_SECRET_ACCESS_KEY"
 #       awsSessionToken: "REPLACE_WITH_AWS_SESSION_TOKEN"
-
-# # Basic auth credentials
-# # Generate with: htpasswd -nb <user> <password>
-# credentials:
-#   basicAuthUsers: "nemesis:$apr1$REPLACE_WITH_HTPASSWD_HASH"

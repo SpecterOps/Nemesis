@@ -79,8 +79,6 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-# Jupyter injects the config object `c` when it executes this file
-"projects/jupyter/jupyter_config.py" = ["F821"]
 # Blocking file I/O in async functions is fine here:
 # - Enrichment module calls run on file_enrichment's module_runner worker threads, each with its own event loop that
 #   runs one module call at a time (nothing else is scheduled on it), so a blocking read only delays that call. A

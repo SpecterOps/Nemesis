@@ -615,14 +615,6 @@ configure_values_file() {
         warn "  kubectl get svc traefik -n kube-system -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'"
     fi
 
-    # --- Generate credentials ---
-    GENERATED_USER="nemesis"
-    GENERATED_PASSWORD=$(openssl rand -base64 18 | tr -dc 'A-Za-z0-9' | head -c 16)
-    local htpasswd_hash
-    htpasswd_hash=$(openssl passwd -apr1 "$GENERATED_PASSWORD")
-    GENERATED_BASIC_AUTH="${GENERATED_USER}:${htpasswd_hash}"
-    log "Generated random basic auth credentials"
-
     # --- Show summary and prompt ---
     echo ""
     echo "============================================"
@@ -634,8 +626,6 @@ configure_values_file() {
     else
         echo "  NLB URL:  (not yet available)"
     fi
-    echo "  Username: ${GENERATED_USER}"
-    echo "  Password: ${GENERATED_PASSWORD}"
     echo ""
 
     if [[ -f "$values_file" ]]; then
@@ -645,7 +635,7 @@ configure_values_file() {
     read -rp "Write these settings to values-eks.yaml? [Y/n] " confirm
     if [[ "$confirm" == "n" || "$confirm" == "N" ]]; then
         warn "Skipping values-eks.yaml write."
-        warn "You will need to manually set the NLB hostname and credentials in values-eks.yaml."
+        warn "You will need to manually set the NLB hostname in values-eks.yaml."
         return
     fi
 
@@ -707,10 +697,6 @@ llm:
       size: 50Gi
       storageClass: gp3
 
-# Generated credentials (do not use defaults for internet-facing deployments)
-credentials:
-  basicAuthUsers: "${GENERATED_BASIC_AUTH}"
-
 # Mounted containers (EFS-backed shared filesystem for large file processing)
 mountedContainers:
   enabled: true
@@ -744,20 +730,17 @@ main() {
     echo ""
     log "Setup complete!"
     echo ""
-    echo "============================================"
-    echo "  Credentials (save these!)"
-    echo "============================================"
-    echo "  Username: ${GENERATED_USER}"
-    echo "  Password: ${GENERATED_PASSWORD}"
     if [[ -n "${NLB_HOSTNAME:-}" ]]; then
         echo "  URL:      https://${NLB_HOSTNAME}"
+        echo ""
     fi
-    echo ""
     echo "Next steps:"
     echo "  1. Deploy Nemesis:"
     echo "     ./k8s/scripts/deploy.sh install --values k8s/helm/nemesis/values-eks.yaml"
     echo "  2. Verify deployment:"
     echo "     ./k8s/scripts/verify.sh"
+    echo "  3. Sign in as the admin (user nemesis); the password is generated on install:"
+    echo "     kubectl get secret nemesis-secrets -n nemesis -o jsonpath='{.data.NEMESIS_PASSWORD}' | base64 -d"
     echo ""
     echo "Cluster info:"
     echo "  Runtime:  EKS ${EKS_VERSION}"

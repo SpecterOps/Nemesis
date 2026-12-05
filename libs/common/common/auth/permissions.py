@@ -24,6 +24,8 @@ class Permission(StrEnum):
     SETTINGS_MANAGE = "settings:Manage"  # alert settings, agent prompts, symbol stores
     SYSTEM_READ = "system:Read"  # queues, workflows, storage and service status
     SYSTEM_CLEANUP = "system:Cleanup"  # deletes data
+    # The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura's console): they see every project's data
+    SYSTEM_OPERATE = "system:Operate"
     PROJECTS_MANAGE = "projects:Manage"  # create projects, assign members
     PROJECTS_ACCESS_ALL = "projects:AccessAll"  # every project, without being a member
     USERS_MANAGE = "users:Manage"
@@ -33,7 +35,7 @@ class Permission(StrEnum):
 
 
 # Permissions that read data without a project filter: a role may only hold them together with PROJECTS_ACCESS_ALL.
-REQUIRES_ALL_PROJECTS = frozenset({Permission.CHATBOT_USE})
+REQUIRES_ALL_PROJECTS = frozenset({Permission.CHATBOT_USE, Permission.SYSTEM_OPERATE})
 
 
 @dataclass(frozen=True)

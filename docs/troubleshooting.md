@@ -11,7 +11,7 @@ Nemesis uses message queue in its enrichment workflows. To quickly get an overvi
 ![Nemesis Enrichment Queues](images/nemesis-dashboard-queues.png)
 
 
-  view the You can view the state of all the queues by navigating to the **Help** menu reachable in the bottom left of the Nemesis interface and clicking the `/rabbitmq/` route link will take you to the RabbitMQ interface. After the Nemesis login, log in to the RabbitMQ UI with the RabbitMQ credentials (`RABBITMQ_USER` / `RABBITMQ_PASSWORD` in `.env`). This interface can be used to track message counts, delivery rates, etc. Clicking on "Queues and Streams" will allow you to view the state of the queues, including how many items are waiting to be processed (in the "Ready" column) and the rate at which Nemesis processing the queues:
+  view the You can view the state of all the queues by navigating to the **Help** menu reachable in the bottom left of the Nemesis interface and clicking the `/rabbitmq/` route link will take you to the RabbitMQ interface. After the Nemesis login, log in to the RabbitMQ UI with the RabbitMQ credentials (`RABBITMQ_USER` / `RABBITMQ_PASSWORD`: `nemesis config show --secrets` prints them). This interface can be used to track message counts, delivery rates, etc. Clicking on "Queues and Streams" will allow you to view the state of the queues, including how many items are waiting to be processed (in the "Ready" column) and the rate at which Nemesis processing the queues:
 
 ![RabbitMQ Dashboard](images/rabbitmq.png)
 
@@ -57,9 +57,9 @@ Clicking the dashboards link in Grafana will bring you to a few preconfigured da
 
 
 
-## Jaeger Tracing
+## Tracing
 
-Navigating to the **Help** menu reachable in the bottom left of the Nemesis interface and clicking the `/jaeger/` route link will take you to the Jaeger tracing interface. Reaching Jaeger via this link will filter for the `file-enrichment: /TaskHubSidecarService/StartInstance` trace type by default (the Dapr file_enrichment workflow trace):
+Jaeger collects the traces of Dapr and the services, and Grafana has it as a data source (Jaeger's own UI has no route). Grafana can't search them yet: Jaeger 2.21 and later serve only the v3 query API, and Grafana's Jaeger data source still searches through the removed v1 API ([grafana-jaeger-datasource#87](https://github.com/grafana/grafana-jaeger-datasource/issues/87)). Until then, look for traces such as the `file-enrichment` service's `/TaskHubSidecarService/StartInstance` operation (the Dapr file_enrichment workflow trace) with Jaeger's UI, reached from inside the deployment. The screenshots below are from it:
 
 ![Jaeger traces](images/jaeger-traces.png)
 

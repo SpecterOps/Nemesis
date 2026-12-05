@@ -32,9 +32,11 @@ credentials:
     user: nemesis
     password: ""
   rabbitmq:
-    # The RabbitMQ UI (/rabbitmq/, after the infrastructure login) logs in with this account
+    # Also the login of the RabbitMQ UI (/rabbitmq/), after the operations sign-in
     user: nemesis
     password: ""
+    # Encrypts the token the RabbitMQ UI keeps in the browser after its login (generated when empty)
+    uiTokenKey: ""
   # The object store's keys. The bundled SeaweedFS: the secret key is generated when empty. An external store
   # (storage.backend "s3"): both must be the store's own credentials.
   s3:
@@ -66,20 +68,12 @@ credentials:
     # Encrypts provider credentials LiteLLM stores in its database. Leave empty to generate one on install;
     # never change it after models are added in the LiteLLM UI.
     saltKey: ""
-  # The infrastructure login (the operations tools: Grafana, Jupyter, the Hasura console, ...; signing in to Nemesis
-  # itself uses credentials.admin): comma-separated user:hash entries in htpasswd format. There is no default: left empty,
-  # an upgrade keeps the login already installed, and a first install fails unless k8s/scripts/deploy.sh
-  # generated one (it does, and stores the password in the nemesis-login secret). Use apr1 (MD5) hashes, not
-  # bcrypt: Traefik checks the hash on every request, and bcrypt costs ~50 ms of CPU each. To make one:
-  #   printf 'n:%s' "$(openssl passwd -apr1 'your-password')"
-  basicAuthUsers: ""
   # Passwords of the egress proxy's users, one per client role (stored in the nemesis-egress-proxy Secret). Leave
   # empty to generate random ones on install (kept across upgrades).
   egressProxy:
     llmPassword: ""
     alertingPassword: ""
     titusPassword: ""
-    jupyterPassword: ""
     symbolsPassword: ""
     ssoPassword: ""
     connectorsPassword: ""
@@ -162,8 +156,9 @@ monitoring:
       storageClass: ""
     env:
       anonymousEnabled: "true"
-      # Viewer, not Editor: Explore (ad-hoc Loki/Postgres queries over all pod logs) stays off
-      anonymousOrgRole: "Viewer"
+      # Editor, for Explore (metrics, logs, traces). Only users with system:Operate get past the proxy, and they see
+      # every project anyway; Explore's Postgres queries run as the main database user, writes included.
+      anonymousOrgRole: "Editor"
     resources:
       requests:
         cpu: 100m
@@ -327,27 +322,6 @@ llm:
       limits:
         cpu: "1"
         memory: 1Gi
-
-# ============================================
-# Jupyter Stack
-# ============================================
-jupyter:
-  enabled: false
-  image:
-    registry: ""
-    repository: jupyter
-    tag: latest
-  replicas: 1
-  port: 8888
-  env:
-    jupyterPassword: ""
-  resources:
-    requests:
-      cpu: 100m
-      memory: 256Mi
-    limits:
-      cpu: "1"
-      memory: 2Gi
 
 # ============================================
 # PostgreSQL
@@ -783,7 +757,7 @@ gotenberg:
 # Egress proxy (docs/network.md)
 # ============================================
 # The only way out to the internet for Nemesis pods: an authenticated HTTP forward proxy (VEY vey-proxy; CONNECT for
-# HTTPS, no TLS interception). LiteLLM, alerting (Apprise), Jupyter and Titus secret validation use it, each as its
+# HTTPS, no TLS interception). LiteLLM, alerting (Apprise), Titus secret validation, symbol downloads, single sign-on and connectors use it, each as its
 # own user that may only reach the destinations allowed below; destinations that resolve to private, loopback,
 # link-local or CGNAT addresses (cluster services, cloud metadata, the LAN) are always refused. Every request is
 # logged to stdout. With networkPolicies.egress.restrict, the proxy is the only pod allowed to reach the internet.
@@ -812,8 +786,6 @@ egressProxy:
     # Titus secret validation calls many services' APIs; the titus user exists only with
     # titusScanner.env.enableValidation "true"
     titus: ""
-    # pip in Jupyter
-    jupyter: "pypi.org,files.pythonhosted.org"
     # Symbol stores the decompiler service queries for PDBs (decompilerService.env.symbolStores and the Settings
     # page): their hosts and the hosts they redirect downloads to ("~^regex$" entries match host names). Default:
     # Microsoft's public store (seeded and enabled by default) and the Azure blob shards it redirects downloads to:
@@ -1033,8 +1005,8 @@ networkPolicies:
     restrict: true
     # CIDRs every restricted pod may also reach (e.g. NodeLocal DNSCache 169.254.20.10/32)
     extraCidrs: []
-    # With egressProxy.enabled, the pods that used to reach the internet directly (alerting, Jupyter, LiteLLM,
-    # Phoenix, agents) are restricted the same way: this namespace (the egress proxy included), DNS and, for Dapr
+    # With egressProxy.enabled, the pods that used to reach the internet directly (alerting, LiteLLM, Phoenix,
+    # agents) are restricted the same way: this namespace (the egress proxy included), DNS and, for Dapr
     # apps, the Dapr control plane. Only the egress proxy reaches the internet (egressProxy.blockedCidrs excluded).
     # Extra NetworkPolicyEgressRule entries per pod, e.g. a direct route for one pod:
     #   alerting: [{to: [{ipBlock: {cidr: 203.0.113.10/32}}], ports: [{port: 587}]}]
@@ -1046,7 +1018,6 @@ networkPolicies:
       decompilerService: []
       gotenberg: []
       alerting: []
-      jupyter: []
       litellm: []
       phoenix: []
       agents: []

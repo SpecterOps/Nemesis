@@ -8,15 +8,13 @@ REPO="$(cd "$CHART/../../.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-LOGIN='n:$apr1$abcdefgh$AbCdEfGhIjKlMnOpQrStUv'
-
 render() { # render OUTFILE [helm args...]
   local out=$1
   shift
-  helm template nemesis "$CHART" --set-string "credentials.basicAuthUsers=$LOGIN" "$@" > "$out"
+  helm template nemesis "$CHART" "$@" > "$out"
 }
 
-render "$TMP/full.yaml" --set llm.enabled=true --set jupyter.enabled=true --set monitoring.enabled=true
+render "$TMP/full.yaml" --set llm.enabled=true --set monitoring.enabled=true
 render "$TMP/minimal.yaml"
 render "$TMP/full2.yaml" --set llm.enabled=true
 render "$TMP/explicit.yaml" --set llm.enabled=true --set-string credentials.postgres.password=pg-explicit \
@@ -74,7 +72,8 @@ secrets = find(full, "Secret", "nemesis-secrets")["stringData"]
 # --- #2: no public default credentials; generated ones are long and consistent everywhere ---
 for default in ("Qwerty12345", "chatbot_pass_change_me", "pass456", "admin123"):
     check(f"no {default} anywhere in the rendered chart", default not in text)
-GENERATED = ("POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY", "CHATBOT_DB_PASSWORD", "NEMESIS_SECRETS_KEY")
+GENERATED = ("POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY", "CHATBOT_DB_PASSWORD", "NEMESIS_SECRETS_KEY",
+             "RABBITMQ_UI_TOKEN_KEY")
 for name in GENERATED:
     check(f"{name} is generated (48 random characters)", len(secrets[name]) == 48 and secrets[name].isalnum())
 check("generated credentials differ from each other", len({secrets[n] for n in GENERATED}) == len(GENERATED))
@@ -88,7 +87,7 @@ check("Dapr secrets file has the same Postgres password", dapr_file["POSTGRES_PA
 check("Dapr secrets file has the same RabbitMQ password", dapr_file["RABBITMQ_PASSWORD"] == secrets["RABBITMQ_PASSWORD"])
 check("Dapr secrets file has the same S3 key", dapr_file["S3_SECRET_KEY"] == secrets["S3_SECRET_KEY"])
 check("Dapr secrets file drops what no app reads through Dapr",
-      "BASIC_AUTH_USERS" not in dapr_file and "CHATBOT_DB_PASSWORD" not in dapr_file)
+      "CHATBOT_DB_PASSWORD" not in dapr_file)
 check("state store URL carries the generated password",
       unquote(urlsplit(dapr_file["POSTGRES_STATESTORE_URL"]).password) == secrets["POSTGRES_PASSWORD"])
 check("RabbitMQ connection string carries the generated password",
