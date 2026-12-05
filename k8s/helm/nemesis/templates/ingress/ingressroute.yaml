@@ -96,17 +96,6 @@ spec:
       services:
         - name: grafana
           port: {{ .Values.monitoring.grafana.port }}
-
-    # Jaeger's UI (base_path /jaeger): Grafana's Jaeger data source can't search Jaeger 2.x's traces
-    - match: {{ $hostMatch }}PathPrefix(`/jaeger`)
-      kind: Rule
-      priority: 10
-      middlewares:
-        - name: nemesis-operations-auth
-          namespace: {{ include "nemesis.namespace" . }}
-      services:
-        - name: jaeger
-          port: {{ .Values.monitoring.jaeger.port }}
     {{- end }}
 
     {{- if .Values.llm.enabled }}

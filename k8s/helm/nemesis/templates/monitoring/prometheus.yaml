@@ -36,9 +36,24 @@ data:
         static_configs:
           - targets: ["loki:3100"]
 
+      # Each node's host metrics, from Alloy's built-in node-exporter (one Alloy pod per node; the job name is the one
+      # the Node Exporter dashboard expects, the instance is the node's name)
       - job_name: "node-exporter"
+        metrics_path: /api/v0/component/prometheus.exporter.unix.host/metrics
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [{{ include "nemesis.namespace" . | quote }}]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name, __meta_kubernetes_pod_container_port_name]
+            regex: alloy;http-metrics
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_node_name]
+            target_label: instance
+
+      - job_name: "tempo"
         static_configs:
-          - targets: ["node-exporter:9100"]
+          - targets: ["tempo:{{ .Values.monitoring.tempo.port }}"]
 
       - job_name: "postgres-exporter"
         static_configs:

@@ -88,14 +88,14 @@ connectors); agents: the chatbot's calls to connectors (role connectors) */ -}}
   (dict "name" "file-enrichment" "rules" (list (dict "from" $prom "ports" (list $v.fileEnrichment.port))))
   (dict "name" "grafana" "rules" (list (dict "traefik" true "ports" (list 3000))))
   (dict "name" "prometheus" "rules" (list (dict "from" (list "grafana") "ports" (list 9090))))
-  (dict "name" "jaeger" "rules" (list
-    (dict "traefik" true "from" (list "grafana") "ports" (list 16686))
+  (dict "name" "tempo" "rules" (list
+    (dict "from" (list "grafana" "prometheus") "ports" (list $v.monitoring.tempo.port))
     (dict "from" (list "otel-collector") "ports" (list 4317))))
   (dict "name" "loki" "rules" (list (dict "from" (list "alloy" "grafana" "prometheus") "ports" (list 3100))))
   (dict "name" "otel-collector" "rules" (list
     (dict "from" $daprApps "ports" (list 4317))
     (dict "from" $prom "ports" (list 8888))))
-  (dict "name" "node-exporter" "rules" (list (dict "from" $prom "ports" (list 9100))))
+  (dict "name" "alloy" "rules" (list (dict "from" $prom "ports" (list 12345))))
   (dict "name" "postgres-exporter" "rules" (list (dict "from" $prom "ports" (list 9187))))) }}
 {{- end }}
 {{- /* Dapr sidecars: internal gRPC from callers and own replicas, metrics from Prometheus */ -}}
@@ -187,7 +187,7 @@ spec:
               {{- include "nemesis.selectorLabels" (dict "name" "test-connection" "context" .) | nindent 14 }}
       ports:
         {{- $testPorts := list 5432 5672 15672 8333 8080 $v.webApi.port $v.fileEnrichment.port $v.documentConversion.port $v.gotenberg.port $v.frontend.port }}
-        {{- if $mon }}{{ $testPorts = concat $testPorts (list $v.monitoring.prometheus.port $v.monitoring.grafana.port $v.monitoring.loki.port $v.monitoring.jaeger.port) }}{{ end }}
+        {{- if $mon }}{{ $testPorts = concat $testPorts (list $v.monitoring.prometheus.port $v.monitoring.grafana.port $v.monitoring.loki.port $v.monitoring.tempo.port) }}{{ end }}
         {{- if $llm }}{{ $testPorts = concat $testPorts (list $v.llm.litellm.port $v.llm.phoenix.port) }}{{ end }}
         {{- range $p := $testPorts | uniq }}
         - protocol: TCP

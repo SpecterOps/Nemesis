@@ -1,4 +1,4 @@
-"""Signing in to the operations tools (Grafana, Jaeger, RabbitMQ, LiteLLM, Phoenix, Hasura's console) with a Nemesis account.
+"""Signing in to the operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura's console) with a Nemesis account.
 
 The tools know nothing of Nemesis users and show every project's data, so the proxy lets a request through only
 when web-api says so (Traefik's forwardAuth calls GET /auth/operations/check for every request to them):
@@ -34,7 +34,7 @@ logger = get_logger(__name__)
 
 COOKIE = "nemesis_operations"
 # The tools' paths at the proxy; the cookie is set once for each (a cookie has one path)
-PATHS = ("/grafana", "/hasura", "/jaeger", "/llm", "/phoenix", "/rabbitmq")
+PATHS = ("/grafana", "/hasura", "/llm", "/phoenix", "/rabbitmq")
 
 _OPEN_SQL = """
     INSERT INTO auth.operations_passes (token_sha256, session_sha256, expires_at)

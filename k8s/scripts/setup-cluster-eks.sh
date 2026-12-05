@@ -686,7 +686,7 @@ monitoring:
     storage:
       size: 100Gi
       storageClass: gp3
-  jaeger:
+  tempo:
     storage:
       size: 100Gi
       storageClass: gp3

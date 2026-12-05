@@ -6,13 +6,13 @@
 # - Nemesis itself (the UI, /api, and the GraphQL endpoint under /hasura) has no login here: users sign in to
 #   Nemesis (docs/authentication.md), and web-api and Hasura refuse every request without a valid session or API
 #   token.
-# - The operations tools (Hasura's console and admin APIs, RabbitMQ, Grafana, Jaeger, LiteLLM, Phoenix) know nothing of
-#   Nemesis users and see every project's data. They have the `operations-auth` middleware (auth.yml): web-api lets
+# - The operations tools (Hasura's console and admin APIs, RabbitMQ, Grafana, LiteLLM, Phoenix) know nothing of Nemesis
+#   users and see every project's data. They have the `operations-auth` middleware (auth.yml): web-api lets
 #   through only users with `system:Operate`.
 #
-# Prometheus has no route: Grafana shows its data. Routes for services in a profile that isn't running
+# Prometheus and Tempo have no route: Grafana shows their data. Routes for services in a profile that isn't running
 # (monitoring, llm) answer 502 Bad Gateway, after the sign-in. Middlewares are in auth.yml, rabbitmq.yml and
-# cross-site.yml; the RabbitMQ UI router is in rabbitmq.yml (it uses RABBITMQ_USER / RABBITMQ_PASSWORD).
+# cross-site.yml; the RabbitMQ UI router is in rabbitmq.yml (the sign-in, then RabbitMQ's own login).
 http:
   routers:
     frontend:
@@ -48,13 +48,6 @@ http:
       tls: {}
       middlewares: [operations-auth]
       service: grafana
-    # Jaeger's UI (served under base_path /jaeger): Grafana's Jaeger data source can't search Jaeger 2.x's traces
-    jaeger:
-      rule: PathPrefix(`/jaeger`)
-      entryPoints: [websecure]
-      tls: {}
-      middlewares: [operations-auth]
-      service: jaeger
     # --profile llm
     litellm:
       rule: PathPrefix(`/llm`)
@@ -93,9 +86,6 @@ http:
     grafana:
       loadBalancer:
         servers: [{url: "http://grafana:3000"}]
-    jaeger:
-      loadBalancer:
-        servers: [{url: "http://jaeger:16686"}]
     litellm:
       loadBalancer:
         servers: [{url: "http://litellm:4000"}]

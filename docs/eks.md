@@ -339,7 +339,7 @@ The EKS values overlay (`values-eks.yaml`) uses 10x the base defaults for cloud 
 | RabbitMQ | 10 Gi | 100 Gi | ~$8 |
 | Prometheus | 10 Gi | 100 Gi | ~$8 |
 | Loki | 10 Gi | 100 Gi | ~$8 |
-| Jaeger | 10 Gi | 100 Gi | ~$8 |
+| Tempo | 10 Gi | 100 Gi | ~$8 |
 | Grafana | 5 Gi | 50 Gi | ~$4 |
 | Phoenix | 5 Gi | 50 Gi | ~$4 |
 

@@ -38,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Optional acceptance of access tokens issued by the identity provider (`OIDC_ACCEPT_ACCESS_TOKENS`)
 - Connectors: the chatbot can use outside MCP servers as the asking user (OAuth or a pasted token)
 - [Scripting](docs/scripting.md) docs: the REST and GraphQL APIs from your own code with an API token
-- Grafana has a Jaeger data source (it lists the traced services; trace search stays in Jaeger's UI until Grafana's Jaeger plugin supports Jaeger's v3 API)
+- Grafana searches traces (Explore, Tempo data source); **Help > Grafana Dashboard > Traces**
 
 ### Changed
 
@@ -55,13 +55,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Alerting starts without waiting for Hasura or agents
 - Settings use pydantic-settings; connectors no longer use dynaconf
 - `DOCUMENTCONVERSION_WORKERS` is now `DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS`; `MCP_MAX_RESULTS` defaults to 100
-- Grafana Alloy replaces Promtail; neither Alloy nor Traefik mounts the Docker socket
+- Grafana Tempo replaces Jaeger for traces (72h, as before); Tempo has no UI or route: Grafana searches it
+- Grafana Alloy replaces Promtail, node-exporter and cAdvisor (same Prometheus jobs and dashboards); Traefik doesn't mount the Docker socket, Alloy in Compose does (read-only) only to name containers in their metrics
 - Dapr 1.19.2, Debian 13, Java 21, Node 24, Go 1.27, .NET 11, Tika 4.2.0, Titus v1.3.0, Traefik v3.8.0, Gotenberg 9.9.0 and other upgrades
 - Workflow, database and UI performance work
 - CLI `submit`/`monitor` and the C2 connectors authenticate with an API token (`--token` / `NEMESIS_API_TOKEN`) and need `--project`; basic-auth credentials are no longer accepted
 - A project must be created (Settings > Projects) before data is submitted to it
 - `NEMESIS_USER`/`NEMESIS_PASSWORD` is the first administrator account
-- The operations tools (Grafana, Jaeger, RabbitMQ, LiteLLM, Phoenix, Hasura's console) need a Nemesis user with `system:Operate` instead of a separate basic-auth login ([docs](docs/authentication.md#the-operations-tools)); RabbitMQ's UI then asks for its own account and keeps an encrypted token (`RABBITMQ_UI_TOKEN_KEY`) in the browser, not the password
+- The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura's console) need a Nemesis user with `system:Operate` instead of a separate basic-auth login ([docs](docs/authentication.md#the-operations-tools)); RabbitMQ's UI then asks for its own account and keeps an encrypted token (`RABBITMQ_UI_TOKEN_KEY`) in the browser, not the password
 - Grafana has no accounts: its default `admin`/`admin` login, login form and basic auth are gone; everyone is its anonymous Editor, so Explore works
 - AI agents act with the access of the user who started them; automatic triage is recorded as `triage-agent`
 - GraphQL clients send a session or API token; `username` fields are set by the server
@@ -74,7 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Self-declared username and free-text project prompt in the UI
 - HTTP basic auth at the proxy, with `BASIC_AUTH_USERS` and Helm's `credentials.basicAuthUsers`
 - Jupyter (the `jupyter` profile, `JUPYTER_PASSWORD`, its egress-proxy role); see [Scripting](docs/scripting.md) instead
-- The `/prometheus` route; Grafana shows its metrics
+- The `/prometheus` and `/jaeger` routes; Grafana shows the metrics and traces
+- `tools/jaeger_perf_stats.sh`; `tools/trace_perf_stats.sh` reads the same span durations from Tempo with an API token
 
 ### Fixed
 
@@ -87,6 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - File page tab bar overflowed with many tabs (#110)
 - Various UI bugs
 - C2 connectors ignored unexpected HTTP statuses
+- Helm: Alloy crash-looped (its storage path), and Prometheus couldn't scrape the OpenTelemetry collector
 
 ### Security
 

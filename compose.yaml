@@ -25,7 +25,7 @@ networks:
 # Egress proxy clients (egress-proxy below): one user per role, its password generated in .env by nemesis-ctl.
 # NO_PROXY keeps loopback (each app's Dapr sidecar, gRPC included) and every Nemesis service off the proxy.
 x-egress-proxy:
-  no-proxy: &egress-no-proxy "localhost,127.0.0.1,::1,egress-proxy,web-api,file-enrichment,document-conversion,titus-scanner,dotnet-service,decompiler-service,alerting,housekeeping,gotenberg,frontend,agents,litellm,phoenix,hasura,postgres,pgbouncer,rabbitmq,seaweedfs,scheduler,traefik,otel-collector,jaeger,loki,alloy,grafana,prometheus,node-exporter,cadvisor,postgres-exporter"
+  no-proxy: &egress-no-proxy "localhost,127.0.0.1,::1,egress-proxy,web-api,file-enrichment,document-conversion,titus-scanner,dotnet-service,decompiler-service,alerting,housekeeping,gotenberg,frontend,agents,litellm,phoenix,hasura,postgres,pgbouncer,rabbitmq,seaweedfs,scheduler,traefik,otel-collector,tempo,loki,alloy,grafana,prometheus,postgres-exporter"
   llm: &egress-proxy-llm "http://llm:${EGRESS_PROXY_LLM_PASSWORD_URLENC:-${EGRESS_PROXY_LLM_PASSWORD:?EGRESS_PROXY_LLM_PASSWORD must be set}}@egress-proxy:3128"
   alerting: &egress-proxy-alerting "http://alerting:${EGRESS_PROXY_ALERTING_PASSWORD_URLENC:-${EGRESS_PROXY_ALERTING_PASSWORD:?EGRESS_PROXY_ALERTING_PASSWORD must be set}}@egress-proxy:3128"
   symbols: &egress-proxy-symbols "http://symbols:${EGRESS_PROXY_SYMBOLS_PASSWORD_URLENC:-${EGRESS_PROXY_SYMBOLS_PASSWORD:?EGRESS_PROXY_SYMBOLS_PASSWORD must be set}}@egress-proxy:3128"
@@ -38,7 +38,6 @@ x-required-settings:
 volumes:
   decompiler_pdb_cache:
   grafana_data:
-  jaeger_data:
   loki_data:
   alloy_data:
   seaweedfs_data:
@@ -47,6 +46,7 @@ volumes:
   prometheus_data:
   rabbitmq_data:
   scheduler_data:
+  tempo_data:
   empty:
   empty-mounted-containers:
 
@@ -1325,35 +1325,27 @@ services:
     volumes:
       - ./infra/otel-collector/otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
     depends_on:
-      jaeger: { condition: service_healthy }
+      tempo: { condition: service_healthy }
 
-  jaeger:
+  tempo:
     logging: *logging-config
     profiles: ["monitoring"]
-    image: jaegertracing/jaeger:2.23.0
+    image: grafana/tempo:3.1.1
     networks: [internal]
-    user: "0:0"
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ./infra/tempo:/etc/tempo:ro
+      - tempo_data:/var/tempo # traces (72h), as Parquet blocks
     deploy:
       resources:
         limits:
           memory: 2G
-        reservations:
-          memory: 1G
-    environment:
-      - GOGC=80
-    volumes:
-      - ./infra/jaeger/jaeger-config.yaml:/etc/jaeger/config.yaml
-      - jaeger_data:/badger # Persist trace data
-    command: ["--config", "/etc/jaeger/config.yaml"]
     healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "wget --no-verbose --tries=1 --spider http://localhost:13133/status || exit 1",
-        ]
-      interval: 30s
-      timeout: 10s
-      retries: 3
+      # The image has no shell: Tempo checks its own /ready
+      test: ["CMD", "/tempo", "-health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
       start_period: 30s
 
   loki:
@@ -1375,13 +1367,21 @@ services:
     profiles: ["monitoring"]
     image: grafana/alloy:v1.22.0
     networks: [internal]
-    # Container logs to Loki (infra/alloy/config.alloy), read from the json-file logs: no Docker socket.
-    # Root only to read those files (owned by root, mode 0640); everything is mounted read-only.
+    # Container logs to Loki, and host and container metrics for Prometheus (infra/alloy/config.alloy): it replaces
+    # node-exporter and cAdvisor. Root to read the json-file logs (owned by root, mode 0640) and the cgroup stats.
+    # The Docker socket is only for the container names in cAdvisor's metrics; the host mounts are read-only.
     user: "0:0"
     volumes:
       - ./infra/alloy:/etc/alloy:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
       - alloy_data:/var/lib/alloy/data
+      - /proc:/host/proc:ro
+      - /sys:/sys:ro # the host's, for its cgroups (cAdvisor) and devices
+      - /:/host/root:ro,rslave
+      - /var/lib/docker:/var/lib/docker:ro
+      - /dev/disk:/dev/disk:ro
+      - /run/udev/data:/run/udev/data:ro # disk names in the disk stats
+      - /var/run/docker.sock:/var/run/docker.sock:ro
     command:
       [
         "run",
@@ -1409,8 +1409,6 @@ services:
       - GF_AUTH_BASIC_ENABLED=false
       - GF_SERVER_ROOT_URL=${NEMESIS_URL:?NEMESIS_URL must be set}grafana
       - GF_SERVER_SERVE_FROM_SUB_PATH=true
-      # The Jaeger data source queries Jaeger's api/v3: Jaeger 2.x no longer serves the v1 API the plugin uses by default
-      - GF_FEATURE_TOGGLES_ENABLE=jaegerEnableGrpcEndpoint
       - POSTGRES_CONNECTION_STRING=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
     volumes:
       - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
@@ -1445,43 +1443,6 @@ services:
           "http://localhost:9090/prometheus/-/healthy",
         ]
       interval: 10s
-
-  node-exporter:
-    logging: *logging-config
-    profiles: ["monitoring"]
-    image: prom/node-exporter:v1.13.1
-    networks: [internal]
-    restart: unless-stopped
-    volumes:
-      - /proc:/host/proc:ro
-      - /sys:/host/sys:ro
-      - /:/rootfs:ro
-    command:
-      [
-        "--path.procfs=/host/proc",
-        "--path.rootfs=/rootfs",
-        "--path.sysfs=/host/sys",
-        "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)",
-      ]
-
-  cadvisor:
-    logging: *logging-config
-    profiles: ["monitoring"]
-    image: ghcr.io/google/cadvisor:v0.61.1
-    networks: [internal]
-    restart: unless-stopped
-    privileged: true
-    command:
-      - "--housekeeping_interval=30s"
-      - "--storage_duration=2m0s"
-      - "--docker_only=true"
-    volumes:
-      - /:/rootfs:ro
-      - /dev/disk/:/dev/disk:ro
-      - /sys:/sys:ro
-      - /var/lib/docker/:/var/lib/docker:ro
-      - /var/run:/var/run:ro
-    devices: ["/dev/kmsg:/dev/kmsg"]
 
   ############################
   # LLM Services (optional profile)

@@ -183,7 +183,8 @@ monitoring:
         cpu: "1"
         memory: 1Gi
 
-  # Ships container logs to Loki (replaces Promtail); reads the node's pod log files, no Kubernetes API access
+  # On every node: ships container logs to Loki (replaces Promtail) from the node's pod log files, and serves the
+  # node's host metrics (node-exporter's collectors) to Prometheus. No Kubernetes API access.
   alloy:
     image:
       repository: grafana/alloy
@@ -196,11 +197,13 @@ monitoring:
         cpu: 200m
         memory: 256Mi
 
-  jaeger:
+  # Traces (searched from Grafana's Explore; no UI or route of its own)
+  tempo:
     image:
-      repository: jaegertracing/jaeger
-      tag: "2.23.0"
-    port: 16686
+      repository: grafana/tempo
+      tag: "3.1.1"
+    port: 3200
+    retention: 72h
     storage:
       size: 10Gi
       storageClass: ""
@@ -223,19 +226,6 @@ monitoring:
       limits:
         cpu: 500m
         memory: 512Mi
-
-  nodeExporter:
-    image:
-      repository: prom/node-exporter
-      tag: "v1.13.1"
-    port: 9100
-    resources:
-      requests:
-        cpu: 50m
-        memory: 64Mi
-      limits:
-        cpu: 200m
-        memory: 256Mi
 
   postgresExporter:
     image:

@@ -1,5 +1,5 @@
 # Documentation: https://opentelemetry.io/docs/collector/configuration/
-# Traces from the Dapr sidecars and instrumented apps arrive over OTLP/gRPC, are filtered and batched, and go to Jaeger.
+# Traces from the Dapr sidecars and instrumented apps arrive over OTLP/gRPC, are filtered and batched, and go to Tempo.
 
 extensions:
   health_check:
@@ -13,7 +13,7 @@ receivers:
         endpoint: "0.0.0.0:4317"
 
 processors:
-  # prevents the collector from dying if Jaeger stalls
+  # prevents the collector from dying if Tempo stalls
   memory_limiter:
     check_interval: 1s
     limit_percentage: 80
@@ -33,15 +33,15 @@ processors:
         # asyncpg's connection reset when a connection returns to the pool
         - 'IsRootSpan() and IsMatch(attributes["db.statement"], "^SELECT pg_advisory_unlock_all")'
 
-  # send smaller, more frequent batches to Jaeger
+  # send smaller, more frequent batches to Tempo
   batch:
     timeout: 5s
     send_batch_size: 512
     send_batch_max_size: 1024
 
 exporters:
-  otlp_grpc/jaeger:
-    endpoint: "jaeger:4317"
+  otlp_grpc/tempo:
+    endpoint: "tempo:4317"
     tls:
       insecure: true
     sending_queue:
@@ -61,7 +61,7 @@ service:
     traces:
       receivers: [otlp]
       processors: [memory_limiter, filter/noise, batch]
-      exporters: [otlp_grpc/jaeger]
+      exporters: [otlp_grpc/tempo]
 
   telemetry:
     metrics:

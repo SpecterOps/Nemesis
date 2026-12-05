@@ -24,15 +24,17 @@ scrape_configs:
     static_configs:
       - targets: ['localhost:9090']
 
+  # Host and container metrics from Alloy's built-in node-exporter and cAdvisor (infra/alloy/config.alloy); the job
+  # names are the ones the Node Exporter and Docker dashboards expect
   - job_name: 'node-exporter'
-    metrics_path: '/metrics'
+    metrics_path: '/api/v0/component/prometheus.exporter.unix.host/metrics'
     static_configs:
-      - targets: ['node-exporter:9100']
+      - targets: ['alloy:12345']
 
   - job_name: 'cadvisor'
-    metrics_path: '/metrics'
+    metrics_path: '/api/v0/component/prometheus.exporter.cadvisor.containers/metrics'
     static_configs:
-      - targets: ['cadvisor:8080']
+      - targets: ['alloy:12345']
 
   - job_name: 'postgres'
     metrics_path: '/metrics'
@@ -97,6 +99,11 @@ scrape_configs:
     metrics_path: '/grafana/metrics'
     static_configs:
       - targets: ['grafana:3000']
+
+  - job_name: 'tempo'
+    metrics_path: '/metrics'
+    static_configs:
+      - targets: ['tempo:3200']
 
   - job_name: 'alloy'
     metrics_path: '/metrics'

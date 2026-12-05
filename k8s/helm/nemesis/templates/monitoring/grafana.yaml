@@ -16,14 +16,20 @@ data:
         url: http://prometheus:9090/prometheus/
         isDefault: true
         editable: true
-  jaeger.yaml: |
+  tempo.yaml: |
     apiVersion: 1
     datasources:
-      - name: jaeger
-        type: jaeger
+      - name: Tempo
+        type: tempo
+        uid: tempo
         access: proxy
-        url: http://jaeger:{{ .Values.monitoring.jaeger.port }}/jaeger
+        url: http://tempo:{{ .Values.monitoring.tempo.port }}
         editable: true
+        jsonData:
+          nodeGraph:
+            enabled: true
+          streamingEnabled:
+            search: true
   loki.yaml: |
     apiVersion: 1
     datasources:
@@ -135,9 +141,6 @@ spec:
               value: "{{ trimSuffix "/" .Values.nemesis.url }}/grafana"
             - name: GF_SERVER_SERVE_FROM_SUB_PATH
               value: "true"
-            # The Jaeger data source queries Jaeger's api/v3: Jaeger 2.x no longer serves the v1 API the plugin uses
-            - name: GF_FEATURE_TOGGLES_ENABLE
-              value: jaegerEnableGrpcEndpoint
             - name: POSTGRES_CONNECTION_STRING
               value: {{ include "nemesis.postgresUrl" (dict "context" . "host" "postgres" "database" .Values.postgres.database "parameters" true) | quote }}
           volumeMounts:

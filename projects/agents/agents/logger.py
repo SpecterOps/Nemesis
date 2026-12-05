@@ -104,7 +104,7 @@ def get_tracer(tracer_name: str, otel_exporter_enabled: bool = True):
 
     This function creates a TracerProvider with service metadata and configures
     trace export based on the NEMESIS_MONITORING environment variable. When monitoring
-    is enabled, spans are exported to an OTLP endpoint (e.g., Jaeger). Otherwise,
+    is enabled, spans are exported to an OTLP endpoint (e.g., the collector). Otherwise,
     tracing is still active but spans are not exported.
 
     Args:
@@ -208,7 +208,7 @@ def setup_phoenix_llm_tracing():
                             if "tags" in _agent_metadata and isinstance(_agent_metadata["tags"], list):
                                 span.set_attribute(SpanAttributes.TAG_TAGS, _agent_metadata["tags"])
 
-            # Get the existing tracer provider (already set up for Jaeger)
+            # Get the existing tracer provider (already set up for OTLP export)
             existing_provider = trace.get_tracer_provider()
 
             if not isinstance(existing_provider, TracerProvider):

@@ -48,13 +48,28 @@ loki.write "loki" {
 		url = "http://loki:3100/loki/api/v1/push"
 	}
 }
+
+// The node's host metrics (node-exporter's collectors), from its /proc, /sys and / mounted read-only under /host.
+// Prometheus scrapes each Alloy pod at :12345/api/v0/component/prometheus.exporter.unix.host/metrics.
+prometheus.exporter.unix "host" {
+	procfs_path = "/host/proc"
+	sysfs_path  = "/host/sys"
+	rootfs_path = "/host/root"
+
+	filesystem {
+		mount_points_exclude = "^/(dev|proc|run/credentials/.+|sys|var/lib/kubelet/.+|var/lib/containerd/.+|run/k3s/.+)($|/)"
+	}
+}
 {{- end }}
 {{- if .Values.monitoring.enabled }}
 {{/*
-Container logs to Loki: Grafana Alloy (replaces Promtail) on every node reads this namespace's pod log files from
-/var/log/pods. The path carries the namespace, pod and container, so it needs no Kubernetes API access: no
-ServiceAccount token and no ClusterRole (Promtail had cluster-wide read on pods, nodes, services and endpoints).
-Same labels as Promtail: namespace, pod, container.
+Grafana Alloy on every node:
+- Container logs to Loki (replaces Promtail): reads this namespace's pod log files from /var/log/pods. The path
+  carries the namespace, pod and container, so it needs no Kubernetes API access: no ServiceAccount token and no
+  ClusterRole (Promtail had cluster-wide read on pods, nodes, services and endpoints). Same labels as Promtail:
+  namespace, pod, container.
+- The node's host metrics for Prometheus (replaces the node-exporter DaemonSet), from the host's /proc, /sys, / and
+  udev data mounted read-only. No hostNetwork or hostPort: network interface metrics are the pod's own.
 */}}
 ---
 apiVersion: v1
@@ -97,14 +112,15 @@ spec:
           args:
             - run
             - --server.http.listen-addr=0.0.0.0:12345
-            - --storage.path=/var/lib/alloy/data
+            # Not under /var/lib/alloy: the image's alloy user owns it (0770), and root without capabilities can't enter it
+            - --storage.path=/alloy-data
             - --disable-reporting
             - /etc/alloy/config.alloy
           ports:
             - name: http-metrics
               containerPort: 12345
           securityContext:
-            # Root only to read the node's log files (root-owned, mode 0640); nothing else
+            # Root only to read the node's log files (root-owned, mode 0640) and host stats; nothing else
             runAsUser: 0
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -118,7 +134,20 @@ spec:
               mountPath: /var/log/pods
               readOnly: true
             - name: data
-              mountPath: /var/lib/alloy/data
+              mountPath: /alloy-data
+            - name: host-proc
+              mountPath: /host/proc
+              readOnly: true
+            - name: host-sys
+              mountPath: /host/sys
+              readOnly: true
+            - name: host-root
+              mountPath: /host/root
+              readOnly: true
+              mountPropagation: HostToContainer
+            - name: host-udev
+              mountPath: /run/udev/data
+              readOnly: true
           resources:
             {{- toYaml .Values.monitoring.alloy.resources | nindent 12 }}
       volumes:
@@ -130,4 +159,18 @@ spec:
             path: /var/log/pods
         - name: data
           emptyDir: {}
+        - name: host-proc
+          hostPath:
+            path: /proc
+        - name: host-sys
+          hostPath:
+            path: /sys
+        - name: host-root
+          hostPath:
+            path: /
+        # Disk names in the disk stats (absent on some nodes: the exporter does without)
+        - name: host-udev
+          hostPath:
+            path: /run/udev/data
+            type: DirectoryOrCreate
 {{- end }}

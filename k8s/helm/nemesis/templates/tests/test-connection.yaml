@@ -49,7 +49,7 @@ spec:
           check "Prometheus"          prometheus           {{ .Values.monitoring.prometheus.port }}
           check "Grafana"             grafana              {{ .Values.monitoring.grafana.port }}
           check "Loki"                loki                 {{ .Values.monitoring.loki.port }}
-          check "Jaeger"              jaeger               {{ .Values.monitoring.jaeger.port }}
+          check "Tempo"               tempo                {{ .Values.monitoring.tempo.port }}
           {{- end }}
           {{- if .Values.llm.enabled }}
           check "LiteLLM"             litellm              {{ .Values.llm.litellm.port }}

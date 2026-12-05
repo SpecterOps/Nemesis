@@ -254,7 +254,7 @@ k8s/helm/nemesis/
     ├── apps/                # Application deployments + services
     ├── ingress/             # Traefik IngressRoute + middleware
     ├── keda/                # KEDA ScaledObjects + TriggerAuthentication
-    ├── monitoring/          # Prometheus, Grafana, Loki, Jaeger, etc. (optional)
+    ├── monitoring/          # Prometheus, Grafana, Loki, Tempo, etc. (optional)
     ├── llm/                 # LiteLLM, Phoenix, Agents (optional)
     └── tests/               # Helm test pod
 ```
@@ -305,7 +305,7 @@ helm test nemesis -n nemesis
 Enable optional stacks with deploy flags:
 
 ```bash
-# Enable monitoring (Prometheus, Grafana, Loki, Jaeger, OTEL Collector, etc.)
+# Enable monitoring (Prometheus, Grafana, Loki, Tempo, OTEL Collector, etc.)
 ./k8s/scripts/deploy.sh install --monitoring
 
 # Enable LLM stack (LiteLLM, Phoenix, Agents)
@@ -316,9 +316,8 @@ Enable optional stacks with deploy flags:
 ```
 
 When monitoring is enabled, dashboards are available at:
-- `/grafana` — Grafana dashboards (Traefik, SeaweedFS, Node Exporter); Prometheus metrics are a Grafana data source
-  (Explore), with no route of their own
-- `/jaeger` — Jaeger's UI for traces (Grafana's Jaeger data source can't search Jaeger 2.x traces)
+- `/grafana` — Grafana dashboards (Traefik, SeaweedFS, Node Exporter); Prometheus metrics, Loki logs and Tempo traces
+  are Grafana data sources (Explore), with no routes of their own
 
 When LLM is enabled:
 - `/llm` — LiteLLM proxy admin UI

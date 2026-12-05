@@ -408,7 +408,7 @@ With KEDA scaling to 5+ replicas across multiple services, PgBouncer keeps real 
 
 The following will be added in future updates:
 
-- **Monitoring stack** (Grafana, Prometheus, Jaeger, Loki) — toggle: `monitoring.enabled`
+- **Monitoring stack** (Grafana, Prometheus, Tempo, Loki) — toggle: `monitoring.enabled`
 - **LLM stack** (LiteLLM, Phoenix, Agents) — toggle: `llm.enabled`
 
 The `values.yaml` toggles exist but no templates are generated yet.

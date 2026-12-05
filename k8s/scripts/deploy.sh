@@ -30,7 +30,7 @@ Actions:
 
 Options:
   --build        Build images locally before deploying (auto-detects k3d or k3s)
-  --monitoring   Enable monitoring stack (Prometheus, Grafana, Loki, Jaeger, etc.)
+  --monitoring   Enable monitoring stack (Prometheus, Grafana, Loki, Tempo, etc.)
   --llm          Enable LLM stack (LiteLLM, Phoenix, Agents)
   --values FILE  Additional values file
   --set KEY=VAL  Override a specific value

@@ -162,7 +162,7 @@ def test_check_never_redirects_outside_the_tools(test_client, db, uri):
         ("/grafana", "/grafana"),
         ("/llm/ui/?a=b", "/llm/ui/?a=b"),
         ("/hasura/console", "/hasura/console"),
-        ("/jaeger/search", "/jaeger/search"),
+        ("/jaeger/search", None),
         ("/prometheus/", None),
         ("/\\evil.example", None),
         ("/grafana/../api/files", None),

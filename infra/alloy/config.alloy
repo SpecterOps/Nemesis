@@ -1,7 +1,8 @@
-// Container logs for Loki (--profile monitoring). Grafana Alloy replaces Promtail.
+// Container logs for Loki, and the host and container metrics Prometheus scrapes (--profile monitoring). Grafana Alloy
+// replaces Promtail, node-exporter and cAdvisor.
 //
-// Reads Docker's json-file logs from /var/lib/docker/containers instead of using the Docker API, so the Docker socket
-// (full control of the host) isn't mounted. The logging options shared by every service in compose.yaml add the
+// Logs: reads Docker's json-file logs from /var/lib/docker/containers instead of using the Docker API, so the Docker socket
+// isn't needed for them. The logging options shared by every service in compose.yaml add the
 // Compose project, service and container number to each line; lines without them (containers of other projects on
 // the same host) are dropped.
 //
@@ -94,4 +95,24 @@ loki.write "loki" {
 	endpoint {
 		url = "http://loki:3100/loki/api/v1/push"
 	}
+}
+
+// Host metrics (node-exporter's collectors) from the host's /proc and / mounted read-only under /host, and its /sys.
+// Prometheus scrapes them at alloy:12345/api/v0/component/prometheus.exporter.unix.host/metrics (job node-exporter).
+prometheus.exporter.unix "host" {
+	procfs_path = "/host/proc"
+	rootfs_path = "/host/root"
+
+	filesystem {
+		mount_points_exclude = "^/(dev|proc|run/credentials/.+|sys|var/lib/docker/.+)($|/)"
+	}
+}
+
+// Per-container CPU, memory and network (cAdvisor's), named through the Docker socket: the Docker dashboard groups by
+// container name. Prometheus scrapes them at alloy:12345/api/v0/component/prometheus.exporter.cadvisor.containers/metrics
+// (job cadvisor). Only Docker containers, every 30s.
+prometheus.exporter.cadvisor "containers" {
+	docker_only            = true
+	housekeeping_interval  = "30s"
+	store_container_labels = false
 }

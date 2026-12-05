@@ -7,6 +7,23 @@ import LoadingSpinner from '../shared/LoadingSpinner';
 
 // The operations tools (operations: true) open through the /operations page, which signs the browser in to them
 // (utils/operations.js); only users whose role holds system:Operate see them. They show every project's data.
+
+// Grafana's Explore on the Tempo data source, searching the Dapr file_enrichment workflow's traces
+const TRACES_LINK = '/grafana/explore?schemaVersion=1&panes=' + encodeURIComponent(JSON.stringify({
+  traces: {
+    datasource: 'tempo',
+    queries: [{
+      refId: 'A',
+      datasource: { type: 'tempo', uid: 'tempo' },
+      queryType: 'traceql',
+      query: '{resource.service.name="file-enrichment" && name="/TaskHubSidecarService/StartInstance"}',
+      limit: 200,
+      tableType: 'traces'
+    }],
+    range: { from: 'now-24h', to: 'now' }
+  }
+}));
+
 const allServices = [
   {
     path: '/api/',
@@ -48,16 +65,14 @@ const allServices = [
         link: '/grafana/a/grafana-lokiexplore-app/explore',
         title: 'Logs',
         description: 'View container logs collected by Loki'
+      },
+      {
+        path: '/grafana/explore',
+        link: TRACES_LINK,
+        title: 'Traces',
+        description: 'Distributed traces of Dapr components and service interactions, collected by Tempo'
       }
     ]
-  },
-  {
-    path: '/jaeger/',
-    link: '/jaeger/search?limit=200&lookback=24h&operation=%2FTaskHubSidecarService%2FStartInstance&service=file-enrichment',
-    title: 'Jaeger Tracing',
-    description: 'Distributed traces of Dapr components and service interactions',
-    operations: true,
-    conditional: true  // Part of monitoring profile
   },
   {
     path: '/hasura/console/',

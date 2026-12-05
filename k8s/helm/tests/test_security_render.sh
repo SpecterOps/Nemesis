@@ -92,8 +92,6 @@ check("grafana anonymous users are Editors (Explore; only system:Operate gets pa
 check("grafana has no accounts (no default admin/admin, no login form, no basic auth)",
       grafana_env["GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION"]["value"] == "true"
       and grafana_env["GF_AUTH_DISABLE_LOGIN_FORM"]["value"] == "true" and grafana_env["GF_AUTH_BASIC_ENABLED"]["value"] == "false")
-check("grafana queries Jaeger's api/v3 (Jaeger 2.x has no v1 API)",
-      grafana_env["GF_FEATURE_TOGGLES_ENABLE"]["value"] == "jaegerEnableGrpcEndpoint")
 
 # --- NEM-SEC-007: Gotenberg must not reach Dapr/Kubernetes secrets ---
 deployments = [d for d in default if d["kind"] == "Deployment"]
@@ -174,12 +172,12 @@ check("operations sign-in forwards only what web-api needs",
       ops_mw["forwardAuth"]["authRequestHeaders"] == ["Cookie", "Authorization", "Accept", "Sec-Fetch-Mode"])
 check("operations sign-in returns no headers to the backends", "authResponseHeaders" not in ops_mw["forwardAuth"])
 
-ops_paths = ("/hasura", "/rabbitmq", "/grafana", "/jaeger", "/llm", "/phoenix")
+ops_paths = ("/hasura", "/rabbitmq", "/grafana", "/llm", "/phoenix")
 for p in ops_paths:
     r = next(r for r in routes if r["match"] == f"PathPrefix(`{p}`)")
     check(f"{p} needs the operations sign-in first", mw_names(r)[:1] and mw_names(r)[0] in SIGN_INS)
-check("no route for /prometheus or /jupyter",
-      not [r for r in routes if any(p in r["match"] for p in ("/prometheus", "/jupyter"))])
+check("no route for /prometheus, /jaeger, /tempo or /jupyter (Grafana shows metrics and traces)",
+      not [r for r in routes if any(p in r["match"] for p in ("/prometheus", "/jaeger", "/tempo", "/jupyter"))])
 check("no basic auth middleware anywhere", not [d for d in default if d["kind"] == "Middleware" and "basicAuth" in d["spec"]])
 check("no basic auth users secret", not [d for d in default if d["kind"] == "Secret" and "basic-auth" in d["metadata"]["name"]])
 
@@ -224,11 +222,24 @@ check("with ingress.host, the operations routes keep the operations sign-in",
 minimal = docs("minimal.yaml")
 check("the plain chart still has the operations sign-in", find(minimal, "Middleware", OPS)["spec"]["forwardAuth"])
 
-# --- Grafana reads Jaeger and Prometheus in-cluster ---
+# --- Grafana reads Tempo and Prometheus in-cluster; the collector sends traces to Tempo ---
 ds = find(default, "ConfigMap", "grafana-datasources")["data"]
-jaeger_ds = yaml.safe_load(ds["jaeger.yaml"])["datasources"][0]
-check("grafana has a jaeger datasource on the in-cluster service",
-      jaeger_ds["type"] == "jaeger" and jaeger_ds["access"] == "proxy" and jaeger_ds["url"] == "http://jaeger:16686/jaeger")
+tempo_ds = yaml.safe_load(ds["tempo.yaml"])["datasources"][0]
+check("grafana has a tempo datasource (uid tempo, the Help page's Traces link) on the in-cluster service",
+      tempo_ds["type"] == "tempo" and tempo_ds["uid"] == "tempo" and tempo_ds["access"] == "proxy"
+      and tempo_ds["url"] == "http://tempo:3200")
+check("no jaeger or node-exporter objects remain",
+      not [d for d in default if any(x in d["metadata"]["name"] for x in ("jaeger", "node-exporter")) and "dashboard" not in d["metadata"]["name"]])
+otel_cfg = yaml.safe_load(find(default, "ConfigMap", "otel-collector-config")["data"]["otel-collector-config.yaml"])
+check("the collector exports traces to tempo:4317", otel_cfg["exporters"]["otlp_grpc/tempo"]["endpoint"] == "tempo:4317"
+      and otel_cfg["service"]["pipelines"]["traces"]["exporters"] == ["otlp_grpc/tempo"])
+tempo = find(default, "Deployment", "tempo")["spec"]["template"]["spec"]
+tempo_cfg = yaml.safe_load(find(default, "ConfigMap", "tempo-config")["data"]["tempo.yaml"])
+check("tempo runs as its non-root user with a read-only root filesystem",
+      tempo["securityContext"]["runAsNonRoot"] is True and tempo["containers"][0]["securityContext"]["readOnlyRootFilesystem"] is True)
+check("tempo keeps traces on its volume for 72h",
+      tempo_cfg["storage"]["trace"]["backend"] == "local"
+      and tempo_cfg["backend_scheduler"]["provider"]["compaction"]["compaction"]["block_retention"] == "72h")
 
 # --- log shipping (Alloy): node log files only, no Kubernetes API access ---
 alloy = find(default, "DaemonSet", "alloy")["spec"]["template"]["spec"]
@@ -238,12 +249,25 @@ check("no cluster-wide RBAC for log shipping (the only ClusterRole is the intern
 check("alloy mounts no ServiceAccount token", alloy.get("automountServiceAccountToken") is False)
 alloy_c = alloy["containers"][0]
 host_paths = {v["name"]: v["hostPath"]["path"] for v in alloy["volumes"] if "hostPath" in v}
-check("alloy's only host path is /var/log/pods", host_paths == {"pods-log": "/var/log/pods"})
-check("alloy mounts the pod logs read-only", any(m["name"] == "pods-log" and m.get("readOnly") for m in alloy_c["volumeMounts"]))
+check("alloy's host paths: the pod logs, and /proc, /sys, / and udev data for host metrics",
+      host_paths == {"pods-log": "/var/log/pods", "host-proc": "/proc", "host-sys": "/sys", "host-root": "/",
+                     "host-udev": "/run/udev/data"})
+check("alloy mounts every host path read-only",
+      all(m.get("readOnly") for m in alloy_c["volumeMounts"] if m["name"] in host_paths))
+check("alloy has no host network, PID namespace or privileges",
+      not alloy.get("hostNetwork") and not alloy.get("hostPID") and not alloy_c["securityContext"].get("privileged"))
 sc = alloy_c["securityContext"]
 check("alloy drops all capabilities and can't escalate", sc["capabilities"]["drop"] == ["ALL"] and sc["allowPrivilegeEscalation"] is False and sc["readOnlyRootFilesystem"] is True)
 alloy_cfg = find(default, "ConfigMap", "alloy-config")["data"]["config.alloy"]
 check("alloy reads only this namespace's pod logs", '"/var/log/pods/nemesis_*/*/*.log"' in alloy_cfg)
+check("alloy serves host metrics from the host's /proc, /sys and /",
+      'prometheus.exporter.unix "host"' in alloy_cfg and 'procfs_path = "/host/proc"' in alloy_cfg)
+prom_cfg = yaml.safe_load(find(default, "ConfigMap", "prometheus-config")["data"]["prometheus.yml"])
+node_job = next(j for j in prom_cfg["scrape_configs"] if j["job_name"] == "node-exporter")
+check("prometheus scrapes each alloy pod's host metrics (job node-exporter, instance = node)",
+      node_job["metrics_path"] == "/api/v0/component/prometheus.exporter.unix.host/metrics"
+      and node_job["kubernetes_sd_configs"][0]["role"] == "pod"
+      and {"source_labels": ["__meta_kubernetes_pod_node_name"], "target_label": "instance"} in node_job["relabel_configs"])
 
 # --- cross-site (CSRF) block, same rule as Compose ---
 compose_rule = " ".join(

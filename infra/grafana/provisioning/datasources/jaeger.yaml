@@ -1,9 +1,0 @@
-apiVersion: 1
-
-# Traces from Dapr and the services. Jaeger's own UI has no route: it would show every trace without a sign-in.
-datasources:
-  - name: jaeger
-    type: jaeger
-    access: proxy
-    url: http://jaeger:16686/jaeger
-    editable: true

@@ -1,0 +1,17 @@
+apiVersion: 1
+
+# Traces from Dapr and the services (Tempo has no UI of its own: search them in Explore)
+datasources:
+  - name: Tempo
+    type: tempo
+    uid: tempo
+    access: proxy
+    url: http://tempo:3200
+    editable: true
+    jsonData:
+      nodeGraph:
+        enabled: true
+      search:
+        hide: false
+      streamingEnabled:
+        search: true

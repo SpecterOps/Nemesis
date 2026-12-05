@@ -50,6 +50,7 @@ CONFIG_FILES = {
     "grafana": [
         "infra/grafana/provisioning/datasources/loki.yaml",
         "infra/grafana/provisioning/datasources/prometheus.yaml",
+        "infra/grafana/provisioning/datasources/tempo.yaml",
     ],
 }
 

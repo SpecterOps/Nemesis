@@ -158,7 +158,7 @@ class WorkflowManager:
                     filename=filename,
                 )
 
-                # Add workflow ID to trace for Jaeger queries
+                # Add workflow ID to trace for trace searches
                 span.set_attribute("workflow.instance_id", instance_id)
 
                 logger.debug(

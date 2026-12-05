@@ -2,7 +2,7 @@
 
 Nemesis has a number of services to help with assist with troubleshooting.
 
-**Note** that Grafana + Jaeger tracing are only available if you use the `--monitoring` flag when launching Nemesis!
+**Note** that Grafana (metrics, logs and traces) is only available if you use the `--monitoring` flag when launching Nemesis!
 
 ## Analyze Message Queues
 
@@ -59,17 +59,21 @@ Clicking the dashboards link in Grafana will bring you to a few preconfigured da
 
 ## Tracing
 
-Jaeger collects the traces of Dapr and the services. Open its UI from **Help > Jaeger Tracing** (at `/jaeger`, behind the same sign-in as the other operations tools, for roles with `system:Operate`); the link searches the `file-enrichment` service's `/TaskHubSidecarService/StartInstance` operation (the Dapr file_enrichment workflow trace). Grafana has Jaeger as a data source too, but can't search its traces yet: Jaeger 2.21 and later serve only the v3 query API, and Grafana's Jaeger data source still searches through the removed v1 API ([grafana-jaeger-datasource#87](https://github.com/grafana/grafana-jaeger-datasource/issues/87)).
+Grafana Tempo collects the traces of Dapr and the services for 72 hours, and Grafana searches them: open **Help > Grafana Dashboard > Traces** (for roles with `system:Operate`, like the other operations tools). The link opens Grafana's Explore on the Tempo data source with a [TraceQL](https://grafana.com/docs/tempo/latest/traceql/) search for the Dapr file_enrichment workflow's traces:
 
-![Jaeger traces](images/jaeger-traces.png)
+```
+{resource.service.name="file-enrichment" && name="/TaskHubSidecarService/StartInstance"}
+```
 
-Clicking a trace will give you more information on the trace:
+![Traces in Grafana](images/grafana-traces.png)
 
-![Jaeger trace details](images/jaeger-trace-details.png)
+Clicking a trace shows its spans across the services:
 
-This can help track down locations for slowdown or other failures- for example by filtering across services for `error=true`:
+![Trace details in Grafana](images/grafana-trace-details.png)
 
-![Jaeger trace error](images/jaeger-trace-error.png)
+This can help track down locations for slowdown or other failures, for example by searching every service for failed spans with `{status=error}`, or for slow ones with `{duration>5s}`.
+
+`tools/trace_perf_stats.sh` prints the average, minimum and maximum durations of the enrichment and document-conversion workflow steps from the same traces (it needs an API token of a user with `system:Operate` in `NEMESIS_TOKEN`).
 
 ## Lazydocker
 

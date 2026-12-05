@@ -54,7 +54,7 @@ Nemesis uses [Dapr Workflows](https://docs.dapr.io/developing-applications/build
 You may need to scale the Dapr infrastructure if you considerably increase the performance of the file_enrichment and/or document_conversion services. Scaling Dapr is beyond the scope of this document, but here's some indicators when you may need to:
 - Significant sustained CPU usage (> 80%-90%) by the scheduler container and/or Postgres container.
 - Workflows begin failing frequently.
-- You notice frequent activity failures/retries in Jaeger traces.
+- You notice frequent activity failures/retries in the traces (Grafana, Tempo data source).
 
 If this is the case, first try increasing the number of scheduler instances ([example](https://github.com/olitomlinson/dapr-workflow-testing/blob/main/compose-1-3.yml#L111-L152)). Dapr does not support more than 3 scheduler instances unless you migrate to using [an external etcd store](https://docs.dapr.io/concepts/dapr-services/scheduler/#external-etcd-database). If Postgres begins to be the bottleneck, you may consider using a separate Postgres instance to store Dapr state.
 
