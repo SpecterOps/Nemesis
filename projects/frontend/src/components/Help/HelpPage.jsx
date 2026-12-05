@@ -1,8 +1,8 @@
 import { useAuth } from '@/contexts/AuthContext';
-import { apiFetch } from '@/utils/api';
+import { useFeatures } from '@/hooks/useFeatures';
+import { hasToolFor } from '@/utils/features';
 import { operationsLink } from '@/utils/operations';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { useState, useEffect } from 'react';
 import LoadingSpinner from '../shared/LoadingSpinner';
 
 // The operations tools (operations: true) open through the /operations page, which signs the browser in to them
@@ -122,58 +122,11 @@ const href = (service, link) => (service.operations ? operationsLink(link) : lin
 const HelpPage = () => {
   const { can } = useAuth();
   const mayOperate = can('system:Operate');
-  const [services, setServices] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-
-  useEffect(() => {
-    const fetchAvailableServices = async () => {
-      try {
-        setLoading(true);
-        setError(null);
-        
-        // Fetch available services from the API
-        const response = await apiFetch('/api/system/available-services');
-        
-        if (!response.ok) {
-          throw new Error('Failed to fetch available services');
-        }
-        
-        const data = await response.json();
-        const availableServicePaths = data.services || [];
-        
-        // Filter services based on what's available
-        const filteredServices = allServices.filter(service => {
-          if (service.operations && !mayOperate) {
-            return false;
-          }
-          // Always show core services
-          if (service.alwaysShow) {
-            return true;
-          }
-          
-          // For conditional services, check if they're in the available list
-          if (service.conditional) {
-            return availableServicePaths.includes(service.path.replace(/\/$/, ''));
-          }
-          
-          return true;
-        });
-        
-        setServices(filteredServices);
-        
-      } catch (err) {
-        console.error('Error fetching available services:', err);
-        setError(err.message);
-        // On error, show all services to avoid breaking the UI
-        setServices(allServices.filter(service => mayOperate || !service.operations));
-      } finally {
-        setLoading(false);
-      }
-    };
-    
-    fetchAvailableServices();
-  }, [mayOperate]);
+  const [features, loaded] = useFeatures();
+  // Monitoring's and the LLM services' tools only when the deployment runs them (--monitoring, --llm)
+  const services = allServices.filter((service) => (mayOperate || !service.operations)
+    && (service.alwaysShow || !service.conditional || hasToolFor(features, service.path)));
+  const loading = !loaded;
 
   if (loading) {
     return (
@@ -212,11 +165,6 @@ const HelpPage = () => {
             <CardTitle className="text-gray-900 dark:text-white">Available Services</CardTitle>
             <CardDescription className="text-gray-500 dark:text-gray-400 pb-0 mb-0">
               Access points for various Nemesis components and tools
-              {error && (
-                <span className="text-yellow-600 dark:text-yellow-400 text-xs block mt-1">
-                  (Service detection unavailable - showing all services)
-                </span>
-              )}
             </CardDescription>
           </CardHeader>
           <CardContent className="grid gap-1">

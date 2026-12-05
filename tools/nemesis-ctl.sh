@@ -172,6 +172,7 @@ if [ "$MONITORING" = "true" ]; then
 fi
 
 if [ "$LLM" = "true" ]; then
+  ENV_VARS+=("NEMESIS_LLM=enabled")
   DOCKER_CMD+=("--profile" "llm")
   # PHOENIX_ENABLED comes from the environment or .env, like every setting; checked on start only (stop/clean supply
   # a throwaway value for every required setting .env lacks)

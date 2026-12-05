@@ -270,9 +270,25 @@ container_processor = LargeContainerProcessor()
 # Initialize Dapr app for pub/sub
 dapr_app = DaprApp(app)
 
+LLM_DISABLED = "The LLM features are not enabled in this deployment (start Nemesis with --llm; Helm: llm.enabled)"
+
+
+def llm_enabled() -> bool:
+    """Whether the LLM services are deployed (NEMESIS_LLM). Without them nothing here calls the agents service."""
+    return get_settings().llm_enabled
+
+
+def require_llm() -> None:
+    """Dependency of every route that needs the LLM services (agents, chatbot, report synthesis, connectors): 404
+    without them, before anything is sent to the agents service."""
+    if not llm_enabled():
+        raise HTTPException(status_code=404, detail=LLM_DISABLED)
+
+
 app.include_router(auth_router)
 app.include_router(operations_router)
-app.include_router(connectors_router)
+# Connectors are for the agents (the chatbot): there are none without the LLM services
+app.include_router(connectors_router, dependencies=[Depends(require_llm)])
 
 
 # --- what the caller may touch ---------------------------------------------------------------------------------
@@ -392,6 +408,7 @@ async def _agents_request(
     json_body: Any = None,
 ) -> httpx.Response:
     """_http_request to the agents service (through the local Dapr sidecar), as the request's caller."""
+    require_llm()
     headers = await asyncio.to_thread(_agents_headers)
     return await _http_request(method, f"{AGENTS_URL}/{path}", timeout=timeout, json_body=json_body, headers=headers)
 
@@ -1915,7 +1932,7 @@ async def _scan_agent_metadata():
 
 @app.get(
     "/agents",
-    dependencies=[Depends(require(Permission.AGENTS_RUN))],
+    dependencies=[Depends(require(Permission.AGENTS_RUN)), Depends(require_llm)],
     tags=["system"],
     summary="Get available agents",
     description="Get a list of available AI agents with their metadata and capabilities",
@@ -1947,7 +1964,7 @@ async def get_available_agents():
 
 @app.get(
     "/agents/spend-data",
-    dependencies=[Depends(require(Permission.SYSTEM_READ))],
+    dependencies=[Depends(require(Permission.SYSTEM_READ)), Depends(require_llm)],
     tags=["system"],
     summary="Get LLM spend and usage data",
     description="Get total spend and token usage statistics from LiteLLM logs",
@@ -1993,7 +2010,7 @@ async def get_agents_spend_data():
 
 @app.post(
     "/agents/text_summarizer",
-    dependencies=[Depends(require(Permission.AGENTS_RUN))],
+    dependencies=[Depends(require(Permission.AGENTS_RUN)), Depends(require_llm)],
     tags=["system"],
     summary="Run text summarization",
     description="Trigger text summarization in background (non-blocking)",
@@ -2027,7 +2044,7 @@ async def run_text_summarizer(request: dict = Body(..., description="Request con
 
 @app.post(
     "/agents/llm_credential_analysis",
-    dependencies=[Depends(require(Permission.AGENTS_RUN))],
+    dependencies=[Depends(require(Permission.AGENTS_RUN)), Depends(require_llm)],
     tags=["system"],
     summary="Run credential analysis",
     description="Trigger credential analysis in background (non-blocking)",
@@ -2061,7 +2078,7 @@ async def run_llm_credential_analysis(request: dict = Body(..., description="Req
 
 @app.post(
     "/agents/dotnet_analysis",
-    dependencies=[Depends(require(Permission.AGENTS_RUN))],
+    dependencies=[Depends(require(Permission.AGENTS_RUN)), Depends(require_llm)],
     tags=["system"],
     summary="Run .NET assembly analysis",
     description="Trigger .NET assembly analysis in background (non-blocking)",
@@ -2093,7 +2110,7 @@ async def run_dotnet_analysis(request: dict = Body(..., description="Request con
 
 @app.post(
     "/agents/translate",
-    dependencies=[Depends(require(Permission.AGENTS_RUN))],
+    dependencies=[Depends(require(Permission.AGENTS_RUN)), Depends(require_llm)],
     tags=["system"],
     summary="Run text translation",
     description="Trigger text translation in background (non-blocking)",
@@ -2125,7 +2142,7 @@ async def run_translation(
 
 @app.post(
     "/chatbot/stream",
-    dependencies=[Depends(require(Permission.CHATBOT_USE))],
+    dependencies=[Depends(require(Permission.CHATBOT_USE)), Depends(require_llm)],
     tags=["chatbot"],
     summary="Stream chatbot responses",
     description="Stream interactive chatbot responses for querying Nemesis data",
@@ -2190,63 +2207,17 @@ async def chatbot_stream(
 
 
 @app.get(
-    "/system/available-services",
+    "/system/features",
     dependencies=[Depends(require())],
     tags=["system"],
-    summary="Get available services",
-    description="Query Traefik to determine which optional services are currently available",
+    summary="Get the optional features",
+    description="Which optional parts this deployment runs: monitoring (Grafana; --monitoring, Helm's monitoring.enabled) "
+    "and the LLM services (agents, chatbot, LiteLLM, Phoenix; --llm, Helm's llm.enabled). The web interface hides "
+    "what isn't there.",
 )
-async def get_available_services():
-    """
-    Query Traefik's API to determine which services are available.
-    Returns a list of service paths that are currently routed by Traefik.
-    """
-    try:
-        # Query Traefik's internal API
-        traefik_api_url = "http://traefik:8080/api/http/routers"
-
-        try:
-            response = await _http_request("GET", traefik_api_url, timeout=5)
-            response.raise_for_status()
-        except httpx.HTTPError as e:
-            logger.warning(f"Failed to query Traefik API: {e}")
-            # Return all services if we can't determine what's available
-            return {
-                "available": True,
-                "services": ["/grafana", "/llm", "/phoenix"],
-                "source": "fallback",
-            }
-
-        routers = response.json()
-
-        # Extract service paths from router rules
-        available_services = []
-        service_mapping = {
-            "grafana": "/grafana",
-            "litellm": "/llm",
-            "phoenix": "/phoenix",
-        }
-
-        for router in routers:
-            router_name = router.get("name", "").lower()
-            # Check if this router matches one of our optional services
-            for service_key, service_path in service_mapping.items():
-                if service_key in router_name and router.get("status") == "enabled":
-                    if service_path not in available_services:
-                        available_services.append(service_path)
-
-        logger.info(f"Available services detected: {available_services}")
-
-        return {"available": True, "services": available_services, "source": "traefik"}
-
-    except Exception as e:
-        logger.exception(f"Error getting available services: {e}")
-        # On error, return all services to avoid breaking the UI
-        return {
-            "available": True,
-            "services": ["/grafana", "/llm", "/phoenix"],
-            "source": "error_fallback",
-        }
+async def get_features():
+    settings = get_settings()
+    return {"monitoring": settings.monitoring_enabled, "llm": settings.llm_enabled}
 
 
 @app.get(
@@ -2527,7 +2498,7 @@ async def get_system_report(
 
 @app.post(
     "/reports/source/synthesize",
-    dependencies=[Depends(require(Permission.REPORTS_READ))],
+    dependencies=[Depends(require(Permission.REPORTS_READ)), Depends(require_llm)],
     tags=["reports"],
     summary="Generate LLM synthesis for source report",
     description="Generate AI-based risk assessment synthesis for a specific source. NOT CACHED - regenerated each time.",
@@ -2608,7 +2579,7 @@ async def synthesize_source_report(
 
 @app.post(
     "/reports/system/synthesize",
-    dependencies=[Depends(require(Permission.REPORTS_READ))],
+    dependencies=[Depends(require(Permission.REPORTS_READ)), Depends(require_llm)],
     tags=["reports"],
     summary="Generate LLM synthesis for system report",
     description="Generate AI-based risk assessment synthesis for the entire system. NOT CACHED - regenerated each time.",

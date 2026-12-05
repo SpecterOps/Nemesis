@@ -7,6 +7,7 @@ import json
 from common.settings import (
     DaprSettings,
     DbPoolSettings,
+    LlmSettings,
     LoggingSettings,
     PositiveInt,
     ServiceSettings,
@@ -125,6 +126,7 @@ class ConnectorSettings(ServiceSettings):
 class Settings(
     LoggingSettings,
     TracingSettings,
+    LlmSettings,
     DaprSettings,
     DbPoolSettings,
     StorageSettings,

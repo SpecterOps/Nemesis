@@ -105,6 +105,8 @@ services:
       - DAPR_GRPC_PORT=50001
       - DAPR_HTTP_PORT=3500
       - NEMESIS_MONITORING=${NEMESIS_MONITORING:-disabled}
+      # enabled with --profile llm (nemesis-ctl sets it): the agents, chatbot and report synthesis routes
+      - NEMESIS_LLM=${NEMESIS_LLM:-disabled}
       - DEFAULT_EXPIRATION_DAYS=${DEFAULT_EXPIRATION_DAYS:?DEFAULT_EXPIRATION_DAYS must be set}
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
       # Low storage warning in the UI (env.example)
@@ -629,6 +631,8 @@ services:
       APPRISE_URLS: ${APPRISE_URLS?APPRISE_URLS must be set (empty for no alerts)}
       NEMESIS_URL: ${NEMESIS_URL:?NEMESIS_URL must be set}
       LOG_LEVEL: ${LOG_LEVEL:?LOG_LEVEL must be set}
+      # enabled with --profile llm (nemesis-ctl sets it): LLM triage decides on findings; disabled, they alert at once
+      NEMESIS_LLM: ${NEMESIS_LLM:-disabled}
       # Notifications (Apprise, over HTTP(S) via requests) go out through egress-proxy, role alerting; allow their
       # destinations with EGRESS_PROXY_ALERTING_ALLOW. The sidecar (gRPC/HTTP on loopback) is in NO_PROXY.
       HTTPS_PROXY: *egress-proxy-alerting

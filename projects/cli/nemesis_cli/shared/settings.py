@@ -112,6 +112,25 @@ class TracingSettings(ServiceSettings):
         return self.nemesis_monitoring == "enabled"
 
 
+class LlmSettings(ServiceSettings):
+    """Whether the LLM services (agents, LiteLLM; --llm, Helm's llm.enabled) are deployed. Off (also when unset), the
+    services don't call or wait on the agents, and the web interface hides the features that need them."""
+
+    nemesis_llm: str = ""  # "enabled" or "disabled" (compose and Helm set one)
+
+    @field_validator("nemesis_llm")
+    @classmethod
+    def _llm(cls, value: str) -> str:
+        value = value.strip().lower()
+        if value not in ("", "enabled", "disabled"):
+            raise ValueError("must be enabled or disabled")
+        return value
+
+    @property
+    def llm_enabled(self) -> bool:
+        return self.nemesis_llm == "enabled"
+
+
 class DaprSettings(ServiceSettings):
     dapr_http_port: int = 3500
     dapr_grpc_port: int = 50001

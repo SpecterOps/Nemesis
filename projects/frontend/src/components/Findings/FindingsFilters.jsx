@@ -1,6 +1,7 @@
 import { AlertTriangle, Bot, ChevronDown, Filter, Search, ThumbsUp } from 'lucide-react';
 import React, { useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { useFeatures } from '@/hooks/useFeatures';
 import { ALL_CATEGORIES, ALL_SEVERITIES, DEFAULT_TRIAGE_STATE } from './findingsQuery';
 
 const CATEGORY_LABELS = {
@@ -21,6 +22,7 @@ const FindingsFilters = ({
     onChange,
     totalCount
 }) => {
+    const [features] = useFeatures();
     const { categories: categoryFilter, severities: severityFilter, triageState: triageFilter, triageSource: triageSourceFilter } = filters;
 
     const [severityDropdownOpen, setSeverityDropdownOpen] = React.useState(false);
@@ -293,18 +295,21 @@ const FindingsFilters = ({
                     />
                 </div>
 
-                <div className="flex items-center space-x-2">
-                    <Bot className="w-5 h-5 text-gray-500 dark:text-gray-400 flex-shrink-0" />
-                    <select
-                        className="border dark:border-gray-700 dark:bg-dark-secondary dark:text-gray-300 rounded p-2 w-44"
-                        value={triageSourceFilter}
-                        onChange={handleTriageSourceChange}
-                    >
-                        <option value="all">All Triage Sources</option>
-                        <option value="automated">Automated Triage Sources</option>
-                        <option value="human">Human Triage Sources</option>
-                    </select>
-                </div>
+                {/* Automated triage is the LLM's (--llm) */}
+                {features.llm && (
+                    <div className="flex items-center space-x-2">
+                        <Bot className="w-5 h-5 text-gray-500 dark:text-gray-400 flex-shrink-0" />
+                        <select
+                            className="border dark:border-gray-700 dark:bg-dark-secondary dark:text-gray-300 rounded p-2 w-44"
+                            value={triageSourceFilter}
+                            onChange={handleTriageSourceChange}
+                        >
+                            <option value="all">All Triage Sources</option>
+                            <option value="automated">Automated Triage Sources</option>
+                            <option value="human">Human Triage Sources</option>
+                        </select>
+                    </div>
+                )}
 
                 <button
                     onClick={handleClearFilters}

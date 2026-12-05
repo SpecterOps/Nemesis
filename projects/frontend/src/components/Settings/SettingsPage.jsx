@@ -1,3 +1,4 @@
+import { useFeatures } from '@/hooks/useFeatures';
 import { Binary, KeyRound, Plug, Search } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Navigate, useNavigate, useParams } from 'react-router-dom';
@@ -48,20 +49,21 @@ const SymbolStoresSection = () => (
   </Panel>
 );
 
-// Every section, grouped as listed; `show` decides from the user and their permissions, `keywords` help the search
+// Every section, grouped as listed; `show` decides from the user, their permissions and the deployment's features
+// (the chatbot, its connectors and the agents need the LLM services: --llm), `keywords` help the search
 export const SECTIONS = [
   { group: 'Account', id: 'profile', title: 'Profile', keywords: 'user username role sign out active project theme dark light upload expiration days date preferences', show: () => true, Component: ProfileAndPreferences },
   { group: 'Account', id: 'password', title: 'Password', keywords: 'change password', show: (user) => user.has_password, Component: PasswordSection },
   { group: 'Account', id: 'tokens', title: 'API tokens', keywords: 'cli scripts token key', show: (_, can) => can('tokens:Manage'), Component: TokensSection },
-  { group: 'Account', id: 'connections', title: 'Connections', keywords: 'chatbot mcp connect oauth', show: (_, can) => can('chatbot:Use'), Component: ConnectionsSection },
+  { group: 'Account', id: 'connections', title: 'Connections', keywords: 'chatbot mcp connect oauth', show: (_, can, features) => features.llm && can('chatbot:Use'), Component: ConnectionsSection },
   { group: 'Access', id: 'projects', title: 'Projects', keywords: 'members project', show: () => true, Component: ProjectsTab },
   { group: 'Access', id: 'accounts', title: 'Accounts', keywords: 'users service accounts disable', show: (_, can) => can('users:Manage'), Component: UsersTab },
   { group: 'Access', id: 'roles', title: 'Roles', keywords: 'permissions operator manager admin', show: () => true, Component: RolesTab },
   { group: 'System', id: 'data', title: 'Data deletion', keywords: 'delete cleanup wipe', show: (_, can) => can('system:Cleanup'), Component: DataSection },
   { group: 'System', id: 'alerts', title: 'Alerts', keywords: 'severity notifications apprise channels', show: (_, can) => can('settings:Manage') || can('system:Read'), Component: AlertsSection },
-  { group: 'System', id: 'agents', title: 'Agents', keywords: 'llm prompts ai spend cost', show: (_, can) => can('agents:Run'), Component: AgentsSection },
+  { group: 'System', id: 'agents', title: 'Agents', keywords: 'llm prompts ai spend cost', show: (_, can, features) => features.llm && can('agents:Run'), Component: AgentsSection },
   { group: 'System', id: 'symbol-stores', title: 'Symbol stores', keywords: 'pdb symbols decompile symsrv', show: (_, can) => can('settings:Manage'), Component: SymbolStoresSection },
-  { group: 'System', id: 'connectors', title: 'Connectors', keywords: 'mcp servers oauth chatbot', show: (_, can) => can('connectors:Manage'), Component: ConnectorsTab },
+  { group: 'System', id: 'connectors', title: 'Connectors', keywords: 'mcp servers oauth chatbot', show: (_, can, features) => features.llm && can('connectors:Manage'), Component: ConnectorsTab },
   { group: 'About', id: 'version', title: 'Version', keywords: 'build commit about', show: () => true, Component: AboutSection },
 ];
 
@@ -77,10 +79,13 @@ const SettingsPage = () => {
   const { user, can } = useAuth();
   const [query, setQuery] = useState('');
 
-  const visible = useMemo(() => SECTIONS.filter((s) => s.show(user, can)), [user, can]);
+  const [features, featuresLoaded] = useFeatures();
+  const visible = useMemo(() => SECTIONS.filter((s) => s.show(user, can, features)), [user, can, features]);
   const listed = visible.filter((s) => matches(s, query));
   const active = visible.find((s) => s.id === current);
 
+  // Wait for the features before redirecting: a link to an LLM section (a connector sign-in returning) must not be lost
+  if (!featuresLoaded) return null;
   if (!active) return <Navigate to={`/settings/${visible[0].id}`} replace />;
 
   const groups = [...new Set(listed.map((s) => s.group))];

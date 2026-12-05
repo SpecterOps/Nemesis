@@ -11,7 +11,8 @@ import httpx
 import pytest
 import web_api.main as main
 import web_api.reporting_routes as reporting_routes
-from fastapi import Request
+from fastapi import HTTPException, Request
+from web_api.settings import Settings
 
 
 def _response(status_code=200, json_body=None, text=None) -> httpx.Response:
@@ -210,18 +211,44 @@ class TestAgentRoutes:
         )
 
 
-class TestAvailableServices:
-    def test_traefik_error_status_falls_back(self, client, http_mock):
-        http_mock.return_value = httpx.Response(500, request=httpx.Request("GET", "http://traefik"))
-        response = client.get("/system/available-services")
-        assert response.json()["source"] == "fallback"
+class TestFeatures:
+    @pytest.mark.parametrize(("monitoring", "llm"), [("enabled", "disabled"), ("disabled", "enabled"), ("", "")])
+    def test_features_follow_the_deployment(self, client, monkeypatch, monitoring, llm):
+        monkeypatch.setattr(main, "get_settings", lambda: Settings(nemesis_monitoring=monitoring, nemesis_llm=llm))
+        assert client.get("/system/features").json() == {"monitoring": monitoring == "enabled", "llm": llm == "enabled"}
 
-    def test_traefik_routers_parsed(self, client, http_mock):
-        http_mock.return_value = httpx.Response(
-            200, json=[{"name": "grafana@docker", "status": "enabled"}], request=httpx.Request("GET", "http://t")
-        )
-        response = client.get("/system/available-services")
-        assert response.json() == {"available": True, "services": ["/grafana"], "source": "traefik"}
+
+LLM_ROUTES = [
+    ("GET", "/agents", None),
+    ("GET", "/agents/spend-data", None),
+    ("POST", "/agents/text_summarizer", {"object_id": "00000000-0000-0000-0000-0000000000ab"}),
+    ("POST", "/agents/llm_credential_analysis", {"object_id": "00000000-0000-0000-0000-0000000000ab"}),
+    ("POST", "/agents/dotnet_analysis", {"object_id": "00000000-0000-0000-0000-0000000000ab"}),
+    ("POST", "/agents/translate", {"object_id": "00000000-0000-0000-0000-0000000000ab"}),
+    ("POST", "/chatbot/stream", {"message": "hi"}),
+    ("POST", "/reports/source/synthesize?source=host://a", None),
+    ("POST", "/reports/system/synthesize", None),
+    ("GET", "/connectors", None),
+]
+
+
+class TestWithoutLlm:
+    """Without the LLM services (no --llm), their routes answer 404 and nothing is sent to the agents service."""
+
+    @pytest.mark.parametrize(("method", "path", "body"), LLM_ROUTES)
+    def test_llm_routes_are_not_found(self, client, http_mock, monkeypatch, method, path, body):
+        monkeypatch.setattr(main, "llm_enabled", lambda: False)
+        response = client.request(method, path, json=body)
+        assert response.status_code == 404
+        assert "--llm" in response.json()["detail"]
+        http_mock.assert_not_called()
+
+    def test_the_agents_helper_refuses_too(self, monkeypatch, http_mock):
+        monkeypatch.setattr(main, "llm_enabled", lambda: False)
+        with pytest.raises(HTTPException) as e:
+            asyncio.run(main._agents_request("GET", "metadata", timeout=1))
+        assert e.value.status_code == 404
+        http_mock.assert_not_called()
 
 
 class TestTimeoutMiddleware:

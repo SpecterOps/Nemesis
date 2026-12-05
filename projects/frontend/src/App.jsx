@@ -1,5 +1,5 @@
 // src/App.jsx
-import { apiFetch } from '@/utils/api';
+import { useFeatures } from '@/hooks/useFeatures';
 import {
   BarChart2,
   Bot,
@@ -86,7 +86,7 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
   });
   const isCollapsed = storedCollapsed && !narrow;
   const [findingsCount, setFindingsCount] = useState(0);
-  const [litellmAvailable, setLitellmAvailable] = useState(false);
+  const [features] = useFeatures();
   const { can } = useAuth();
   const canReadFindings = can('findings:Read');
 
@@ -95,22 +95,6 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
   }, [isCollapsed]);
 
   useEffect(() => {
-    // Check LiteLLM availability
-    const checkLitellmAvailability = async () => {
-      try {
-        const response = await apiFetch('/api/system/available-services');
-        if (response.ok) {
-          const data = await response.json();
-          const availableServices = data.services || [];
-          setLitellmAvailable(availableServices.includes('/llm'));
-        }
-      } catch (err) {
-        console.error('Error checking LiteLLM availability:', err);
-      }
-    };
-
-    checkLitellmAvailability();
-
     if (!canReadFindings) return undefined;
 
     // Untriaged findings count for the nav badge.
@@ -196,8 +180,8 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
     { id: 'yara', label: 'Yara Rules', icon: FileSearch, path: '/yara-rules', needs: 'files:Read' },
     { id: 'containers', label: 'Containers', icon: FileArchive, path: '/containers', needs: 'files:Read' },
     { id: 'reporting', label: 'Reporting', icon: BarChart2, path: '/reporting', needs: 'reports:Read' },
-    // The chatbot also needs the LLM gateway to be deployed
-    ...(litellmAvailable ? [{ id: 'chatbot', label: 'Chatbot', icon: Bot, path: '/chatbot', needs: 'chatbot:Use' }] : []),
+    // The chatbot needs the LLM services (--llm)
+    ...(features.llm ? [{ id: 'chatbot', label: 'Chatbot', icon: Bot, path: '/chatbot', needs: 'chatbot:Use' }] : []),
   ].filter((item) => can(item.needs));
 
   const utilityItems = [
@@ -338,6 +322,13 @@ const MovedTo = ({ path }) => {
   return <Navigate to={`${path}${location.hash}`} replace />;
 };
 
+// Pages that need the LLM services (--llm): the dashboard instead when the deployment has none
+const LlmOnly = ({ children }) => {
+  const [features, loaded] = useFeatures();
+  if (!loaded) return <LoadingState message="Loading..." />;
+  return features.llm ? children : <Navigate to="/" replace />;
+};
+
 const FileViewerRoute = () => {
   const { objectId } = useParams();
   return <FileViewer key={objectId} />;
@@ -420,7 +411,7 @@ const Shell = () => {
                     <Route path="/chrome-dpapi" element={<ChromiumDpapi />} />
                     <Route path="/yara-rules" element={<YaraRulesManager />} />
                     <Route path="/containers" element={<Containers />} />
-                    <Route path="/chatbot" element={<ChatbotPage />} />
+                    <Route path="/chatbot" element={<LlmOnly><ChatbotPage /></LlmOnly>} />
                     <Route path="/reporting" element={<ReportingPage />} />
                     <Route path="/reporting/source/:sourceName" element={<SourceReportPage />} />
                     <Route path="/reporting/system" element={<SystemReportPage />} />

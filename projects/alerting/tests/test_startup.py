@@ -115,3 +115,15 @@ async def test_llm_watch_starts_triage_once_agents_appears(monkeypatch):
 
     assert triage.await_count == 1  # started once, when agents appeared
     assert alerting_main.llm_enabled is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("value", "watched"), [("enabled", True), ("disabled", False), ("", False)])
+async def test_llm_watch_only_with_the_llm_services(fresh, monkeypatch, value, watched):
+    """Without the LLM services (no --llm) alerting neither probes the agents nor subscribes to their triage."""
+    monkeypatch.setenv("NEMESIS_LLM", value)
+    fresh.set()  # the settings load at once
+    await alerting_main.start_background_services()
+    assert alerting_main.watch_llm_availability.call_count == (1 if watched else 0)
+    for task in list(alerting_main.background_tasks):
+        task.cancel()

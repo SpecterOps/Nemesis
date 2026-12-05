@@ -47,6 +47,13 @@ from auth_helpers import ADMIN, signed_in_as  # noqa: E402
 from web_api.main import app  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def llm_on(monkeypatch):
+    """The LLM services are deployed (most tests of the agent routes need them); tests of a deployment without them
+    patch web_api.main.llm_enabled to return False."""
+    monkeypatch.setattr("web_api.main.llm_enabled", lambda: True)
+
+
 @asynccontextmanager
 async def noop_lifespan(app):
     """No-op lifespan to avoid connecting to real services in tests."""

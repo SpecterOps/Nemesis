@@ -55,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Alerting starts without waiting for Hasura or agents
 - Settings use pydantic-settings; connectors no longer use dynaconf
 - `DOCUMENTCONVERSION_WORKERS` is now `DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS`; `MCP_MAX_RESULTS` defaults to 100
+- Without `--llm` (Helm: `llm.enabled`), the LLM features are hidden in the web interface and refused by the API, and no service calls the agents (findings alert at once) ([docs](docs/agents.md#setup)); `GET /system/features` replaces `/system/available-services`
 - Grafana Tempo replaces Jaeger for traces (72h, as before); Tempo has no UI or route: Grafana searches it
 - Grafana Alloy replaces Promtail, node-exporter and cAdvisor (same Prometheus jobs and dashboards); Traefik doesn't mount the Docker socket, Alloy in Compose does (read-only) only to name containers in their metrics
 - Dapr 1.19.3, Debian 13, Java 21, Node 24, Go 1.27, .NET 11, Tika 4.2.0, Titus v1.3.0, Traefik v3.8.0, Gotenberg 9.9.0 and other upgrades

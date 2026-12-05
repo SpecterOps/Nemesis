@@ -141,10 +141,10 @@ def test_bad_project_dir_is_rejected(tmp_path, checkout):
         (
             "stop",
             Deployment("prod", frozenset({"llm", "monitoring"}), settings_env={"PHOENIX_ENABLED": "false"}),
-            {"NEMESIS_MONITORING": "enabled", "PHOENIX_ENABLED": "false"},
+            {"NEMESIS_MONITORING": "enabled", "NEMESIS_LLM": "enabled", "PHOENIX_ENABLED": "false"},
             ["--profile", "monitoring", "--profile", "llm", "--profile", "seaweedfs", "-f", "compose.yaml", "down"],
         ),
-        ("clean", Deployment("dev", frozenset({"llm"})), {}, ["--profile", "llm", "--profile", "seaweedfs", "down", "--volumes"]),
+        ("clean", Deployment("dev", frozenset({"llm"})), {"NEMESIS_LLM": "enabled"}, ["--profile", "llm", "--profile", "seaweedfs", "down", "--volumes"]),
     ],
 )  # fmt: skip
 def test_compose_command(action, deployment, expected_env, expected_argv):
@@ -164,6 +164,7 @@ def test_stop_uses_config_profiles_and_flags_override(checkout, calls, monkeypat
     argv, env = calls[-1]
     assert argv == ["docker", "compose", "--profile", "llm", "--profile", "seaweedfs", "-f", "compose.yaml", "down"]
     assert "NEMESIS_MONITORING" not in env
+    assert env["NEMESIS_LLM"] == "enabled"
 
 
 def test_cli_environment_overrides_config(checkout, calls):

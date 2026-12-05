@@ -1,3 +1,4 @@
+import { useFeatures } from '@/hooks/useFeatures';
 import { apiFetch } from '@/utils/api';
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -66,6 +67,7 @@ const SourceReportPage = () => {
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [features] = useFeatures();
   const [llmReport, setLlmReport] = useState(null);
   const [llmLoading, setLlmLoading] = useState(false);
   const [llmError, setLlmError] = useState(null);
@@ -238,23 +240,26 @@ const SourceReportPage = () => {
           </div>
         </div>
         <div className="flex items-center space-x-2">
-          <button
-            onClick={handleGenerateAIReport}
-            disabled={llmLoading}
-            className="px-4 py-2 bg-purple-600 hover:bg-purple-700 disabled:bg-gray-400 text-white rounded-lg flex items-center space-x-2 transition-colors"
-          >
-            {llmLoading ? (
-              <>
-                <LoadingSpinner size="small" />
-                <span>Generating...</span>
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-5 h-5" />
-                <span>Generate AI Risk Assessment</span>
-              </>
-            )}
-          </button>
+          {/* The risk assessment needs the LLM services (--llm) */}
+          {features.llm && (
+            <button
+              onClick={handleGenerateAIReport}
+              disabled={llmLoading}
+              className="px-4 py-2 bg-purple-600 hover:bg-purple-700 disabled:bg-gray-400 text-white rounded-lg flex items-center space-x-2 transition-colors"
+            >
+              {llmLoading ? (
+                <>
+                  <LoadingSpinner size="small" />
+                  <span>Generating...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-5 h-5" />
+                  <span>Generate AI Risk Assessment</span>
+                </>
+              )}
+            </button>
+          )}
           <button
             onClick={handleDownloadPDF}
             className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg flex items-center space-x-2 transition-colors"

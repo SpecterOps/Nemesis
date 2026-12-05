@@ -1,3 +1,4 @@
+import { useFeatures } from '@/hooks/useFeatures';
 import { apiFetch, downloadFile, openTextInNewTab } from '@/utils/api';
 import { getHasuraWsClient } from '@/utils/hasura';
 import MarkdownRenderer from '@/components/shared/MarkdownRenderer';
@@ -248,7 +249,8 @@ const FileViewer = () => {
   const [showSuccessDialog, setShowSuccessDialog] = useState(false);
   const [showTranslateDialog, setShowTranslateDialog] = useState(false);
   const [targetLanguage, setTargetLanguage] = useState('English');
-  const [isLiteLLMAvailable, setIsLiteLLMAvailable] = useState(false);
+  // The summarize, translate and analysis actions need the LLM services (--llm)
+  const [{ llm: isLiteLLMAvailable }] = useFeatures();
 
   // Determine where we came from
   const isFromSearch = location.state?.from === 'search';
@@ -270,23 +272,6 @@ const FileViewer = () => {
   const [tabInitialized, setTabInitialized] = useState(false);
   const lastTransformsSignatureRef = useRef(null);
 
-
-  // check if LiteLLM service is available
-  useEffect(() => {
-    const checkLiteLLMAvailability = async () => {
-      try {
-        const response = await apiFetch('/api/system/available-services');
-        if (response.ok) {
-          const data = await response.json();
-          setIsLiteLLMAvailable(data.services?.includes('/llm') || false);
-        }
-      } catch (error) {
-        console.error('Error checking LiteLLM availability:', error);
-      }
-    };
-
-    checkLiteLLMAvailability();
-  }, []);
 
   // record that a user viewed this file
   useEffect(() => {

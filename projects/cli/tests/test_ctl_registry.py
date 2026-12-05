@@ -19,7 +19,7 @@ COMPOSE_FILES = [REPO / "compose.yaml", REPO / "compose.override.yaml"]
 pytestmark = pytest.mark.skipif(not ENV_EXAMPLE.is_file(), reason="not in a Nemesis checkout")
 
 # Compose variables the start scripts compute (never in env.example or nemesis.toml)
-COMPUTED = {"NEMESIS_TLS_CERT_SHA256", "NEMESIS_MONITORING", "S3_PROXY_URL"}
+COMPUTED = {"NEMESIS_TLS_CERT_SHA256", "NEMESIS_MONITORING", "NEMESIS_LLM", "S3_PROXY_URL"}
 
 
 def _example_names() -> list[str]:

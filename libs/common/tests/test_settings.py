@@ -8,6 +8,7 @@ from common.settings import (
     CONTAINER_ONLY,
     DaprSettings,
     DbPoolSettings,
+    LlmSettings,
     LoggingSettings,
     SettingsError,
     TracingSettings,
@@ -19,7 +20,7 @@ from common.settings import (
 from pydantic import Field
 
 SECTION_VARS = (
-    "LOG_LEVEL", "WORKFLOW_RUNTIME_LOG_LEVEL", "WORKFLOW_CLIENT_LOG_LEVEL", "NEMESIS_MONITORING",
+    "LOG_LEVEL", "WORKFLOW_RUNTIME_LOG_LEVEL", "WORKFLOW_CLIENT_LOG_LEVEL", "NEMESIS_MONITORING", "NEMESIS_LLM",
     "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT_INSECURE", "DAPR_HTTP_PORT",
     "DB_POOL_MIN_SIZE", "DB_POOL_MAX_SIZE", "MAX_PARALLEL_WORKFLOWS", "MAX_WORKFLOW_EXECUTION_TIME",
 )  # fmt: skip
@@ -37,6 +38,7 @@ def clean(monkeypatch):
 def test_defaults():
     assert load_settings(LoggingSettings).log_level == "INFO"
     assert load_settings(TracingSettings).monitoring_enabled is False
+    assert load_settings(LlmSettings).llm_enabled is False  # unset: nothing calls the agents
     assert load_settings(DaprSettings).dapr_http_port == 3500
     pool = load_settings(DbPoolSettings)
     assert (pool.db_pool_min_size, pool.db_pool_max_size) == (2, 20)
@@ -52,6 +54,18 @@ def test_values_come_from_the_environment(monkeypatch):
     tracing = load_settings(TracingSettings)
     assert tracing.monitoring_enabled and tracing.otel_exporter_otlp_traces_endpoint_insecure is False
     assert load_settings(DaprSettings).dapr_http_port == 3503
+
+
+@pytest.mark.parametrize(("value", "enabled"), [("enabled", True), ("Enabled ", True), ("disabled", False), ("", False)])
+def test_llm_setting(monkeypatch, value, enabled):
+    monkeypatch.setenv("NEMESIS_LLM", value)
+    assert load_settings(LlmSettings).llm_enabled is enabled
+
+
+def test_llm_setting_rejects_other_values(monkeypatch):
+    monkeypatch.setenv("NEMESIS_LLM", "true")
+    with pytest.raises(SettingsError, match="NEMESIS_LLM"):
+        load_settings(LlmSettings)
 
 
 def test_an_empty_variable_is_unset(monkeypatch):

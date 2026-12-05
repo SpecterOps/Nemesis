@@ -229,6 +229,10 @@ check("with ingress.host, the operations routes keep the operations sign-in",
       all(mw_names(r)[:1] and mw_names(r)[0] in SIGN_INS for r in hosted_routes if any(f"PathPrefix(`{p}`)" in r["match"] for p in ops_paths)
           and "/hasura/v1/graphql" not in r["match"]))
 minimal = docs("minimal.yaml")
+for app in ("web-api", "alerting"):
+    check(f"{app}: NEMESIS_LLM follows llm.enabled (on here, off in the plain chart)",
+          container_env(find(default, "Deployment", app), app)["NEMESIS_LLM"]["value"] == "enabled"
+          and container_env(find(minimal, "Deployment", app), app)["NEMESIS_LLM"]["value"] == "disabled")
 check("the plain chart still has the operations sign-in", find(minimal, "Middleware", OPS)["spec"]["forwardAuth"])
 
 # --- Grafana reads Tempo and Prometheus in-cluster; the collector sends traces to Tempo ---

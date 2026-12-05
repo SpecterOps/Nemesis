@@ -99,6 +99,7 @@ def compose_base_args(d: Deployment, *, for_build: bool) -> tuple[dict[str, str]
         env["NEMESIS_MONITORING"] = "enabled"
         argv += ["--profile", "monitoring"]
     if "llm" in d.profiles:
+        env["NEMESIS_LLM"] = "enabled"
         argv += ["--profile", "llm"]
     if d.seaweedfs:
         argv += ["--profile", "seaweedfs"]

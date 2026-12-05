@@ -26,6 +26,7 @@ pytestmark = pytest.mark.skipif(
 
 RECORDED_VARS = [
     "NEMESIS_MONITORING",
+    "NEMESIS_LLM",
     "PHOENIX_ENABLED",
     "HASURA_ADMIN_SECRET",
     "LITELLM_SALT_KEY",

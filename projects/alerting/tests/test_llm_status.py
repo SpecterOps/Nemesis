@@ -207,3 +207,22 @@ async def test_probe_without_token_is_refused(monkeypatch):
     monkeypatch.setattr(finding_alerts.aiohttp, "ClientSession", lambda: _FakeSession("tok-123", seen))
     assert await finding_alerts.probe_agents() is False
     assert "dapr-api-token" not in seen[0][1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["disabled", ""])
+async def test_without_the_llm_services_the_agents_are_never_probed(probe, monkeypatch, value):
+    """No --llm (NEMESIS_LLM disabled or unset): LLM triage is off and nothing is sent to the agents service."""
+    fake = probe(True)
+    monkeypatch.setenv("NEMESIS_LLM", value)
+    assert await finding_alerts.is_llm_enabled() is False
+    assert fake.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_with_the_llm_services_the_agents_are_probed(probe, monkeypatch):
+    fake = probe(True)
+    monkeypatch.setenv("NEMESIS_LLM", "enabled")
+    monkeypatch.setattr(finding_alerts, "_llm_status", _LlmStatus())
+    assert await finding_alerts.is_llm_enabled() is True
+    assert fake.calls == 1

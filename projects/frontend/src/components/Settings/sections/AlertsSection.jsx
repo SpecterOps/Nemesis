@@ -1,3 +1,4 @@
+import { useFeatures } from '@/hooks/useFeatures';
 import { AlertTriangle, Bell } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
@@ -17,6 +18,7 @@ const AlertsSection = () => {
 
   // Alert settings state
   // minimum_severity holds the raw <input> string while editing; it is parsed to an int on save
+  const [features] = useFeatures();
   const [alertSettings, setAlertSettings] = useState(/** @type {{alerting_enabled: boolean, minimum_severity: number | string, category_excluded: string[], category_included: string[], file_path_excluded_regex: string[], file_path_included_regex: string[], llm_triage_values_to_alert: string[]}} */ ({
     alerting_enabled: true,
     minimum_severity: 4,
@@ -268,7 +270,7 @@ const AlertsSection = () => {
             </p>
 
             <div className="space-y-4">
-              {/* Row 1: Minimum Severity and LLM Triage Values */}
+              {/* Row 1: Minimum Severity and (with the LLM services) LLM Triage Values */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
                 {/* Minimum Severity */}
                 <div>
@@ -289,59 +291,61 @@ const AlertsSection = () => {
                   />
                 </div>
 
-                {/* LLM Triage Values to Alert */}
-                <div>
-                  <div id="llm_triage_values_label" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    LLM Triage Values to Alert On
+                {/* LLM Triage Values to Alert: only with the LLM services (--llm), which do the triage */}
+                {features.llm && (
+                  <div>
+                    <div id="llm_triage_values_label" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                      LLM Triage Values to Alert On
+                    </div>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
+                      Only alert on findings the LLM triaged as one of these
+                    </p>
+                    <div className="flex flex-wrap gap-x-4 gap-y-2" role="group" aria-labelledby="llm_triage_values_label">
+                      <label className="flex items-center space-x-2">
+                        <input
+                          type="checkbox"
+                          checked={alertSettings.llm_triage_values_to_alert.includes('true_positive')}
+                          onChange={(e) => {
+                            const newValues = e.target.checked
+                              ? [...alertSettings.llm_triage_values_to_alert, 'true_positive']
+                              : alertSettings.llm_triage_values_to_alert.filter(v => v !== 'true_positive');
+                            setAlertSettings({ ...alertSettings, llm_triage_values_to_alert: newValues });
+                          }}
+                          className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
+                        />
+                        <span className="text-sm text-gray-700 dark:text-gray-300">True Positive</span>
+                      </label>
+                      <label className="flex items-center space-x-2">
+                        <input
+                          type="checkbox"
+                          checked={alertSettings.llm_triage_values_to_alert.includes('needs_review')}
+                          onChange={(e) => {
+                            const newValues = e.target.checked
+                              ? [...alertSettings.llm_triage_values_to_alert, 'needs_review']
+                              : alertSettings.llm_triage_values_to_alert.filter(v => v !== 'needs_review');
+                            setAlertSettings({ ...alertSettings, llm_triage_values_to_alert: newValues });
+                          }}
+                          className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
+                        />
+                        <span className="text-sm text-gray-700 dark:text-gray-300">Needs Review</span>
+                      </label>
+                      <label className="flex items-center space-x-2">
+                        <input
+                          type="checkbox"
+                          checked={alertSettings.llm_triage_values_to_alert.includes('false_positive')}
+                          onChange={(e) => {
+                            const newValues = e.target.checked
+                              ? [...alertSettings.llm_triage_values_to_alert, 'false_positive']
+                              : alertSettings.llm_triage_values_to_alert.filter(v => v !== 'false_positive');
+                            setAlertSettings({ ...alertSettings, llm_triage_values_to_alert: newValues });
+                          }}
+                          className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
+                        />
+                        <span className="text-sm text-gray-700 dark:text-gray-300">False Positive</span>
+                      </label>
+                    </div>
                   </div>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
-                    When LLM functionality is enabled, only alert on findings with these triage values
-                  </p>
-                  <div className="flex flex-wrap gap-x-4 gap-y-2" role="group" aria-labelledby="llm_triage_values_label">
-                    <label className="flex items-center space-x-2">
-                      <input
-                        type="checkbox"
-                        checked={alertSettings.llm_triage_values_to_alert.includes('true_positive')}
-                        onChange={(e) => {
-                          const newValues = e.target.checked
-                            ? [...alertSettings.llm_triage_values_to_alert, 'true_positive']
-                            : alertSettings.llm_triage_values_to_alert.filter(v => v !== 'true_positive');
-                          setAlertSettings({ ...alertSettings, llm_triage_values_to_alert: newValues });
-                        }}
-                        className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
-                      />
-                      <span className="text-sm text-gray-700 dark:text-gray-300">True Positive</span>
-                    </label>
-                    <label className="flex items-center space-x-2">
-                      <input
-                        type="checkbox"
-                        checked={alertSettings.llm_triage_values_to_alert.includes('needs_review')}
-                        onChange={(e) => {
-                          const newValues = e.target.checked
-                            ? [...alertSettings.llm_triage_values_to_alert, 'needs_review']
-                            : alertSettings.llm_triage_values_to_alert.filter(v => v !== 'needs_review');
-                          setAlertSettings({ ...alertSettings, llm_triage_values_to_alert: newValues });
-                        }}
-                        className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
-                      />
-                      <span className="text-sm text-gray-700 dark:text-gray-300">Needs Review</span>
-                    </label>
-                    <label className="flex items-center space-x-2">
-                      <input
-                        type="checkbox"
-                        checked={alertSettings.llm_triage_values_to_alert.includes('false_positive')}
-                        onChange={(e) => {
-                          const newValues = e.target.checked
-                            ? [...alertSettings.llm_triage_values_to_alert, 'false_positive']
-                            : alertSettings.llm_triage_values_to_alert.filter(v => v !== 'false_positive');
-                          setAlertSettings({ ...alertSettings, llm_triage_values_to_alert: newValues });
-                        }}
-                        className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
-                      />
-                      <span className="text-sm text-gray-700 dark:text-gray-300">False Positive</span>
-                    </label>
-                  </div>
-                </div>
+                )}
               </div>
 
               {/* Row 2: Category Included and Excluded */}
