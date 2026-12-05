@@ -89,11 +89,28 @@ class Order:
     def keyset(self, sort: str | None, descending: bool, cursor: str | None, *, scope: Mapping[str, Any]) -> "Keyset":
         """Validate SORT against the allowlist and CURSOR against this query. SCOPE is everything that makes the query
         what it is (tool name, filters, sort): a cursor from another query, or a malformed or altered one, is a
-        ToolError that tells the caller to start again without a cursor."""
-        name = choose_one(sort, self.keys, "sort", self.default)
+        ToolError that tells the caller to start again without a cursor.
+
+        SORT is one convention for every tool: a name sorts ascending, `-name` descending. With no SORT the tool's
+        default sort is used, in the direction DESCENDING says (the tool's default order)."""
+        name, sort_descending = split_sort(sort)
+        name = choose_one(name, self.keys, "sort", self.default)
+        if sort_descending is not None:
+            descending = sort_descending
         return Keyset(
             self.keys[name], self.tiebreak, descending, _scope_id({**scope, "sort": name, "desc": descending}), cursor
         )
+
+
+def split_sort(sort: str | None) -> tuple[str | None, bool | None]:
+    """(name, descending) from a caller's SORT: `created_at` is (created_at, False), `-created_at` is
+    (created_at, True), blank or None is (None, None): the tool's default sort in its default direction."""
+    text = (sort or "").strip()
+    if not text:
+        return None, None
+    if text.startswith("-"):
+        return text[1:].strip(), True
+    return text, False
 
 
 def _scope_id(scope: Mapping[str, Any]) -> str:

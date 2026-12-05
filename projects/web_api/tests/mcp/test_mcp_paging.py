@@ -29,7 +29,8 @@ SELECT = "SELECT fe.object_id, fe.path FROM files_enriched fe JOIN x ON x.id = f
 
 
 def keyset(sort=None, descending=True, cursor=None, scope=SCOPE):
-    return ORDER.keyset(sort, descending, cursor, scope=scope)
+    """A keyset for SORT in the direction DESCENDING says (spelled as a caller would: '-' for descending)."""
+    return ORDER.keyset(f"-{sort}" if sort and descending else sort, descending, cursor, scope=scope)
 
 
 def run(rows, ks, limit=2, where=None):
@@ -117,7 +118,7 @@ def test_paging_by_cursor_returns_each_row_exactly_once_even_with_ties():
     table = sorted(((i // 3, UUID(int=i)) for i in range(1, 11)), reverse=True)
     seen, cursor = [], None
     for _ in range(10):
-        ks = ORDER_SIZE.keyset("size", True, cursor, scope=SCOPE)
+        ks = ORDER_SIZE.keyset("-size", True, cursor, scope=SCOPE)
         where = ks.apply(Where())
         after = tuple(where.params.values())  # (size, object_id) of the cursor, if any
         rows = [r for r in table if not after or r < after]  # the 'database': strictly after, in order
@@ -375,3 +376,38 @@ def test_fetch_page_count_rows_and_group_counts_refuse_a_percent_sign_in_their_s
     with pytest.raises(ValueError, match="must not contain '%'"):
         group_counts(cur, "FROM t", Where(), ["source"], {"source": "x || '%'"})
     assert cur.executed == []
+
+
+# --- one sort convention: a name is ascending, '-name' descending, no sort is the tool's default order -------------
+
+
+@pytest.mark.parametrize(
+    ("sort", "default_descending", "column", "descending"),
+    [
+        (None, True, "fe.timestamp", True),
+        (None, False, "fe.timestamp", False),
+        ("", True, "fe.timestamp", True),
+        ("size", True, "fe.size", False),
+        ("size", False, "fe.size", False),
+        ("-size", False, "fe.size", True),
+        (" -size ", False, "fe.size", True),
+        ("-timestamp", False, "fe.timestamp", True),
+    ],
+)
+def test_sort_names_are_ascending_and_a_dash_means_descending(sort, default_descending, column, descending):
+    ks = ORDER.keyset(sort, default_descending, None, scope=SCOPE)
+    assert ks.sort.column == column and ks.descending is descending
+
+
+def test_an_unknown_sort_is_refused_with_or_without_a_dash():
+    for bad in ("nope", "-nope", "--size", "size desc"):
+        with pytest.raises(ToolError, match="Unknown sort"):
+            ORDER.keyset(bad, True, None, scope=SCOPE)
+
+
+def test_a_cursor_holds_for_one_sort_and_one_direction():
+    cursor = ORDER.keyset("-size", True, None, scope=SCOPE).cursor_for(5, U1)
+    ORDER.keyset("-size", True, cursor, scope=SCOPE).apply(Where())
+    for other in ("size", "-timestamp", None):
+        with pytest.raises(ToolError, match="Invalid cursor"):
+            ORDER.keyset(other, True, cursor, scope=SCOPE).apply(Where())

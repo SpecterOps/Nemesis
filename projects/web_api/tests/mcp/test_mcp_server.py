@@ -29,6 +29,19 @@ from web_api.mcp import policy
 from web_api.mcp.caller import CLIENT_LABEL_HEADER, current_caller
 from web_api.mcp.policy import ToolKind, ToolPolicy
 
+PHASE_1_TOOLS = {
+    "get_overview",
+    "get_reference",
+    "browse",
+    "search_files",
+    "search_content",
+    "get_file",
+    "read_file",
+    "get_enrichment",
+    "search_findings",
+    "get_finding",
+    "search_extracted_data",
+}
 READER = make_principal(Permission.FILES_READ, username="reader")
 NOBODY = make_principal(username="nobody")  # signed in, no permissions
 EVERYTHING = make_principal(*Permission, username="admin")
@@ -119,7 +132,8 @@ def test_initialize_works_for_a_signed_in_caller(client, tokens):
 
 def test_the_sessionless_2026_protocol_works_and_is_filtered_the_same_way(client, tokens):
     names = tool_names(post(client, rpc("tools/list", protocol=MODERN_PROTOCOL), tokens.issue(READER)))
-    assert names == {"get_reference", "probe"}
+    assert names == tools_for(READER)
+    assert {"get_reference", "probe"} <= names and "secret" not in names
     text, error = text_of(
         post(client, call("get_reference", {"topic": "guide"}, MODERN_PROTOCOL), tokens.issue(READER))
     )
@@ -129,18 +143,32 @@ def test_the_sessionless_2026_protocol_works_and_is_filtered_the_same_way(client
 # --- per-caller tools -----------------------------------------------------------------------------------------
 
 
+def tools_for(principal) -> set[str]:
+    """Every tool in the permission table (the real ones and this module's test tools) whose permissions the
+    principal holds."""
+    return {name for name, entry in policy.TOOLS.items() if entry.allows(principal)}
+
+
 @pytest.mark.parametrize(
-    ("principal", "expected"),
-    [
-        (NOBODY, set()),
-        (READER, {"get_reference", "probe"}),
-        (make_principal(Permission.CREDENTIALS_READ), {"secret"}),
-        (EVERYTHING, {"get_reference", "probe", "secret"}),
-    ],
+    "principal",
+    [NOBODY, READER, make_principal(Permission.CREDENTIALS_READ), EVERYTHING],
     ids=["no-permissions", "files-read", "credentials-read", "everything"],
 )
-def test_the_tool_list_holds_only_what_the_caller_may_call(client, tokens, principal, expected):
-    assert tool_names(post(client, rpc("tools/list"), tokens.issue(principal))) == expected
+def test_the_tool_list_holds_only_what_the_caller_may_call(client, tokens, test_tools, principal):
+    listed = tool_names(post(client, rpc("tools/list"), tokens.issue(principal)))
+    assert listed == tools_for(principal)
+    if principal is NOBODY:
+        assert listed == set()
+    elif principal is READER:
+        # exactly the tools whose permissions files:Read alone satisfies
+        assert listed == {n for n in PHASE_1_TOOLS if policy.TOOLS[n].permissions <= {Permission.FILES_READ}} | {
+            "probe"
+        }
+        assert "search_findings" not in listed and "get_finding" not in listed and "secret" not in listed
+    elif principal is EVERYTHING:
+        assert listed == PHASE_1_TOOLS | {"probe", "secret"}
+    else:
+        assert listed == {"secret"}
 
 
 def test_removing_any_one_permission_a_tool_needs_hides_it():
@@ -189,6 +217,15 @@ def test_no_tool_definition_has_an_output_schema_and_read_tools_say_so(client, t
         assert "outputSchema" not in tool, tool["name"]
         assert tool["annotations"]["readOnlyHint"] is True
         assert tool["annotations"]["openWorldHint"] is False
+
+
+def test_tool_definitions_carry_no_generated_parameter_titles(client, tokens):
+    tools = result(post(client, rpc("tools/list"), tokens.issue(EVERYTHING)))["tools"]
+    assert tools
+    for tool in tools:
+        schema = tool["inputSchema"]
+        assert "title" not in schema, tool["name"]
+        assert all("title" not in prop for prop in schema.get("properties", {}).values()), tool["name"]
 
 
 def test_tool_results_are_text_without_structured_content(client, tokens):

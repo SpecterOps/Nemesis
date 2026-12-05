@@ -49,9 +49,27 @@ def test_visible_tools_follow_permissions():
     assert visible_tools(both, ["get_reference", "search_findings"]) == {"get_reference", "search_findings"}
 
 
-def test_the_server_registers_get_reference_from_the_table():
+PHASE_1_TOOLS = {
+    "get_overview",
+    "get_reference",
+    "browse",
+    "search_files",
+    "search_content",
+    "get_file",
+    "read_file",
+    "get_enrichment",
+    "search_findings",
+    "get_finding",
+    "search_extracted_data",
+}
+
+
+def test_the_server_registers_exactly_the_phase_1_tools_from_the_table():
+    """A tool can't be silently dropped or added: the registered set, the table and this list all agree."""
     _app, server = build_app()
-    assert server.tools == {"get_reference": policy.TOOLS["get_reference"]}
+    assert set(server.tools) == PHASE_1_TOOLS == set(policy.TOOLS)
+    assert server.tools == {name: policy.TOOLS[name] for name in PHASE_1_TOOLS}
+    assert len(server.tools) == 11
 
 
 # --- the registration helper --------------------------------------------------------------------------------

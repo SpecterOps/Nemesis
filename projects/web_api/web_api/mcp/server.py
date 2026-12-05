@@ -92,6 +92,17 @@ def _read_annotations() -> ToolAnnotations:
     return ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
 
 
+def _without_titles(tool: dict[str, Any]) -> dict[str, Any]:
+    """TOOL with the `title` the schema generator adds to every parameter ('Agent Id') taken out of its input
+    schema: it only repeats the parameter's name, in every definition on every request."""
+    schema = tool.get("inputSchema", tool)
+    schema.pop("title", None)
+    for prop in (schema.get("properties") or {}).values():
+        if isinstance(prop, dict):
+            prop.pop("title", None)
+    return tool
+
+
 class NemesisMcp:
     """One MCP server with its route and lifespan. Build one per app: its session manager can be run only once."""
 
@@ -166,9 +177,11 @@ class NemesisMcp:
         result = await call_next(ctx)
         visible = visible_tools(_principal(), self.tools)
         if isinstance(result, dict):
-            result["tools"] = [tool for tool in result.get("tools", []) if tool.get("name") in visible]
+            result["tools"] = [_without_titles(tool) for tool in result.get("tools", []) if tool.get("name") in visible]
         elif isinstance(result, ListToolsResult):
             result.tools = [tool for tool in result.tools if tool.name in visible]
+            for tool in result.tools:
+                _without_titles(tool.input_schema)
         else:
             # A shape this code doesn't know (the middleware API is provisional): list nothing rather than everything
             return ListToolsResult(tools=[])
@@ -187,8 +200,12 @@ class NemesisMcp:
 
 def create_mcp(nemesis_url: str, resolve: Callable[[Request], Principal]) -> NemesisMcp:
     """A new server with every tool registered."""
-    from web_api.mcp.tools import orient
+    from web_api.mcp.tools import content, extracted, files, findings, orient
 
     server = NemesisMcp(nemesis_url=nemesis_url, resolve=resolve)
     orient.register(server)
+    content.register(server)
+    findings.register(server)
+    extracted.register(server)
+    files.register(server)
     return server

@@ -287,8 +287,8 @@ def test_the_tool_description_comes_from_the_registry(client, tokens):
     found = client.post(
         "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers=headers(tokens.issue(READER))
     )
-    assert tool_names(found) == {"get_reference"}
-    tool = found.json()["result"]["tools"][0]
+    assert "get_reference" in tool_names(found)
+    tool = next(t for t in found.json()["result"]["tools"] if t["name"] == "get_reference")
     assert tool["description"] == reference.tool_description()
     assert "outputSchema" not in tool
     assert set(tool["inputSchema"]["properties"]) == {"topic", "name"}

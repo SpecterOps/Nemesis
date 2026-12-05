@@ -39,22 +39,17 @@ MAX_LIMIT = 200
 
 # Shared parameter types. Descriptions are short on purpose: tool definitions are sent to the model on every request,
 # and the `guide` reference topic explains each filter once.
-Project = Annotated[str | None, Field(description="Only this project (you see only your own).", max_length=255)]
-Source = Annotated[
-    str | None, Field(description="Source (host) contains this text, case-insensitive.", max_length=1000)
-]
-AgentId = Annotated[str | None, Field(description="Only files from this agent_id.", max_length=255)]
-PathLike = Annotated[str | None, Field(description="File path contains this text, case-insensitive.", max_length=1000)]
-StartTime = Annotated[datetime | None, Field(description="Not before this time (ISO 8601; UTC if no zone).")]
-EndTime = Annotated[datetime | None, Field(description="Not after this time (ISO 8601; UTC if no zone).")]
-CreatedAfter = Annotated[
-    datetime | None, Field(description="Only rows added after this time (ISO 8601), for polling; see the guide.")
-]
-Limit = Annotated[int, Field(description=f"Rows per page (max {MAX_LIMIT}).", ge=1, le=MAX_LIMIT)]
-Cursor = Annotated[str | None, Field(description="next_cursor of the previous page.", max_length=1000)]
-GroupBy = Annotated[
-    list[str] | None, Field(description="Return counts per these columns instead of rows.", max_length=3)
-]
+Project = Annotated[str | None, Field(description="Only this project.", max_length=255)]
+Source = Annotated[str | None, Field(description="Source contains this text.", max_length=1000)]
+AgentId = Annotated[str | None, Field(description="Only this agent_id.", max_length=255)]
+PathLike = Annotated[str | None, Field(description="Path contains this text.", max_length=1000)]
+StartTime = Annotated[datetime | None, Field(description="Not before (ISO 8601).")]
+EndTime = Annotated[datetime | None, Field(description="Not after (ISO 8601).")]
+CreatedAfter = Annotated[datetime | None, Field(description="Added after (ISO 8601).")]
+Limit = Annotated[int, Field(description=f"Page size (max {MAX_LIMIT}).", ge=1, le=MAX_LIMIT)]
+Cursor = Annotated[str | None, Field(description="next_cursor of the last page.", max_length=1000)]
+GroupBy = Annotated[list[str] | None, Field(description="Count per these columns instead.", max_length=3)]
+Sort = Annotated[str | None, Field(description="Column; '-' prefix: descending.", max_length=60)]
 Detail = Annotated[str, Field(description="'summary' (default) or 'full'.")]
 
 _IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?")

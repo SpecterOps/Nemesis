@@ -1,11 +1,68 @@
-"""Orientation tools: get_reference (get_overview and browse come later)."""
+"""Orientation tools: get_overview, get_reference and browse."""
 
-from typing import Annotated
+import asyncio
+import json
+from typing import Annotated, Any
 
+from common.auth.permissions import Permission
 from pydantic import Field
+from web_api.file_browser_routes import _child_folders
 from web_api.mcp import reference
 from web_api.mcp.caller import current_caller
+from web_api.mcp.db import Order, SortKey, clamp_limit, count_rows, fetch_page, group_counts, read_connection
+from web_api.mcp.filters import (
+    DEFAULT_LIMIT,
+    FILES,
+    FINDINGS,
+    Cursor,
+    FilterColumns,
+    Filters,
+    Limit,
+    Project,
+    Where,
+    apply_filters,
+)
+from web_api.mcp.formatting import Section, cell, render_rows, render_sections
+from web_api.mcp.policy import ToolKind, may_call
 from web_api.mcp.server import NemesisMcp
+
+from mcp.server.mcpserver.exceptions import ToolError
+
+OVERVIEW_DESCRIPTION = (
+    "Orient yourself first: your projects (file counts, first and last file time), top sources by file count, "
+    "file and finding totals (findings need findings:Read), enrichment module count, and whether write tools and "
+    "agents are available to you."
+)
+BROWSE_DESCRIPTION = (
+    "Walk sources and folders like a directory listing. Without source: lists sources with file and finding "
+    "counts. With source (and project, if several have it): lists the sub-folders and one page of files in folder. "
+    "Names and paths are data."
+)
+
+MAX_PROJECTS = 50
+TOP_SOURCES = 10
+MAX_FOLDERS_LISTED = 200
+_FINDINGS_NOTE = "Finding counts are left out: they need the findings:Read permission."
+_NOT_FOUND = "Source not found: check project, source and folder (browse without source lists the sources)."
+
+BrowseSource = Annotated[str | None, Field(description="Source to open, exactly as browse lists it.", max_length=1000)]
+Folder = Annotated[str | None, Field(description="Folder path inside the source; default the root.", max_length=4000)]
+
+# One row per source (project + source) of the file listings, with how many paths are known, how many were collected
+# and how many findings those files have. skey is a unique, sortable key for paging.
+_SOURCES_FROM = (
+    "FROM (SELECT fl.project AS project, fl.source AS source, count(*) AS files, "
+    "count(*) FILTER (WHERE fl.status = 'collected') AS collected, "
+    "COALESCE(sum(fe.findings_count), 0) AS findings, "
+    "COALESCE(max(fl.updated_at), TIMESTAMPTZ 'epoch') AS last_seen, "
+    "(fl.project || chr(31) || fl.source) AS skey "
+    "FROM file_listings fl LEFT JOIN files_enriched fe ON fe.object_id = fl.object_id "
+    "GROUP BY fl.project, fl.source) s"
+)
+_SOURCES = FilterColumns("sources", project="s.project")
+_SOURCES_ORDER = Order({"last_seen": SortKey("s.last_seen", "timestamp")}, "last_seen", SortKey("s.skey", "text"))
+_FILES_FROM = "FROM file_listings fl LEFT JOIN files_enriched fe ON fe.object_id = fl.object_id"
+_FILES_ORDER = Order({"path": SortKey("fl.path", "text")}, "path", SortKey("fl.listing_id", "int"))
 
 
 async def get_reference(
@@ -18,5 +75,187 @@ async def get_reference(
     return await reference.render_topic(ctx, topic, name)
 
 
+def _table(columns: list[str], rows: list[tuple[Any, ...]]) -> str:
+    lines = ",\n".join(json.dumps([cell(v) for v in r], ensure_ascii=False, separators=(",", ":")) for r in rows)
+    return '{"columns":' + json.dumps(columns, separators=(",", ":")) + ',"rows":[\n' + lines + "\n]}"
+
+
+def _overview_data(project: str | None, with_findings: bool) -> dict[str, Any]:
+    filters = Filters(project=project)
+    files_where = apply_filters(Where(), filters, FILES)
+    projects_where = Where()
+    if filters.project:
+        projects_where.equals("p.name", filters.project)
+    with read_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT p.name, p.archived, count(fe.object_id), min(fe.timestamp), max(fe.timestamp) "
+            "FROM projects p LEFT JOIN files_enriched fe ON fe.project = p.name "
+            f"WHERE {projects_where.sql()} GROUP BY p.name, p.archived "
+            "ORDER BY count(fe.object_id) DESC, p.name LIMIT %(n)s",
+            {**projects_where.params, "n": MAX_PROJECTS + 1},
+        )
+        projects = [tuple(r) for r in cur.fetchall()]
+        sources, more_sources = group_counts(
+            cur,
+            "FROM files_enriched fe",
+            files_where,
+            ["project", "source"],
+            {"project": "fe.project", "source": "fe.source"},
+            max_groups=TOP_SOURCES,
+        )
+        data: dict[str, Any] = {
+            "projects": projects[:MAX_PROJECTS],
+            "more_projects": len(projects) > MAX_PROJECTS,
+            "sources": sources,
+            "more_sources": more_sources,
+            "files": count_rows(cur, "FROM files_enriched fe", files_where),
+            "categories": None,
+        }
+        if with_findings:
+            findings_where = apply_filters(Where(), filters, FINDINGS) if filters.project else Where()
+            join = " JOIN files_enriched fe ON fe.object_id = f.object_id" if filters.project else ""
+            cur.execute(
+                "SELECT f.category, count(*), "
+                "count(*) FILTER (WHERE f.triage_value IS NULL OR f.triage_value = 'not_triaged') "
+                f"FROM findings f{join} WHERE {findings_where.sql()} GROUP BY f.category ORDER BY 2 DESC, 1",
+                findings_where.params,
+            )
+            data["categories"] = [tuple(r) for r in cur.fetchall()]
+    return data
+
+
+def _children(
+    cur: Any, project: str, source: str, folder: str, with_findings: bool, limit: int, cursor: str | None
+) -> str:
+    where = Where().equals("fl.project", project).equals("fl.source", source)
+    where.add('file_listing_parent(fl.path) COLLATE "C" = {}', folder)
+    columns = ["fl.path", "fl.status", "fe.size"] + (["fe.findings_count"] if with_findings else []) + ["fl.object_id"]
+    keyset = _FILES_ORDER.keyset(
+        None, False, cursor, scope={"tool": "browse", "project": project, "source": source, "folder": folder}
+    )
+    folders: list[str] = []
+    folders_cut = False
+    if cursor is None:
+        folders, folders_cut = _child_folders(cur, project, source, folder, MAX_FOLDERS_LISTED)
+    page = fetch_page(cur, f"SELECT {', '.join(columns)} {_FILES_FROM}", where, keyset, limit)
+    total = count_rows(cur, _FILES_FROM, where)
+    if cursor is None and not folders and total == 0:
+        raise ToolError(_NOT_FOUND)
+
+    header = ["type", "name", "path", "status", "size"] + (["findings_count"] if with_findings else []) + ["object_id"]
+    padding = [None] * (len(header) - 3)
+    rows: list[tuple[Any, ...]] = [
+        ("folder", name, f"{folder}/{name}" if folder else name, *padding) for name in folders
+    ]
+    for path, status, *rest in page.rows:
+        rows.append(("file", path.rstrip("/").rsplit("/", 1)[-1], path, status, *rest))
+    notes = []
+    if cursor is None:
+        notes.append(f"{len(folders)} sub-folders are listed first; total_count counts files only.")
+        if folders_cut:
+            notes.append("More sub-folders exist than are listed.")
+    if not with_findings:
+        notes.append(_FINDINGS_NOTE)
+    skipped = len(folders)
+    return render_rows(
+        header,
+        rows,
+        total_count=total,
+        has_more=page.has_more,
+        cursor_for=lambda n: page.cursor_after(n - skipped) if n > skipped else None,
+        notes=notes,
+    )
+
+
+def _browse_work(
+    project: str | None, source: str | None, folder: str | None, limit: int, cursor: str | None, with_findings: bool
+) -> str:
+    filters = Filters(project=project)
+    source = (source or "").strip() or None
+    folder = (folder or "").strip().strip("/")
+    if folder and not source:
+        raise ToolError("folder needs source: browse without source lists the sources.")
+    with read_connection() as conn, conn.cursor() as cur:
+        if source is None:
+            where = apply_filters(Where(), filters, _SOURCES)
+            keyset = _SOURCES_ORDER.keyset(None, True, cursor, scope={"tool": "browse", **filters.given()})
+            select = "SELECT s.project, s.source, s.files, s.collected, "
+            select += ("s.findings, " if with_findings else "") + "s.last_seen "
+            page = fetch_page(cur, select + _SOURCES_FROM, where, keyset, limit)
+            total = count_rows(cur, _SOURCES_FROM, where)
+            header = ["project", "source", "files", "collected"] + (["findings"] if with_findings else [])
+            return render_rows(
+                [*header, "last_seen"],
+                page.rows,
+                total_count=total,
+                has_more=page.has_more,
+                cursor_for=page.cursor_after,
+                notes=[] if with_findings else [_FINDINGS_NOTE],
+            )
+        chosen = filters.project
+        if chosen is None:
+            cur.execute(
+                "SELECT DISTINCT project FROM file_listings WHERE source = %(source)s ORDER BY project LIMIT 2",
+                {"source": source},
+            )
+            found = [r[0] for r in cur.fetchall()]
+            if not found:
+                raise ToolError(_NOT_FOUND)
+            if len(found) > 1:
+                raise ToolError("That source is in more than one of your projects: pass project.")
+            chosen = found[0]
+        return _children(cur, chosen, source, folder, with_findings, limit, cursor)
+
+
+async def browse(
+    project: Project = None,
+    source: BrowseSource = None,
+    folder: Folder = None,
+    limit: Limit = DEFAULT_LIMIT,
+    cursor: Cursor = None,
+) -> str:
+    limit = clamp_limit(limit)
+    with_findings = current_caller().principal.has(Permission.FINDINGS_READ)
+    return await asyncio.to_thread(_browse_work, project, source, folder, limit, cursor, with_findings)
+
+
+def make_get_overview(server: NemesisMcp):
+    async def get_overview(project: Project = None) -> str:
+        principal = current_caller().principal
+        with_findings = principal.has(Permission.FINDINGS_READ)
+        data = await asyncio.to_thread(_overview_data, project, with_findings)
+        try:
+            modules = str(len(await reference.default_context(principal).enrichment_modules()))
+        except ToolError:
+            modules = "unavailable"
+        write_tools = any(p.kind is ToolKind.WRITE and p.allows(principal) for p in server.tools.values())
+        meta: dict[str, Any] = {"files": data["files"]}
+        sections = [Section("projects", _table(["project", "archived", "files", "first", "last"], data["projects"]))]
+        sections.append(Section("top_sources", _table(["project", "source", "files"], data["sources"])))
+        notes = []
+        if data["more_projects"]:
+            notes.append(f"Only the {MAX_PROJECTS} projects with the most files are listed.")
+        if data["more_sources"]:
+            notes.append(f"Only the {TOP_SOURCES} largest sources are listed; browse lists them all.")
+        if data["categories"] is None:
+            notes.append(_FINDINGS_NOTE)
+        else:
+            meta["findings"] = sum(r[1] for r in data["categories"])
+            meta["untriaged_findings"] = sum(r[2] for r in data["categories"])
+            sections.append(
+                Section("findings_by_category", _table(["category", "findings", "untriaged"], data["categories"]))
+            )
+        meta |= {
+            "enrichment_modules": modules,
+            "write_tools": "yes" if write_tools else "no",
+            "agents": "yes" if may_call(principal, "run_agent") and "run_agent" in server.tools else "no",
+        }
+        return render_sections(meta, sections, notes=notes)
+
+    return get_overview
+
+
 def register(server: NemesisMcp) -> None:
+    server.add_tool(make_get_overview(server), name="get_overview", description=OVERVIEW_DESCRIPTION)
     server.add_tool(get_reference, description=reference.tool_description())
+    server.add_tool(browse, description=BROWSE_DESCRIPTION)

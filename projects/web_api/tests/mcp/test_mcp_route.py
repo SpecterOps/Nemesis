@@ -13,6 +13,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from mcp_helpers import Tokens, call, headers, rpc, text_of, tool_names
 from starlette.routing import Route
+from web_api.mcp import policy
 from web_api.mcp.caller import McpAuth
 from web_api.mcp.server import MCP_PATH, create_mcp
 from web_api.settings import get_settings
@@ -77,7 +78,7 @@ def live(monkeypatch, mock_storage):
 def test_the_route_answers_without_a_redirect_under_root_path(live, path):
     client, tokens = live
     response = client.post(path, json=rpc("tools/list"), headers=headers(tokens.issue(ADMIN)), follow_redirects=False)
-    assert tool_names(response) == {"get_reference"}
+    assert tool_names(response) == set(policy.TOOLS)
 
 
 def test_a_tool_call_through_the_real_app(live):
@@ -95,7 +96,7 @@ def test_a_caller_without_files_read_sees_no_tools_through_the_real_app(live):
         client.post(
             "/mcp", json=rpc("tools/list"), headers=headers(tokens.issue(make_principal(Permission.FILES_READ)))
         )
-    ) == {"get_reference"}
+    ) == {name for name, entry in policy.TOOLS.items() if entry.permissions <= {Permission.FILES_READ}}
 
 
 def test_a_dns_rebinding_request_is_refused(live):
