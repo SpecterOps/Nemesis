@@ -24,6 +24,12 @@ spec:
           - POSTGRES_PORT
           - POSTGRES_DB
           - POSTGRES_PARAMETERS
+  # Service invocation of document-conversion is refused unless the caller's certificate (Sentry, mTLS) names one of these
+  # app IDs (k8s/helm/nemesis/templates/_helpers.tpl nemesis.daprInvokeCallers lists the same). Workflow and
+  # actor calls are not affected.
+  accessControl:
+    defaultAction: deny
+    trustDomain: public
   # Workflow activities and timers are driven in the sidecar instead of through scheduler reminders.
   # Don't set scheduler-enforced limits (globalMaxConcurrent*, workflowConcurrencyLimits, activityConcurrencyLimits):
   # Dapr turns the fast path off when any is set. Per-host limits live in the Python SDK

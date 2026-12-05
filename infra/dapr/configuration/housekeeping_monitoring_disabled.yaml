@@ -24,6 +24,17 @@ spec:
           - POSTGRES_PORT
           - POSTGRES_DB
           - POSTGRES_PARAMETERS
+  # Service invocation of housekeeping is refused unless the caller's certificate (Sentry, mTLS) names one of these
+  # app IDs (k8s/helm/nemesis/templates/_helpers.tpl nemesis.daprInvokeCallers lists the same). Workflow and
+  # actor calls are not affected.
+  accessControl:
+    defaultAction: deny
+    trustDomain: public
+    policies:
+      - appId: web-api
+        defaultAction: allow
+        trustDomain: public
+        namespace: default
   metric:
     enabled: true
     http:

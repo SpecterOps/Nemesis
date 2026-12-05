@@ -156,7 +156,7 @@ expected = [
     ("hasura", "alerting", 8080), ("hasura", "agents", 8080),
     # Dapr service invocation (internal gRPC)
     ("file-enrichment", "web-api", 50002), ("housekeeping", "web-api", 50002), ("alerting", "web-api", 50002),
-    ("agents", "web-api", 50002), ("agents", "alerting", 50002), ("agents", "file-enrichment", 50002),
+    ("agents", "web-api", 50002), ("agents", "alerting", 50002),
     ("gotenberg", "web-api", 50002), ("gotenberg", "file-enrichment", 50002),
     ("gotenberg", "document-conversion", 50002), ("gotenberg", "agents", 50002),
     ("file-enrichment", "file-enrichment", 50002), ("document-conversion", "document-conversion", 50002),
@@ -177,7 +177,7 @@ forbidden = [
     ("pgbouncer", "gotenberg", 5432), ("rabbitmq", "gotenberg", 5672),
     ("seaweedfs", "gotenberg", 8333), ("seaweedfs", "loki", 8333), ("seaweedfs", "web-api", 9333), ("seaweedfs", "web-api", 8080),
     ("seaweedfs", "web-api", 8888), ("hasura", "file-enrichment", 8080), ("hasura", "gotenberg", 8080),
-    ("web-api", "gotenberg", 50002),
+    ("web-api", "gotenberg", 50002), ("agents", "file-enrichment", 50002), ("web-api", "document-conversion", 50002),
     ("file-enrichment", "web-api", 8001), ("litellm", "file-enrichment", 4000), ("postgres", TRAEFIK, 5432),
 ]
 for target, src, port in forbidden:

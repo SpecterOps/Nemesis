@@ -19,6 +19,17 @@ spec:
         defaultAccess: deny
         allowedSecrets:
           - HASURA_ADMIN_SECRET
+  # Service invocation of alerting is refused unless the caller's certificate (Sentry, mTLS) names one of these
+  # app IDs (k8s/helm/nemesis/templates/_helpers.tpl nemesis.daprInvokeCallers lists the same). Workflow and
+  # actor calls are not affected.
+  accessControl:
+    defaultAction: deny
+    trustDomain: public
+    policies:
+      - appId: web-api
+        defaultAction: allow
+        trustDomain: public
+        namespace: default
   metric:
     enabled: true
     http:

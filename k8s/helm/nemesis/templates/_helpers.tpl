@@ -585,6 +585,49 @@ secrets:
       defaultAccess: deny
 {{- end }}
 
+{{/*
+Dapr service invocation: callee app ID -> the app IDs that may call it, as JSON (grep /v1.0/invoke/ in projects/).
+Each callee's Configuration denies every other caller (nemesis.daprAccessControl), and its sidecar's NetworkPolicy
+admits only these on the internal gRPC port. Compose's infra/dapr/configuration/ files list the same.
+*/}}
+{{- define "nemesis.daprInvokeCallers" -}}
+{{- dict
+  "web-api" (list)
+  "file-enrichment" (list "web-api")
+  "document-conversion" (list)
+  "titus-scanner" (list)
+  "dotnet-service" (list)
+  "decompiler-service" (list "web-api")
+  "alerting" (list "web-api")
+  "housekeeping" (list "web-api")
+  "gotenberg" (list "web-api" "file-enrichment" "document-conversion" "agents")
+  "agents" (list "web-api" "alerting") | toJson -}}
+{{- end }}
+
+{{/*
+A Dapr Configuration's access control: service invocation of the app is refused unless the caller's certificate
+(Sentry, mTLS) names an app ID in nemesis.daprInvokeCallers. Workflow and actor calls are not affected. A
+Configuration shared by several apps (dapr-config: titus-scanner, dotnet-service) takes the callers of all of them.
+Usage: under a Configuration's spec, {{- include "nemesis.daprAccessControl" (dict "context" . "apps" (list "web-api")) | nindent 2 }}
+*/}}
+{{- define "nemesis.daprAccessControl" -}}
+{{- $callers := include "nemesis.daprInvokeCallers" .context | fromJson -}}
+{{- $allowed := list -}}
+{{- range .apps }}{{ $allowed = concat $allowed (index $callers .) }}{{ end -}}
+accessControl:
+  defaultAction: deny
+  trustDomain: public
+  {{- with $allowed | uniq | sortAlpha }}
+  policies:
+    {{- range . }}
+    - appId: {{ . }}
+      defaultAction: allow
+      trustDomain: public
+      namespace: {{ include "nemesis.namespace" $.context }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+
 {{/* Secrets the shared libraries read through Dapr: Postgres (common.db). The S3 keys are in each app's environment */}}
 {{- define "nemesis.daprDbSecrets" -}}
 {{- list "POSTGRES_USER" "POSTGRES_PASSWORD" "POSTGRES_HOST" "POSTGRES_PORT" "POSTGRES_DB" "POSTGRES_PARAMETERS" | toJson -}}

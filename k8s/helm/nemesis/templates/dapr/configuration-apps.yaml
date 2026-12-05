@@ -12,6 +12,7 @@ metadata:
     {{- include "nemesis.labels" . | nindent 4 }}
 spec:
   {{- include "nemesis.daprSecretsApiScopes" (concat (include "nemesis.daprDbSecrets" . | fromJsonArray) (list "RABBITMQ_USER" "RABBITMQ_PASSWORD")) | nindent 2 }}
+  {{- include "nemesis.daprAccessControl" (dict "context" . "apps" (list "web-api")) | nindent 2 }}
   metric:
     enabled: true
     http:
@@ -36,6 +37,7 @@ metadata:
     {{- include "nemesis.labels" . | nindent 4 }}
 spec:
   {{- include "nemesis.daprSecretsApiScopes" (list "HASURA_ADMIN_SECRET") | nindent 2 }}
+  {{- include "nemesis.daprAccessControl" (dict "context" . "apps" (list "alerting")) | nindent 2 }}
   metric:
     enabled: true
     http:
@@ -60,6 +62,7 @@ metadata:
     {{- include "nemesis.labels" . | nindent 4 }}
 spec:
   {{- include "nemesis.daprSecretsApiScopes" (include "nemesis.daprDbSecrets" . | fromJsonArray) | nindent 2 }}
+  {{- include "nemesis.daprAccessControl" (dict "context" . "apps" (list "housekeeping")) | nindent 2 }}
   metric:
     enabled: true
     http:
@@ -84,6 +87,7 @@ metadata:
     {{- include "nemesis.labels" . | nindent 4 }}
 spec:
   {{- include "nemesis.daprSecretsApiScopes" (include "nemesis.daprDbSecrets" . | fromJsonArray) | nindent 2 }}
+  {{- include "nemesis.daprAccessControl" (dict "context" . "apps" (list "decompiler-service")) | nindent 2 }}
   metric:
     enabled: true
     http:

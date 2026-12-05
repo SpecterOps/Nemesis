@@ -30,7 +30,18 @@ asks for. `nemesis start` (or `tools/nemesis-ctl.sh start`) makes the certificat
 `infra/dapr/pki/` for each deployment (see its README), and each sidecar mounts only its own token. A container on
 `internal` can't call a sidecar without a certificate, and one sidecar can't pass itself off as another app.
 
-Dapr's access checks rely on that identity. The workflow access policy (`infra/dapr/components/workflow_access.yaml`;
+Dapr's access checks rely on that identity. Each app's Dapr configuration lets only its callers invoke it, and its
+sidecar refuses every other caller's certificate:
+
+| App | May be invoked by |
+| --- | --- |
+| file-enrichment, decompiler-service, alerting, housekeeping | web-api |
+| agents | web-api, alerting |
+| gotenberg | web-api, file-enrichment, document-conversion, agents |
+| web-api, document-conversion, titus-scanner, dotnet-service | no app |
+
+(`infra/dapr/configuration/`; Helm builds its configurations and the sidecars' NetworkPolicies from one list,
+`nemesis.daprInvokeCallers`.) The workflow access policy (`infra/dapr/components/workflow_access.yaml`;
 Helm: `templates/dapr/workflow-access-policy.yaml`) lets no app start, read, signal, terminate, purge or rerun
 another app's workflows or schedule its activities; each app runs and manages only its own.
 

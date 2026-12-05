@@ -31,17 +31,7 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
 {{- if $llm }}{{ $hasuraClients = append $hasuraClients "agents" }}{{ end }}
 {{- $prom := ternary (list "prometheus") (list) $mon }}
 {{- /* Dapr service invocation: callee -> callers (each app also reaches its own replicas for workflow actors) */ -}}
-{{- $invoke := dict
-  "web-api" (list)
-  "file-enrichment" (list "web-api")
-  "document-conversion" (list)
-  "titus-scanner" (list)
-  "dotnet-service" (list)
-  "decompiler-service" (list "web-api")
-  "alerting" (list "web-api")
-  "housekeeping" (list "web-api")
-  "gotenberg" (list "web-api" "file-enrichment" "document-conversion" "agents")
-  "agents" (list "web-api" "alerting" "file-enrichment") }}
+{{- $invoke := include "nemesis.daprInvokeCallers" . | fromJson }}
 
 {{- $matrix := list
   (dict "name" "frontend" "rules" (list

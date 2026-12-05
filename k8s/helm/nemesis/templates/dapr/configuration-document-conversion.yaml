@@ -8,6 +8,7 @@ metadata:
 spec:
   # The secrets API refuses every secret but these (components still resolve their own secretKeyRefs)
   {{- include "nemesis.daprSecretsApiScopes" (include "nemesis.daprDbSecrets" . | fromJsonArray) | nindent 2 }}
+  {{- include "nemesis.daprAccessControl" (dict "context" . "apps" (list "document-conversion")) | nindent 2 }}
   # Workflow activities and timers are driven in the sidecar instead of through scheduler reminders.
   # Don't set scheduler-enforced limits (globalMaxConcurrent*, workflowConcurrencyLimits, activityConcurrencyLimits):
   # Dapr turns the fast path off when any is set. Per-host limits live in the Python SDK

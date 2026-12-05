@@ -143,6 +143,12 @@ ALLOWED = {
     "decompiler-service": PG,
     "gotenberg": set(),
 }
+# Who may invoke each app through Dapr (grep /v1.0/invoke/ in projects/); compose's configurations list the same
+CALLERS = {
+    "web-api": set(), "document-conversion": set(), "titus-scanner": set(), "dotnet-service": set(),
+    "file-enrichment": {"web-api"}, "decompiler-service": {"web-api"}, "alerting": {"web-api"}, "housekeeping": {"web-api"},
+    "agents": {"web-api", "alerting"}, "gotenberg": {"web-api", "file-enrichment", "document-conversion", "agents"},
+}
 for name, objs in (("full", full), ("minimal", docs("minimal.yaml"))):
     dapr_pods = [d for d in pods(objs) if annotations(d).get("dapr.io/enabled") == "true"]
     app_ids = {annotations(d)["dapr.io/app-id"] for d in dapr_pods}
@@ -177,6 +183,14 @@ for name, objs in (("full", full), ("minimal", docs("minimal.yaml"))):
               set(store.get("allowedSecrets") or []) == ALLOWED[app])
         check(f"{name}/{app}: built-in Kubernetes secret store denied",
               scopes.get("kubernetes", {}).get("defaultAccess") == "deny")
+        acl = config["spec"].get("accessControl") or {}
+        policies = acl.get("policies") or []
+        shared = {a for a, c in (("titus-scanner", "dapr-config"), ("dotnet-service", "dapr-config")) if c == ann["dapr.io/config"]}
+        expected_callers = set().union(*(CALLERS[a] for a in shared | {app}))
+        check(f"{name}/{app}: service invocation denied by default", (acl.get("defaultAction"), acl.get("trustDomain")) == ("deny", "public"))
+        check(f"{name}/{app}: only its callers may invoke it",
+              {p["appId"] for p in policies} == expected_callers
+              and all((p["defaultAction"], p["trustDomain"], p["namespace"]) == ("allow", "public", "nemesis") for p in policies))
     readers = {
         annotations(d)["dapr.io/app-id"] for d in dapr_pods
         if "HASURA_ADMIN_SECRET" in (configs[annotations(d)["dapr.io/config"]]["spec"]["secrets"]["scopes"][0].get("allowedSecrets") or [])

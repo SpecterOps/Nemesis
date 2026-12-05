@@ -118,6 +118,56 @@ def test_sidecar_secrets_api_is_scoped(name):
         assert set(store.get("allowedSecrets") or []) == ALLOWED_SECRETS[app_id], f
 
 
+# Who may invoke each app through Dapr (its sidecar refuses every other caller's certificate)
+INVOKE_CALLERS = {
+    "web-api": set(),
+    "file-enrichment": {"web-api"},
+    "document-conversion": set(),
+    "titus-scanner": set(),
+    "dotnet-service": set(),
+    "decompiler-service": {"web-api"},
+    "alerting": {"web-api"},
+    "housekeeping": {"web-api"},
+    "gotenberg": {"web-api", "file-enrichment", "document-conversion", "agents"},
+    "agents": {"web-api", "alerting"},
+}
+
+
+@pytest.mark.parametrize("name", sorted(_sidecars()) if COMPOSE.is_file() else [])
+def test_sidecar_admits_only_its_callers(name):
+    """Service invocation is denied unless the caller's certificate names one of the app's callers."""
+    svc = _sidecars()[name]
+    app_id = _flag(svc["command"], "--app-id")
+    for f in _config_files(svc):
+        acl = yaml.safe_load(f.read_text())["spec"]["accessControl"]
+        assert (acl["defaultAction"], acl["trustDomain"]) == ("deny", "public"), f
+        policies = acl.get("policies") or []
+        assert {p["appId"] for p in policies} == INVOKE_CALLERS[app_id], f
+        for policy in policies:
+            assert (policy["defaultAction"], policy["trustDomain"], policy["namespace"]) == ("allow", "public", "default")
+
+
+def test_the_invoke_callers_match_the_code_and_helm():
+    """Every /v1.0/invoke/<app>/ call in a service's code is allowed, and Helm lists the same callers (its
+    Configurations and NetworkPolicies use nemesis.daprInvokeCallers)."""
+    projects = {"web_api": "web-api", "file_enrichment": "file-enrichment", "document_conversion": "document-conversion",
+                "agents": "agents", "alerting": "alerting", "housekeeping": "housekeeping",
+                "decompiler_service": "decompiler-service"}  # fmt: skip
+    calls = set()
+    for project, caller in projects.items():
+        for path in (REPO / "projects" / project / project).rglob("*.py"):
+            for callee in re.findall(r"/v1\.0/invoke/([a-z-]+)/", path.read_text()):
+                calls.add((caller, callee))
+    allowed = {(caller, callee) for callee, callers in INVOKE_CALLERS.items() for caller in callers}
+    assert calls and calls <= allowed, calls - allowed
+    assert calls == allowed, f"allowed but never called: {allowed - calls}"
+    helpers = (REPO / "k8s/helm/nemesis/templates/_helpers.tpl").read_text()
+    body = helpers[helpers.index('define "nemesis.daprInvokeCallers"') :]
+    body = body[: body.index("{{- end }}")]
+    helm = {m[0]: set(re.findall(r'"([a-z-]+)"', m[1])) for m in re.findall(r'"([a-z-]+)" \(list([^)]*)\)', body)}
+    assert helm == INVOKE_CALLERS
+
+
 def test_only_alerting_and_agents_may_read_the_hasura_admin_secret():
     readers = {app for app, allowed in ALLOWED_SECRETS.items() if "HASURA_ADMIN_SECRET" in allowed}
     assert readers == {"alerting", "agents"}
