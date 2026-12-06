@@ -37,12 +37,14 @@ spec:
         {{- include "nemesis.selectorLabels" (dict "name" "postgres" "context" .) | nindent 8 }}
       annotations:
         dapr.io/enabled: "false"
+        checksum/postgres-init: {{ include (print $.Template.BasePath "/configmap-postgres-init.yaml") . | sha256sum }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
       automountServiceAccountToken: false
       containers:
         - name: postgres
           image: "{{ .Values.postgres.image.repository }}:{{ .Values.postgres.image.tag }}"
+          command: ["bash", "/docker-entrypoint-initdb.d/startup/entrypoint.sh"]
           args:
             - "-c"
             - "max_connections={{ .Values.postgres.args.maxConnections }}"
@@ -98,6 +100,8 @@ spec:
             exec:
               command:
                 - pg_isready
+                - -h
+                - "127.0.0.1"
                 - -U
                 - {{ .Values.credentials.postgres.user | quote }}
                 - -d
@@ -123,6 +127,12 @@ spec:
         - name: init-scripts
           configMap:
             name: postgres-init
+            items:
+              - {key: 01-schema.sql, path: 01-schema.sql}
+              - {key: 02-seed.sql, path: 02-seed.sql}
+              - {key: 03-chatbot-password.sh, path: 03-chatbot-password.sh}
+              - {key: 04-api-password.sh, path: 04-api-password.sh}
+              - {key: postgres-start.sh, path: startup/entrypoint.sh}
         - name: dshm
           emptyDir:
             medium: Memory

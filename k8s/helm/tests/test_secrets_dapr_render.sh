@@ -116,6 +116,13 @@ init = find(full, "ConfigMap", "postgres-init")["data"]
 check("postgres init sets the chatbot password from the environment",
       init["03-chatbot-password.sh"] == (repo / "infra/postgres/03-chatbot-password.sh").read_text().rstrip("\n"))
 check("schema has no hardcoded chatbot password", "chatbot_readonly WITH PASSWORD" not in init["01-schema.sql"])
+check("postgres upgrade entrypoint matches Compose",
+      init["postgres-start.sh"] == (repo / "infra/postgres/startup/entrypoint.sh").read_text().rstrip("\n"))
+pg_pod = find(full, "Deployment", "postgres")["spec"]["template"]
+pg_container = next(c for c in pg_pod["spec"]["containers"] if c["name"] == "postgres")
+check("postgres runs the upgrade before becoming reachable on TCP",
+      pg_container["command"] == ["bash", "/docker-entrypoint-initdb.d/startup/entrypoint.sh"]
+      and "127.0.0.1" in pg_container["readinessProbe"]["exec"]["command"])
 
 explicit = docs("explicit.yaml")
 ex = find(explicit, "Secret", "nemesis-secrets")["stringData"]
