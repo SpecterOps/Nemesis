@@ -45,12 +45,15 @@ Upload files or directories to Nemesis for processing.
 - `-w, --workers`: Number of concurrent upload threads (default: 10)
 - `-j, --project`: Project to submit to (required): it must exist in Nemesis and the token must reach it
 - `-t, --token`: Nemesis API token (required; read from `NEMESIS_API_TOKEN`)
+- `-f, --file`: Submit one file instead of PATHS (works with `--container`)
 - `--agent-id`: Agent identifier for tracking uploads
 
 ### monitor
 Monitor a directory for new files and automatically submit them to Nemesis.
 
 **Key options:**
+- `-j, --project`: Project to submit to (required), checked once before monitoring starts
+- `-s, --source`: Where the files come from (e.g. `host://WS01`)
 - `--only-monitor`: Skip existing files, only watch for new ones
 - `-w, --workers`: Number of threads for initial submission
 
@@ -99,7 +102,7 @@ nemesis init                                   # ~/.local/share/nemesis (mode 07
 nemesis init --project-dir /opt/nemesis        # or anywhere else (also $NEMESIS_PROJECT_DIR)
 nemesis start prod --monitoring --llm          # the secrets (.env) and TLS certificate are generated on first start
 nemesis config show --secrets                  # the settings, and the generated password of the first administrator
-                                               # (NEMESIS_USER / NEMESIS_PASSWORD: sign in with it, then add users and projects under Access)
+                                               # (NEMESIS_USER / NEMESIS_PASSWORD: sign in with it, then add users and projects under Settings > Accounts and Settings > Projects)
 ```
 
 In a deployment:

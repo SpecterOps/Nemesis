@@ -19,7 +19,7 @@ from pathlib import Path
 
 import click
 from nemesis_cli.log import setup_logging
-from nemesis_cli.submit import UNKNOWN_SOURCE_WARNING, submit_files
+from nemesis_cli.submit import UNKNOWN_SOURCE_WARNING, SubmissionRefused, preflight_access, submit_files
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
@@ -168,6 +168,8 @@ class NewFileHandler(FileSystemEventHandler):
         self.tracker = FileStabilityTracker(quiet_period=quiet_period, clock=clock)
         self._uploads: queue.Queue[Path | None] = queue.Queue()
         self._stop = threading.Event()
+        # Set when Nemesis refuses the token or project: monitoring stops, as every later file would be refused too
+        self.refused = threading.Event()
         self._threads: list[threading.Thread] = []
 
     # --- watchdog callbacks: never block here --------------------------------------------------------------
@@ -212,6 +214,8 @@ class NewFileHandler(FileSystemEventHandler):
 
     def submit_path(self, file_path: Path) -> bool:
         """Submit one complete file; errors are logged and never propagate."""
+        if self.refused.is_set():
+            return False
         self.logger.info(f"Submitting completed file: {file_path}")
         try:
             ok = submit_files(
@@ -227,6 +231,10 @@ class NewFileHandler(FileSystemEventHandler):
                 verify_ssl=self.verify_ssl,
                 ca_file=self.ca_file,
             )
+        except SubmissionRefused as e:
+            self.logger.error(str(e))  # noqa: TRY400  # the message says what to do; no traceback
+            self.refused.set()
+            ok = False
         except Exception as e:
             self.logger.exception(f"Failed to submit file {file_path}: {e}")
             ok = False
@@ -303,6 +311,14 @@ def monitor_main(
             logger.error(f"Path is not a directory: {folder_path}")
             sys.exit(1)
 
+        # Check the token and project once, rather than failing every file the same way
+        try:
+            if not preflight_access(host, token, project, verify_ssl, ca_file):
+                sys.exit(1)
+        except SubmissionRefused as e:
+            logger.error(str(e))  # noqa: TRY400  # the message says what to do; no traceback
+            sys.exit(1)
+
         logger.info(f"Monitoring folder: {folder_path}")
 
         # Set up the watcher before submitting existing files so files written meanwhile are not missed.
@@ -326,27 +342,32 @@ def monitor_main(
             # Submit existing files if not in only-monitor mode
             if not only_monitor:
                 logger.info("Submitting existing files...")
-                success = submit_files(
-                    paths=[folder_path],
-                    host=host,
-                    recursive=True,  # Process subdirectories recursively
-                    workers=workers,
-                    token=token,
-                    project=project,
-                    agent_id=agent_id,
-                    container=container,
-                    source=source,
-                    verify_ssl=verify_ssl,
-                    ca_file=ca_file,
-                )
-
-                if not success:
-                    logger.error("Failed to submit existing files.")
+                try:
+                    success = submit_files(
+                        paths=[folder_path],
+                        host=host,
+                        recursive=True,  # Process subdirectories recursively
+                        workers=workers,
+                        token=token,
+                        project=project,
+                        agent_id=agent_id,
+                        container=container,
+                        source=source,
+                        verify_ssl=verify_ssl,
+                        ca_file=ca_file,
+                    )
+                except SubmissionRefused as e:
+                    logger.error(str(e))  # noqa: TRY400  # the message says what to do; no traceback
+                    event_handler.refused.set()
+                else:
+                    if not success:
+                        logger.error("Failed to submit existing files.")
             else:
                 logger.info("Skipping existing files (--only-monitor enabled)")
 
-            logger.info("File monitoring started. Press Ctrl+C to stop...")
-            while True:
+            if not event_handler.refused.is_set():
+                logger.info("File monitoring started. Press Ctrl+C to stop...")
+            while not event_handler.refused.is_set():
                 time.sleep(1)
         except KeyboardInterrupt:
             logger.info("Stopping monitor...")
@@ -355,6 +376,9 @@ def monitor_main(
             observer.join()
             event_handler.stop()
 
+        if event_handler.refused.is_set():
+            logger.error("Monitor stopped: Nemesis refused the token or project")
+            sys.exit(1)
         logger.info("Monitor stopped")
 
     except Exception as e:

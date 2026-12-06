@@ -6,6 +6,10 @@ from nemesis_cli.nemesis_client import NemesisClient, PreviewNemesisClient
 from nemesis_cli.shared.api import ErrorResponse
 
 
+class PreflightError(RuntimeError):
+    """Nemesis can't be used: its message says why and what to do, so it is reported without a traceback."""
+
+
 async def check_nemesis_availability(
     client: NemesisClient,
     *,
@@ -19,7 +23,9 @@ async def check_nemesis_availability(
     logger.info("Checking Nemesis availability at %s", client.cfg.url)
     health = await client.get_health(timeout=timeout)
     if isinstance(health, ErrorResponse):
-        raise RuntimeError(f"Nemesis preflight check failed for {client.cfg.url}: {health.detail}")
+        raise PreflightError(f"Nemesis preflight check failed for {client.cfg.url}: {health.detail}")
     if health.status != "healthy":
-        raise RuntimeError(f"Nemesis preflight check failed for {client.cfg.url}: service status is {health.status!r}")
+        raise PreflightError(
+            f"Nemesis preflight check failed for {client.cfg.url}: service status is {health.status!r}"
+        )
     logger.info("Nemesis preflight check passed")

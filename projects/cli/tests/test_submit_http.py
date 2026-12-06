@@ -9,7 +9,14 @@ from unittest.mock import patch
 import httpx
 import pytest
 from nemesis_cli import submit
-from nemesis_cli.submit import create_http_client, upload_file, validate_auth
+from nemesis_cli.submit import (
+    SubmissionRefused,
+    UploadRefused,
+    create_http_client,
+    upload_file,
+    validate_auth,
+    validate_project,
+)
 
 HOST = "nemesis:7443"
 
@@ -49,7 +56,9 @@ class RecordingTransport(httpx.BaseTransport):
         item = self.responses.pop(0) if self.responses else 200
         if isinstance(item, Exception):
             raise item
-        if isinstance(item, tuple):  # (status, the server's JSON answer)
+        if isinstance(item, tuple):  # (status, the server's JSON answer, or raw bytes for a non-JSON body)
+            if isinstance(item[1], bytes):
+                return httpx.Response(item[0], content=item[1])
             return httpx.Response(item[0], json=item[1])
         return httpx.Response(item, json={"object_id": "x"} if item == 200 else {"detail": "nope"})
 
@@ -369,7 +378,7 @@ def test_validate_auth_times_out(hanging_server):
         patch.object(submit, "logger") as mock_logger,
     ):
         assert validate_auth(client, HOST, "nem_abc_secret", timeout=httpx.Timeout(0.3)) is False
-    assert "Timed out" in mock_logger.exception.call_args.args[0]
+    assert "Timed out" in mock_logger.error.call_args.args[0]
 
 
 def test_validate_auth_has_default_timeout():
@@ -382,10 +391,23 @@ def test_validate_auth_has_default_timeout():
     assert all(v is not None for v in timeout.values())
 
 
-@pytest.mark.parametrize(("status", "expected"), [(200, True), (401, False), (403, False), (500, False)])
+@pytest.mark.parametrize(("status", "expected"), [(200, True), (500, False)])
 def test_validate_auth_status(status, expected):
     with create_http_client(transport=RecordingTransport([status])) as client, patch.object(submit, "logger"):
         assert validate_auth(client, HOST, "nem_abc_secret") is expected
+
+
+def test_validate_auth_server_error_shows_the_reason():
+    transport = RecordingTransport([(502, b"<html><body>Bad Gateway</body></html>")])
+    with create_http_client(transport=transport) as client, patch.object(submit, "logger") as mock_logger:
+        assert validate_auth(client, HOST, "nem_abc_secret") is False
+    assert "HTTP 502: <html><body>Bad Gateway</body></html>" in mock_logger.error.call_args.args[0]
+
+
+def test_validate_auth_refused_permission_stops_the_run():
+    transport = RecordingTransport([(403, {"detail": "Missing permission: files:upload"})])
+    with create_http_client(transport=transport) as client, pytest.raises(SubmissionRefused, match="files:upload"):
+        validate_auth(client, HOST, "nem_abc_secret")
 
 
 def test_validate_auth_asks_who_the_token_is(no_sleep):
@@ -400,15 +422,183 @@ def test_validate_auth_asks_who_the_token_is(no_sleep):
 def test_validate_auth_explains_a_refused_token():
     with (
         create_http_client(transport=RecordingTransport([401])) as client,
-        patch.object(submit, "logger") as mock_logger,
+        pytest.raises(SubmissionRefused) as refused,
     ):
-        assert validate_auth(client, HOST, "nem_wrong") is False
-    message = mock_logger.error.call_args.args[0]
+        validate_auth(client, HOST, "nem_wrong")
+    message = str(refused.value)
     assert "the token was not accepted (wrong, expired or revoked)" in message
     assert "NEMESIS_API_TOKEN" in message and "nem_wrong" not in message
 
 
+# --- validate_project ---
+
+PROJECTS = (
+    200,
+    [
+        {"name": "proj", "archived": False, "description": "", "members": 1},
+        {"name": "beta", "archived": False, "description": "", "members": 1},
+        {"name": "old", "archived": True, "description": "", "members": 1},
+    ],
+)
+
+
+def test_validate_project_accepts_an_active_project():
+    transport = RecordingTransport([PROJECTS])
+    with create_http_client(transport=transport) as client:
+        assert validate_project(client, HOST, "nem_abc_secret", "proj") is True
+    assert transport.requests[0]["url"] == f"https://{HOST}/api/projects"
+    assert transport.requests[0]["authorization"] == "Bearer nem_abc_secret"
+
+
+def test_validate_project_refuses_a_project_out_of_reach_and_lists_the_active_ones():
+    with (
+        create_http_client(transport=RecordingTransport([PROJECTS])) as client,
+        pytest.raises(SubmissionRefused) as refused,
+    ):
+        validate_project(client, HOST, "nem_abc_secret", "Proj")  # names are exact
+    message = str(refused.value)
+    assert "Project 'Proj' does not exist or this token can't reach it" in message
+    assert "beta, proj" in message and "old" not in message
+    assert "Settings > Projects" in message
+
+
+def test_validate_project_without_any_active_project():
+    with (
+        create_http_client(transport=RecordingTransport([(200, [])])) as client,
+        pytest.raises(SubmissionRefused, match="reaches no active project"),
+    ):
+        validate_project(client, HOST, "nem_abc_secret", "proj")
+
+
+def test_validate_project_refuses_an_archived_project():
+    with (
+        create_http_client(transport=RecordingTransport([PROJECTS])) as client,
+        pytest.raises(SubmissionRefused, match="'old' is archived"),
+    ):
+        validate_project(client, HOST, "nem_abc_secret", "old")
+
+
+def test_validate_project_refused_token():
+    with (
+        create_http_client(transport=RecordingTransport([401])) as client,
+        pytest.raises(SubmissionRefused, match="token was not accepted"),
+    ):
+        validate_project(client, HOST, "nem_abc_secret", "proj")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [500, (200, {"not": "a list"}), (200, b"not json"), httpx.ConnectError("refused"), httpx.ReadTimeout("slow")],
+)
+def test_validate_project_without_a_usable_answer(answer):
+    with (
+        create_http_client(transport=RecordingTransport([answer])) as client,
+        patch.object(submit, "logger") as mock_logger,
+    ):
+        assert validate_project(client, HOST, "nem_abc_secret", "proj") is False
+    mock_logger.error.assert_called_once()
+    mock_logger.exception.assert_not_called()
+
+
 # --- end to end through submit_files ---
+
+
+def _client_factory(transport):
+    real_create = submit.create_http_client
+
+    def create(**kwargs):
+        return real_create(transport=transport, **kwargs)
+
+    return create
+
+
+def _files(tmp_path, count):
+    files = []
+    for i in range(count):
+        path = tmp_path / f"f{i}.txt"
+        path.write_text(f"file {i}")
+        files.append(path)
+    return files
+
+
+def test_submit_files_stops_before_uploading_to_a_missing_project(tmp_path, no_sleep):
+    transport = RecordingTransport([200, PROJECTS])
+    with (
+        patch.object(submit, "create_http_client", side_effect=_client_factory(transport)),
+        pytest.raises(SubmissionRefused, match="'nope' does not exist"),
+    ):
+        submit.submit_files(_files(tmp_path, 3), host=HOST, workers=2, token="nem_abc_secret", project="nope")
+    assert len(transport.requests) == 2  # no upload tried
+
+
+def test_submit_files_returns_false_when_the_project_check_gets_no_answer(tmp_path, no_sleep):
+    transport = RecordingTransport([200, 503])
+    with patch.object(submit, "create_http_client", side_effect=_client_factory(transport)):
+        assert submit.submit_files(_files(tmp_path, 2), host=HOST, token="nem_abc_secret", project="proj") is False
+    assert len(transport.requests) == 2
+
+
+@pytest.mark.parametrize(
+    ("refusal", "expected"),
+    [
+        ((409, {"detail": "Project 'proj' is archived and takes no new data"}), "is archived"),
+        ((403, {"detail": "Project 'proj' does not exist or you are not assigned to it."}), "not assigned"),
+        (401, "token was not accepted"),
+    ],
+)
+def test_submit_files_stops_at_the_first_refused_upload(tmp_path, no_sleep, refusal, expected):
+    transport = RecordingTransport([200, PROJECTS, 200, refusal, 200, 200])
+    with (
+        patch.object(submit, "create_http_client", side_effect=_client_factory(transport)),
+        pytest.raises(SubmissionRefused) as refused,
+    ):
+        submit.submit_files(_files(tmp_path, 4), host=HOST, workers=1, token="nem_abc_secret", project="proj")
+    assert expected in str(refused.value)
+    assert "(2 not attempted)" in str(refused.value)
+    # checks + 2 uploads; the last 2 files were never sent
+    assert len(transport.requests) == 4
+
+
+def test_submit_files_keeps_going_after_an_ordinary_failure(tmp_path, no_sleep):
+    transport = RecordingTransport([200, PROJECTS, (413, {"detail": "File too large"}), 200])
+    with patch.object(submit, "create_http_client", side_effect=_client_factory(transport)):
+        assert submit.submit_files(_files(tmp_path, 2), host=HOST, workers=1, project="proj") is False
+    assert len(transport.requests) == 4
+
+
+# --- error messages carry the server's reason ---
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ((400, {"detail": "Invalid metadata: path is required"}), "HTTP 400: Invalid metadata: path is required"),
+        (
+            (422, {"detail": [{"msg": "Field required", "loc": ["metadata"]}, {"msg": "Bad value"}]}),
+            "HTTP 422: Field required; Bad value",
+        ),
+        ((502, b"<html>\n<body>Bad Gateway</body>\n</html>"), "HTTP 502: <html> <body>Bad Gateway</body> </html>"),
+        ((500, {"error": "no detail key"}), "HTTP 500"),
+    ],
+)
+def test_upload_error_shows_the_server_reason(small_file, no_sleep, answer, expected):
+    success, error, _ = _upload(small_file, RecordingTransport([answer] * 5), max_attempts=1)
+    assert success is False
+    assert error.endswith(expected)
+    assert "Response body" not in error and "****" not in error
+    assert not isinstance(error, UploadRefused)
+
+
+def test_long_non_json_body_is_cut_short(small_file, no_sleep):
+    body = b"x" * 1000
+    _, error, _ = _upload(small_file, RecordingTransport([(400, body)]))
+    assert error.endswith("x" * 200 + "...")
+
+
+@pytest.mark.parametrize("status", [401, 403, 409])
+def test_refused_upload_is_marked_as_refused(small_file, no_sleep, status):
+    _, error, _ = _upload(small_file, RecordingTransport([(status, {"detail": "no"})]))
+    assert isinstance(error, UploadRefused)
 
 
 def test_submit_files_end_to_end(tmp_path, no_sleep):
@@ -417,15 +607,14 @@ def test_submit_files_end_to_end(tmp_path, no_sleep):
         path = tmp_path / f"f{i}.txt"
         path.write_text(f"file {i}")
         files.append(path)
-    transport = RecordingTransport([200, 503, 200, 200, 200])
-    real_create = submit.create_http_client
-
-    def create(**kwargs):
-        return real_create(transport=transport, **kwargs)
-
-    with patch.object(submit, "create_http_client", side_effect=create):
-        assert submit.submit_files(files, host="https://nemesis:7443/", workers=1, token="nem_abc_secret") is True
-    # 1 auth check + 3 uploads + 1 retry
-    assert len(transport.requests) == 5
+    transport = RecordingTransport([200, PROJECTS, 200, 503, 200, 200, 200])
+    with patch.object(submit, "create_http_client", side_effect=_client_factory(transport)):
+        assert (
+            submit.submit_files(files, host="https://nemesis:7443/", workers=1, token="nem_abc_secret", project="proj")
+            is True
+        )
+    # 1 auth check + 1 project check + 3 uploads + 1 retry
+    assert len(transport.requests) == 6
     assert transport.requests[0]["url"] == f"https://{HOST}/api/auth/me"
+    assert transport.requests[1]["url"] == f"https://{HOST}/api/projects"
     assert {r["authorization"] for r in transport.requests} == {"Bearer nem_abc_secret"}

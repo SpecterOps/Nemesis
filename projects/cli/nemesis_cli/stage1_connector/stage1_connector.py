@@ -8,7 +8,7 @@ from nemesis_cli.collector_state import collector_state_path
 from nemesis_cli.config import Config, OutflankConfig
 from nemesis_cli.log import setup_logging
 from nemesis_cli.nemesis_client import NemesisClient, PreviewNemesisClient, UploadClient
-from nemesis_cli.preflight import check_nemesis_availability
+from nemesis_cli.preflight import PreflightError, check_nemesis_availability
 from nemesis_cli.stage1_connector.cache import ImplantCache
 from nemesis_cli.stage1_connector.download_monitor import OutflankDownloadMonitor
 from nemesis_cli.stage1_connector.download_processor import OutflankDownloadProcessor
@@ -62,6 +62,8 @@ async def run_outflank_connector(config: Config, logger: logging.Logger, dry_run
             if tempdir is not None:
                 tempdir.cleanup()
 
+    except PreflightError:
+        raise  # its message says what to do; the command reports it without a traceback
     except Exception as e:
         logger.exception(f"Error running connector: {e}")
         raise

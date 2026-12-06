@@ -68,3 +68,39 @@ def test_token_comes_from_the_flag_or_the_environment(command, target, source, t
     assert not any(
         option in CliRunner().invoke(cli, [command, "--help"]).output for option in ("--password", "--username")
     )
+
+
+def test_submit_file_option_needs_no_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEMESIS_API_TOKEN", "nem_x")
+    target = tmp_path / "x.zip"
+    target.write_bytes(b"PK")
+    with patch("nemesis_cli.main.submit_main") as main:
+        result = CliRunner().invoke(cli, ["submit", "--container", "-f", str(target), "-j", "p"])
+    assert result.exit_code == 0, result.output
+    args = main.call_args.args
+    assert args[1] == () and args[8] == str(target) and args[9] is True  # paths, file_path, container
+
+
+def test_submit_without_paths_or_file_fails_clearly(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEMESIS_API_TOKEN", "nem_x")
+    with patch("nemesis_cli.submit.submit_files") as submit_files, patch("nemesis_cli.submit.logger") as logger:
+        result = CliRunner().invoke(cli, ["submit", "-j", "p"])
+    assert result.exit_code == 1
+    assert "pass PATHS... or -f FILE" in logger.error.call_args.args[0]
+    submit_files.assert_not_called()
+
+
+def test_submit_help_shows_paths_as_optional():
+    output = CliRunner().invoke(cli, ["submit", "--help"]).output
+    assert "[PATHS]..." in output and "-f, --file" in output
+
+
+def test_monitor_has_the_short_options_of_submit(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEMESIS_API_TOKEN", "nem_x")
+    with patch("nemesis_cli.main.monitor_main") as main:
+        result = CliRunner().invoke(cli, ["monitor", str(tmp_path), "-j", "proj", "-s", "host://WS01"])
+    assert result.exit_code == 0, result.output
+    args = main.call_args.args
+    assert args[4] == "proj" and args[9] == "host://WS01"
+    output = CliRunner().invoke(cli, ["monitor", "--help"]).output
+    assert "-j, --project" in output and "-s, --source" in output

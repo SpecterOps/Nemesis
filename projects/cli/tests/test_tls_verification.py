@@ -58,8 +58,11 @@ class TestValidateAuth:
 
         with _auth_client(handler) as client:
             assert validate_auth(client, "nemesis:7443", "nem_token") is False
-        message = mock_logger.exception.call_args.args[0]
-        assert "--ignore-cert-errors" in message
+        # One line saying what failed and how to fix it, no traceback
+        mock_logger.exception.assert_not_called()
+        message = mock_logger.error.call_args.args[0]
+        assert "certificate verification failed for nemesis:7443" in message
+        assert "--ca-file" in message and "-k" in message and "--ignore-cert-errors" in message
         assert IGNORE_CERT_ERRORS_ENVVAR in message
 
     @patch("nemesis_cli.submit.logger")
@@ -69,7 +72,10 @@ class TestValidateAuth:
 
         with _auth_client(handler) as client:
             assert validate_auth(client, "nemesis:7443", None) is False
-        assert "Could not connect" in mock_logger.exception.call_args.args[0]
+        mock_logger.exception.assert_not_called()
+        message = mock_logger.error.call_args.args[0]
+        assert "Could not connect to Nemesis at nemesis:7443" in message and "refused" in message
+        assert "certificate" not in message
 
 
 class TestClientVerification:
@@ -94,7 +100,7 @@ class TestSubmitFilesVerification:
         target = tmp_path / "file.txt"
         target.write_text("data")
         with (
-            patch("nemesis_cli.submit.validate_auth", return_value=True),
+            patch("nemesis_cli.submit.check_access", return_value=True),
             patch("nemesis_cli.submit.create_http_client") as mock_client,
             patch("nemesis_cli.submit.upload_file", return_value=(True, None, 4)),
         ):
@@ -112,7 +118,7 @@ class TestSubmitFilesVerification:
         target = tmp_path / "file.txt"
         target.write_text("data")
         with (
-            patch("nemesis_cli.submit.validate_auth", return_value=False),
+            patch("nemesis_cli.submit.check_access", return_value=False),
             patch("nemesis_cli.submit.logger") as mock_logger,
         ):
             assert submit_files([target], verify_ssl=verify_ssl) is False
@@ -123,7 +129,7 @@ class TestSubmitFilesVerification:
         target = tmp_path / "file.txt"
         target.write_text("data")
         with (
-            patch("nemesis_cli.submit.validate_auth", return_value=False),
+            patch("nemesis_cli.submit.check_access", return_value=False),
             patch("nemesis_cli.submit.upload_file") as mock_upload,
         ):
             assert submit_files([target]) is False
@@ -144,11 +150,12 @@ class TestMonitorVerification:
         handler.submit_path(Path("/tmp/new.txt"))
         assert mock_submit.call_args.kwargs["verify_ssl"] is False
 
+    @patch("nemesis_cli.monitor.preflight_access", return_value=True)
     @patch("nemesis_cli.monitor.Observer")
     @patch("nemesis_cli.monitor.time.sleep", side_effect=KeyboardInterrupt)
     @patch("nemesis_cli.monitor.submit_files", return_value=True)
     def test_monitor_main_passes_setting_to_initial_submit_and_handler(
-        self, mock_submit, _mock_sleep, mock_observer, tmp_path
+        self, mock_submit, _mock_sleep, mock_observer, _preflight, tmp_path
     ):
         monitor_main(str(tmp_path), False, "h:1", "nem_token", "proj", "agent", False, 1, False, verify_ssl=False)
 

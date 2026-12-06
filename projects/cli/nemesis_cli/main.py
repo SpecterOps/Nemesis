@@ -17,6 +17,7 @@ from nemesis_cli.env_hints import env_hints, known_names
 from nemesis_cli.log import setup_logging
 from nemesis_cli.monitor import monitor_main
 from nemesis_cli.mythic_connector.mythic_connector import start
+from nemesis_cli.preflight import PreflightError
 from nemesis_cli.stage1_connector.stage1_connector import run_outflank_connector
 from nemesis_cli.submit import submit_main
 from nemesis_cli.tls_trust import CA_FILE_ENVVAR
@@ -172,6 +173,9 @@ def connect_outflank(config: str, debug: bool, dry_run: bool, ignore_cert_errors
         logger.info("Starting Outflank connector using the config file: %s", config)
         cfg = apply_ignore_cert_errors(load_config(config, "outflank"), ignore_cert_errors)
         asyncio.run(run_outflank_connector(cfg, logger, dry_run=dry_run))
+    except PreflightError as e:
+        logger.error("%s", e)  # noqa: TRY400  # the message says what to do; no traceback
+        sys.exit(1)
     except Exception as e:
         logger.exception("Outflank connector failed: %s", e)
         sys.exit(1)
@@ -186,6 +190,9 @@ def connect_mythic(config: str, debug: bool, dry_run: bool, ignore_cert_errors: 
         asyncio.run(start(config, debug, dry_run=dry_run, ignore_cert_errors=ignore_cert_errors))
     except KeyboardInterrupt:
         click.echo("Interrupted by user, shutting down...")
+    except PreflightError as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(1)
     except Exception as e:
         click.echo(f"Unexpected error: {e}")
         raise click.Abort() from e
@@ -201,6 +208,9 @@ def connect_cobaltstrike(config: str, debug: bool, dry_run: bool, ignore_cert_er
         logger.info("Starting Cobalt Strike connector using the config file: %s", config)
         cfg = apply_ignore_cert_errors(load_config(config, "cobaltstrike"), ignore_cert_errors)
         asyncio.run(run_cobaltstrike_connector(cfg, logger, dry_run=dry_run))
+    except PreflightError as e:
+        logger.error("%s", e)  # noqa: TRY400  # the message says what to do; no traceback
+        sys.exit(1)
     except Exception as e:
         logger.exception("Cobalt Strike connector failed: %s", e)
         sys.exit(1)
@@ -217,7 +227,7 @@ def get_os_user_and_host_string() -> str:
 
 
 @cli.command()
-@click.argument("paths", type=click.Path(exists=True), nargs=-1, required=True, metavar="PATHS...")
+@click.argument("paths", type=click.Path(exists=True), nargs=-1, required=False, metavar="[PATHS]...")
 @click.option("--debug", is_flag=True, help="Enable debug logging")
 @click.option("-h", "--host", default="0.0.0.0:7443", help="Host and port in format HOST:PORT", show_default=True)
 @click.option("-r", "--recursive", is_flag=True, default=False, help="Recursively process subdirectories")
@@ -237,7 +247,7 @@ def get_os_user_and_host_string() -> str:
     "--file",
     "file_path",
     type=click.Path(exists=True, dir_okay=False, path_type=str),
-    help="Path to single file to submit",
+    help="Path to a single file to submit, instead of PATHS",
     default=None,
 )
 @click.option(
@@ -307,7 +317,7 @@ def submit(
     ignore_cert_errors: bool = False,
     ca_file: str | None = None,
 ):
-    """Submit files to Nemesis for processing"""
+    """Submit files to Nemesis for processing: PATHS (files or directories), or one file with -f"""
     pattern_type: str = "glob"  # only handle glob formats if passed manually, for now
     submit_main(
         debug,
@@ -338,8 +348,8 @@ def submit(
 @click.option("--debug", is_flag=True, help="Enable debug logging")
 @click.option("-h", "--host", default="0.0.0.0:7443", help="Host and port in format HOST:PORT", show_default=True)
 @token_option
-@click.option("--project", required=True, help="Project to submit to: it must exist and the token must reach it")
-@click.option("--source", help="Source name for metadata")
+@click.option("-j", "--project", required=True, help="Project to submit to: it must exist and the token must reach it")
+@click.option("-s", "--source", default=None, help="Source name for metadata (e.g., 'host://HOST1')")
 @click.option(
     "--agent-id", default=("monitor" + get_os_user_and_host_string()), help="Agent ID for metadata", show_default=True
 )

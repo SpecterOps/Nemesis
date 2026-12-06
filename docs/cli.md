@@ -85,6 +85,9 @@ joined by `__` (e.g. `NEMESIS_MYTHIC__NETWORKING__VALIDATE_HTTPS_CERTS=false`, `
 **Disabling verification is insecure:** anyone positioned on the network path can intercept the API token
 and every uploaded file. Prefer a CA file or a trusted certificate on Nemesis.
 
+If Nemesis's certificate isn't trusted, a command stops before uploading anything with one error that says so and
+names both fixes.
+
 ### Trusting a specific CA or self-signed certificate
 
 Every command can verify against a PEM file of CAs instead of the system trust store. The file replaces the system
@@ -185,9 +188,10 @@ uv run python -m nemesis_cli submit /data/file --project my-project
 **See all ./tools/submit.sh options:**
 ```bash
 % ./tools/submit.sh --help
-Usage: python -m nemesis_cli submit [OPTIONS] PATHS...
+Usage: python -m nemesis_cli submit [OPTIONS] [PATHS]...
 
-  Submit files to Nemesis for processing
+  Submit files to Nemesis for processing: PATHS (files or directories), or one
+  file with -f
 
 Options:
   --debug                Enable debug logging
@@ -200,11 +204,10 @@ Options:
                          NEMESIS_API_TOKEN; required]
   -j, --project TEXT     Project to submit to: it must exist and the token
                          must reach it  [required]
-  --source TEXT          Source name for metadata (e.g., 'host://HOST1')
-  --agent-id TEXT        Agent ID for metadata  [default:
+  -s, --source TEXT      Source name for metadata (e.g., 'host://HOST1')
+  -a, --agent-id TEXT    Agent ID for metadata  [default:
                          submitunknown_user@docker-desktop]
-  -f, --file FILE        Path to single file to submit (alternative to PATHS
-                         for backwards compatibility)
+  -f, --file FILE        Path to a single file to submit, instead of PATHS
   --help                 Show this message and exit.
 ```
 

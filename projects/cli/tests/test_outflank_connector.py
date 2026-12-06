@@ -91,3 +91,26 @@ def test_failed_preflight_exits_nonzero(connector, tmp_path):
     ):
         result = CliRunner().invoke(cli, [connector, "--config", str(config_path)])
     assert result.exit_code == 1
+
+
+@pytest.mark.parametrize("connector", ["connect-mythic", "connect-outflank", "connect-cobaltstrike"])
+def test_preflight_error_is_one_line_without_traceback(connector, tmp_path, caplog):
+    from click.testing import CliRunner
+    from nemesis_cli.main import cli
+    from nemesis_cli.preflight import PreflightError
+
+    config_path = tmp_path / "connector.yaml"
+    config_path.write_text("{}")
+    error = PreflightError("Nemesis preflight check failed for https://n: HTTPS certificate verification failed")
+    with (
+        patch("nemesis_cli.main.load_config", return_value=MagicMock()),
+        patch("nemesis_cli.main.start", side_effect=error),
+        patch("nemesis_cli.main.run_outflank_connector", side_effect=error),
+        patch("nemesis_cli.main.run_cobaltstrike_connector", side_effect=error),
+    ):
+        result = CliRunner().invoke(cli, [connector, "--config", str(config_path)])
+    assert result.exit_code == 1
+    combined = result.output + caplog.text
+    assert "certificate verification failed" in combined
+    assert "Traceback" not in combined
+    assert "Unexpected error" not in combined
