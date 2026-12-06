@@ -21,6 +21,7 @@ from common.auth.tokens import token_hash
 from common.logger import get_logger
 from psycopg.errors import UniqueViolation
 from web_api.auth import service
+from web_api.db import Connect
 
 logger = get_logger(__name__)
 
@@ -56,11 +57,12 @@ def redirect_uri(nemesis_url: str) -> str:
 # --- start ---------------------------------------------------------------------------------------------------
 
 
-def start(conn: Any, provider: OidcProvider, config: SsoConfig) -> tuple[str, str]:
+def start(connect: Connect, provider: OidcProvider, config: SsoConfig) -> tuple[str, str]:
     """Begin a sign-in. Returns the URL to send the browser to and the state to remember in its cookie."""
     state, nonce, pkce = secrets.token_urlsafe(32), secrets.token_urlsafe(32), new_pkce()
+    # First, without a database connection: it can mean reading the provider's metadata
     url = provider.authorization_url(config.redirect_uri, state, nonce, pkce.challenge, config.scopes)
-    with conn.cursor() as cur:
+    with connect() as conn, conn.cursor() as cur:
         cur.execute("DELETE FROM auth.oidc_logins WHERE expires_at < now()")
         cur.execute(
             "INSERT INTO auth.oidc_logins (state_sha256, code_verifier, nonce, expires_at) VALUES (%s, %s, %s, %s)",
@@ -85,7 +87,8 @@ def take_login(conn: Any, state: str) -> tuple[str, str] | None:
 # --- the user behind an ID token -----------------------------------------------------------------------------
 
 
-def _groups(claims: dict[str, Any], claim: str) -> list[str]:
+def groups_of(claims: dict[str, Any], claim: str) -> list[str]:
+    """The groups a token's CLAIM lists (none when the token doesn't carry it)."""
     value = claims.get(claim)
     if isinstance(value, str):
         return [value]
@@ -99,17 +102,26 @@ def _text(claims: dict[str, Any], name: str, limit: int) -> str:
     return value.strip()[:limit] if isinstance(value, str) else ""
 
 
+def mapped_role_name(group_roles: dict[str, str], groups: list[str]) -> str | None:
+    """The name of the role GROUPS give a user under OIDC_GROUP_ROLE_MAP: the first entry of the map that matches
+    (None: no match, no role). Sign-in and the provider's access tokens apply the same rule."""
+    for group, role in group_roles.items():
+        if group in groups:
+            return role
+    return None
+
+
 def _mapped_role(cur: Any, config: SsoConfig, groups: list[str]) -> UUID | None:
     """The role the user's groups give them: the first entry of the map that matches."""
-    for group, role in config.group_roles.items():
-        if group in groups:
-            cur.execute("SELECT id FROM auth.roles WHERE name = %s", (role,))
-            row = cur.fetchone()
-            if row is None:
-                # A typo in the map must not sign people in with less (or no) access without anyone noticing
-                raise SsoDenied("config", f"OIDC_GROUP_ROLE_MAP names a role that doesn't exist: {role!r}")
-            return row[0]
-    return None
+    role = mapped_role_name(config.group_roles, groups)
+    if role is None:
+        return None
+    cur.execute("SELECT id FROM auth.roles WHERE name = %s", (role,))
+    row = cur.fetchone()
+    if row is None:
+        # A typo in the map must not sign people in with less (or no) access without anyone noticing
+        raise SsoDenied("config", f"OIDC_GROUP_ROLE_MAP names a role that doesn't exist: {role!r}")
+    return row[0]
 
 
 def _create_user(cur: Any, issuer: str, subject: str, claims: dict[str, Any], role_id: UUID | None) -> UUID:
@@ -145,7 +157,7 @@ def _create_user(cur: Any, issuer: str, subject: str, claims: dict[str, Any], ro
 def resolve_user(conn: Any, issuer: str, claims: dict[str, Any], config: SsoConfig) -> UUID:
     """The user an accepted ID token stands for, created on their first sign-in and updated from the token."""
     subject = claims["sub"]
-    groups = _groups(claims, config.groups_claim)
+    groups = groups_of(claims, config.groups_claim)
     if config.required_group and config.required_group not in groups:
         raise SsoDenied("not_allowed", f"Subject {subject!r} is not in the required group")
     with conn.cursor() as cur:
@@ -176,10 +188,14 @@ def resolve_user(conn: Any, issuer: str, claims: dict[str, Any], config: SsoConf
 # --- complete and redeem -------------------------------------------------------------------------------------
 
 
-def complete(conn: Any, provider: OidcProvider, config: SsoConfig, *, state: str, code: str) -> str:
-    """Finish a sign-in the provider sent back. Returns the one-time code for the sign-in page."""
-    login = take_login(conn, state)
-    conn.commit()  # the state is spent whatever happens next
+def complete(connect: Connect, provider: OidcProvider, config: SsoConfig, *, state: str, code: str) -> str:
+    """Finish a sign-in the provider sent back. Returns the one-time code for the sign-in page.
+
+    Three steps, and no database connection is held while the provider is asked: the state is spent (in a
+    transaction of its own, so it stays spent whatever happens next), the code is redeemed and the ID token checked,
+    then the user is found or created."""
+    with connect() as conn:
+        login = take_login(conn, state)
     if login is None:
         raise SsoDenied("expired", "Unknown, used or expired state")
     verifier, nonce = login
@@ -188,14 +204,15 @@ def complete(conn: Any, provider: OidcProvider, config: SsoConfig, *, state: str
         claims = provider.verify_id_token(id_token, nonce)
     except OidcError as e:
         raise SsoDenied("failed", str(e)) from e
-    user_id = resolve_user(conn, provider.issuer, claims, config)
     one_time = secrets.token_urlsafe(32)
-    with conn.cursor() as cur:
-        cur.execute("DELETE FROM auth.sso_codes WHERE expires_at < now()")
-        cur.execute(
-            "INSERT INTO auth.sso_codes (code_sha256, user_id, expires_at) VALUES (%s, %s, %s)",
-            (token_hash(one_time), user_id, datetime.now(UTC) + CODE_TTL),
-        )
+    with connect() as conn:
+        user_id = resolve_user(conn, provider.issuer, claims, config)
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM auth.sso_codes WHERE expires_at < now()")
+            cur.execute(
+                "INSERT INTO auth.sso_codes (code_sha256, user_id, expires_at) VALUES (%s, %s, %s)",
+                (token_hash(one_time), user_id, datetime.now(UTC) + CODE_TTL),
+            )
     return one_time
 
 

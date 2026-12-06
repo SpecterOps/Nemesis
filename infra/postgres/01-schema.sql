@@ -1334,6 +1334,8 @@ CREATE TABLE IF NOT EXISTS auth.user_connections (
     user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
     connector_id UUID NOT NULL REFERENCES auth.connectors(id) ON DELETE CASCADE,
     secret BYTEA NOT NULL,
+    -- Set while one web-api request renews the access token in SECRET, so that no other renews it too
+    refresh_claimed_until TIMESTAMP WITH TIME ZONE,
     connected_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (user_id, connector_id)

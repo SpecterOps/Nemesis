@@ -92,10 +92,17 @@ def world():
         "disabled": user("disabled", OPERATOR, disabled=True),
         "outsider": user("outsider", OPERATOR),
     }
-    # A custom role that manages projects without reaching all of them
+    # A role that manages projects without reaching all of them. No role can be created so (projects:Manage requires
+    # projects:AccessAll), so it is written directly: the functions must still keep to the caller's projects.
     lead_role = f"rls-lead-{tag}"
     with owner.transaction():
-        service.create_role(owner, make_principal(*Permission), lead_role, "", ["files:Read", "projects:Manage"])
+        (lead_role_id,) = owner.execute(
+            "INSERT INTO auth.roles (name, description) VALUES (%s, '') RETURNING id", (lead_role,)
+        ).fetchone()
+        for permission in ("files:Read", "projects:Manage"):
+            owner.execute(
+                "INSERT INTO auth.role_permissions (role_id, permission) VALUES (%s, %s)", (lead_role_id, permission)
+            )
     users["lead"] = user("lead", lead_role)
     objects, children = {}, {}
     for project in (alpha, beta):
@@ -476,30 +483,45 @@ def test_a_project_lead_manages_only_the_projects_they_are_assigned_to(world):
     assert status_of(world, lambda c: projects.remove_member(c, lead(world), alpha, someone)) == 404
 
 
-def test_a_project_lead_is_assigned_to_the_project_they_create(world):
-    name = f"rls-new-{world['tag']}"
-    created = manage(world, lambda c: projects.create_project(c, lead(world), name, "made by the lead"))
-    assert created["members"] == 1 and created["description"] == "made by the lead"
-    try:
-        listed = {p["name"] for p in manage(world, lambda c: projects.list_projects(c, lead(world)))}
-        assert listed == {world["alpha"], name}
-        # Names that differ only by case are one project
-        assert status_of(world, lambda c: projects.create_project(c, lead(world), name.upper(), "")) == 409
-        archived = manage(world, lambda c: projects.update_project(c, lead(world), name, None, True))
-        assert archived["archived"] is True and archived["description"] == "made by the lead"
-    finally:
-        manage(world, lambda c: projects.delete_project(c, lead(world), name))
-    assert name not in {p["name"] for p in manage(world, lambda c: projects.list_projects(c, lead(world)))}
+def test_a_project_lead_cannot_create_projects_or_learn_the_names_of_others(world):
+    """A taken name would answer 409: a caller who doesn't see every project is refused before the name is tried."""
+    assert status_of(world, lambda c: projects.create_project(c, lead(world), world["beta"], "")) == 403
+    assert status_of(world, lambda c: projects.create_project(c, lead(world), f"rls-new-{world['tag']}", "")) == 403
+
+
+def test_projects_manage_cannot_be_given_without_access_to_every_project(world):
+    with pytest.raises(HTTPException) as e, world["owner"].transaction():
+        service.create_role(
+            world["owner"], make_principal(*Permission), f"rls-x-{world['tag']}", "", ["files:Read", "projects:Manage"]
+        )
+    assert e.value.status_code == 422 and "projects:AccessAll" in e.value.detail
 
 
 def test_a_manager_creates_a_project_without_becoming_a_member(world):
     name = f"rls-mgr-{world['tag']}"
-    manager = as_user(world, "manager", permissions=frozenset({"projects:Manage", "projects:AccessAll"}))
+    manager = as_user(
+        world,
+        "manager",
+        permissions=frozenset({"projects:Manage", "projects:AccessAll"}),
+        active_project=world["alpha"],
+    )
     try:
         assert manage(world, lambda c: projects.create_project(c, manager, name, ""))["members"] == 0
         assert name in {p["name"] for p in manage(world, lambda c: projects.list_projects(c, manager))}
     finally:
         manage(world, lambda c: projects.delete_project(c, manager, name))
+
+
+def test_project_management_ignores_the_active_view_but_keeps_token_limits(world):
+    alpha, beta = world["alpha"], world["beta"]
+    manager = as_user(world, "manager", active_project=alpha)
+    assert {alpha, beta} <= {p["name"] for p in manage(world, lambda c: projects.list_projects(c, manager))}
+    assert manage(world, lambda c: projects.update_project(c, manager, beta, None, False))["name"] == beta
+
+    token = as_user(world, "manager", active_project=beta, credential=TokenKind.API, token_projects=(alpha,))
+    assert [p["name"] for p in manage(world, lambda c: projects.list_projects(c, token))] == [alpha]
+    assert status_of(world, lambda c: projects.update_project(c, token, beta, "denied", None)) == 404
+    assert status_of(world, lambda c: projects.create_project(c, token, "denied", "")) == 403
 
 
 def test_a_project_with_data_is_archived_not_deleted(world):

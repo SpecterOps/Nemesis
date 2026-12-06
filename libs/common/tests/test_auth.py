@@ -96,7 +96,9 @@ def test_validate_permissions_rejects_unknown_names():
         validate_permissions(["files:Read", "files:Destroy"])
 
 
-@pytest.mark.parametrize("permission", ["chatbot:Use", "system:Operate", "system:Cleanup", "users:Manage"])
+@pytest.mark.parametrize(
+    "permission", ["chatbot:Use", "system:Operate", "system:Cleanup", "users:Manage", "projects:Manage"]
+)
 def test_validate_permissions_rejects_unscoped_permission_without_all_projects(permission):
     with pytest.raises(ValueError, match=rf"{permission}.*projects:AccessAll"):
         validate_permissions([permission, "files:Read", "findings:Read", "credentials:Read"])
@@ -110,7 +112,9 @@ def test_the_chatbot_needs_every_read_permission_its_tools_use():
     assert validate_permissions(names) == {Permission(n) for n in names}
 
 
-@pytest.mark.parametrize("permission", ["chatbot:Use", "system:Operate", "system:Cleanup", "users:Manage"])
+@pytest.mark.parametrize(
+    "permission", ["chatbot:Use", "system:Operate", "system:Cleanup", "users:Manage", "projects:Manage"]
+)
 def test_a_token_limited_to_some_projects_cant_use_a_permission_that_reaches_every_project(permission):
     unlimited = Principal(UUID(int=1), "admin", "user", ADMIN, frozenset(Permission), TokenKind.API, "t")
     limited = Principal(**{**unlimited.__dict__, "token_projects": ("alpha",)})
@@ -302,6 +306,40 @@ def test_resolve_identity_finds_the_user_linked_to_the_providers_subject():
 
 def test_resolve_identity_is_none_for_a_subject_nobody_is_linked_to():
     assert resolve_identity(FakeConn([None]), identity()) is None
+
+
+def test_resolve_identity_leaves_the_role_alone_when_nemesis_assigns_roles():
+    conn = FakeConn([(USER_ID, "alice", "user", "Operator", ["files:Read"])])
+    resolve_identity(conn, identity(role="Admin"))  # role_from_provider is off: the token's role means nothing
+    assert len(conn.cur.executed) == 1 and "UPDATE" not in conn.cur.executed[0][0]
+
+
+def test_resolve_identity_applies_the_role_the_providers_groups_give_before_reading_the_user():
+    role_id = UUID(int=7)
+    conn = FakeConn([(role_id,), None, (USER_ID, "alice", "user", "Manager", ["projects:AccessAll"])])
+
+    principal = resolve_identity(conn, identity(role_from_provider=True, role="Manager"))
+
+    assert principal is not None and principal.role == "Manager"
+    (lookup, lookup_params), (update, update_params), (select, _) = conn.cur.executed
+    assert "FROM auth.roles WHERE name = %s" in lookup and lookup_params == ("Manager",)
+    assert update.lstrip().startswith("UPDATE auth.users SET role_id") and "IS DISTINCT FROM" in update
+    assert "NOT disabled" in update
+    assert update_params == {"role": role_id, "issuer": "https://idp.example.test/realms/dev", "subject": "subject-1"}
+    assert "u.oidc_subject = %s" in select
+
+
+def test_resolve_identity_removes_the_role_when_none_of_the_mapped_groups_is_in_the_token():
+    conn = FakeConn([None, (USER_ID, "alice", "user", None, [])])
+    principal = resolve_identity(conn, identity(role_from_provider=True, role=None))
+    assert principal is not None and principal.role is None and principal.permissions == frozenset()
+    assert conn.cur.executed[0][1]["role"] is None
+
+
+def test_resolve_identity_refuses_when_the_map_names_a_role_that_does_not_exist():
+    conn = FakeConn([None])
+    assert resolve_identity(conn, identity(role_from_provider=True, role="Admn")) is None
+    assert len(conn.cur.executed) == 1  # nothing written, nobody resolved
 
 
 def test_no_token_prefix_claims_to_be_an_external_token():

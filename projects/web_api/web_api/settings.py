@@ -62,7 +62,8 @@ class AuthSettings(ServiceSettings):
     oidc_proxy_url: str = ""
     # Accept access tokens the identity provider issued for this API (audience OIDC_API_AUDIENCE) as a way to call
     # the API: for other systems that act for a user and hold the provider's tokens, not Nemesis's. The token says
-    # who is calling; their role and projects are the Nemesis user's. Off: only tokens Nemesis issued are accepted.
+    # who is calling; their role and projects are the Nemesis user's, and OIDC_REQUIRED_GROUP and OIDC_GROUP_ROLE_MAP
+    # apply to its groups as at sign-in. Off: only tokens Nemesis issued are accepted.
     oidc_accept_access_tokens: bool = False
     oidc_api_audience: str = "nemesis-api"
 

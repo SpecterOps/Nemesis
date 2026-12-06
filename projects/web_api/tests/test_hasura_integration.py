@@ -14,6 +14,7 @@ import httpx
 import pytest
 import test_rls_integration as rls
 from test_hasura_metadata import TABLES
+from web_api.auth.service import pg_array
 
 world = rls.world  # the fixture: two projects with a row in each table, and users with different access
 
@@ -42,16 +43,24 @@ def field(table: str) -> str:
     return name if schema == "public" else f"{schema}_{name}"
 
 
-def graphql(query: str, user_id=None, username="someone", variables=None, headers=None) -> dict:
+def graphql(world, query: str, user_id=None, username="someone", variables=None, headers=None, *, project=None) -> dict:
     """Run QUERY as the user (None: with no credentials at all)."""
     if headers is None:
         headers = {}
         if user_id is not None:
+            names = [
+                name
+                for (name,) in world["owner"].execute(
+                    "SELECT project FROM auth.project_access WHERE user_id = %s", (user_id,)
+                )
+                if project is None or name == project
+            ]
             headers = {
                 "X-Hasura-Admin-Secret": ADMIN_SECRET,
                 "X-Hasura-Role": "user",
                 "X-Hasura-User-Id": str(user_id),
                 "X-Hasura-User-Name": username,
+                "X-Hasura-Projects": pg_array(names),
             }
     response = httpx.post(
         f"{HASURA_URL}/v1/graphql", json={"query": query, "variables": variables or {}}, headers=headers, timeout=30
@@ -68,7 +77,7 @@ def leaf(value):
 
 def visible_projects(world, who: str, table: str) -> set[str]:
     scope = TABLES[table][0]
-    answer = graphql(f"{{ {field(table)} {{ {PROJECT_OF[scope]} }} }}", world["users"][who])
+    answer = graphql(world, f"{{ {field(table)} {{ {PROJECT_OF[scope]} }} }}", world["users"][who])
     assert "errors" not in answer, answer
     projects = {leaf(row) for row in answer["data"][field(table)]}
     return {p for p in projects if p and p.endswith(world["tag"])}
@@ -90,10 +99,21 @@ def test_manager_sees_every_project(world, table):
     assert visible_projects(world, "manager", table) == {world["alpha"], world["beta"]}
 
 
+def test_graphql_session_projects_narrow_the_managers_view(world):
+    reply = graphql(
+        world,
+        "query ($projects: [String!]!) { files_enriched(where: {project: {_in: $projects}}) { project } }",
+        world["users"]["manager"],
+        variables={"projects": [world["alpha"], world["beta"]]},
+        project=world["beta"],
+    )
+    assert {row["project"] for row in reply["data"]["files_enriched"]} == {world["beta"]}
+
+
 @pytest.mark.parametrize("table", DATA_TABLES)
 @pytest.mark.parametrize("who", ["outsider", "no_role", "disabled"])
 def test_users_without_access_see_nothing(world, table, who):
-    answer = graphql(f"{{ {field(table)} {{ __typename }} }}", world["users"][who])
+    answer = graphql(world, f"{{ {field(table)} {{ __typename }} }}", world["users"][who])
     rows = answer["data"][field(table)]
     if who == "outsider":  # an operator of no project: rows of other tests' projects aside, none of these two
         assert visible_projects(world, who, table) == set()
@@ -120,17 +140,17 @@ def test_removing_a_membership_applies_to_the_next_query(world):
 
 
 def test_a_request_without_credentials_gets_nothing(world):
-    answer = graphql("{ files_enriched { object_id } }")
+    answer = graphql(world, "{ files_enriched { object_id } }")
     assert "errors" in answer and not answer.get("data")
     # Role and user headers from the client count for nothing without the admin secret
     forged = {"X-Hasura-Role": "user", "X-Hasura-User-Id": str(world["users"]["admin"])}
-    answer = graphql("{ files_enriched { object_id } }", headers=forged)
+    answer = graphql(world, "{ files_enriched { object_id } }", headers=forged)
     assert "errors" in answer and not answer.get("data")
 
 
 def test_the_rule_views_and_the_accounts_are_not_in_the_api(world):
     for name in ("auth_project_access", "auth_user_permissions", "auth_users", "projects"):
-        answer = graphql(f"{{ {name} {{ __typename }} }}", world["users"]["admin"])
+        answer = graphql(world, f"{{ {name} {{ __typename }} }}", world["users"]["admin"])
         assert "errors" in answer and "not found" in answer["errors"][0]["message"], name
 
 
@@ -142,27 +162,27 @@ mutation ($finding: bigint!) {
 
 
 def finding_of(world, project: str) -> int:
-    answer = graphql("{ findings { finding_id files_enriched { project } } }", world["users"]["manager"])
+    answer = graphql(world, "{ findings { finding_id files_enriched { project } } }", world["users"]["manager"])
     return next(f["finding_id"] for f in answer["data"]["findings"] if f["files_enriched"]["project"] == project)
 
 
 def test_triage_is_recorded_under_the_callers_name_and_only_in_their_projects(world):
     operator = world["users"]["operator"]
     answer = graphql(
-        TRIAGE, operator, username="the-operator", variables={"finding": finding_of(world, world["alpha"])}
+        world, TRIAGE, operator, username="the-operator", variables={"finding": finding_of(world, world["alpha"])}
     )
     assert answer["data"]["insert_findings_triage_history_one"]["username"] == "the-operator"
 
-    refused = graphql(TRIAGE, operator, variables={"finding": finding_of(world, world["beta"])})
+    refused = graphql(world, TRIAGE, operator, variables={"finding": finding_of(world, world["beta"])})
     assert "errors" in refused and "check constraint" in refused["errors"][0]["message"]
 
     # The name can't be supplied: the column isn't writable
     named = TRIAGE.replace('value: "true_positive"', 'value: "true_positive", username: "someone-else"')
-    refused = graphql(named, operator, variables={"finding": finding_of(world, world["alpha"])})
+    refused = graphql(world, named, operator, variables={"finding": finding_of(world, world["alpha"])})
     assert "errors" in refused and "username" in refused["errors"][0]["message"]
 
     # The lead reads files but doesn't hold findings:Triage
-    refused = graphql(TRIAGE, world["users"]["lead"], variables={"finding": finding_of(world, world["alpha"])})
+    refused = graphql(world, TRIAGE, world["users"]["lead"], variables={"finding": finding_of(world, world["alpha"])})
     assert "errors" in refused
 
 
@@ -173,9 +193,9 @@ def test_tags_can_only_be_changed_on_the_callers_files(world):
     }
     """
     operator, objects = world["users"]["operator"], world["objects"]
-    mine = graphql(mutation, operator, variables={"id": str(objects[world["alpha"]])})
+    mine = graphql(world, mutation, operator, variables={"id": str(objects[world["alpha"]])})
     assert mine["data"]["update_files_enriched"]["affected_rows"] == 1
-    theirs = graphql(mutation, operator, variables={"id": str(objects[world["beta"]])})
+    theirs = graphql(world, mutation, operator, variables={"id": str(objects[world["beta"]])})
     assert theirs["data"]["update_files_enriched"]["affected_rows"] == 0
     row = (
         world["owner"]
@@ -194,8 +214,8 @@ def test_search_returns_the_callers_projects_and_fills_the_limit_from_them(world
         (objects[world["beta"]],),
     )
     query = '{ search_documents(args: {search_query: "x", max_results: 1}) { project object_id } }'
-    mine = graphql(query, world["users"]["operator"])
+    mine = graphql(world, query, world["users"]["operator"])
     assert [row["project"] for row in mine["data"]["search_documents"]] == [world["alpha"]]
-    assert graphql(query, world["users"]["no_role"])["data"]["search_documents"] == []
-    newest = graphql(query, world["users"]["manager"])["data"]["search_documents"]
+    assert graphql(world, query, world["users"]["no_role"])["data"]["search_documents"] == []
+    newest = graphql(world, query, world["users"]["manager"])["data"]["search_documents"]
     assert len(newest) == 1  # a manager's single result is the newest match of any project

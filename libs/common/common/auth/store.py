@@ -8,6 +8,9 @@ from typing import Any
 
 from common.auth.principal import ExternalIdentity, Principal
 from common.auth.tokens import TokenKind, new_token, token_hash, token_kind
+from common.logger import get_logger
+
+logger = get_logger(__name__)
 
 # The user behind a token, with the permissions of their role. A disabled user resolves to nothing.
 _PRINCIPAL_COLUMNS = """
@@ -114,11 +117,31 @@ _IDENTITY_SQL = f"""
 """
 
 
+# The role the provider's groups give, written as a sign-in writes it (only when it changes, so nothing is written
+# on most calls): the user's role is the same wherever it is read, including by tokens minted to act for them
+_IDENTITY_ROLE_SQL = """
+    UPDATE auth.users SET role_id = %(role)s
+    WHERE oidc_issuer = %(issuer)s AND oidc_subject = %(subject)s AND NOT disabled
+      AND role_id IS DISTINCT FROM %(role)s
+"""
+
+
 def resolve_identity(conn: Any, identity: ExternalIdentity) -> Principal | None:
     """The principal for a token the identity provider issued: the Nemesis user linked to that identity (by having
-    signed in through the provider), or None. Nothing is taken from the token but who it is: the role and the
-    projects are the user's own, read now."""
+    signed in through the provider), or None. The projects are the user's own, read now. The role is too, unless the
+    provider decides roles: then the role the token's groups give is applied first, as at sign-in."""
     with conn.cursor() as cur:
+        if identity.role_from_provider:
+            role_id = None
+            if identity.role is not None:
+                cur.execute("SELECT id FROM auth.roles WHERE name = %s", (identity.role,))
+                row = cur.fetchone()
+                if row is None:
+                    # As at sign-in: a typo in the map must not let anyone in with less (or no) access unnoticed
+                    logger.error("OIDC_GROUP_ROLE_MAP names a role that doesn't exist", role=identity.role)
+                    return None
+                role_id = row[0]
+            cur.execute(_IDENTITY_ROLE_SQL, {"role": role_id, "issuer": identity.issuer, "subject": identity.subject})
         cur.execute(_IDENTITY_SQL, (identity.issuer, identity.subject))
         row = cur.fetchone()
     if row is None:

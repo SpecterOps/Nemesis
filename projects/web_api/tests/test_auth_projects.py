@@ -16,7 +16,7 @@ from web_api.auth import projects, routes
 UID = UUID("00000000-0000-0000-0000-0000000000bb")
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 MANAGER = make_principal(Permission.PROJECTS_MANAGE, Permission.PROJECTS_ACCESS_ALL)
-# A custom role: manages projects, but reaches only those it is assigned to
+# projects:Manage without projects:AccessAll, which no role can hold: the functions still keep to the caller's projects
 LEAD = make_principal(Permission.PROJECTS_MANAGE)
 SET_CALLER: list = [()]  # the result of naming the caller, which every function does first
 
@@ -107,11 +107,12 @@ def test_create_project_with_access_to_every_project_adds_no_member():
     assert not any("project_members (project, user_id)" in s and s.startswith("INSERT") for s in statements)
 
 
-def test_create_project_assigns_a_creator_who_only_sees_their_own_projects():
-    conn, pool = conn_for([SET_CALLER, [], [], [project_row(members=1)]])
-    assert projects.create_project(conn, LEAD, "alpha", "")["members"] == 1
-    assert sql_of(pool)[2].startswith("INSERT INTO auth.project_members")
-    assert pool.executed[2][1] == ("alpha", LEAD.user_id)
+def test_create_project_is_refused_to_a_caller_who_does_not_see_every_project():
+    """A taken name would answer 409 and tell them the names of projects that aren't theirs."""
+    conn, pool = conn_for([])
+    with pytest.raises(HTTPException) as e:
+        projects.create_project(conn, LEAD, "someone-elses", "")
+    assert e.value.status_code == 403 and pool.executed == []
 
 
 def test_create_project_with_a_taken_name_is_a_conflict():
@@ -234,6 +235,17 @@ def test_managing_projects_needs_the_permission(test_client, svc, method, url, b
     with signed_in_as(make_principal(Permission.FILES_READ, Permission.USERS_MANAGE)):
         response = test_client.request(method, url, json=body)
     assert response.status_code == 403
+    assert svc.mock_calls == []
+
+
+def test_a_token_limited_to_some_projects_cannot_manage_projects(test_client, svc):
+    """projects:Manage reaches every project, so a project-limited token can't use it."""
+    token = make_principal(
+        Permission.PROJECTS_MANAGE, Permission.PROJECTS_ACCESS_ALL, credential=TokenKind.API, token_projects=("alpha",)
+    )
+    with signed_in_as(token):
+        assert test_client.post("/projects", json={"name": "beta"}).status_code == 403
+        assert test_client.put(f"/projects/alpha/members/{UID}").status_code == 403
     assert svc.mock_calls == []
 
 

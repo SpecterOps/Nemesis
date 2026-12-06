@@ -49,7 +49,7 @@ A user has one role. A role is a named set of permissions.
 | `system:Read` | Queues, workflows, storage and service status |
 | `system:Cleanup` | Delete data |
 | `system:Operate` | Open the [operations tools](#the-operations-tools) (Grafana, RabbitMQ, LiteLLM, Phoenix; Hasura's console in development). Requires `projects:AccessAll`: they show every project's data |
-| `projects:Manage` | Create projects and assign people to them |
+| `projects:Manage` | Create projects and assign people to them. Requires `projects:AccessAll` |
 | `projects:AccessAll` | Reach every project without being assigned to it |
 | `users:Manage` | Create, change, disable and delete accounts |
 | `roles:Manage` | Create, change and delete roles |
@@ -172,7 +172,8 @@ The realm's users are `dev-operator`, `dev-manager`, `dev-admin` and `dev-outsid
 Other systems that act for a user, such as an agent platform, may hold tokens from the identity provider rather than from Nemesis. With `OIDC_ACCEPT_ACCESS_TOKENS=true`, Nemesis also accepts an access token the provider issued for this API as a bearer token. It is off by default.
 
 - The token's audience must be `OIDC_API_AUDIENCE` (default `nemesis-api`). This must differ from `OIDC_CLIENT_ID`: an ID token's audience is the client ID. Tokens that are recognisably ID tokens (an `at_hash` or `c_hash` claim, or `typ` `ID`) are refused. A provider that adds `OIDC_API_AUDIENCE` to the ID tokens it issues to other applications, without those markers, would let those applications use them here, so give the API audience only to access tokens.
-- The token says who is calling and nothing else. The user is found by issuer and subject and must have signed in to Nemesis through the provider before. Their role and projects are read from Nemesis on every request.
+- The token says who is calling. The user is found by issuer and subject and must have signed in to Nemesis through the provider before. Their role and projects are read from Nemesis on every request.
+- The group rules of sign-in apply to every request too, read from the token's `OIDC_GROUPS_CLAIM` (a token without it has no groups): without `OIDC_REQUIRED_GROUP` the token is refused, and with `OIDC_GROUP_ROLE_MAP` the user's role is set from the groups, as at sign-in.
 - A disabled user is refused, as with any other credential.
 
 To call Nemesis on behalf of a user, the other system exchanges the user's token at the identity provider for one with the Nemesis audience (OAuth token exchange, RFC 8693) and sends that. The exchange happens at the provider. Nemesis has no token-exchange endpoint.

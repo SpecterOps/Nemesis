@@ -614,7 +614,12 @@ async def upload_file(
             file_metadata.expiration = expiration_dt
             logger.debug("Set default expiration", expiration=file_metadata.expiration.isoformat())
 
-        object_id = await storage.upload_uploadfile(file)
+        try:
+            object_id = await storage.upload_uploadfile(file)
+        except Exception as e:
+            # The object store refused the write or can't be reached (down, out of space): say so, not "error"
+            logger.exception("The uploaded file could not be written to the object store")
+            raise HTTPException(status_code=503, detail=STORAGE_UNAVAILABLE) from e
         logger.info("File uploaded to datalake", object_id=object_id)
 
         try:
@@ -638,6 +643,9 @@ async def upload_file(
     except Exception as e:
         logger.exception(message="Error processing file upload")
         raise HTTPException(status_code=500, detail=str(e)) from e
+
+
+STORAGE_UNAVAILABLE = "File storage is unavailable or full; check the storage service"
 
 
 async def _delete_orphaned_object(object_id: UUID) -> None:
@@ -1836,6 +1844,16 @@ async def healthcheck():
     result = {"status": "healthy" if all(v == "ok" for v in checks.values()) else "degraded", "checks": checks}
     _health_cache = (now, result)
     return result
+
+
+@app.get(
+    "/system/upload-health",
+    dependencies=[Depends(require(Permission.FILES_UPLOAD))],
+    tags=["system"],
+    summary="Check upload readiness",
+)
+async def upload_health() -> dict[str, str]:
+    return {"status": (await healthcheck())["status"]}
 
 
 @app.api_route("/healthz", methods=["GET", "HEAD"], include_in_schema=False)

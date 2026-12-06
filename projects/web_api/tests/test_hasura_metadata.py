@@ -77,8 +77,10 @@ TABLES: dict[str, tuple[str, dict[str, Permission]]] = {
 }
 # The views the filters read: tracked so that filters can name them, with no permission for anyone
 RULE_VIEWS = {"auth.project_access", "auth.user_permissions"}
-# Tables with a column saying who did it: Hasura fills it in from the session, the client can't
+# Tables with a column saying who did it: Hasura fills it in from the session, the client can't. Their `automated`
+# column (the agents did it) is always false through GraphQL: only the services write automated rows.
 USERNAME_TABLES = {"public.files_feedback", "public.files_view_history", "public.findings_triage_history"}
+USER_PRESETS = {"username": USER_NAME, "automated": False}
 # Columns that say which file, finding or project a row belongs to: never changeable through an update
 OWNERSHIP_COLUMNS = {"project", "object_id", "finding_id", "source"}
 OPERATIONS = ("select", "insert", "update", "delete")
@@ -181,7 +183,8 @@ def test_writes_cannot_name_another_user_or_move_a_row(name):
             assert isinstance(body["columns"], list), f"{name} {operation}: list the writable columns"
             assert "username" not in body["columns"], f"{name} {operation}: username comes from the session"
             if name in USERNAME_TABLES:
-                assert body.get("set") == {"username": USER_NAME}, f"{name} {operation}"
+                assert body.get("set") == USER_PRESETS, f"{name} {operation}"
+                assert "automated" not in body["columns"], f"{name} {operation}: a person can't pass as an agent"
             else:
                 assert "set" not in body
             if operation == "update":

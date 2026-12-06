@@ -10,6 +10,7 @@ import pytest
 from auth_helpers import ADMIN, make_principal, signed_in_as
 from common.auth.permissions import Permission
 from common.auth.tokens import TokenKind
+from fastapi import HTTPException
 from web_api.auth import routes
 
 UID = "00000000-0000-0000-0000-0000000000bb"
@@ -284,6 +285,18 @@ def test_create_service_account_token(test_client, svc):
     assert svc.create_token.call_args.args[1] == UUID(UID)
 
 
+def test_a_service_token_is_limited_to_projects_of_the_service_account_not_of_its_creator(test_client, svc):
+    """The project list is checked against the token's owner: the service account, not the admin creating it."""
+    svc.get_user.return_value = user(kind="service")
+    svc.create_token.side_effect = HTTPException(
+        status_code=422, detail="Not a project the token's owner is assigned to: beta"
+    )
+    with signed_in_as(ADMIN):
+        response = test_client.post(f"/users/{UID}/tokens", json={"name": "svc", "projects": ["beta"]})
+    assert response.status_code == 422 and "beta" in response.json()["detail"]
+    assert svc.create_token.call_args.args[1:4] == (UUID(UID), "svc", ["beta"])
+
+
 # --- Hasura's authentication hook ----------------------------------------------------------------------------
 
 
@@ -312,7 +325,9 @@ def resolved(monkeypatch):
 
 def test_hasura_hook_names_the_caller_and_gives_everyone_the_one_role(test_client, resolved):
     expires = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
-    resolved["principal"] = make_principal(Permission.FILES_READ, username="b\u00f6b", expires_at=expires)
+    resolved["principal"] = make_principal(
+        Permission.FILES_READ, username="b\u00f6b", expires_at=expires, active_project="alpha"
+    )
     with signed_in_as(None):
         response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_token"})
     assert response.status_code == 200

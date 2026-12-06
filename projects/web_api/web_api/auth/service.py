@@ -73,21 +73,37 @@ def ensure_bootstrap_admin(conn: Any, username: str, password: str) -> None:
     """Make the account named by NEMESIS_USER an enabled Admin with NEMESIS_PASSWORD.
 
     Run at every start, so the environment always gives a way back in (a forgotten password, a locked account).
+
+    An account of that name that signs in through the identity provider, or a service account, is left alone (and
+    the start goes on): it belongs to someone else, who would otherwise get a password and the Admin role.
     """
     with conn.cursor() as cur:
         cur.execute(_SEED_LOCK)
-        cur.execute("SELECT password_hash FROM auth.users WHERE lower(username) = lower(%s)", (username,))
+        cur.execute(
+            "SELECT password_hash, kind, oidc_issuer IS NOT NULL FROM auth.users WHERE lower(username) = lower(%s) "
+            "FOR UPDATE",
+            (username,),
+        )
         row = cur.fetchone()
+        if row is not None and (row[1] != "user" or row[2]):
+            logger.error(
+                "NEMESIS_USER names an account that signs in through the identity provider or is a service account: "
+                "it was not made the administrator. Choose another NEMESIS_USER for the local administrator.",
+                username=username,
+            )
+            return
         current = row[0] if row else None
         # Keep the stored hash while it still matches: a new hash on every start would be a needless write
         password_hash = current if current and verify_password(current, password) else hash_password(password)
+        # The WHERE keeps the rule if such an account appeared since it was looked up
         cur.execute(
             """
             INSERT INTO auth.users (username, display_name, password_hash, role_id)
             VALUES (%s, %s, %s, (SELECT id FROM auth.roles WHERE name = %s))
             ON CONFLICT (lower(username)) DO UPDATE
-            SET password_hash = EXCLUDED.password_hash, role_id = EXCLUDED.role_id, kind = 'user',
+            SET password_hash = EXCLUDED.password_hash, role_id = EXCLUDED.role_id,
                 disabled = FALSE, failed_logins = 0, locked_until = NULL
+            WHERE auth.users.kind = 'user' AND auth.users.oidc_issuer IS NULL
             """,
             (username, username, password_hash, ADMIN),
         )

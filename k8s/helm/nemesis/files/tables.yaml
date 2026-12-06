@@ -477,19 +477,18 @@
               - permission:
                   _eq: files:Annotate
       columns:
-      - automated
       - comments
       - missing_file_viewer
       - missing_parser
       - object_id
       - sensitive_info_not_detected
       set:
+        automated: false
         username: X-Hasura-User-Name
   update_permissions:
   - role: user
     permission:
       columns:
-      - automated
       - comments
       - missing_file_viewer
       - missing_parser
@@ -531,6 +530,7 @@
               - permission:
                   _eq: files:Annotate
       set:
+        automated: false
         username: X-Hasura-User-Name
 - table:
     name: files_view_history
@@ -584,9 +584,9 @@
               - permission:
                   _eq: files:Read
       columns:
-      - automated
       - object_id
       set:
+        automated: false
         username: X-Hasura-User-Name
 - table:
     name: findings
@@ -691,10 +691,10 @@
               - permission:
                   _eq: findings:Triage
       columns:
-      - automated
       - finding_id
       - value
       set:
+        automated: false
         username: X-Hasura-User-Name
 - table:
     name: plaintext_content

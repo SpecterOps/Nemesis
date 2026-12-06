@@ -141,11 +141,13 @@ def delete_connector(connector_id: UUID, principal: CurrentPrincipal) -> Respons
 def connect(connector_id: UUID, body: ConnectRequest, principal: CurrentPrincipal, response: Response) -> dict:
     _interactive(principal)
     response.headers["Cache-Control"] = "no-store"
-    with get_db_pool().connection() as conn:
-        if body.token is not None:
+    if body.token is not None:
+        with get_db_pool().connection() as conn:
             service.connect_with_token(conn, principal.user_id, connector_id, body.token)
-            return {"connected": True, "authorization_url": None}
-        url, state = service.start_oauth(conn, http_client, principal.user_id, connector_id, get_settings().nemesis_url)
+        return {"connected": True, "authorization_url": None}
+    url, state = service.start_oauth(
+        get_db_pool().connection, http_client, principal.user_id, connector_id, get_settings().nemesis_url
+    )
     path, secure = _cookie_scope()
     # Ties the connection to the browser that started it: someone sent a callback link has no cookie to match, so
     # their approval at the server can't end up attached to another person's Nemesis account
@@ -181,11 +183,12 @@ def _to_account_page(fragment: str) -> RedirectResponse:
 def oauth_callback(
     request: Request, connector_name: str, state: str = "", code: str = "", error: str = "", iss: str = ""
 ) -> RedirectResponse:
-    path, _ = _cookie_scope()
+    path, secure = _cookie_scope()
 
     def finish(fragment: str) -> RedirectResponse:
         response = _to_account_page(fragment)
-        response.delete_cookie(STATE_COOKIE, path=path)
+        # With the attributes it was set with: a browser keeps a Secure cookie that a removal without Secure names
+        response.delete_cookie(STATE_COOKIE, path=path, secure=secure, httponly=True, samesite="lax")
         return response
 
     cookie = request.cookies.get(STATE_COOKIE, "")
@@ -200,16 +203,15 @@ def oauth_callback(
             raise service.ConnectFailed("denied", f"The server answered with an error: {error[:100]!r}")
         if login is None:
             raise service.ConnectFailed("expired", "Unknown, used or expired state")
-        with get_db_pool().connection() as conn:
-            name = service.complete_oauth(
-                conn,
-                http_client,
-                login,
-                code=code,
-                iss=iss or None,
-                connector_name=connector_name,
-                nemesis_url=get_settings().nemesis_url,
-            )
+        name = service.complete_oauth(
+            get_db_pool().connection,
+            http_client,
+            login,
+            code=code,
+            iss=iss or None,
+            connector_name=connector_name,
+            nemesis_url=get_settings().nemesis_url,
+        )
     except service.ConnectFailed as e:
         logger.warning("A connection was not completed", reason=e.reason, detail=str(e))
         return finish(f"connector_error={e.reason}")
@@ -235,13 +237,12 @@ def disconnect(connector_id: UUID, principal: CurrentPrincipal) -> Response:
 
 def connections_for(principal: Principal) -> list[dict[str, str]]:
     """What the agents service needs to reach each connector PRINCIPAL has connected: name, URL and a bearer token
-    good for the next minutes. One transaction per connection, so a renewed token is kept whatever the others do."""
+    good for the next minutes. Each in transactions of its own, so a renewed token is kept whatever the others do."""
     with get_db_pool().connection() as conn:
         ids = service.connected_ids(conn, principal.user_id)
     connections = []
     for connector_id in ids:
-        with get_db_pool().connection() as conn:
-            connection = service.usable_connection(conn, http_client, principal.user_id, connector_id)
+        connection = service.usable_connection(get_db_pool().connection, http_client, principal.user_id, connector_id)
         if connection is not None:
             connections.append(connection)
     return connections

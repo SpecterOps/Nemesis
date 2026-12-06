@@ -39,8 +39,16 @@ class Permission(StrEnum):
 # - chatbot:Use and system:Operate read data without a project filter.
 # - system:Cleanup deletes data of every project.
 # - users:Manage sets passwords and issues service-account tokens for accounts in any project.
+# - projects:Manage creates projects, whose names are unique across every project: a creator who couldn't see them
+#   all would learn the names of projects that aren't theirs from the refusals.
 REQUIRES_ALL_PROJECTS = frozenset(
-    {Permission.CHATBOT_USE, Permission.SYSTEM_OPERATE, Permission.SYSTEM_CLEANUP, Permission.USERS_MANAGE}
+    {
+        Permission.CHATBOT_USE,
+        Permission.SYSTEM_OPERATE,
+        Permission.SYSTEM_CLEANUP,
+        Permission.USERS_MANAGE,
+        Permission.PROJECTS_MANAGE,
+    }
 )
 
 # What each permission needs next to it in a role. The chatbot's tools read files, findings and decrypted credentials,

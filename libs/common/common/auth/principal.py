@@ -53,9 +53,15 @@ class Principal:
 
 @dataclass(frozen=True)
 class ExternalIdentity:
-    """Who an identity provider's access token says is calling, once the token has been verified."""
+    """Who an identity provider's access token says is calling, once the token has been verified.
+
+    When the provider decides roles (OIDC_GROUP_ROLE_MAP), `role_from_provider` is set and `role` is the role the
+    token's groups give (None: none of the mapped groups, so no role), applied as a sign-in would.
+    """
 
     issuer: str
     subject: str
     token_sha256: str
     expires_at: datetime
+    role_from_provider: bool = False
+    role: str | None = None

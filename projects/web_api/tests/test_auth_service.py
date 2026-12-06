@@ -1,6 +1,7 @@
 """web_api.auth.service and passwords: signing in, lockout, and the rules for managing users, roles and tokens."""
 
 from datetime import UTC, datetime, timedelta
+from unittest.mock import MagicMock
 from uuid import UUID
 
 import pytest
@@ -186,14 +187,37 @@ def test_bootstrap_admin_is_created_as_an_enabled_admin():
 
 
 def test_bootstrap_admin_keeps_a_hash_that_still_matches_and_replaces_one_that_does_not():
-    conn, pool = conn_for([[], [(HASH,)], []])
+    conn, pool = conn_for([[], [(HASH, "user", False)], []])
     service.ensure_bootstrap_admin(conn, "nemesis", PASSWORD)
     assert pool.executed[2][1][2] == HASH
 
-    conn, pool = conn_for([[], [(HASH,)], []])
+    conn, pool = conn_for([[], [(HASH, "user", False)], []])
     service.ensure_bootstrap_admin(conn, "nemesis", "a different password")
     replaced = pool.executed[2][1][2]
     assert replaced != HASH and verify_password(replaced, "a different password")
+
+
+@pytest.mark.parametrize(
+    "existing", [(None, "user", True), (None, "service", False)], ids=["single-sign-on-account", "service-account"]
+)
+def test_bootstrap_admin_leaves_an_account_that_is_not_a_local_user_alone(monkeypatch, existing):
+    """NEMESIS_USER naming someone's SSO account (or a service account) must not hand it a password and Admin."""
+    log = MagicMock()
+    monkeypatch.setattr(service, "logger", log)
+    conn, pool = conn_for([[], [existing]])
+
+    service.ensure_bootstrap_admin(conn, "nemesis", PASSWORD)  # no exception: the start goes on
+
+    assert len(pool.executed) == 2 and not any("INSERT" in sql for sql, _ in pool.executed)
+    assert "NEMESIS_USER" in log.error.call_args.args[0]
+
+
+def test_bootstrap_admin_upsert_never_takes_over_such_an_account_found_later():
+    conn, pool = conn_for([[], [], []])
+    service.ensure_bootstrap_admin(conn, "nemesis", PASSWORD)
+    statement = " ".join(pool.executed[2][0].split())
+    assert "WHERE auth.users.kind = 'user' AND auth.users.oidc_issuer IS NULL" in statement
+    assert "kind = 'user'," not in statement  # a service account is not turned into a person
 
 
 # --- roles ---------------------------------------------------------------------------------------------------
@@ -416,6 +440,9 @@ def test_create_token_rejects_a_project_its_owner_is_not_assigned_to():
         service.create_token(conn, UID, "ci", ["alpha", "beta", "typo"], None)
     assert e.value.status_code == 422 and "beta, typo" in e.value.detail
     assert len(pool.executed) == 1  # nothing was stored
+    # Checked against the owner's projects (auth.project_access: every project for holders of projects:AccessAll)
+    sql, params = pool.executed[0]
+    assert "FROM auth.project_access WHERE user_id = %s" in sql and params == (UID, ["alpha", "beta", "typo"])
 
 
 def test_list_tokens_never_includes_token_material():

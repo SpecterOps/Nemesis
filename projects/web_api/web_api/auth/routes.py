@@ -193,8 +193,7 @@ def _cookie_scope(redirect_uri: str) -> tuple[str, bool]:
 def oidc_login() -> RedirectResponse:
     provider, config = sso_provider(), _sso_config()
     try:
-        with get_db_pool().connection() as conn:
-            url, state = sso.start(conn, provider, config)
+        url, state = sso.start(get_db_pool().connection, provider, config)
     except OidcError:
         logger.exception("Single sign-on could not start: the identity provider is not usable")
         return _to_sign_in_page("sso_error=unavailable")
@@ -225,11 +224,12 @@ def oidc_login() -> RedirectResponse:
 @public
 def oidc_callback(request: Request, state: str = "", code: str = "", error: str = "") -> RedirectResponse:
     provider, config = sso_provider(), _sso_config()
-    path, _ = _cookie_scope(config.redirect_uri)
+    path, secure = _cookie_scope(config.redirect_uri)
 
     def finish(fragment: str) -> RedirectResponse:
         response = _to_sign_in_page(fragment)
-        response.delete_cookie(STATE_COOKIE, path=path)
+        # With the attributes it was set with: a browser keeps a Secure cookie that a removal without Secure names
+        response.delete_cookie(STATE_COOKIE, path=path, secure=secure, httponly=True, samesite="lax")
         return response
 
     cookie = request.cookies.get(STATE_COOKIE, "")
@@ -237,11 +237,12 @@ def oidc_callback(request: Request, state: str = "", code: str = "", error: str 
         logger.warning("Single sign-on callback without the browser's own state")
         return finish("sso_error=expired")
     try:
-        with get_db_pool().connection() as conn:
-            if error or not code:
-                sso.take_login(conn, state)  # spent: this sign-in is over
-                raise sso.SsoDenied("denied", f"The identity provider answered with an error: {error[:100]!r}")
-            one_time = sso.complete(conn, provider, config, state=state, code=code)
+        if error or not code:
+            # Spent in a transaction that ends before the refusal: this sign-in is over
+            with get_db_pool().connection() as conn:
+                sso.take_login(conn, state)
+            raise sso.SsoDenied("denied", f"The identity provider answered with an error: {error[:100]!r}")
+        one_time = sso.complete(get_db_pool().connection, provider, config, state=state, code=code)
     except sso.SsoDenied as e:
         logger.warning("Single sign-on was not accepted", reason=e.reason, detail=str(e))
         return finish(f"sso_error={e.reason}")
@@ -269,9 +270,10 @@ def oidc_callback(request: Request, state: str = "", code: str = "", error: str 
 )
 @public
 def sso_token(request: Request, response: Response) -> SessionResponse:
-    name, _ = _code_cookie()
+    name, secure = _code_cookie()
     code = request.cookies.get(name, "")
-    response.delete_cookie(name, path="/")
+    # A __Host- cookie is only replaced (here: removed) by one that is Secure too
+    response.delete_cookie(name, path="/", secure=secure, httponly=True, samesite="lax")
     response.headers["Cache-Control"] = "no-store"
     session = None
     if code:
@@ -523,8 +525,9 @@ def revoke_user_token(user_id: UUID, token_id: UUID, principal: CurrentPrincipal
 
 
 # --- projects ------------------------------------------------------------------------------------------------
-# A caller manages the projects they can reach: every project with projects:AccessAll, otherwise those they are
-# assigned to. Another project answers "not found", whether or not it exists.
+# A caller manages the projects they can reach. projects:Manage comes with projects:AccessAll (a role can't hold one
+# without the other), so that is every project; a project the caller can't see answers "not found", whether or not
+# it exists.
 
 
 @router.get(
@@ -543,8 +546,8 @@ def list_projects(principal: CurrentPrincipal) -> list[dict]:
     "/projects",
     tags=["projects"],
     summary="Create a project",
-    description="Data can only be submitted to a project that exists. Without projects:AccessAll, you are assigned "
-    "to the project you create.",
+    description="Data can only be submitted to a project that exists. Needs projects:AccessAll too (which every "
+    "role holding projects:Manage has).",
     response_model=ProjectResponse,
     status_code=201,
     dependencies=_PROJECTS,
