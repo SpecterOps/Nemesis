@@ -110,30 +110,23 @@ async def test_upload_streams_multipart_and_preserves_caller_stream():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("status", "expected_path_count"),
-    [(200, 1), (403, 1), (404, 2)],
-)
-async def test_connector_health_uses_the_legacy_route_only_when_upload_readiness_is_missing(
-    status, expected_path_count
-):
+@pytest.mark.parametrize("status", [200, 403, 404])
+async def test_connector_health_asks_upload_readiness_only(status):
     paths = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
         paths.append(request.url.path)
-        if request.url.path == "/api/system/upload-health":
-            return httpx.Response(status, json={"status": "healthy"})
-        return httpx.Response(200, json={"status": "healthy"})
+        return httpx.Response(status, json={"status": "healthy"})
 
     async with NemesisClient(make_config(), transport=httpx.MockTransport(handler)) as client:
         result = await client.get_health()
 
-    assert paths == ["/api/system/upload-health", "/api/system/health"][:expected_path_count]
-    if status == 403:
-        assert result == ErrorResponse(detail="Error getting health status: 403")
-    else:
+    assert paths == ["/api/system/upload-health"]
+    if status == 200:
         assert isinstance(result, HealthResponse)
         assert result.status == "healthy"
+    else:
+        assert result == ErrorResponse(detail=f"Error getting health status: {status}")
 
 
 @pytest.mark.asyncio

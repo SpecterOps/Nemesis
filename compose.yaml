@@ -1164,7 +1164,6 @@ services:
     logging: *logging-config
     image: postgres:18.7
     networks: [internal]
-    entrypoint: ["bash", "/docker-entrypoint-initdb.d/startup/entrypoint.sh"]
     command:
       [
         "postgres",
@@ -1200,11 +1199,10 @@ services:
       - ./infra/postgres:/docker-entrypoint-initdb.d:ro
       - postgres_data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "${POSTGRES_USER}", "-d", "${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d enrichment"]
       interval: 5s
       timeout: 5s
       retries: 5
-      start_period: 10m
 
   postgres-exporter:
     logging: *logging-config
@@ -1230,7 +1228,7 @@ services:
       retries: 10
       start_period: 30s
     depends_on:
-      postgres: { condition: service_healthy, restart: true }
+      postgres: { condition: service_healthy }
     environment:
       HASURA_GRAPHQL_ADMIN_SECRET: "${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set}"
       HASURA_GRAPHQL_BASE_PATH: "/hasura"

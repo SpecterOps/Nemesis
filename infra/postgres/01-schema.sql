@@ -1,18 +1,3 @@
-\set ON_ERROR_STOP on
--- Optional service databases are cluster-wide and CREATE DATABASE must run outside a transaction.
-SELECT format('CREATE DATABASE %I', name)
-FROM (VALUES ('phoenix'), ('litellm')) AS service(name)
-WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = name) \gexec
-
-BEGIN;
-SELECT pg_advisory_xact_lock(hashtext('nemesis-schema'));
-CREATE SCHEMA IF NOT EXISTS auth;
-CREATE TABLE IF NOT EXISTS auth.schema_migrations (version integer PRIMARY KEY);
-SELECT NOT EXISTS (SELECT FROM auth.schema_migrations WHERE version = 1) AS migrate \gset
-\if :migrate
-SELECT to_regclass('public.files') IS NULL AS fresh_database,
-       to_regclass('public.projects') IS NULL AS legacy_projects \gset
-
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 
@@ -32,8 +17,7 @@ CREATE TABLE IF NOT EXISTS projects (
 );
 -- 'Alpha' and 'alpha' would be told apart everywhere but by the people using them
 CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_name_lower ON projects (lower(name));
-\if :fresh_database
--- A new deployment starts with one project to work in (a deleted one stays gone)
+-- A new deployment starts with one project to work in (only when the database is created: a deleted one stays gone)
 INSERT INTO projects (name, description) VALUES ('default', 'Created with Nemesis') ON CONFLICT DO NOTHING;
 
 
@@ -542,6 +526,56 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql IMMUTABLE;
 
+-- View for hierarchical file browser queries
+-- This creates virtual folder entries for efficient navigation
+CREATE OR REPLACE VIEW file_listings_hierarchy AS
+WITH RECURSIVE folder_paths AS (
+    -- Get all unique folder paths from file paths
+    SELECT DISTINCT
+        project,
+        source,
+        get_path_parent(path) as folder_path,
+        get_path_depth(get_path_parent(path)) as depth
+    FROM file_listings
+    WHERE get_path_parent(path) != ''
+
+    UNION
+
+    -- Add parent folders recursively
+    SELECT
+        project,
+        source,
+        get_path_parent(folder_path) as folder_path,
+        get_path_depth(get_path_parent(folder_path)) as depth
+    FROM folder_paths
+    WHERE get_path_parent(folder_path) != '' AND get_path_parent(folder_path) != folder_path
+)
+SELECT
+    project,
+    source,
+    folder_path as path,
+    'folder' as item_type,
+    null::uuid as object_id,
+    'folder' as status,
+    depth,
+    get_path_parent(folder_path) as parent_path,
+    get_path_filename(folder_path) as name
+FROM folder_paths
+WHERE folder_path != ''
+
+UNION ALL
+
+SELECT
+    project,
+    source,
+    path,
+    'file' as item_type,
+    object_id,
+    status,
+    get_path_depth(path) as depth,
+    get_path_parent(path) as parent_path,
+    get_path_filename(path) as name
+FROM file_listings;
 
 
 -----------------------
@@ -701,6 +735,12 @@ CREATE TABLE IF NOT EXISTS container_processing (
     total_bytes_processed BIGINT NOT NULL DEFAULT 0
 );
 
+
+-- Create phoenix database
+CREATE DATABASE phoenix;
+
+-- Create litellm database
+CREATE DATABASE litellm;
 
 
 -----------------------
@@ -959,7 +999,7 @@ END
 $$;
 
 -- Grant connection and schema usage
-SELECT format('GRANT CONNECT ON DATABASE %I TO chatbot_readonly', current_database()) \gexec
+GRANT CONNECT ON DATABASE enrichment TO chatbot_readonly;
 GRANT USAGE ON SCHEMA public TO chatbot_readonly;
 GRANT USAGE ON SCHEMA chromium TO chatbot_readonly;
 
@@ -968,6 +1008,8 @@ GRANT SELECT ON files_enriched TO chatbot_readonly;
 GRANT SELECT ON enrichments TO chatbot_readonly;
 GRANT SELECT ON findings TO chatbot_readonly;
 GRANT SELECT ON file_linkings TO chatbot_readonly;
+GRANT SELECT ON findings_triage_history TO chatbot_readonly;
+GRANT SELECT ON plaintext_content TO chatbot_readonly;
 GRANT SELECT ON chromium.cookies TO chatbot_readonly;
 GRANT SELECT ON chromium.logins TO chatbot_readonly;
 
@@ -1034,158 +1076,13 @@ CREATE INDEX IF NOT EXISTS idx_chromium_cookies_state_key_id ON chromium.cookies
 CREATE INDEX IF NOT EXISTS idx_chromium_logins_state_key_id ON chromium.logins(state_key_id);
 
 
-\elif :legacy_projects
--- Preserve project names and all records from installations that predate project administration.
--- Older project names were accepted with fewer restrictions. Fail atomically when operator input
--- is needed to distinguish case variants or turn an old name into an addressable project.
-CREATE TEMP TABLE existing_project_names (name text PRIMARY KEY) ON COMMIT DROP;
-DO $$
-DECLARE
-    t regclass;
-    project_tables regclass[] := ARRAY[
-        'files', 'files_enriched', 'container_processing',
-        'chromium.history', 'chromium.downloads', 'chromium.state_keys', 'chromium.chrome_keys',
-        'chromium.logins', 'chromium.cookies',
-        'dpapi.masterkeys', 'dpapi.domain_backup_keys', 'dpapi.system_credentials'
-    ]::regclass[];
-BEGIN
-    FOREACH t IN ARRAY project_tables
-    LOOP
-        EXECUTE format('INSERT INTO existing_project_names SELECT DISTINCT project FROM %s ON CONFLICT DO NOTHING', t);
-    END LOOP;
-
-    IF EXISTS (SELECT FROM existing_project_names WHERE char_length(name) > 255 OR name ~ '(^[[:space:]]|[[:space:]]$|/)') THEN
-        RAISE EXCEPTION 'Existing project names are incompatible with project administration'
-            USING HINT = 'Before upgrading, rename project values containing slashes, surrounding whitespace, or more than 255 characters consistently across all project tables.';
-    END IF;
-    IF EXISTS (SELECT FROM existing_project_names GROUP BY lower(name) HAVING count(*) > 1) THEN
-        RAISE EXCEPTION 'Existing projects have names that differ only by case'
-            USING HINT = 'Before upgrading, rename the case variants distinctly and consistently across all project tables.';
-    END IF;
-
-    INSERT INTO projects (name) SELECT name FROM existing_project_names;
-    INSERT INTO projects (name, description) VALUES ('default', 'Created with Nemesis') ON CONFLICT DO NOTHING;
-
-    FOREACH t IN ARRAY project_tables
-    LOOP
-        EXECUTE format('ALTER TABLE %s ADD FOREIGN KEY (project) REFERENCES projects(name)', t);
-    END LOOP;
-END
-$$;
-
--- A collected listing has a trustworthy project through its file. Legacy uncollected listings
--- and file links were shared across projects, so retain them in a separate archived project.
-ALTER TABLE file_listings ADD COLUMN project VARCHAR(255);
-ALTER TABLE file_linkings ADD COLUMN project VARCHAR(255);
-ALTER TABLE file_listings DISABLE TRIGGER update_file_listings_updated_at;
-ALTER TABLE file_linkings DISABLE TRIGGER update_file_linkings_updated_at;
-UPDATE file_listings AS listing SET project = file.project
-FROM files_enriched AS file WHERE listing.object_id = file.object_id;
-
-DO $$
-DECLARE
-    archive_name text := 'legacy-unscoped-file-metadata';
-BEGIN
-    IF EXISTS (SELECT FROM file_listings WHERE project IS NULL) OR EXISTS (SELECT FROM file_linkings) THEN
-        LOOP
-            INSERT INTO projects (name, archived, description)
-            VALUES (archive_name, TRUE, 'Unscoped file listings and links retained from before project isolation')
-            ON CONFLICT DO NOTHING;
-            EXIT WHEN FOUND;
-            archive_name := 'legacy-unscoped-file-metadata-' || gen_random_uuid();
-        END LOOP;
-        UPDATE file_listings SET project = archive_name WHERE project IS NULL;
-        UPDATE file_linkings SET project = archive_name;
-    END IF;
-END
-$$;
-
-ALTER TABLE file_listings ENABLE TRIGGER update_file_listings_updated_at;
-ALTER TABLE file_linkings ENABLE TRIGGER update_file_linkings_updated_at;
-ALTER TABLE file_listings
-    ALTER COLUMN project SET NOT NULL,
-    ADD CHECK (btrim(project) <> ''),
-    ADD FOREIGN KEY (project) REFERENCES projects(name),
-    DROP CONSTRAINT file_listings_source_path_lower_key,
-    ADD UNIQUE (project, source, path_lower);
-ALTER TABLE file_linkings
-    ALTER COLUMN project SET NOT NULL,
-    ADD CHECK (btrim(project) <> ''),
-    ADD FOREIGN KEY (project) REFERENCES projects(name),
-    DROP CONSTRAINT file_linkings_source_file_path_1_file_path_2_key,
-    ADD UNIQUE (project, source, file_path_1, file_path_2);
-
-DROP INDEX idx_file_listings_source, idx_file_listings_source_path, idx_file_listings_browse, idx_file_linkings_source;
-CREATE INDEX idx_file_listings_source ON file_listings(project, source);
-CREATE INDEX idx_file_listings_source_path ON file_listings(project, source, path);
-CREATE INDEX idx_file_listings_browse ON file_listings(project, source, (file_listing_parent(path)) COLLATE "C", path);
-CREATE INDEX idx_file_linkings_source ON file_linkings(project, source);
-
--- Hasura tracks the search function by name and rejects overloaded signatures.
-DROP FUNCTION public.search_documents(text, text, text, text, timestamptz, timestamptz, integer, text);
-\endif
-
-\if :legacy_projects
--- View for hierarchical file browser queries
--- This creates virtual folder entries for efficient navigation
-CREATE OR REPLACE VIEW file_listings_hierarchy AS
-WITH RECURSIVE folder_paths AS (
-    -- Get all unique folder paths from file paths
-    SELECT DISTINCT
-        project,
-        source,
-        get_path_parent(path) as folder_path,
-        get_path_depth(get_path_parent(path)) as depth
-    FROM file_listings
-    WHERE get_path_parent(path) != ''
-
-    UNION
-
-    -- Add parent folders recursively
-    SELECT
-        project,
-        source,
-        get_path_parent(folder_path) as folder_path,
-        get_path_depth(get_path_parent(folder_path)) as depth
-    FROM folder_paths
-    WHERE get_path_parent(folder_path) != '' AND get_path_parent(folder_path) != folder_path
-)
-SELECT
-    source,
-    folder_path as path,
-    'folder' as item_type,
-    null::uuid as object_id,
-    'folder' as status,
-    depth,
-    get_path_parent(folder_path) as parent_path,
-    get_path_filename(folder_path) as name,
-    project
-FROM folder_paths
-WHERE folder_path != ''
-
-UNION ALL
-
-SELECT
-    source,
-    path,
-    'file' as item_type,
-    object_id,
-    status,
-    get_path_depth(path) as depth,
-    get_path_parent(path) as parent_path,
-    get_path_filename(path) as name,
-    project
-FROM file_listings;
-
-\endif
-
-GRANT SELECT ON findings_triage_history, plaintext_content TO chatbot_readonly;
-
 -----------------------
 -- AUTHENTICATION AND AUTHORIZATION
 -----------------------
 -- Users, roles, projects and the tokens that authenticate requests. web-api owns these tables; the permission
 -- names and the built-in roles are defined in libs/common/common/auth/permissions.py and written at startup.
+CREATE SCHEMA IF NOT EXISTS auth;
+
 -- A role is a named set of permissions. Built-in roles are rewritten at every web-api start.
 CREATE TABLE IF NOT EXISTS auth.roles (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1562,7 +1459,7 @@ REVOKE ALL ON FUNCTION auth.current_projects() FROM PUBLIC;
 GRANT USAGE ON SCHEMA auth TO nemesis_api;
 GRANT EXECUTE ON FUNCTION auth.current_projects() TO nemesis_api;
 
-SELECT format('GRANT CONNECT ON DATABASE %I TO nemesis_api', current_database()) \gexec
+GRANT CONNECT ON DATABASE enrichment TO nemesis_api;
 GRANT USAGE ON SCHEMA public, chromium, dpapi TO nemesis_api;
 
 -- Tables with a project column: a row is visible, and can be written, when its project is one of the caller's.
@@ -1654,7 +1551,3 @@ GRANT SELECT ON yara_rules, file_tags TO nemesis_api;
 
 -- Sequences of the tables above (INSERT needs them)
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public, chromium, dpapi TO nemesis_api;
-
-INSERT INTO auth.schema_migrations (version) VALUES (1);
-\endif
-COMMIT;

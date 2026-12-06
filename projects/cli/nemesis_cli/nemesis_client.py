@@ -224,9 +224,6 @@ class NemesisClient:
         try:
             request_timeout = httpx.Timeout(timeout)
             response = await self._request("GET", f"{self.cfg.url}/api/system/upload-health", timeout=request_timeout)
-            if response.status_code == 404:
-                # Older deployments only have the system health endpoint.
-                response = await self._request("GET", f"{self.cfg.url}/api/system/health", timeout=request_timeout)
             if response.status_code != 200:
                 return ErrorResponse(detail=f"Error getting health status: {_status_reason(response)}")
             return HealthResponse(**response.json())

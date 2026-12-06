@@ -94,18 +94,6 @@ A link to a file in another of the user's projects (from an alert, say) opens th
 
 The rule for who reaches which project is defined once, in the database (the views `auth.project_access` and `auth.user_permissions`). The REST API runs each request's queries as a database role that row-level security limits to the caller's projects, and Hasura's row filters use the same views. See [Hasura](hasura.md).
 
-### Upgrading an existing database
-
-Back up PostgreSQL before upgrading. On startup, the Compose and Helm PostgreSQL containers upgrade supported
-Nemesis schemas on the existing volume before opening the database to clients. Old project names become project
-records. Collected file listings inherit the project of their linked file, and previously unscoped listings and
-links are kept in a separate archived project. Review that project's membership before granting anyone access.
-
-If the migration reports incompatible project names, use the previous deployment to reconcile the names before
-retrying. Project names must be no longer than 255 characters, must omit slashes and leading or trailing
-whitespace, and must be distinct regardless of case. Apply a rename consistently across all tables with a
-`project` column. The migration rolls back its schema and data changes on failure.
-
 ## API tokens and service accounts
 
 The CLI, the C2 connectors and scripts authenticate with an API token, sent as `Authorization: Bearer nem_...`.

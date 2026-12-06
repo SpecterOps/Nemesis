@@ -17,7 +17,7 @@ class NemesisSurrogate:
         self._runner: web.AppRunner | None = None
         self.port: int | None = None
         self.app = web.Application()
-        self.app.router.add_get("/api/system/health", self.health)
+        self.app.router.add_get("/api/system/upload-health", self.health)
         self.app.router.add_post("/api/files", self.upload)
 
     @property
