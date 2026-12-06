@@ -17,11 +17,16 @@ from common.auth.tokens import TokenKind
 from common.logger import get_logger
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
-from web_api.auth import projects, service, sso
+from web_api.auth import cli, projects, service, sso
 from web_api.auth.deps import CurrentPrincipal, authenticator
 from web_api.auth.models import (
     AuthConfigResponse,
     ChangePasswordRequest,
+    CliAuthorizeRequest,
+    CliAuthorizeResponse,
+    CliLoginResponse,
+    CliTokenRequest,
+    CliTokenResponse,
     CreatedTokenResponse,
     CreateProjectRequest,
     CreateRoleRequest,
@@ -362,6 +367,93 @@ def change_password(body: ChangePasswordRequest, principal: CurrentPrincipal) ->
     _interactive(principal)
     with get_db_pool().connection() as conn:
         service.change_own_password(conn, principal, body.current_password, body.new_password)
+    return Response(status_code=204)
+
+
+# --- command-line sign-ins ----------------------------------------------------------------------------------
+# `nemesis login`: OAuth's authorization code flow with PKCE (web_api.auth.cli). The tokens act as the user, like an
+# API token, so making one needs tokens:Manage too.
+
+
+@router.post(
+    "/auth/cli/authorize",
+    tags=["auth"],
+    summary="Allow a command-line sign-in",
+    description="The web interface's /cli-login page calls it when the signed-in user allows the CLI. The code goes "
+    "to the CLI (by its loopback redirect URI, or pasted), which exchanges it at POST /auth/cli/token.",
+    response_model=CliAuthorizeResponse,
+    dependencies=_TOKENS,
+)
+def cli_authorize(body: CliAuthorizeRequest, principal: CurrentPrincipal) -> dict:
+    _interactive(principal)
+    with get_db_pool().connection() as conn:
+        return {"code": cli.authorize(conn, principal, body.code_challenge, body.redirect_uri, body.name)}
+
+
+@router.post(
+    "/auth/cli/token",
+    tags=["auth"],
+    summary="Get command-line tokens",
+    description="grant_type authorization_code (with code, code_verifier and redirect_uri) starts a sign-in; "
+    "grant_type refresh_token swaps the refresh token for a new access token and refresh token. A refresh token "
+    "used a second time revokes its sign-in.",
+    response_model=CliTokenResponse,
+)
+@public
+def cli_token(body: CliTokenRequest) -> dict:
+    # The refusal is decided inside the transaction but answered after it commits: a code is used up, and a reused
+    # refresh token's sign-in revoked, even though the request is refused
+    tokens = None
+    with get_db_pool().connection() as conn:
+        try:
+            if body.grant_type == "authorization_code":
+                if not body.code or not body.code_verifier:
+                    raise cli.CliGrantError
+                tokens = cli.exchange_code(conn, body.code, body.code_verifier, body.redirect_uri)
+            else:
+                if not body.refresh_token:
+                    raise cli.CliGrantError
+                tokens = cli.refresh(conn, body.refresh_token)
+        except cli.CliGrantError:
+            pass
+    if tokens is None:
+        raise HTTPException(
+            status_code=400, detail="invalid_grant: the code or refresh token is not valid (sign in again)"
+        )
+    return {
+        "access_token": tokens.access_token,
+        "expires_in": tokens.expires_in,
+        "refresh_token": tokens.refresh_token,
+        "refresh_expires_at": tokens.refresh_expires_at,
+        "login_id": tokens.login_id,
+        "username": tokens.username,
+    }
+
+
+@router.get(
+    "/auth/cli/logins",
+    tags=["auth"],
+    summary="List your command-line sign-ins",
+    response_model=list[CliLoginResponse],
+    dependencies=_TOKENS,
+)
+def list_cli_logins(principal: CurrentPrincipal) -> list[dict]:
+    with get_db_pool().connection() as conn:
+        return cli.list_logins(conn, principal.user_id)
+
+
+@router.delete(
+    "/auth/cli/logins/{login_id}",
+    tags=["auth"],
+    summary="Revoke a command-line sign-in",
+    description="Its access and refresh tokens stop working at once. `nemesis logout` calls it with the sign-in's "
+    "own access token.",
+    status_code=204,
+    dependencies=_TOKENS,
+)
+def revoke_cli_login(login_id: UUID, principal: CurrentPrincipal) -> Response:
+    with get_db_pool().connection() as conn:
+        cli.revoke_login(conn, principal.user_id, login_id)
     return Response(status_code=204)
 
 

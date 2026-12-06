@@ -146,18 +146,8 @@
           "auth"
         ],
         "summary": "Exchange a completed single sign-on for a session token",
-        "description": "The sign-in page calls this with the one-time code it was given. The code works once, for a minute.",
+        "description": "The sign-in page calls this after the identity provider sent the browser back. The one-time code is in a cookie the callback set; it works once, for a minute.",
         "operationId": "sso_token_auth_sso_token_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SsoTokenRequest"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -165,16 +155,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SessionResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -209,7 +189,42 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UserResponse"
+                  "$ref": "#/components/schemas/MeResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/me/project": {
+      "put": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Choose the project the web interface works in",
+        "description": "Remembered on the account, so every browser and sign-in starts there. It only tells the web interface where to start: requests are narrowed by the X-Nemesis-Project header alone.",
+        "operationId": "set_active_project_auth_me_project_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetActiveProjectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -260,6 +275,152 @@
           },
           "required": true
         },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/cli/authorize": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Allow a command-line sign-in",
+        "description": "The web interface's /cli-login page calls it when the signed-in user allows the CLI. The code goes to the CLI (by its loopback redirect URI, or pasted), which exchanges it at POST /auth/cli/token.",
+        "operationId": "cli_authorize_auth_cli_authorize_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CliAuthorizeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CliAuthorizeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/cli/token": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Get command-line tokens",
+        "description": "grant_type authorization_code (with code, code_verifier and redirect_uri) starts a sign-in; grant_type refresh_token swaps the refresh token for a new access token and refresh token. A refresh token used a second time revokes its sign-in.",
+        "operationId": "cli_token_auth_cli_token_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CliTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CliTokenResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/cli/logins": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "List your command-line sign-ins",
+        "operationId": "list_cli_logins_auth_cli_logins_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CliLoginResponse"
+                  },
+                  "type": "array",
+                  "title": "Response List Cli Logins Auth Cli Logins Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/cli/logins/{login_id}": {
+      "delete": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Revoke a command-line sign-in",
+        "description": "Its access and refresh tokens stop working at once. `nemesis logout` calls it with the sign-in's own access token.",
+        "operationId": "revoke_cli_login_auth_cli_logins__login_id__delete",
+        "parameters": [
+          {
+            "name": "login_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Login Id"
+            }
+          }
+        ],
         "responses": {
           "204": {
             "description": "Successful Response"
@@ -878,7 +1039,7 @@
           "projects"
         ],
         "summary": "Create a project",
-        "description": "Data can only be submitted to a project that exists. Without projects:AccessAll, you are assigned to the project you create.",
+        "description": "Data can only be submitted to a project that exists. Needs projects:AccessAll too (which every role holding projects:Manage has).",
         "operationId": "create_project_projects_post",
         "requestBody": {
           "content": {
@@ -1175,6 +1336,41 @@
         }
       }
     },
+    "/auth/operations/check": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Whether a request may reach the operations tools",
+        "description": "The proxy's forwardAuth check (Traefik forwards the request's headers): 204 lets the request through. A\nbrowser opening a tool without a pass is sent to the web interface to get one; anything else gets 401.",
+        "operationId": "check_auth_operations_check_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/operations": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Open the operations tools in this browser",
+        "description": "Sets the cookie the proxy asks for on the operations tools' paths. It ends with the session.",
+        "operationId": "open_operations_auth_operations_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        }
+      }
+    },
     "/connectors": {
       "get": {
         "tags": [
@@ -1383,15 +1579,24 @@
         }
       }
     },
-    "/connectors/oauth/callback": {
+    "/connectors/oauth/callback/{connector_name}": {
       "get": {
         "tags": [
           "connectors"
         ],
         "summary": "Finish connecting to a connector",
         "description": "Where a connector's authorization server sends the browser back. Redirects to the Connections settings.",
-        "operationId": "oauth_callback_connectors_oauth_callback_get",
+        "operationId": "oauth_callback_connectors_oauth_callback__connector_name__get",
         "parameters": [
+          {
+            "name": "connector_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Connector Name"
+            }
+          },
           {
             "name": "state",
             "in": "query",
@@ -1420,6 +1625,16 @@
               "type": "string",
               "default": "",
               "title": "Error"
+            }
+          },
+          {
+            "name": "iss",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Iss"
             }
           }
         ],
@@ -2658,6 +2873,31 @@
         }
       }
     },
+    "/system/upload-health": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Check upload readiness",
+        "operationId": "upload_health_system_upload_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object",
+                  "title": "Response Upload Health System Upload Health Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/system/storage-status": {
       "get": {
         "tags": [
@@ -2975,14 +3215,14 @@
         }
       }
     },
-    "/system/available-services": {
+    "/system/features": {
       "get": {
         "tags": [
           "system"
         ],
-        "summary": "Get available services",
-        "description": "Query Traefik to determine which optional services are currently available",
-        "operationId": "get_available_services_system_available_services_get",
+        "summary": "Get the optional features",
+        "description": "Which optional parts this deployment runs: monitoring (Grafana; --monitoring, Helm's monitoring.enabled) and the LLM services (agents, chatbot, LiteLLM, Phoenix; --llm, Helm's llm.enabled). The web interface hides what isn't there.",
+        "operationId": "get_features_system_features_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -4241,6 +4481,229 @@
         "title": "CleanupRequest",
         "description": "Cleanup parameters: delete files that expired before ``expiration`` (an ISO datetime with a timezone),\neverything (``\"all\"``), or, when omitted, files that have expired as of now."
       },
+      "CliAuthorizeRequest": {
+        "properties": {
+          "code_challenge": {
+            "type": "string",
+            "title": "Code Challenge",
+            "description": "BASE64URL(SHA256(code_verifier)), unpadded (PKCE, S256)"
+          },
+          "code_challenge_method": {
+            "type": "string",
+            "const": "S256",
+            "title": "Code Challenge Method",
+            "default": "S256"
+          },
+          "redirect_uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Redirect Uri",
+            "description": "http://127.0.0.1:PORT/callback, where the CLI listens; null to show the code for pasting instead"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "^\\S(.*\\S)?$",
+            "title": "Name",
+            "description": "What is signing in, e.g. the machine"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "code_challenge",
+          "name"
+        ],
+        "title": "CliAuthorizeRequest"
+      },
+      "CliAuthorizeResponse": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "description": "One-time; exchanged at POST /auth/cli/token within minutes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "title": "CliAuthorizeResponse"
+      },
+      "CliLoginResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "refreshed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Refreshed At"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At",
+            "description": "When it ends unless the CLI refreshes it before"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "created_at",
+          "refreshed_at",
+          "last_used_at",
+          "expires_at"
+        ],
+        "title": "CliLoginResponse"
+      },
+      "CliTokenRequest": {
+        "properties": {
+          "grant_type": {
+            "type": "string",
+            "enum": [
+              "authorization_code",
+              "refresh_token"
+            ],
+            "title": "Grant Type"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "code_verifier": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Verifier"
+          },
+          "redirect_uri": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Redirect Uri",
+            "description": "As given when the code was made"
+          },
+          "refresh_token": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refresh Token"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "grant_type"
+        ],
+        "title": "CliTokenRequest"
+      },
+      "CliTokenResponse": {
+        "properties": {
+          "access_token": {
+            "type": "string",
+            "title": "Access Token"
+          },
+          "token_type": {
+            "type": "string",
+            "const": "Bearer",
+            "title": "Token Type",
+            "default": "Bearer"
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In",
+            "description": "Seconds the access token works for"
+          },
+          "refresh_token": {
+            "type": "string",
+            "title": "Refresh Token",
+            "description": "Works once: exchange it for the next pair before refresh_expires_at"
+          },
+          "refresh_expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Refresh Expires At"
+          },
+          "login_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Login Id",
+            "description": "This sign-in, for DELETE /auth/cli/logins/{login_id}"
+          },
+          "username": {
+            "type": "string",
+            "title": "Username"
+          }
+        },
+        "type": "object",
+        "required": [
+          "access_token",
+          "expires_in",
+          "refresh_token",
+          "refresh_expires_at",
+          "login_id",
+          "username"
+        ],
+        "title": "CliTokenResponse"
+      },
       "ConnectRequest": {
         "properties": {
           "token": {
@@ -4575,6 +5038,19 @@
               }
             ],
             "title": "Client Secret"
+          },
+          "issuer": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issuer",
+            "description": "`mcp_oauth` with a `client_id` only, and then required: the issuer of the authorization server the client is registered at. Connecting fails if the MCP server names another one"
           }
         },
         "additionalProperties": false,
@@ -5422,6 +5898,123 @@
         "title": "MasterKeyGuidPairList",
         "description": "Decrypted master key/GUID pairs."
       },
+      "MeResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "service"
+            ],
+            "title": "Kind"
+          },
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "disabled": {
+            "type": "boolean",
+            "title": "Disabled"
+          },
+          "has_password": {
+            "type": "boolean",
+            "title": "Has Password"
+          },
+          "sso": {
+            "type": "boolean",
+            "title": "Sso"
+          },
+          "locked": {
+            "type": "boolean",
+            "title": "Locked"
+          },
+          "last_login_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Login At"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Permissions"
+          },
+          "active_project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Project",
+            "description": "The project the web interface last worked in, while the user can still reach it (null: none chosen)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "kind",
+          "display_name",
+          "email",
+          "role",
+          "disabled",
+          "has_password",
+          "sso",
+          "locked",
+          "last_login_at",
+          "created_at",
+          "permissions",
+          "active_project"
+        ],
+        "title": "MeResponse"
+      },
       "MemberResponse": {
         "properties": {
           "id": {
@@ -5922,6 +6515,31 @@
         ],
         "title": "SessionResponse"
       },
+      "SetActiveProjectRequest": {
+        "properties": {
+          "project": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255,
+                "minLength": 1,
+                "pattern": "^[^\\s/]([^/]*[^\\s/])?$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project",
+            "description": "A project you can reach, or null to forget the choice"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project"
+        ],
+        "title": "SetActiveProjectRequest"
+      },
       "Sha1CredentialKey": {
         "properties": {
           "type": {
@@ -6077,22 +6695,6 @@
           "verified_findings"
         ],
         "title": "SourceSummary"
-      },
-      "SsoTokenRequest": {
-        "properties": {
-          "code": {
-            "type": "string",
-            "maxLength": 256,
-            "minLength": 1,
-            "title": "Code"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "code"
-        ],
-        "title": "SsoTokenRequest"
       },
       "StorageDiskStatus": {
         "properties": {

@@ -18,6 +18,7 @@ from common.auth.tokens import TokenKind, new_token, token_hash
 from common.logger import get_logger
 from fastapi import HTTPException
 from psycopg.errors import ForeignKeyViolation, RestrictViolation, UniqueViolation
+from web_api.auth import cli
 from web_api.auth.passwords import hash_password, needs_rehash, verify_password
 
 logger = get_logger(__name__)
@@ -210,6 +211,7 @@ def change_own_password(conn: Any, principal: Principal, current: str, new: str)
             "DELETE FROM auth.sessions WHERE user_id = %s AND token_sha256 <> %s",
             (principal.user_id, principal.credential_id),
         )
+        cli.revoke_all(cur, principal.user_id)  # and the command-line sign-ins
 
 
 # --- roles ---------------------------------------------------------------------------------------------------
@@ -483,6 +485,7 @@ def update_user(conn: Any, principal: Principal, user_id: UUID, changes: dict[st
                 "DELETE FROM auth.sessions WHERE user_id = %s AND token_sha256 <> %s",
                 (user_id, principal.credential_id if own else ""),
             )
+            cli.revoke_all(cur, user_id)
         if changes.get("disabled"):
             # Their credentials for other systems go too: enabling the account again does not bring them back
             cur.execute("DELETE FROM auth.user_connections WHERE user_id = %s", (user_id,))

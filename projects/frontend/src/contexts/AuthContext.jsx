@@ -5,6 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 
 import { apiFetch, apiJson, errorDetail } from '@/utils/api';
 import { clearSession, getSession, onSessionChange, setSession } from '@/utils/session';
+import { takeReturnPath } from '@/utils/returnPath';
 import { ssoOutcome } from '@/utils/ssoOutcome';
 
 const AuthContext = createContext(null);
@@ -56,7 +57,9 @@ export const AuthProvider = ({ children }) => {
       // callback set). Remove it from the address bar first, so a reload doesn't try again.
       const outcome = ssoOutcome(window.location.hash);
       if (outcome) {
-        window.history.replaceState(null, '', window.location.pathname === '/login' ? '/' : window.location.pathname);
+        // Back where single sign-on started (the provider always returns to /login), e.g. the CLI's sign-in page
+        const back = takeReturnPath();
+        window.history.replaceState(null, '', back ?? (window.location.pathname === '/login' ? '/' : window.location.pathname));
         if (outcome.error) {
           if (!cancelled) setError(outcome.error);
         } else {

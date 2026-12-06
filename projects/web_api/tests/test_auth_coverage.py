@@ -21,6 +21,7 @@ PUBLIC = {
     ("GET", "/auth/oidc/login"),
     ("GET", "/auth/oidc/callback"),
     ("POST", "/auth/sso/token"),  # takes the one-time code of a completed sign-on (from its cookie)
+    ("POST", "/auth/cli/token"),  # takes a one-time code with its PKCE verifier, or a refresh token
     ("GET", "/connectors/oauth/callback/{connector_name}"),  # the browser returns by navigation; the state says whose
     ("GET", "/auth/hasura"),  # authenticates the caller itself: Hasura needs 401, never a redirect or 403
     ("GET", "/auth/operations/check"),  # the proxy's check for the operations tools: authenticates the caller itself

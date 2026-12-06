@@ -145,13 +145,15 @@ def test_change_own_password_checks_the_current_one():
 
 
 def test_change_own_password_signs_out_the_other_sessions():
-    conn, pool = conn_for([[(HASH,)], [], []])
+    conn, pool = conn_for([[(HASH,)], [], [], []])
     service.change_own_password(conn, ADMIN, PASSWORD, "a brand new password")
     new_hash = pool.executed[1][1][0]
     assert verify_password(new_hash, "a brand new password")
     delete_sql, delete_params = pool.executed[2]
     assert "DELETE FROM auth.sessions" in delete_sql and "token_sha256 <> %s" in delete_sql
     assert delete_params == (ADMIN.user_id, ADMIN.credential_id)
+    # and the command-line sign-ins
+    assert "UPDATE auth.cli_logins SET revoked_at = now() WHERE user_id = %s" in pool.executed[3][0]
 
 
 # --- startup -------------------------------------------------------------------------------------------------
@@ -357,7 +359,7 @@ def test_update_user_refuses_disabling_or_re_roling_yourself(changes):
 
 
 def test_disabling_a_user_ends_their_sessions_and_removes_their_connections_to_other_systems():
-    conn, pool = conn_for([[user_row()], [], [], [], [user_row(disabled=True)]])
+    conn, pool = conn_for([[user_row()], [], [], [], [], [user_row(disabled=True)]])
 
     user = service.update_user(conn, ADMIN, UID, {"disabled": True})
 
@@ -366,24 +368,26 @@ def test_disabling_a_user_ends_their_sessions_and_removes_their_connections_to_o
     assert "SET disabled = %s" in statements[1]
     assert statements[2].startswith("DELETE FROM auth.sessions WHERE user_id = %s")
     assert pool.executed[2][1] == (UID, "")
-    assert statements[3] == "DELETE FROM auth.user_connections WHERE user_id = %s" and pool.executed[3][1] == (UID,)
+    assert statements[3].startswith("UPDATE auth.cli_logins SET revoked_at = now()")
+    assert statements[4] == "DELETE FROM auth.user_connections WHERE user_id = %s" and pool.executed[4][1] == (UID,)
 
 
 def test_enabling_a_user_or_resetting_a_password_leaves_their_connections():
-    for changes, writes in (({"disabled": False}, 1), ({"password": "a brand new password"}, 3)):
+    for changes, writes in (({"disabled": False}, 1), ({"password": "a brand new password"}, 4)):
         conn, pool = conn_for([[user_row()], *([[]] * writes), [user_row()]])
         service.update_user(conn, ADMIN, UID, changes)
         assert not [sql for sql in sql_of(pool) if "user_connections" in sql]
 
 
 def test_resetting_a_password_clears_the_lock_and_ends_their_sessions():
-    conn, pool = conn_for([[user_row()], [], [], [], [user_row()]])
+    conn, pool = conn_for([[user_row()], [], [], [], [], [user_row()]])
     service.update_user(conn, ADMIN, UID, {"password": "a brand new password"})
     sql, params = pool.executed[1]
     assert "failed_logins = 0, locked_until = NULL" in " ".join(sql.split())
     assert verify_password(params[0], "a brand new password")
     assert pool.executed[2] == ("DELETE FROM auth.login_failures WHERE user_id = %s", (UID,))
     assert "DELETE FROM auth.sessions" in pool.executed[3][0]
+    assert "UPDATE auth.cli_logins SET revoked_at" in pool.executed[4][0]
 
 
 def test_removing_a_role_sets_it_to_null():

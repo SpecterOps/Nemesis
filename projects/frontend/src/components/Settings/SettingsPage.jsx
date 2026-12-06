@@ -1,8 +1,9 @@
 import { useFeatures } from '@/hooks/useFeatures';
-import { Binary, KeyRound, Plug, Search } from 'lucide-react';
+import { Binary, KeyRound, Plug, Search, Terminal } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Navigate, useNavigate, useParams } from 'react-router-dom';
 
+import CliLogins from '@/components/Access/CliLogins';
 import Connections from '@/components/Access/Connections';
 import ConnectorsTab from '@/components/Access/ConnectorsTab';
 import ProjectsTab from '@/components/Access/ProjectsTab';
@@ -28,9 +29,14 @@ const ProfileAndPreferences = () => (
 );
 
 const TokensSection = () => (
-  <Panel title="API tokens" icon={KeyRound} description="For scripts, the CLI and connectors: a token acts as you">
-    <TokenList path="/api/tokens" />
-  </Panel>
+  <>
+    <Panel title="API tokens" icon={KeyRound} description="For scripts, the CLI and connectors: a token acts as you">
+      <TokenList path="/api/tokens" />
+    </Panel>
+    <Panel title="CLI sign-ins" icon={Terminal} description="Where nemesis login signed the command-line tool in as you">
+      <CliLogins />
+    </Panel>
+  </>
 );
 
 const ConnectionsSection = () => (

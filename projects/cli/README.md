@@ -44,7 +44,7 @@ Upload files or directories to Nemesis for processing.
 - `-r, --recursive`: Process subdirectories recursively
 - `-w, --workers`: Number of concurrent upload threads (default: 10)
 - `-j, --project`: Project to submit to (required): it must exist in Nemesis and the token must reach it
-- `-t, --token`: Nemesis API token (required; read from `NEMESIS_API_TOKEN`)
+- `-t, --token`: Nemesis API token (read from `NEMESIS_API_TOKEN`; default: the sign-in `nemesis login` kept for `--host`)
 - `-f, --file`: Submit one file instead of PATHS (works with `--container`)
 - `--agent-id`: Agent identifier for tracking uploads
 
@@ -372,6 +372,9 @@ Create one in the web interface under **Settings > API tokens**; for an unattend
 under **Settings > Accounts**, assign it to the project and create a token for it that is limited to that project.
 
 - `submit` and `monitor` take it with `-t/--token` or from `NEMESIS_API_TOKEN`.
+- Or sign in through the browser instead: `nemesis login -h HOST` keeps an access token and a refresh token for that
+  host, renewed as they run out, which `submit` and `monitor` use when no token is given. `nemesis logout -h HOST`
+  ends it. See [the CLI docs](../../docs/cli.md#authentication).
 - Connectors take it from `nemesis.credential.token` in their YAML file (or `NEMESIS_<CONNECTOR>__NEMESIS__CREDENTIAL__TOKEN`).
 
 A token acts as its owner: uploads are accepted only for projects that exist and that the owner (and the token) can reach.

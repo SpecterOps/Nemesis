@@ -36,11 +36,15 @@ def test_mythic_help_shows_db_path(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("command", ["submit", "monitor"])
-def test_token_is_required(command, tmp_path, monkeypatch):
+def test_a_token_is_required_from_the_flag_the_environment_or_login(command, tmp_path, monkeypatch):
     monkeypatch.delenv("NEMESIS_API_TOKEN", raising=False)
-    result = CliRunner().invoke(cli, [command, str(tmp_path), "--project", "p"])
-    assert result.exit_code == 2
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))  # no token kept by `nemesis login`
+    with patch(f"nemesis_cli.main.{command}_main") as main:
+        result = CliRunner().invoke(cli, [command, str(tmp_path), "--project", "p"])
+    assert result.exit_code == 1
+    assert "nemesis login" in result.output
     assert "--token" in result.output and "NEMESIS_API_TOKEN" in result.output
+    main.assert_not_called()
 
 
 @pytest.mark.parametrize("command", ["submit", "monitor"])

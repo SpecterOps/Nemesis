@@ -176,3 +176,49 @@ class PersonResponse(BaseModel):
 
 class MemberResponse(PersonResponse):
     added_at: datetime
+
+
+# --- command-line sign-ins (web_api.auth.cli) ---------------------------------------------------------------------
+
+
+class CliAuthorizeRequest(_Strict):
+    code_challenge: str = Field(description="BASE64URL(SHA256(code_verifier)), unpadded (PKCE, S256)")
+    code_challenge_method: Literal["S256"] = "S256"
+    redirect_uri: str | None = Field(
+        None,
+        description="http://127.0.0.1:PORT/callback, where the CLI listens; null to show the code for pasting instead",
+    )
+    name: str = Field(
+        min_length=1, max_length=255, pattern=r"^\S(.*\S)?$", description="What is signing in, e.g. the machine"
+    )
+
+
+class CliAuthorizeResponse(BaseModel):
+    code: str = Field(description="One-time; exchanged at POST /auth/cli/token within minutes")
+
+
+class CliTokenRequest(_Strict):
+    grant_type: Literal["authorization_code", "refresh_token"]
+    code: str | None = Field(None, max_length=256)
+    code_verifier: str | None = Field(None, max_length=128)
+    redirect_uri: str | None = Field(None, max_length=2048, description="As given when the code was made")
+    refresh_token: str | None = Field(None, max_length=256)
+
+
+class CliTokenResponse(BaseModel):
+    access_token: str
+    token_type: Literal["Bearer"] = "Bearer"
+    expires_in: int = Field(description="Seconds the access token works for")
+    refresh_token: str = Field(description="Works once: exchange it for the next pair before refresh_expires_at")
+    refresh_expires_at: datetime
+    login_id: UUID = Field(description="This sign-in, for DELETE /auth/cli/logins/{login_id}")
+    username: str
+
+
+class CliLoginResponse(BaseModel):
+    id: UUID
+    name: str
+    created_at: datetime
+    refreshed_at: datetime
+    last_used_at: datetime | None
+    expires_at: datetime = Field(description="When it ends unless the CLI refreshes it before")

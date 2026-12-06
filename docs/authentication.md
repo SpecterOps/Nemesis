@@ -128,6 +128,31 @@ A token limited to some projects also can't use GraphQL, create projects, or use
 
 See the [CLI documentation](cli.md) for passing a token to `submit`, `monitor` and the connectors.
 
+## The command-line tool
+
+`nemesis login` signs the CLI in through the browser, with OAuth's authorization code flow and PKCE as for native apps
+(RFC 8252); the server side is `projects/web_api/web_api/auth/cli.py`.
+
+1. The CLI opens `/cli-login` with a PKCE challenge and a redirect URI on the loopback interface
+   (`http://127.0.0.1:PORT/callback`, where it listens), or without one (`--no-browser`, or no display).
+2. The user signs in there as usual (password or single sign-on; the page is kept across the provider's round trip)
+   and allows the CLI. That needs `tokens:Manage` and a browser session: an API token or a CLI sign-in can't allow
+   another. `POST /api/auth/cli/authorize` returns a one-time code, valid for 5 minutes. The browser takes it to the
+   loopback address (web-api refuses any other redirect URI, so no other site can receive a code), or the page shows
+   it to paste.
+3. The CLI exchanges the code with its PKCE verifier at `POST /api/auth/cli/token` (public: the code and verifier are
+   the credential) for an access token (`nmc_`, one hour) and a refresh token (`nmr_`). It renews the pair at the same
+   endpoint before the access token runs out.
+
+The access token acts as the user, with their current role and all of their projects, like an API token without a
+project limit: it needs no `X-Nemesis-Project` header and works for GraphQL. A refresh token works once. One presented
+a second time was copied, so the sign-in is revoked and neither copy works any more; the CLI serializes renewals with a
+lock on its credentials file so that it never does this itself. A sign-in ends when its refresh token goes unused for
+30 days, when it is revoked (**Settings > API tokens**, "CLI sign-ins", `DELETE /api/auth/cli/logins/{id}`, or
+`nemesis logout`), when the user changes their password or an administrator resets it, or when the account is
+disabled; its access tokens stop working at once. The database keeps only SHA-256 hashes of codes and tokens
+(`auth.cli_codes`, `auth.cli_logins`, `auth.cli_access_tokens`).
+
 ## Single sign-on
 
 Nemesis signs users in through any OpenID Connect identity provider. It is off while `OIDC_ISSUER_URL` is empty.

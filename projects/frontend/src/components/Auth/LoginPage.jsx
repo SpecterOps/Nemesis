@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import logoDark from '@/img/nemesis_logo_dark.png';
 import logoLight from '@/img/nemesis_logo_light.png';
+import { rememberReturnPath } from '@/utils/returnPath';
 
 const LoginPage = () => {
   const { config, error: authError, login } = useAuth();
@@ -46,6 +47,7 @@ const LoginPage = () => {
           // A navigation, not a request: the server redirects the browser to the identity provider
           <a
             href="/api/auth/oidc/login"
+            onClick={rememberReturnPath}
             className="block w-full text-center py-2 px-4 bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white rounded-md transition-colors"
           >
             Sign in with {config.sso_name || 'single sign-on'}

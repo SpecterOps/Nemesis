@@ -6,6 +6,7 @@ import ssl
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
@@ -590,8 +591,11 @@ def stream_files(paths: list[Path], recursive: bool, file_queue: Queue, max_file
     return total_files
 
 
-def bearer_headers(token: str | None) -> dict[str, str]:
-    """The Authorization header for a Nemesis API token (nem_...); nothing without one."""
+def bearer_headers(token: str | Callable[[], str] | None) -> dict[str, str]:
+    """The Authorization header for a Nemesis API token (nem_...), or for the sign-in `nemesis login` kept (a
+    callable giving its current access token, renewed as it runs out); nothing without one."""
+    if callable(token):
+        token = token()
     return {"Authorization": f"Bearer {token}"} if token else {}
 
 
@@ -611,7 +615,7 @@ class UploadRefused(str):
 
 TOKEN_REFUSED = (
     "Authentication failed: the token was not accepted (wrong, expired or revoked). "
-    "Pass an API token with --token or NEMESIS_API_TOKEN."
+    "Sign in again with `nemesis login`, or pass an API token with --token or NEMESIS_API_TOKEN."
 )
 PROJECT_HELP = "Managers create projects and assign people to them under Settings > Projects."
 

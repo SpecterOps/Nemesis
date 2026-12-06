@@ -10,6 +10,52 @@ This documentation is automatically generated from the OpenAPI specification.
 
 ## Auth
 
+### `POST /auth/cli/authorize`
+
+Allow a command-line sign-in
+
+The web interface's /cli-login page calls it when the signed-in user allows the CLI. The code goes to the CLI (by its loopback redirect URI, or pasted), which exchanges it at POST /auth/cli/token.
+
+**Request Body:** `CliAuthorizeRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
+### `GET /auth/cli/logins`
+
+List your command-line sign-ins
+
+**Returns:** 200 on success
+
+---
+
+### `DELETE /auth/cli/logins/{login_id}`
+
+Revoke a command-line sign-in
+
+Its access and refresh tokens stop working at once. `nemesis logout` calls it with the sign-in's own access token.
+
+**Parameters:**
+
+- `login_id` (string, **required**): 
+
+**Returns:** 204 on success
+
+---
+
+### `POST /auth/cli/token`
+
+Get command-line tokens
+
+grant_type authorization_code (with code, code_verifier and redirect_uri) starts a sign-in; grant_type refresh_token swaps the refresh token for a new access token and refresh token. A refresh token used a second time revokes its sign-in.
+
+**Request Body:** `CliTokenRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
 ### `GET /auth/config`
 
 How users can sign in
@@ -54,6 +100,18 @@ The signed-in user
 
 ---
 
+### `PUT /auth/me/project`
+
+Choose the project the web interface works in
+
+Remembered on the account, so every browser and sign-in starts there. It only tells the web interface where to start: requests are narrowed by the X-Nemesis-Project header alone.
+
+**Request Body:** `SetActiveProjectRequest` (JSON)
+
+**Returns:** 204 on success
+
+---
+
 ### `GET /auth/oidc/callback`
 
 Finish single sign-on
@@ -76,6 +134,27 @@ Redirects the browser to the identity provider.
 
 ---
 
+### `POST /auth/operations`
+
+Open the operations tools in this browser
+
+Sets the cookie the proxy asks for on the operations tools' paths. It ends with the session.
+
+**Returns:** 204 on success
+
+---
+
+### `GET /auth/operations/check`
+
+Whether a request may reach the operations tools
+
+The proxy's forwardAuth check (Traefik forwards the request's headers): 204 lets the request through. A
+browser opening a tool without a pass is sent to the web interface to get one; anything else gets 401.
+
+**Returns:** 200 on success
+
+---
+
 ### `PUT /auth/password`
 
 Change your password
@@ -90,9 +169,7 @@ Change your password
 
 Exchange a completed single sign-on for a session token
 
-The sign-in page calls this with the one-time code it was given. The code works once, for a minute.
-
-**Request Body:** `SsoTokenRequest` (JSON)
+The sign-in page calls this after the identity provider sent the browser back. The one-time code is in a cookie the callback set; it works once, for a minute.
 
 **Returns:** 200 on success
 
@@ -305,7 +382,7 @@ The server's host must also be on the egress proxy's connectors allow-list.
 
 ---
 
-### `GET /connectors/oauth/callback`
+### `GET /connectors/oauth/callback/{connector_name}`
 
 Finish connecting to a connector
 
@@ -313,9 +390,11 @@ Where a connector's authorization server sends the browser back. Redirects to th
 
 **Parameters:**
 
+- `connector_name` (string, **required**): 
 - `state` (string, optional): 
 - `code` (string, optional): 
 - `error` (string, optional): 
+- `iss` (string, optional): 
 
 ---
 
@@ -673,7 +752,7 @@ List the projects you can reach
 
 Create a project
 
-Data can only be submitted to a project that exists. Without projects:AccessAll, you are assigned to the project you create.
+Data can only be submitted to a project that exists. Needs projects:AccessAll too (which every role holding projects:Manage has).
 
 **Request Body:** `CreateProjectRequest` (JSON)
 
@@ -986,16 +1065,6 @@ Get information about configured alert channels (currently Slack only)
 
 ---
 
-### `GET /system/available-services`
-
-Get available services
-
-Query Traefik to determine which optional services are currently available
-
-**Returns:** 200 on success
-
----
-
 ### `POST /system/cleanup`
 
 Trigger database and datalake cleanup
@@ -1013,6 +1082,16 @@ Trigger the housekeeping service to clean up expired files and database entries.
 Container monitor status
 
 Get the status of the container file monitor
+
+**Returns:** 200 on success
+
+---
+
+### `GET /system/features`
+
+Get the optional features
+
+Which optional parts this deployment runs: monitoring (Grafana; --monitoring, Helm's monitoring.enabled) and the LLM services (agents, chatbot, LiteLLM, Phoenix; --llm, Helm's llm.enabled). The web interface hides what isn't there.
 
 **Returns:** 200 on success
 
@@ -1043,6 +1122,14 @@ Root endpoint that shows API information
 Get object storage capacity status
 
 Free space on each SeaweedFS data disk (from its Prometheus metrics, cached for 30 seconds) and whether it is below DISK_SPACE_ALERT_THRESHOLD_PERCENT. The UI shows a warning while it is.
+
+**Returns:** 200 on success
+
+---
+
+### `GET /system/upload-health`
+
+Check upload readiness
 
 **Returns:** 200 on success
 

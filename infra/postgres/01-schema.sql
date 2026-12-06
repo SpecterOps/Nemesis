@@ -1312,6 +1312,43 @@ CREATE TABLE IF NOT EXISTS auth.delegated_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_auth_delegated_tokens_expires ON auth.delegated_tokens (expires_at);
 
+-- The command-line tool's sign-ins (`nemesis login`, docs/authentication.md "The command-line tool"), OAuth's
+-- authorization code flow with PKCE:
+--   cli_codes:         a signed-in user allowed a CLI in the web interface; the CLI exchanges the code, with the
+--                      verifier of `code_challenge`, once and within minutes
+--   cli_logins:        one CLI's sign-in, until revoked or unused for a while. Holds the current refresh token; the
+--                      one it replaced is kept to recognise a stolen copy being used (the sign-in is then revoked)
+--   cli_access_tokens: the short-lived bearer tokens a sign-in hands out; valid only while their sign-in is
+CREATE TABLE IF NOT EXISTS auth.cli_codes (
+    code_sha256 CHAR(64) PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    code_challenge VARCHAR(128) NOT NULL,
+    redirect_uri TEXT,  -- NULL: the code was shown to be pasted into the terminal
+    name VARCHAR(255) NOT NULL,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL
+);
+CREATE TABLE IF NOT EXISTS auth.cli_logins (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    name VARCHAR(255) NOT NULL CHECK (btrim(name) <> ''),
+    refresh_sha256 CHAR(64) NOT NULL UNIQUE,
+    previous_refresh_sha256 CHAR(64),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    refreshed_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_used_at TIMESTAMP WITH TIME ZONE,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,  -- the refresh token's end: moves on with each refresh
+    revoked_at TIMESTAMP WITH TIME ZONE
+);
+CREATE INDEX IF NOT EXISTS idx_auth_cli_logins_user ON auth.cli_logins (user_id);
+CREATE INDEX IF NOT EXISTS idx_auth_cli_logins_previous ON auth.cli_logins (previous_refresh_sha256);
+CREATE TABLE IF NOT EXISTS auth.cli_access_tokens (
+    token_sha256 CHAR(64) PRIMARY KEY,
+    login_id UUID NOT NULL REFERENCES auth.cli_logins(id) ON DELETE CASCADE,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_cli_access_tokens_login ON auth.cli_access_tokens (login_id);
+CREATE INDEX IF NOT EXISTS idx_auth_cli_access_tokens_expires ON auth.cli_access_tokens (expires_at);
+
 -- Other systems the agents can use as the user who asked (docs/authentication.md, "Connectors").
 --   connectors:       what an administrator set up. kind 'mcp_oauth': an MCP server users connect to by signing in
 --                     there (OAuth 2.1); `oauth` holds what was discovered about its authorization server and the

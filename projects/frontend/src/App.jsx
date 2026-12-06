@@ -39,6 +39,7 @@ import LoginPage from '@/components/Auth/LoginPage';
 
 // Pages load on first visit (each is its own chunk; Monaco, sql.js, charts etc. only load where used)
 const ChatbotPage = lazy(() => import('./components/Chatbot/ChatbotPage'));
+const CliLoginPage = lazy(() => import('./components/CliLogin/CliLoginPage'));
 const ChromiumDpapi = lazy(() => import('./components/ChromiumDpapi/ChromiumDpapi'));
 const Containers = lazy(() => import('./components/Containers/Containers'));
 const StatsOverview = lazy(() => import('./components/Dashboard/StatsOverview'));
@@ -494,6 +495,7 @@ const Shell = () => {
                     <Route path="/settings/:section" element={<SettingsPage />} />
                     <Route path="/help" element={<HelpPage />} />
                     <Route path="/operations" element={<OperationsPage />} />
+                    <Route path="/cli-login" element={<CliLoginPage />} />
                     <Route path="*" element={<NotFound />} />
                   </Routes>
                   </Suspense>

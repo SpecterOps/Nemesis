@@ -184,13 +184,28 @@ def test_resolve_api_token_carries_its_project_limit_and_records_use():
     assert "last_used_at" in used[0]
 
 
+def test_resolve_cli_access_token_needs_its_sign_in_and_records_use():
+    token = new_token(TokenKind.CLI)
+    conn = FakeConn([user_row(credential_id="login-id")])
+
+    principal = resolve_token(conn, token)
+
+    assert principal is not None and principal.credential is TokenKind.CLI
+    assert principal.token_projects is None and principal.credential_id == "login-id"
+    lookup, used = conn.cur.executed
+    assert "JOIN auth.cli_logins l ON l.id = a.login_id" in lookup[0] and "l.revoked_at IS NULL" in lookup[0]
+    assert "UPDATE auth.cli_logins SET last_used_at" in used[0] and used[1] == ("login-id",)
+
+
 def test_resolve_token_returns_none_for_no_row():
     conn = FakeConn([None])
     assert resolve_token(conn, new_token(TokenKind.API)) is None
     assert len(conn.cur.executed) == 1  # no "used" write for a token that isn't valid
 
 
-@pytest.mark.parametrize("token", ["", "garbage", "xyz_abc", new_token(TokenKind.DELEGATED)])
+@pytest.mark.parametrize(
+    "token", ["", "garbage", "xyz_abc", new_token(TokenKind.DELEGATED), new_token(TokenKind.CLI_REFRESH)]
+)
 def test_resolve_token_skips_the_database_for_tokens_it_cannot_be(token):
     conn = FakeConn()
     assert resolve_token(conn, token) is None
