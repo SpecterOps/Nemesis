@@ -245,6 +245,33 @@ def test_missing_settings(tmp_path, content, environ, missing):
         assert sorted(reported) == missing
 
 
+def test_settings_start_derives_are_not_required_in_env_file(tmp_path):
+    """compose requires the S3 keys, S3 proxy and Dapr trust anchors (a plain `docker compose up` must fail without
+    them), but start derives them after its check: neither check asks .env for them, both still ask for the rest."""
+    compose = tmp_path / "compose.yaml"
+    compose.write_text(
+        "    environment:\n"
+        "      - S3_ACCESS_KEY=${S3_ACCESS_KEY_WEB_API:?start Nemesis}\n"
+        "      - S3_SECRET_KEY=${S3_SECRET_KEY_WEB_API:?start Nemesis}\n"
+        "      - S3_PROXY_URL=${S3_PROXY_URL?start Nemesis}\n"
+        "      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis}\n"
+        "      - S3_ACCESS_KEY_BASE=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}\n"
+    )
+    env = tmp_path / ".env"
+    env.write_text("")
+    assert envfile.is_derived_setting("S3_SECRET_KEY_FILE_ENRICHMENT")
+    assert not envfile.is_derived_setting("S3_SECRET_KEY")
+    assert envfile.missing_settings(env, compose, {}) == ["S3_ACCESS_KEY"]
+    if shutil.which("bash") and ENV_SECRETS_SH.is_file():
+        result = subprocess.run(
+            ["bash", "-c", f'set -euo pipefail; source "{ENV_SECRETS_SH}"; check_required_settings "$1" "$2"', "bash",
+             str(env), str(compose)],
+            capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"}, check=False,
+        )  # fmt: skip
+        assert result.returncode == 1
+        assert [line.strip() for line in result.stderr.splitlines()[1:]] == ["S3_ACCESS_KEY"]
+
+
 def test_the_repo_env_example_has_every_required_setting():
     compose, example = REPO / "compose.yaml", REPO / "env.example"
     if not compose.is_file():

@@ -242,11 +242,24 @@ def required_compose_settings(compose_file: Path) -> dict[str, bool]:
     return required
 
 
+# The settings compose requires that start derives after check_required_settings (each service's S3 keys and the S3
+# proxy from the object store settings, the Dapr trust anchors from infra/dapr/pki): never in .env
+_DERIVED = re.compile(r"S3_(ACCESS|SECRET)_KEY_.+|S3_PROXY_URL|DAPR_TRUST_ANCHORS")
+
+
+def is_derived_setting(name: str) -> bool:
+    """Whether start derives NAME itself (like tools/lib/env_secrets.sh is_derived_setting)."""
+    return _DERIVED.fullmatch(name) is not None
+
+
 def missing_settings(env_file: Path, compose_file: Path, environ: Mapping[str, str]) -> list[str]:
-    """The settings compose requires that have no value in ENVIRON or ENV_FILE, in name order."""
+    """The settings compose requires that have no value in ENVIRON or ENV_FILE, in name order (not those start
+    derives itself)."""
     lines = _read_lines(env_file) if env_file.is_file() else []
     missing = []
     for name, non_empty in sorted(required_compose_settings(compose_file).items()):
+        if is_derived_setting(name):
+            continue
         if non_empty:
             if current_value(env_file, name, environ):
                 continue

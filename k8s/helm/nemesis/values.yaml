@@ -162,7 +162,7 @@ monitoring:
     env:
       anonymousEnabled: "true"
       # Editor, for Explore (metrics, logs, traces). Only users with system:Operate get past the proxy, and they see
-      # every project anyway; Explore's Postgres queries run as the main database user, writes included.
+      # every project anyway. Grafana has no database data source.
       anonymousOrgRole: "Editor"
     resources:
       requests:
@@ -455,6 +455,13 @@ ingress:
     enabled: true
     # TLS cert/key are stored in nemesis-tls-secret
     secretName: nemesis-tls-secret
+  # Per-client request rate limit on every route (Traefik's rateLimit: requests per second on average, and the burst
+  # above it), as compose's (infra/traefik/config/auth.yml): far above what the UI or the CLI needs, so sign-ins and
+  # tokens can't be guessed at full speed. Traefik counts per client address: its Service needs
+  # externalTrafficPolicy: Local to see it (docs/kubernetes.md), or every client counts as the node.
+  rateLimit:
+    average: 100
+    burst: 200
 
 # ============================================
 # Dapr

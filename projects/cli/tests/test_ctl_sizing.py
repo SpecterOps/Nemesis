@@ -240,6 +240,7 @@ def test_start_sizes_replicas_to_the_cpus(checkout, calls, monkeypatch):
         str(path),
         "up",
         "-d",
+        "--remove-orphans",
     ]
     text = path.read_text()
     assert "file-enrichment-3-dapr:" in text and "file-enrichment-4" not in text
@@ -250,14 +251,24 @@ def test_start_with_build_reuses_the_built_image(checkout, calls, monkeypatch):
     monkeypatch.setenv("NEMESIS_CPUS", "6")
     assert invoke(checkout, "start", "prod", "--build").exit_code == 0
     assert "image: nemesis-file-enrichment" in override_for(checkout).read_text()
-    assert calls[-1][-3:] == ["up", "--build", "-d"]
+    assert calls[-1][-4:] == ["up", "--build", "-d", "--remove-orphans"]
 
 
 def test_one_replica_changes_nothing(checkout, calls):
     result = invoke(checkout, "start", "prod")  # 4 CPUs (conftest)
     assert result.exit_code == 0, result.output
     assert "File enrichment: 1 replica (sized for 4 CPUs)" in result.output
-    assert calls[-1] == ["docker", "compose", "--profile", "seaweedfs", "-f", "compose.yaml", "up", "-d"]
+    assert calls[-1] == [
+        "docker",
+        "compose",
+        "--profile",
+        "seaweedfs",
+        "-f",
+        "compose.yaml",
+        "up",
+        "-d",
+        "--remove-orphans",
+    ]
     assert not override_for(checkout).exists()
 
 
@@ -293,6 +304,16 @@ def test_fewer_replicas_removes_the_extra_ones(checkout, calls):
         "--remove-orphans",
     ]
     assert not path.exists()
+
+
+def test_stop_and_clean_remove_replicas_whose_override_is_gone(checkout, calls):
+    """Replicas left running without their override file (removed, or a start from tools/nemesis-ctl.sh in
+    between) are orphans to compose: stop and clean remove them anyway."""
+    assert invoke(checkout, "start", "prod", "--enrichment-replicas", "2").exit_code == 0
+    override_for(checkout).unlink()
+    for action, tail in (("stop", ["down", "--remove-orphans"]), ("clean", ["down", "--volumes", "--remove-orphans"])):
+        assert invoke(checkout, action, "prod").exit_code == 0
+        assert calls[-1] == ["docker", "compose", "--profile", "seaweedfs", "-f", "compose.yaml", *tail]
 
 
 def test_replica_count_precedence(checkout, calls, monkeypatch):
@@ -334,6 +355,7 @@ def test_dev_runs_one_instance(checkout, calls, monkeypatch):
         "up",
         "--build",
         "-d",
+        "--remove-orphans",
     ]  # still loads compose.override.yaml
     assert not override_for(checkout).exists()
     result = invoke(checkout, "start", "dev", "--enrichment-replicas", "2")

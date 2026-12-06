@@ -229,5 +229,5 @@ def test_hasura_asks_web_api_who_the_caller_is_and_has_no_anonymous_role():
     assert compose["HASURA_GRAPHQL_AUTH_HOOK_MODE"] == "GET"
     assert "HASURA_GRAPHQL_UNAUTHORIZED_ROLE" not in compose
     helm = (REPO / "k8s/helm/nemesis/templates/infra/hasura.yaml").read_text()
-    assert 'value: "http://web-api:8000/auth/hasura"' in helm
+    assert 'value: "http://web-api:{{ .Values.webApi.port }}/auth/hasura"' in helm
     assert "HASURA_GRAPHQL_UNAUTHORIZED_ROLE" not in helm

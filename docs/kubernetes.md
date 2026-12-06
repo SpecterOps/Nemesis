@@ -189,6 +189,14 @@ Both `setup-cluster-k3d.sh` and `setup-cluster-k3s.sh` install the same Helm com
 
 All versions are pinned for reproducibility.
 
+### Client addresses at Traefik
+
+The chart's rate limit (`ingress.rateLimit`, a Traefik Middleware on every route) and web-api's sign-in lockout count requests per client address, which web-api takes from the `X-Forwarded-For` header Traefik sets. Traefik only sees the client's real address when its Service has `externalTrafficPolicy: Local`; with the default, `Cluster`, traffic is source-NATed and every client looks like a node, so they all share one rate limit and one lockout. `setup-cluster-k3s.sh` installs Traefik with `externalTrafficPolicy: Local`. If you install Traefik yourself (or use the EKS script, whose NLB forwards to node ports), set it on Traefik's Service, for example:
+
+```bash
+helm upgrade traefik traefik/traefik -n kube-system --reuse-values --set "service.spec.externalTrafficPolicy=Local"
+```
+
 ### k3d vs k3s
 
 | Aspect | k3d | k3s |

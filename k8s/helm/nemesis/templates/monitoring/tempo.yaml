@@ -20,10 +20,10 @@ storage:
       path: /var/tempo/blocks
 backend_scheduler:
   local_work_path: /var/tempo/work
-  provider:
-    compaction:
-      compaction:
-        block_retention: {{ .Values.monitoring.tempo.retention }}  # how long traces are kept
+# The backend worker runs the retention jobs, so the retention it reads is the one honoured
+backend_worker:
+  compaction:
+    block_retention: {{ .Values.monitoring.tempo.retention }}  # how long traces are kept
 usage_report:
   reporting_enabled: false
 {{- end }}

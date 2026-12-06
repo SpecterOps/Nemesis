@@ -146,6 +146,12 @@ if [ "$ACTION" = "start" ]; then
   fill_random_placeholders .env || exit 1
   # Every setting compose needs must be in .env: there are no hidden defaults
   check_required_settings .env compose.yaml || exit 1
+  # Compose appends paths to NEMESIS_URL (GF_SERVER_ROOT_URL is ${NEMESIS_URL}grafana), so it must end in "/"
+  nemesis_url="${NEMESIS_URL:-$(env_file_value .env NEMESIS_URL)}"
+  if [[ "$nemesis_url" != */ ]]; then
+    echo "Error: NEMESIS_URL must end in '/', got '$nemesis_url' (e.g. https://nemesis.example.com:7443/)." >&2
+    exit 1
+  fi
   # The object store: the bundled SeaweedFS, or an external store through the egress proxy's storage listener
   export_storage_environment .env || exit 1
   warn_if_env_file_shared .env
@@ -227,15 +233,20 @@ if [ "$ACTION" = "start" ]; then
     echo "Starting services..."
     DOCKER_CMD+=("up" "-d")
   fi
+  # Removes containers of services this start doesn't define, such as file-enrichment replicas
+  # (file-enrichment-2, ...) an earlier `nemesis start` ran
+  DOCKER_CMD+=("--remove-orphans")
 
 elif [ "$ACTION" = "stop" ]; then
   echo "--- Preparing to Stop Services for '$ENVIRONMENT' environment ---"
-  DOCKER_CMD+=("down")
+  # --remove-orphans also stops containers of services these compose files don't define, such as the
+  # file-enrichment replicas `nemesis start` adds through its own compose override
+  DOCKER_CMD+=("down" "--remove-orphans")
 
 elif [ "$ACTION" = "clean" ]; then
   echo "--- Preparing to Clean Services and Volumes for '$ENVIRONMENT' environment ---"
   # The --volumes flag removes named volumes defined in the compose file.
-  DOCKER_CMD+=("down" "--volumes")
+  DOCKER_CMD+=("down" "--volumes" "--remove-orphans")
 fi
 
 # --- Execute Command ---

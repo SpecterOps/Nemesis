@@ -76,7 +76,7 @@ connectors); agents: the chatbot's calls to connectors (role connectors) */ -}}
 {{- $matrix = concat $matrix (list
   (dict "name" "gotenberg" "rules" (list (dict "from" $prom "ports" (list $v.gotenberg.metricsPort))))
   (dict "name" "file-enrichment" "rules" (list (dict "from" $prom "ports" (list $v.fileEnrichment.port))))
-  (dict "name" "grafana" "rules" (list (dict "traefik" true "ports" (list 3000))))
+  (dict "name" "grafana" "rules" (list (dict "traefik" true "from" $prom "ports" (list 3000))))
   (dict "name" "prometheus" "rules" (list (dict "from" (list "grafana") "ports" (list 9090))))
   (dict "name" "tempo" "rules" (list
     (dict "from" (list "grafana" "prometheus") "ports" (list $v.monitoring.tempo.port))

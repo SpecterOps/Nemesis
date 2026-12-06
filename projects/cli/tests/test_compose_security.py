@@ -144,7 +144,11 @@ def test_sidecar_admits_only_its_callers(name):
         policies = acl.get("policies") or []
         assert {p["appId"] for p in policies} == INVOKE_CALLERS[app_id], f
         for policy in policies:
-            assert (policy["defaultAction"], policy["trustDomain"], policy["namespace"]) == ("allow", "public", "default")
+            assert (policy["defaultAction"], policy["trustDomain"], policy["namespace"]) == (
+                "allow",
+                "public",
+                "default",
+            )
 
 
 def test_the_invoke_callers_match_the_code_and_helm():
@@ -191,6 +195,8 @@ def test_every_app_sends_the_token_and_gotenberg_gets_none():
 
 
 TOKEN_FILE = "/dapr/sentry-token"
+# Settings only the start scripts set: a plain `docker compose up` fails without them instead of running on empty ones
+START_SCRIPTS = "start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI"
 
 
 def _token_mounts(svc) -> list[str]:
@@ -205,7 +211,7 @@ def test_sidecar_uses_mtls_with_its_own_identity_only(name):
     assert "--enable-mtls" in command
     assert _flag(command, "--sentry-address") == "sentry:50001"
     # Set by nemesis-ctl from infra/dapr/pki/ca.crt (generated, so not in env.example)
-    assert env.get("DAPR_TRUST_ANCHORS") == "${DAPR_TRUST_ANCHORS:-}"
+    assert env.get("DAPR_TRUST_ANCHORS") == f"${{DAPR_TRUST_ANCHORS:?{START_SCRIPTS}}}"
     assert env.get("DAPR_SENTRY_TOKEN_FILE") == TOKEN_FILE
     # Its own token, and no other
     assert _token_mounts(svc) == [f"./infra/dapr/pki/{app_id}.token"]
@@ -358,8 +364,8 @@ def test_each_app_gets_only_its_own_s3_keys():
         env = _env(svc)
         if name in S3_APPS:
             suffix = S3_APPS[name].upper().replace("-", "_")
-            assert env["S3_ACCESS_KEY"] == f"${{S3_ACCESS_KEY_{suffix}:-}}", name
-            assert env["S3_SECRET_KEY"] == f"${{S3_SECRET_KEY_{suffix}:-}}", name
+            assert env["S3_ACCESS_KEY"] == f"${{S3_ACCESS_KEY_{suffix}:?{START_SCRIPTS}}}", name
+            assert env["S3_SECRET_KEY"] == f"${{S3_SECRET_KEY_{suffix}:?{START_SCRIPTS}}}", name
         elif name not in ("seaweedfs", "seaweedfs-init"):
             assert not S3 & set(env), f"{name} gets S3 keys"
             assert not any("S3_SECRET_KEY" in value or "S3_ACCESS_KEY" in value for value in env.values()), name

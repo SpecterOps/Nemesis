@@ -101,11 +101,11 @@ services:
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
       # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY_WEB_API:-}
-      - S3_SECRET_KEY=${S3_SECRET_KEY_WEB_API:-}
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY_WEB_API:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - S3_SECRET_KEY=${S3_SECRET_KEY_WEB_API:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - S3_REGION=${S3_REGION:?S3_REGION must be set}
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
-      - S3_PROXY_URL=${S3_PROXY_URL:-}
+      - S3_PROXY_URL=${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - APP_ID=web-api
       - DAPR_GRPC_PORT=50001
       - DAPR_HTTP_PORT=3500
@@ -177,7 +177,7 @@ services:
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
       # Sentry's root certificate (nemesis-ctl sets it from infra/dapr/pki/ca.crt) and the token that proves this
       # sidecar's app ID to Sentry (infra/dapr/pki, made per deployment by nemesis-ctl)
-      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       # Sent to web-api with every call the sidecar makes to it; web-api refuses its internal routes without it
       - APP_API_TOKEN=${DAPR_APP_API_TOKEN:?DAPR_APP_API_TOKEN must be set}
@@ -211,11 +211,11 @@ services:
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
       # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY_TITUS:-}
-      - S3_SECRET_KEY=${S3_SECRET_KEY_TITUS:-}
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY_TITUS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - S3_SECRET_KEY=${S3_SECRET_KEY_TITUS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - S3_REGION=${S3_REGION:?S3_REGION must be set}
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
-      - S3_PROXY_URL=${S3_PROXY_URL:-}
+      - S3_PROXY_URL=${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_HTTP_PORT=3513
       - LOG_LEVEL=info
       - SNIPPET_LENGTH=${SNIPPET_LENGTH:?SNIPPET_LENGTH must be set} # context length around any Titus matches
@@ -288,7 +288,7 @@ services:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
       # Sentry's root certificate and this app's token (see web-api-dapr)
-      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     volumes:
@@ -320,11 +320,11 @@ services:
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
       # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY_DOTNET:-}
-      - S3_SECRET_KEY=${S3_SECRET_KEY_DOTNET:-}
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY_DOTNET:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - S3_SECRET_KEY=${S3_SECRET_KEY_DOTNET:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - S3_REGION=${S3_REGION:?S3_REGION must be set}
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
-      - S3_PROXY_URL=${S3_PROXY_URL:-}
+      - S3_PROXY_URL=${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_GRPC_PORT=50014
       - DAPR_PORT=3514
       - DAPR_HTTP_ENDPOINT=http://127.0.0.1:3514
@@ -377,7 +377,7 @@ services:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
       # Sentry's root certificate and this app's token (see web-api-dapr)
-      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     volumes:
@@ -412,11 +412,11 @@ services:
       STORAGE_BACKEND: ${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       S3_ENDPOINT: ${S3_ENDPOINT:?S3_ENDPOINT must be set}
       # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY_DECOMPILER:-}
-      S3_SECRET_KEY: ${S3_SECRET_KEY_DECOMPILER:-}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY_DECOMPILER:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      S3_SECRET_KEY: ${S3_SECRET_KEY_DECOMPILER:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       S3_REGION: ${S3_REGION:?S3_REGION must be set}
       S3_BUCKET: ${S3_BUCKET:?S3_BUCKET must be set}
-      S3_PROXY_URL: ${S3_PROXY_URL:-}
+      S3_PROXY_URL: ${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       DAPR_GRPC_PORT: 50016
       DAPR_HTTP_PORT: 3516
       LOG_LEVEL: ${LOG_LEVEL:?LOG_LEVEL must be set}
@@ -482,7 +482,7 @@ services:
     environment:
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
       # Sentry's root certificate and this app's token (see web-api-dapr)
-      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
@@ -518,11 +518,11 @@ services:
       STORAGE_BACKEND: ${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       S3_ENDPOINT: ${S3_ENDPOINT:?S3_ENDPOINT must be set}
       # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY_FILE_ENRICHMENT:-}
-      S3_SECRET_KEY: ${S3_SECRET_KEY_FILE_ENRICHMENT:-}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY_FILE_ENRICHMENT:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      S3_SECRET_KEY: ${S3_SECRET_KEY_FILE_ENRICHMENT:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       S3_REGION: ${S3_REGION:?S3_REGION must be set}
       S3_BUCKET: ${S3_BUCKET:?S3_BUCKET must be set}
-      S3_PROXY_URL: ${S3_PROXY_URL:-}
+      S3_PROXY_URL: ${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       ENABLE_PII_DETECTION: ${ENABLE_PII_DETECTION:?ENABLE_PII_DETECTION must be set}
       PII_DETECTION_THRESHOLD: ${PII_DETECTION_THRESHOLD:?PII_DETECTION_THRESHOLD must be set}
       MAX_EXTRACTION_NESTING_LEVEL: ${MAX_EXTRACTION_NESTING_LEVEL:?MAX_EXTRACTION_NESTING_LEVEL must be set}
@@ -604,7 +604,7 @@ services:
       # Required on every call to this sidecar's API (the app sends it too)
       DAPR_API_TOKEN: ${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
       # Sentry's root certificate and this app's token (see web-api-dapr)
-      DAPR_TRUST_ANCHORS: ${DAPR_TRUST_ANCHORS:-}
+      DAPR_TRUST_ANCHORS: ${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       DAPR_SENTRY_TOKEN_FILE: /dapr/sentry-token
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
@@ -757,7 +757,7 @@ services:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
       # Sentry's root certificate and this app's token (see web-api-dapr)
-      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
       - HASURA_ADMIN_SECRET=${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set}
@@ -778,11 +778,11 @@ services:
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
       # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY_HOUSEKEEPING:-}
-      - S3_SECRET_KEY=${S3_SECRET_KEY_HOUSEKEEPING:-}
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY_HOUSEKEEPING:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - S3_SECRET_KEY=${S3_SECRET_KEY_HOUSEKEEPING:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - S3_REGION=${S3_REGION:?S3_REGION must be set}
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
-      - S3_PROXY_URL=${S3_PROXY_URL:-}
+      - S3_PROXY_URL=${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - APP_ID=housekeeping
       # Keys of a project with no files yet are kept this long (the same default retention web-api gives files)
       - DEFAULT_EXPIRATION_DAYS=${DEFAULT_EXPIRATION_DAYS:?DEFAULT_EXPIRATION_DAYS must be set}
@@ -845,7 +845,7 @@ services:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
       # Sentry's root certificate and this app's token (see web-api-dapr)
-      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
@@ -874,11 +874,11 @@ services:
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
       # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY_DOCUMENT_CONVERSION:-}
-      - S3_SECRET_KEY=${S3_SECRET_KEY_DOCUMENT_CONVERSION:-}
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY_DOCUMENT_CONVERSION:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - S3_SECRET_KEY=${S3_SECRET_KEY_DOCUMENT_CONVERSION:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - S3_REGION=${S3_REGION:?S3_REGION must be set}
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
-      - S3_PROXY_URL=${S3_PROXY_URL:-}
+      - S3_PROXY_URL=${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - APP_ID=document-conversion
       - DAPR_GRPC_PORT=50002
       - DAPR_HTTP_PORT=3501
@@ -955,7 +955,7 @@ services:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
       # Sentry's root certificate and this app's token (see web-api-dapr)
-      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
@@ -1079,7 +1079,7 @@ services:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
       # Sentry's root certificate and this app's token (see web-api-dapr)
-      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
     depends_on:
       sentry: { condition: service_started }
@@ -1360,7 +1360,7 @@ services:
     environment:
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       # Not read (the root certificate comes from the file): a new one recreates the Scheduler
-      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
     depends_on:
       postgres: { condition: service_healthy }
       scheduler-init: { condition: service_completed_successfully }
@@ -1392,7 +1392,7 @@ services:
       ]
     environment:
       # Not read (the root certificate comes from the file): a new one recreates Sentry
-      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
     volumes:
       - ./infra/dapr/pki/ca.crt:/var/run/dapr/credentials/ca.crt:ro
       - ./infra/dapr/pki/issuer.crt:/var/run/dapr/credentials/issuer.crt:ro
@@ -1528,7 +1528,9 @@ services:
       - alloy_data:/var/lib/alloy/data
       - /proc:/host/proc:ro
       - /sys:/sys:ro # the host's, for its cgroups (cAdvisor) and devices
-      - /:/host/root:ro,rslave
+      # Under /rootfs, the path cAdvisor looks for: it then reads each container's network stats from
+      # /rootfs/proc/<pid>/net/dev (the container's network namespace); elsewhere it reports the host's only
+      - /:/rootfs:ro,rslave
       - /var/lib/docker:/var/lib/docker:ro
       - /dev/disk:/dev/disk:ro
       - /run/udev/data:/run/udev/data:ro # disk names in the disk stats
@@ -1558,7 +1560,10 @@ services:
       # operations sign-in (or any container on the internal network) a Grafana server admin
       - GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION=true
       - GF_AUTH_DISABLE_LOGIN_FORM=true
+      - GF_AUTH_DISABLE_LOGIN=true
       - GF_AUTH_BASIC_ENABLED=false
+      # Offline: no plugin installs or updates from grafana.com at startup (the data sources used are bundled)
+      - GF_PLUGINS_PREINSTALL_DISABLED=true
       - GF_SERVER_ROOT_URL=${NEMESIS_URL:?NEMESIS_URL must be set}grafana
       - GF_SERVER_SERVE_FROM_SUB_PATH=true
     volumes:
@@ -1608,11 +1613,11 @@ services:
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
       # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY_AGENTS:-}
-      - S3_SECRET_KEY=${S3_SECRET_KEY_AGENTS:-}
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY_AGENTS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - S3_SECRET_KEY=${S3_SECRET_KEY_AGENTS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - S3_REGION=${S3_REGION:?S3_REGION must be set}
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
-      - S3_PROXY_URL=${S3_PROXY_URL:-}
+      - S3_PROXY_URL=${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_HTTP_PORT=3509
       - DAPR_GRPC_PORT=50009
       - WORKFLOW_RUNTIME_LOG_LEVEL=${WORKFLOW_RUNTIME_LOG_LEVEL:?WORKFLOW_RUNTIME_LOG_LEVEL must be set}
@@ -1692,7 +1697,7 @@ services:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
       # Sentry's root certificate and this app's token (see web-api-dapr)
-      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:-}
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
@@ -1742,6 +1747,14 @@ services:
       LITELLM_LOCAL_MODEL_COST_MAP: "True"
     volumes:
       - ./infra/litellm/config.yml:/app/config.yml:ro
+    # LiteLLM appends /llm/login to this URL. Trim the deployment URL's trailing slash before starting it.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        export PROXY_BASE_URL="$${PROXY_BASE_URL%/}"
+        exec /app/docker-entrypoint.sh "$$@"
+      - litellm
     command: ["--config", "/app/config.yml"]
     depends_on:
       postgres: { condition: service_healthy }
@@ -1766,6 +1779,7 @@ services:
     environment:
       - PHOENIX_WORKING_DIR=/data
       - PHOENIX_HOST_ROOT_PATH=/phoenix
+      - PHOENIX_ENABLE_AUTH=false
       - PHOENIX_SQL_DATABASE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/phoenix
       - PHOENIX_DEFAULT_RETENTION_POLICY_DAYS=100
     volumes:

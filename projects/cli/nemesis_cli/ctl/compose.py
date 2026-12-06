@@ -49,10 +49,8 @@ class Deployment:
     wait_timeout: int = DEFAULT_WAIT_TIMEOUT
     # start only: file-enrichment replicas to run (None: sized to the CPUs; prod only)
     enrichment_replicas: int | None = None
-    # Compose override with the extra replicas (set by the Controller), and whether `up` removes replicas that a
-    # previous start created but this one doesn't
+    # Compose override with the extra replicas (set by the Controller)
     replicas_file: Path | None = None
-    remove_orphans: bool = False
     # The compose variables nemesis.toml sets (see config.settings_environment), and its [secrets]
     settings_env: dict[str, str] = field(default_factory=dict)
     secrets: dict[str, str] = field(default_factory=dict)
@@ -116,15 +114,16 @@ def compose_base_args(d: Deployment, *, for_build: bool) -> tuple[dict[str, str]
 def compose_command(action: str, d: Deployment) -> tuple[dict[str, str], list[str]]:
     """The main docker compose command for ACTION (start/stop/clean)."""
     env, argv = compose_base_args(d, for_build=action == "start" and d.environment == "prod" and d.build)
+    # --remove-orphans: containers of services these compose files don't define go too, such as file-enrichment
+    # replicas an earlier start ran (with more replicas, or whose override file is gone)
     if action == "start":
         argv += ["up", "--build", "-d"] if d.builds else ["up", "-d"]
-        if d.remove_orphans:
-            argv += ["--remove-orphans"]
+        argv += ["--remove-orphans"]
     elif action == "stop":
-        argv += ["down"]
+        argv += ["down", "--remove-orphans"]
     elif action == "clean":
         # --volumes removes the named volumes defined in the compose file
-        argv += ["down", "--volumes"]
+        argv += ["down", "--volumes", "--remove-orphans"]
     else:
         raise ValueError(f"unknown action {action!r}")
     return env, argv
@@ -237,6 +236,13 @@ class Controller:
             if name not in self.environ and not envfile.env_file_value(self.env_file, name):
                 self.environ[name] = ""
 
+    def check_nemesis_url(self) -> None:
+        """Compose appends paths to NEMESIS_URL (GF_SERVER_ROOT_URL is ${NEMESIS_URL}grafana), so it must end in "/".
+        nemesis.toml's access.url gets one added; a NEMESIS_URL set in the environment wins over it and is checked."""
+        url = self.environ.get("NEMESIS_URL")
+        if url is not None and not url.endswith("/"):
+            raise CtlError(f"NEMESIS_URL must end in '/', got {url!r} (e.g. https://nemesis.example.com:7443/).")
+
     @property
     def compose_file(self) -> Path:
         return self.project_dir / "compose.yaml"
@@ -326,16 +332,16 @@ class Controller:
         self.echo(f"File enrichment: {replicas} {noun} ({reason})")
 
         path = self._replicas_file()
-        previous = path.is_file()  # replicas from the last start, which `up` must remove if they're no longer wanted
         if self.dry_run:
             if replicas > 1:
                 self.echo(f"(dry run: {path} is not written)")
         elif replicas > 1:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(sizing.render_override(self.project_dir, replicas, build=d.builds))
-        elif previous:
-            path.unlink()
-        return replace(d, replicas_file=path if replicas > 1 else None, remove_orphans=previous)
+        else:
+            # `up --remove-orphans` removes the replicas the last start ran
+            path.unlink(missing_ok=True)
+        return replace(d, replicas_file=path if replicas > 1 else None)
 
     def with_existing_replicas(self, d: Deployment) -> Deployment:
         """Include the replicas the last start created, so stop/clean/status/logs cover them too."""
@@ -354,6 +360,7 @@ class Controller:
         d = self.for_deployment_dir(d, starting=True)
         self.ensure_env_file()
         self.apply_settings(d)
+        self.check_nemesis_url()
         self.prepare_start_secrets()
         d = self.prepare_storage(d)
         self.echo(f"--- Preparing to Start Services for '{d.environment}' environment ---")

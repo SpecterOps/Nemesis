@@ -49,7 +49,7 @@ http:
       rule: PathPrefix(`/grafana`)
       entryPoints: [websecure]
       tls: {}
-      middlewares: [operations-auth]
+      middlewares: [operations-auth, grafana-no-login]
       service: grafana
     # --profile llm
     litellm:
@@ -66,6 +66,12 @@ http:
       service: phoenix
 
   middlewares:
+    # Grafana has no accounts, but its top bar still links anonymous users to /grafana/login, an empty page: send
+    # them back to Grafana's home instead
+    grafana-no-login:
+      redirectRegex:
+        regex: "^(https?://[^/]+)/grafana/login(\\?.*)?$"
+        replacement: "${1}/grafana/"
     hasura-stripprefix:
       stripPrefix:
         prefixes: [/hasura]

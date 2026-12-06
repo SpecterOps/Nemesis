@@ -3,6 +3,7 @@ apiVersion: 1
 datasources:
   - name: prometheus
     type: prometheus
+    uid: prometheus # the dashboards and the UI's Help menu (Explore links) refer to it by uid
     access: proxy
     url: http://prometheus:9090/prometheus/
     isDefault: true

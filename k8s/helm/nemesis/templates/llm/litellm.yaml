@@ -83,7 +83,7 @@ spec:
             - name: SERVER_ROOT_PATH
               value: "/llm"
             - name: PROXY_BASE_URL
-              value: {{ .Values.nemesis.url | quote }}
+              value: {{ .Values.nemesis.url | trimSuffix "/" | quote }}
             - name: UI_BASE_PATH
               value: "/llm/ui"
             # Trust the ingress's X-Forwarded-Proto so LiteLLM's redirects stay on https

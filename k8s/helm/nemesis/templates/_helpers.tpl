@@ -586,9 +586,10 @@ secrets:
 {{- end }}
 
 {{/*
-Dapr service invocation: callee app ID -> the app IDs that may call it, as JSON (grep /v1.0/invoke/ in projects/).
-Each callee's Configuration denies every other caller (nemesis.daprAccessControl), and its sidecar's NetworkPolicy
-admits only these on the internal gRPC port. Compose's infra/dapr/configuration/ files list the same.
+Dapr service invocation: callee -> the apps that may call it, as JSON (grep /v1.0/invoke/ in projects/), by component
+name (the pods' name label). Each callee's Configuration denies every other caller (nemesis.daprAccessControl, by
+their app IDs: nemesis.daprAppIds), and its sidecar's NetworkPolicy admits only these on the internal gRPC port.
+Compose's infra/dapr/configuration/ files list the same.
 */}}
 {{- define "nemesis.daprInvokeCallers" -}}
 {{- dict
@@ -604,16 +605,32 @@ admits only these on the internal gRPC port. Compose's infra/dapr/configuration/
   "agents" (list "web-api" "alerting") | toJson -}}
 {{- end }}
 
+{{/* Each Dapr app's component name -> its Dapr app ID (the values' dapr.appId; gotenberg's is fixed), as JSON */}}
+{{- define "nemesis.daprAppIds" -}}
+{{- dict
+  "web-api" .Values.webApi.dapr.appId
+  "file-enrichment" .Values.fileEnrichment.dapr.appId
+  "document-conversion" .Values.documentConversion.dapr.appId
+  "titus-scanner" .Values.titusScanner.dapr.appId
+  "dotnet-service" .Values.dotnetService.dapr.appId
+  "decompiler-service" .Values.decompilerService.dapr.appId
+  "alerting" .Values.alerting.dapr.appId
+  "housekeeping" .Values.housekeeping.dapr.appId
+  "gotenberg" "gotenberg"
+  "agents" .Values.llm.agents.dapr.appId | toJson -}}
+{{- end }}
+
 {{/*
 A Dapr Configuration's access control: service invocation of the app is refused unless the caller's certificate
-(Sentry, mTLS) names an app ID in nemesis.daprInvokeCallers. Workflow and actor calls are not affected. A
+(Sentry, mTLS) names the app ID of one in nemesis.daprInvokeCallers. Workflow and actor calls are not affected. A
 Configuration shared by several apps (dapr-config: titus-scanner, dotnet-service) takes the callers of all of them.
 Usage: under a Configuration's spec, {{- include "nemesis.daprAccessControl" (dict "context" . "apps" (list "web-api")) | nindent 2 }}
 */}}
 {{- define "nemesis.daprAccessControl" -}}
 {{- $callers := include "nemesis.daprInvokeCallers" .context | fromJson -}}
+{{- $appIds := include "nemesis.daprAppIds" .context | fromJson -}}
 {{- $allowed := list -}}
-{{- range .apps }}{{ $allowed = concat $allowed (index $callers .) }}{{ end -}}
+{{- range .apps }}{{ range (index $callers .) }}{{ $allowed = append $allowed (index $appIds .) }}{{ end }}{{ end -}}
 accessControl:
   defaultAction: deny
   trustDomain: public

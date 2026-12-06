@@ -407,7 +407,7 @@ def test_start_in_a_deployment_pins_images_and_skips_checkout_steps(release_depl
     assert controller.from_bundle
     controller.start(settings_deployment(release_deployment, enrichment_replicas=1))
     (argv, env), *_ = compose_calls(recorded)
-    assert argv == ["docker", "compose", "--profile", "seaweedfs", "-f", "compose.yaml", "up", "-d"]
+    assert argv == ["docker", "compose", "--profile", "seaweedfs", "-f", "compose.yaml", "up", "-d", "--remove-orphans"]
     assert env["NEMESIS_IMAGE_TAG"] == "v2.2.3"
     assert not any("generate-version.sh" in argv[0] for argv, _ in recorded)
     assert "Images: :v2.2.3" in messages
@@ -418,7 +418,7 @@ def test_stop_in_a_deployment_uses_the_same_images(release_deployment, monkeypat
     controller, recorded, _ = deployment_controller(release_deployment, monkeypatch)
     controller.stop(settings_deployment(release_deployment))
     (argv, env), *_ = compose_calls(recorded)
-    assert argv[-1] == "down" and env["NEMESIS_IMAGE_TAG"] == "v2.2.3"
+    assert argv[-2:] == ["down", "--remove-orphans"] and env["NEMESIS_IMAGE_TAG"] == "v2.2.3"
 
 
 @pytest.mark.parametrize("action", ["start", "stop", "clean"])

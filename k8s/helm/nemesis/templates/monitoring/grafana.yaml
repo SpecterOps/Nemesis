@@ -13,6 +13,7 @@ data:
     datasources:
       - name: prometheus
         type: prometheus
+        uid: prometheus # the dashboards and the UI's Help menu (Explore links) refer to it by uid
         url: http://prometheus:9090/prometheus/
         isDefault: true
         editable: true
@@ -35,6 +36,7 @@ data:
     datasources:
       - name: Loki
         type: loki
+        uid: loki
         url: http://loki:3100
         jsonData:
           maxLines: 1000
@@ -124,8 +126,13 @@ spec:
               value: "true"
             - name: GF_AUTH_DISABLE_LOGIN_FORM
               value: "true"
+            - name: GF_AUTH_DISABLE_LOGIN
+              value: "true"
             - name: GF_AUTH_BASIC_ENABLED
               value: "false"
+            # Offline: no plugin installs or updates from grafana.com at startup (the data sources used are bundled)
+            - name: GF_PLUGINS_PREINSTALL_DISABLED
+              value: "true"
             - name: GF_SERVER_ROOT_URL
               value: "{{ trimSuffix "/" .Values.nemesis.url }}/grafana"
             - name: GF_SERVER_SERVE_FROM_SUB_PATH

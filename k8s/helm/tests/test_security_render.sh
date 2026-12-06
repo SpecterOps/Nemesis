@@ -73,6 +73,9 @@ check("no admin123 anywhere in rendered output", "admin123" not in (tmp / "defau
 litellm_env = container_env(find(default, "Deployment", "litellm"), "litellm")
 check("litellm reads master key from the secret", secret_ref(litellm_env, "LITELLM_MASTER_KEY").get("key") == "LITELLM_MASTER_KEY")
 check("litellm reads salt from the secret", secret_ref(litellm_env, "LITELLM_SALT_KEY").get("key") == "LITELLM_SALT_KEY")
+check("LiteLLM receives a base URL without a trailing slash", not litellm_env["PROXY_BASE_URL"]["value"].endswith("/"))
+phoenix_env = container_env(find(default, "Deployment", "phoenix"), "phoenix")
+check("Phoenix uses the ingress operations sign-in", phoenix_env["PHOENIX_ENABLE_AUTH"]["value"] == "false")
 agents_env = container_env(find(default, "Deployment", "agents"), "agents")
 check("agents reads the same master key", secret_ref(agents_env, "LITELLM_ADMIN_KEY").get("key") == "LITELLM_MASTER_KEY")
 
@@ -91,7 +94,9 @@ check("grafana anonymous users are Editors (Explore; only system:Operate gets pa
       grafana_env["GF_AUTH_ANONYMOUS_ORG_ROLE"]["value"] == "Editor")
 check("grafana has no accounts (no default admin/admin, no login form, no basic auth)",
       grafana_env["GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION"]["value"] == "true"
-      and grafana_env["GF_AUTH_DISABLE_LOGIN_FORM"]["value"] == "true" and grafana_env["GF_AUTH_BASIC_ENABLED"]["value"] == "false")
+      and grafana_env["GF_AUTH_DISABLE_LOGIN_FORM"]["value"] == "true" and grafana_env["GF_AUTH_BASIC_ENABLED"]["value"] == "false"
+      and grafana_env["GF_AUTH_DISABLE_LOGIN"]["value"] == "true")
+check("grafana installs no plugins from grafana.com at startup", grafana_env["GF_PLUGINS_PREINSTALL_DISABLED"]["value"] == "true")
 
 # --- NEM-SEC-007: Gotenberg must not reach Dapr/Kubernetes secrets ---
 deployments = [d for d in default if d["kind"] == "Deployment"]
@@ -160,8 +165,23 @@ def route(match_part):
     return next(r for r in routes if match_part in r["match"])
 
 
-def mw_names(r):
+# Every route starts with the per-client rate limit (checked below); the other checks look at what follows it
+RATE = "nemesis-rate-limit"
+
+
+def all_mw_names(r):
     return [m["name"] for m in r.get("middlewares", [])]
+
+
+def mw_names(r):
+    names = all_mw_names(r)
+    return names[1:] if names[:1] == [RATE] else names
+
+
+check("every route starts with the rate limit (compose: on the whole websecure entry point)",
+      routes and all(all_mw_names(r)[:1] == [RATE] for r in routes))
+check("the rate limit is Traefik's per-client rateLimit, as compose's (100/s, burst 200)",
+      find(default, "Middleware", RATE)["spec"] == {"rateLimit": {"average": 100, "burst": 200}})
 
 
 ops_mw = find(default, "Middleware", OPS)["spec"]
@@ -225,6 +245,7 @@ check("every other route needs the operations sign-in",
       all(SIGN_INS & set(mw_names(r)) for r in routes if r not in (ui, api, graphql) and "Sec-Fetch-Site" not in r["match"]))
 check("the MCP endpoint is not routed", not [r for r in routes if "/mcp" in r["match"]])
 hosted_routes = find(docs("hosted.yaml"), "IngressRoute", "nemesis-ingress")["spec"]["routes"]
+check("with ingress.host, every route still starts with the rate limit", all(all_mw_names(r)[:1] == [RATE] for r in hosted_routes))
 check("with ingress.host, the operations routes keep the operations sign-in",
       all(mw_names(r)[:1] and mw_names(r)[0] in SIGN_INS for r in hosted_routes if any(f"PathPrefix(`{p}`)" in r["match"] for p in ops_paths)
           and "/hasura/v1/graphql" not in r["match"]))
@@ -241,6 +262,9 @@ tempo_ds = yaml.safe_load(ds["tempo.yaml"])["datasources"][0]
 check("grafana has a tempo datasource (uid tempo, the Help page's Traces link) on the in-cluster service",
       tempo_ds["type"] == "tempo" and tempo_ds["uid"] == "tempo" and tempo_ds["access"] == "proxy"
       and tempo_ds["url"] == "http://tempo:3200")
+for name, uid in (("prometheus.yaml", "prometheus"), ("loki.yaml", "loki")):
+    check(f"grafana's {uid} datasource has the stable uid {uid} (dashboards, the Help menu's Explore links)",
+          yaml.safe_load(ds[name])["datasources"][0]["uid"] == uid)
 check("no jaeger or node-exporter objects remain",
       not [d for d in default if any(x in d["metadata"]["name"] for x in ("jaeger", "node-exporter")) and "dashboard" not in d["metadata"]["name"]])
 otel_cfg = yaml.safe_load(find(default, "ConfigMap", "otel-collector-config")["data"]["otel-collector-config.yaml"])
@@ -252,7 +276,8 @@ check("tempo runs as its non-root user with a read-only root filesystem",
       tempo["securityContext"]["runAsNonRoot"] is True and tempo["containers"][0]["securityContext"]["readOnlyRootFilesystem"] is True)
 check("tempo keeps traces on its volume for 72h",
       tempo_cfg["storage"]["trace"]["backend"] == "local"
-      and tempo_cfg["backend_scheduler"]["provider"]["compaction"]["compaction"]["block_retention"] == "72h")
+      and tempo_cfg["backend_worker"]["compaction"]["block_retention"] == "72h"
+      and "provider" not in tempo_cfg["backend_scheduler"])
 
 # --- log shipping (Alloy): node log files only, no Kubernetes API access ---
 alloy = find(default, "DaemonSet", "alloy")["spec"]["template"]["spec"]
@@ -316,6 +341,8 @@ for script in ("setup-cluster-k3d.sh", "setup-cluster-k3s.sh", "setup-cluster-ek
     check(f"{script}: Dapr scheduler serves actor placement", "--set global.scheduler.placement.enabled=true" in text)
     check(f"{script}: Traefik metrics get a ClusterIP Service", '--set "metrics.prometheus.service.enabled=true"' in text)
     check(f"{script}: Traefik metrics port is not exposed on the public Service", "ports.metrics.expose" not in text)
+check("setup-cluster-k3s.sh: Traefik keeps client addresses (rate limit, sign-in lockout)",
+      '--set "service.spec.externalTrafficPolicy=Local"' in (repo / "k8s/scripts/setup-cluster-k3s.sh").read_text())
 
 # --- pgbouncer: signed CloudNativePG image, config from files, no root ---
 pgb = find(default, "Deployment", "pgbouncer")["spec"]["template"]["spec"]
@@ -373,6 +400,14 @@ jobs = {j["job_name"]: j for j in prom_cfg["scrape_configs"]}
 check("dapr-sidecars scrape every sidecar pod", jobs["dapr-sidecars"]["kubernetes_sd_configs"][0]["role"] == "pod")
 check("pod discovery is limited to the Nemesis namespace", all(len(sd["namespaces"]["names"]) == 1 for j in jobs.values() for sd in j.get("kubernetes_sd_configs", [])))
 check("traefik metrics come from kube-system", jobs["traefik"]["static_configs"][0]["targets"] == ["traefik-metrics.kube-system.svc.cluster.local:9100"])
+check("grafana's own metrics are scraped under its sub-path",
+      jobs["grafana"]["metrics_path"] == "/grafana/metrics" and jobs["grafana"]["static_configs"][0]["targets"] == ["grafana:3000"])
+check("each alloy pod's own metrics are scraped",
+      jobs["alloy"]["metrics_path"] == "/metrics" and jobs["alloy"]["kubernetes_sd_configs"][0]["role"] == "pod"
+      and {"source_labels": ["__meta_kubernetes_pod_label_app_kubernetes_io_name", "__meta_kubernetes_pod_container_port_name"],
+           "regex": "alloy;http-metrics", "action": "keep"} in jobs["alloy"]["relabel_configs"])
+check("hasura's auth hook is web-api on its port",
+      container_env(find(default, "Deployment", "hasura"), "hasura")["HASURA_GRAPHQL_AUTH_HOOK"]["value"] == "http://web-api:8000/auth/hasura")
 
 litellm_cfg = yaml.safe_load(find(default, "ConfigMap", "litellm-config")["data"]["config.yml"])
 check("litellm reads keys from x-litellm-api-key", litellm_cfg["general_settings"]["litellm_key_header_name"] == "x-litellm-api-key")

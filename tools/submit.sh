@@ -7,7 +7,7 @@
 # /data/x.txt), and two arguments with the same basename no longer collide. Paths that would shadow
 # the container's own files (/usr, /src, ...) are mounted under a unique /nemesis-submit/<n>/ directory instead, with a warning.
 #
-# Set NEMESIS_API_TOKEN (a Nemesis API token, created in the web interface under Account > API tokens) in
+# Set NEMESIS_API_TOKEN (a Nemesis API token, created in the web interface under Settings > API tokens) in
 # the environment: it is passed to the container with `-e`, so it stays off the command line.
 #
 # A CA file for Nemesis's certificate, given with --ca-file or NEMESIS_CA_FILE, is mounted read-only

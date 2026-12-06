@@ -35,6 +35,7 @@ spec:
         {{- include "nemesis.selectorLabels" (dict "name" "hasura" "context" .) | nindent 8 }}
       annotations:
         dapr.io/enabled: "false"
+        checksum/hasura-metadata: {{ printf "%s%s%s%s" (.Files.Get "files/databases.yaml") (.Files.Get "files/functions.yaml") (.Files.Get "files/tables.yaml") (.Files.Get "files/version.yaml") | sha256sum }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
       automountServiceAccountToken: false
@@ -75,7 +76,7 @@ spec:
             # request's Authorization header) and refuses it without a valid token. Every user gets the role
             # `user` from the Hasura metadata, which shows only their projects; services use the admin secret
             - name: HASURA_GRAPHQL_AUTH_HOOK
-              value: "http://web-api:8000/auth/hasura"
+              value: "http://web-api:{{ .Values.webApi.port }}/auth/hasura"
             - name: HASURA_GRAPHQL_AUTH_HOOK_MODE
               value: "GET"
             - name: HASURA_GRAPHQL_ENABLE_METADATA_SYNC

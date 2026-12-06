@@ -17,6 +17,7 @@ render() { # render OUTFILE [helm args...]
 render "$TMP/full.yaml" --set llm.enabled=true --set monitoring.enabled=true
 render "$TMP/minimal.yaml"
 render "$TMP/full2.yaml" --set llm.enabled=true
+render "$TMP/app-ids.yaml" --set llm.enabled=true --set webApi.dapr.appId=nemesis-web-api --set alerting.dapr.appId=nemesis-alerting
 render "$TMP/explicit.yaml" --set llm.enabled=true --set-string credentials.postgres.password=pg-explicit \
   --set-string credentials.rabbitmq.password=rmq-explicit --set-string credentials.s3.secretKey=s3-explicit \
   --set-string credentials.chatbotDbPassword=chat-explicit --set-string credentials.daprApiToken=tok-explicit
@@ -214,6 +215,18 @@ for name, objs in (("full", full), ("minimal", docs("minimal.yaml"))):
           len(policies) == 1 and not policies[0]["spec"].get("rules"))
     check(f"{name}: the workflow access policy covers the same apps as Compose's",
           bool(policies) and set(policies[0]["scopes"]) == expected_scopes)
+
+# The Configurations name the callers by the app IDs the values give them
+app_ids_render = docs("app-ids.yaml")
+
+
+def callers(config_name):
+    return {p["appId"] for p in find(app_ids_render, "Configuration", config_name)["spec"]["accessControl"].get("policies") or []}
+
+
+agents_config = annotations(find(app_ids_render, "Deployment", "agents"))["dapr.io/config"]
+check("Configurations name callers by their values' dapr.appId",
+      callers(agents_config) == {"nemesis-web-api", "nemesis-alerting"})
 
 if failures:
     print(f"{failures} check(s) failed")

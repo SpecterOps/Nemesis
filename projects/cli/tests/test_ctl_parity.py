@@ -460,3 +460,57 @@ def test_both_stop_with_every_profile_and_an_old_env(tmp_path, stub_path, action
     )
     assert bash["rc"] == py["rc"] == 0, bash
     assert "--profile seaweedfs" in bash["calls"]
+
+
+def test_a_nemesis_url_without_trailing_slash_stops_the_script_not_the_cli(tmp_path, stub_path):
+    """Compose builds GF_SERVER_ROOT_URL as ${NEMESIS_URL}grafana. The CLI adds the missing "/" to nemesis.toml's
+    access.url; the script, which passes .env through, stops with an error before any docker call."""
+    env = re.sub(r"(?m)^NEMESIS_URL=.*$", 'NEMESIS_URL="https://nemesis.example.com:7443"', env_template("x"))
+    bash, py = run_both(
+        tmp_path,
+        stub_path,
+        ["start", "prod"],
+        env_content=env,
+        toml='[access]\nurl = "https://nemesis.example.com:7443"\n',
+    )
+    assert bash["rc"] != 0 and bash["calls"] == ""
+    assert py["rc"] == 0 and py["calls"]
+
+
+def test_both_refuse_a_nemesis_url_without_trailing_slash_from_the_environment(tmp_path, stub_path):
+    bash, py = run_both(
+        tmp_path,
+        stub_path,
+        ["start", "prod"],
+        env_content=env_template("x"),
+        extra_env={"NEMESIS_URL": "https://nemesis.example.com:7443"},
+    )
+    assert bash["rc"] != 0 and py["rc"] != 0
+    assert bash["calls"] == py["calls"] == ""
+
+
+def test_the_script_error_names_the_setting(tmp_path, stub_path):
+    checkout = make_checkout(
+        tmp_path / "bash",
+        re.sub(r"(?m)^NEMESIS_URL=.*$", 'NEMESIS_URL="https://h:7443"', env_template("x")),
+    )
+    proc = subprocess.run(
+        [str(checkout / "tools" / "nemesis-ctl.sh"), "start", "prod"],
+        env={"PATH": f"{stub_path}:/usr/bin:/bin", "HOME": str(tmp_path), "STUB_LOG": str(tmp_path / "log")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "NEMESIS_URL must end in '/', got 'https://h:7443'" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    ("action", "tail"), [("stop", "down --remove-orphans"), ("clean", "down --volumes --remove-orphans")]
+)
+def test_both_remove_orphans_on_down(tmp_path, stub_path, action, tail):
+    """Replicas `nemesis start` added through its own compose override go with every stop and clean."""
+    bash, py = run_both(tmp_path, stub_path, [action, "prod"], env_content=env_template("x"))
+    assert bash["rc"] == py["rc"] == 0
+    for result in (bash, py):
+        assert tail in result["calls"]

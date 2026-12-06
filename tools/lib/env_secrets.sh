@@ -136,6 +136,17 @@ required_compose_settings() {
     sed -E 's/^\$\{([A-Za-z0-9_]+)(:?)\?$/\1\2/' | sort -u
 }
 
+# The settings compose requires that the start scripts derive after check_required_settings (each service's S3 keys
+# and the S3 proxy from the object store settings, the Dapr trust anchors from infra/dapr/pki): never in .env.
+# Like nemesis_cli/ctl/envfile.py is_derived_setting.
+# Usage: is_derived_setting NAME
+is_derived_setting() {
+  case "$1" in
+    S3_ACCESS_KEY_* | S3_SECRET_KEY_* | S3_PROXY_URL | DAPR_TRUST_ANCHORS) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # Fail, naming each one, when a setting compose requires has no value in the environment or
 # ENV_FILE: Nemesis has no hidden defaults, env.example lists every one with its value.
 # Usage: check_required_settings ENV_FILE COMPOSE_FILE
@@ -145,6 +156,7 @@ check_required_settings() {
   for entry in $(required_compose_settings "$compose_file"); do
     name="${entry%:}"
     [[ "$missing" == *" $name "* ]] && continue
+    is_derived_setting "$name" && continue
     if [[ "$entry" == *: ]]; then
       [ -n "${!name:-}" ] && continue
       [ -f "$env_file" ] && [ -n "$(env_file_value "$env_file" "$name")" ] && continue

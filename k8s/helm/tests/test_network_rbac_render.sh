@@ -165,7 +165,7 @@ expected = [
     ("otel-collector", "file-enrichment", 4317), ("otel-collector", "gotenberg", 4317), ("tempo", "otel-collector", 4317),
     ("loki", "alloy", 3100), ("loki", "grafana", 3100), ("prometheus", "grafana", 9090), ("tempo", "grafana", 3200),
     ("tempo", "prometheus", 3200), ("alloy", "prometheus", 12345),  # Alloy serves the node's host metrics
-    ("postgres-exporter", "prometheus", 9187), ("litellm", "agents", 4000),
+    ("postgres-exporter", "prometheus", 9187), ("grafana", "prometheus", 3000), ("litellm", "agents", 4000),
 ]
 for target, src, port in expected:
     check(f"allows {src} -> {target}:{port}", allowed(edges, target, src, port))

@@ -22,6 +22,19 @@ spec:
       - Accept
       - Sec-Fetch-Mode
 ---
+# Per-client request rate limit, on every route of the IngressRoute (compose: the websecure entry point's rate-limit)
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: nemesis-rate-limit
+  namespace: {{ include "nemesis.namespace" . }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+spec:
+  rateLimit:
+    average: {{ .Values.ingress.rateLimit.average }}
+    burst: {{ .Values.ingress.rateLimit.burst }}
+---
 # Answers every request with 403: no client address is in this range (used for cross-site requests)
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
@@ -76,6 +89,22 @@ spec:
   stripPrefix:
     prefixes:
       - /phoenix
+{{- end }}
+{{- if .Values.monitoring.enabled }}
+---
+# Grafana has no accounts, but its top bar still links anonymous users to /grafana/login, an empty page: send them
+# back to Grafana's home instead
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: nemesis-grafana-no-login
+  namespace: {{ include "nemesis.namespace" . }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+spec:
+  redirectRegex:
+    regex: '^(https?://[^/]+)/grafana/login(\?.*)?$'
+    replacement: '${1}/grafana/'
 {{- end }}
 {{- if .Values.ingress.tls.enabled }}
 ---

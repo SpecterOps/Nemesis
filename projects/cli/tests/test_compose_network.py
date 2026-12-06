@@ -443,7 +443,12 @@ def _resolved(tmp_path: Path, *args: str, seaweedfs: bool = True) -> dict:
         for line in (REPO / "env.example").read_text().splitlines()
         if not any(line.startswith(f"{name}=") for name in PLACEHOLDERS)
     ]
-    env_file.write_text("\n".join(example) + "\n" + "".join(f"{k}={v}\n" for k, v in PLACEHOLDERS.items()))
+    # and what the start scripts derive (never in .env): the services' S3 keys, the S3 proxy, the Dapr trust anchors
+    from nemesis_cli.ctl import envfile
+
+    derived = {**envfile.s3_service_keys("seaweedfs", "a", "s"), "S3_PROXY_URL": "", "DAPR_TRUST_ANCHORS": "anchors"}
+    settings = {**PLACEHOLDERS, **derived}
+    env_file.write_text("\n".join(example) + "\n" + "".join(f"{k}={v}\n" for k, v in settings.items()))
     proc = subprocess.run(
         [DOCKER, "compose", "--env-file", str(env_file), *args, "config", "--format", "json"],
         cwd=REPO, capture_output=True, text=True, check=False, env={"PATH": "/usr/bin:/bin:/usr/local/bin"},
@@ -627,6 +632,7 @@ def test_microsofts_shard_pattern_allows_only_the_shards_that_exist(host, allowe
     assert bool(re.match(MICROSOFT_SYMBOL_SHARDS[1:], host)) is allowed
 
 
+START_SCRIPTS = "start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI"
 S3_CLIENTS = {
     "web-api", "file-enrichment", "document-conversion", "housekeeping", "decompiler-service", "agents",
     "titus-scanner", "dotnet-service",
@@ -639,7 +645,7 @@ def test_every_s3_client_gets_the_storage_settings():
         env = _env(services[name])
         for var in ("STORAGE_BACKEND", "S3_ENDPOINT", "S3_REGION", "S3_BUCKET"):
             assert env[var] == f"${{{var}:?{var} must be set}}", (name, var)
-        assert env["S3_PROXY_URL"] == "${S3_PROXY_URL:-}", name
+        assert env["S3_PROXY_URL"] == f"${{S3_PROXY_URL?{START_SCRIPTS}}}", name
     # Nothing else talks to the store (Loki keeps its logs on its own volume)
     others = {n for n, svc in services.items() if "S3_ENDPOINT" in _env(svc)} - S3_CLIENTS
     assert others == set()

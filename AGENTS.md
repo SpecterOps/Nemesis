@@ -111,12 +111,12 @@ docker compose -f compose.base.yaml build
 # View logs for a service
 docker compose logs -f web-api
 
-# Rebuild Dapr-enabled services (must include the -dapr sidecar)
-docker compose up -d --build file-enrichment file-enrichment-dapr
-docker compose up -d --build web-api web-api-dapr
+# Rebuild after changing a service: rebuilds every image from cache and recreates only the containers that changed
+# (a service and its -dapr sidecar together); add the profiles the stack runs with (--monitoring, --llm)
+./tools/nemesis-ctl.sh start dev --build
 ```
 
-**Note:** Services using Dapr (file-enrichment, web-api, alerting, etc.) have a companion `-dapr` sidecar container. When rebuilding these services, always restart both the service and its Dapr sidecar to ensure proper communication.
+**Note:** Don't run `docker compose up` directly. compose.yaml requires settings that only the start scripts (`tools/nemesis-ctl.sh`, the nemesis CLI) derive at start: each service's S3 keys, `S3_PROXY_URL` and the Dapr sidecars' `DAPR_TRUST_ANCHORS`. Without them compose refuses to start, naming the missing setting. Services using Dapr (file-enrichment, web-api, alerting, etc.) have a companion `-dapr` sidecar container; the start scripts recreate both when either changes.
 
 ## Testing Guidelines
 
