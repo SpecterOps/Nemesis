@@ -1,5 +1,5 @@
 import { useFeatures } from '@/hooks/useFeatures';
-import { apiFetch, downloadFile, openTextInNewTab } from '@/utils/api';
+import { apiFetch, downloadFile, errorDetail, openTextInNewTab } from '@/utils/api';
 import { getHasuraWsClient } from '@/utils/hasura';
 import MarkdownRenderer from '@/components/shared/MarkdownRenderer';
 import {
@@ -273,73 +273,43 @@ const FileViewer = () => {
   const lastTransformsSignatureRef = useRef(null);
 
 
-  // record that a user viewed this file
+  // Record that the user viewed this file, once it has loaded in the active project: a file of another project
+  // (FileInOtherProject offers to switch to it) can't be recorded there, Hasura refuses the insert
+  const loadedObjectId = fileData?.object_id;
   useEffect(() => {
-    const recordFileView = async (objectId) => {
-      // Check global map first
-      if (recordedViews.has(objectId)) {
-        return;
-      }
-
-      const mutation = {
-        query: `
-          mutation InsertFileView($object_id: uuid!) {
-            insert_files_view_history_one(object: {
-              object_id: $object_id,
-              automated: false
-            }) {
-              id
-              timestamp
-            }
-          }
-        `,
-        variables: {
-          object_id: objectId
-        }
-      };
-
+    if (!username || !loadedObjectId || loadedObjectId !== objectId || recordedViews.has(objectId)) return;
+    recordedViews.set(objectId, true);
+    (async () => {
       try {
-        // Set the recorded flag before making the request
-        recordedViews.set(objectId, true);
-
         const response = await apiFetch('/hasura/v1/graphql', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(mutation)
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            query: `
+              mutation InsertFileView($object_id: uuid!) {
+                insert_files_view_history_one(object: { object_id: $object_id }) {
+                  id
+                }
+              }
+            `,
+            variables: { object_id: objectId },
+          }),
         });
-
-        if (!response.ok) throw new Error('Network response was not ok');
-
+        if (!response.ok) throw new Error(`Request failed (${response.status})`);
         const result = await response.json();
-        if (result.errors) {
-          const errorMessage = result.errors[0].message;
-
-          // Silently handle foreign key violations (file doesn't exist)
-          if (errorMessage.includes('foreign key constraint') && errorMessage.includes('fk_files_view_history_object_id')) {
-            return;
-          }
-
-          throw new Error(errorMessage);
-        }
-
-      } catch (err) {
-        // If there's an error, remove the flag so it can be retried
+        const failure = result.errors?.[0];
+        if (!failure) return;
         recordedViews.delete(objectId);
-
-        // Only log non-foreign-key errors
-        const errorMessage = err.message || '';
-        if (!errorMessage.includes('foreign key constraint')) {
-          console.error('Failed to record file view:', err);
-        }
+        // Not recordable here (the file is gone, or the role may not record views in this project): nothing to report
+        if (['permission-error', 'constraint-violation'].includes(failure.extensions?.code)) return;
+        console.error('Failed to record file view:', failure.message);
+      } catch (err) {
+        // Retried the next time the file is opened
+        recordedViews.delete(objectId);
+        console.error('Failed to record file view:', err);
       }
-    };
-
-    if (objectId && username) {
-      recordFileView(objectId);
-    }
-  }, [objectId, username]);
+    })();
+  }, [loadedObjectId, objectId, username]);
 
   useEffect(() => {
     if (!objectId) return;
@@ -1323,18 +1293,24 @@ const FileViewer = () => {
     return () => window.removeEventListener('keydown', onKeyDownCapture, true);
   }, []);
 
+  const [downloadError, setDownloadError] = useState('');
   const handleDownload = async () => {
-    // Handle the "Download" button action
-    const response = await apiFetch(`/api/files/${fileData.object_id}`);
-    const blob = await response.blob();
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileData.file_name;
-    document.body.appendChild(a);
-    a.click();
-    window.URL.revokeObjectURL(url);
-    document.body.removeChild(a);
+    setDownloadError('');
+    try {
+      // Saved under the file's own name (the server would suggest its object ID)
+      const response = await apiFetch(`/api/files/${fileData.object_id}`);
+      if (!response.ok) throw new Error(await errorDetail(response));
+      const url = URL.createObjectURL(await response.blob());
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileData.file_name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (e) {
+      setDownloadError(e.message);
+    }
   };
 
   const handleContainerAnalysis = async () => {
@@ -1644,6 +1620,11 @@ const FileViewer = () => {
                 >
                   {containerAnalysis.state === 'running' ? 'Starting container extraction…' : 'Extract/Process Container Contents'}
                 </button>
+              )}
+              {downloadError && (
+                <span role="alert" className="text-sm text-red-600 dark:text-red-400">
+                  Download failed: {downloadError}
+                </span>
               )}
               {containerAnalysis.state === 'started' && (
                 <span role="status" className="text-sm text-green-700 dark:text-green-400">Container extraction started</span>

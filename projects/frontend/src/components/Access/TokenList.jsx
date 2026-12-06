@@ -5,24 +5,19 @@ import { apiJson } from '@/utils/api';
 
 import { Button, cellClass, ErrorNote, formatDate, headClass, inputClass, labelClass, useAction, useConfirm, useRows } from './shared';
 
-/** The default expiry: three months from today, as the date input's YYYY-MM-DD in this browser's time zone. */
-const defaultExpiry = () => {
-  const d = new Date();
-  d.setMonth(d.getMonth() + 3);
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-};
+import { defaultExpiry } from './tokenExpiry.js';
 
 /**
  * API tokens at `path` ('/api/tokens' for your own, '/api/users/{id}/tokens' for a service account): list, create
- * (the token is shown once), revoke.
- * @param {{ path: string }} props
+ * (the token is shown once), revoke. A token can be limited to `projects`, the owner's (default: the signed-in
+ * user's; null while they load).
+ * @param {{ path: string, projects?: { name: string, archived: boolean }[] | null }} props
  */
-const TokenList = ({ path }) => {
+const TokenList = ({ path, projects }) => {
   const tokens = useRows(path);
   const [name, setName] = useState('');
   const [limit, setLimit] = useState(/** @type {string[]} */ ([]));
-  const [expires, setExpires] = useState(defaultExpiry);
+  const [expires, setExpires] = useState(() => defaultExpiry());
   const [created, setCreated] = useState(/** @type {{ name: string, token: string } | null} */ (null));
   const action = useAction();
   const confirm = useConfirm();
@@ -86,6 +81,7 @@ const TokenList = ({ path }) => {
             id={`token-projects-${path}`}
             value={limit}
             onChange={setLimit}
+            options={projects}
             emptyLabel="All of the owner’s projects"
             className={inputClass}
           />

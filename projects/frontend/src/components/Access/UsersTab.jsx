@@ -1,11 +1,49 @@
 import { KeyRound, UserPlus, Users } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { useAuth } from '@/contexts/AuthContext';
+import { useUser } from '@/contexts/UserContext';
 import { apiJson } from '@/utils/api';
+
+import { accountProjects } from './accountProjects.js';
 
 import { Button, cellClass, ErrorNote, formatDate, headClass, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
 import TokenList from './TokenList';
+
+/**
+ * A service account's tokens, which can be limited to the projects it reaches (not the signed-in user's). Its
+ * projects are read from project memberships, which takes projects:Manage: without it, the signed-in user's projects
+ * are offered and the server refuses one the account isn't assigned to.
+ * @param {{ account: { id: string, permissions: string[] } }} props
+ */
+const ServiceAccountTokens = ({ account }) => {
+  const { can } = useAuth();
+  const { projects, projectsLoaded } = useUser();
+  const canListMembers = can('projects:Manage');
+  const [reachable, setReachable] = useState(/** @type {any[] | null} */ (null));
+
+  useEffect(() => {
+    if (!projectsLoaded) return undefined;
+    let cancelled = false;
+    const listMembers = (name) => apiJson(`/api/projects/${encodeURIComponent(name)}/members`);
+    (async () => {
+      let found = projects;
+      if (canListMembers || account.permissions.includes('projects:AccessAll')) {
+        try {
+          found = await accountProjects(account, projects, listMembers);
+        } catch {
+          // Offer the signed-in user's projects; the server checks the choice
+        }
+      }
+      if (!cancelled) setReachable(found);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [account, projects, projectsLoaded, canListMembers]);
+
+  return <TokenList path={`/api/users/${account.id}/tokens`} projects={reachable} />;
+};
 
 const EMPTY = { username: '', kind: 'user', display_name: '', email: '', role: '', password: '' };
 
@@ -15,6 +53,7 @@ const UsersTab = () => {
   const roles = useRows('/api/roles');
   const [form, setForm] = useState(EMPTY);
   const [tokensFor, setTokensFor] = useState(/** @type {string | null} */ (null));
+  const tokenAccount = users.rows.find((u) => u.id === tokensFor);
   const action = useAction();
   const confirm = useConfirm();
 
@@ -163,9 +202,9 @@ const UsersTab = () => {
         </div>
       </Panel>
 
-      {tokensFor && (
-        <Panel icon={KeyRound} title={`API tokens of ${users.rows.find((u) => u.id === tokensFor)?.username ?? 'the service account'}`}>
-          <TokenList key={tokensFor} path={`/api/users/${tokensFor}/tokens`} />
+      {tokenAccount && (
+        <Panel icon={KeyRound} title={`API tokens of ${tokenAccount.username}`}>
+          <ServiceAccountTokens key={tokenAccount.id} account={tokenAccount} />
         </Panel>
       )}
     </div>

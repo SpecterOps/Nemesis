@@ -203,7 +203,7 @@ const FindingsList = () => {
           mutation InsertTriage($objects: [findings_triage_history_insert_input!]!) {
             insert_findings_triage_history(objects: $objects) { affected_rows }
           }`, {
-          objects: ids.map((id) => ({ finding_id: id, value, automated: false })),
+          objects: ids.map((id) => ({ finding_id: id, value })),
         });
         const doneAt = Date.now();
         ids.forEach((id) => {
@@ -243,7 +243,7 @@ const FindingsList = () => {
           await hasuraRequest(`
             mutation InsertTriage($objects: [findings_triage_history_insert_input!]!) {
               insert_findings_triage_history(objects: $objects) { affected_rows }
-            }`, { objects: ids.map((id) => ({ finding_id: id, value, automated: false })) });
+            }`, { objects: ids.map((id) => ({ finding_id: id, value })) });
           progress(ids.length);
         },
       }),

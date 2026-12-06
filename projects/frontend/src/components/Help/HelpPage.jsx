@@ -8,7 +8,27 @@ import LoadingSpinner from '../shared/LoadingSpinner';
 // The operations tools (operations: true) open through the /operations page, which signs the browser in to them
 // (utils/operations.js); only users whose role holds system:Operate see them. They show every project's data.
 
-// Grafana's Explore on the Tempo data source, searching the Dapr file_enrichment workflow's traces
+/** A link to Grafana's Explore with one query on one data source (uids from Grafana's provisioning). */
+const exploreLink = (pane, query) => '/grafana/explore?schemaVersion=1&panes=' + encodeURIComponent(JSON.stringify({
+  [pane]: { datasource: query.datasource.uid, queries: [{ refId: 'A', ...query }], range: { from: 'now-1h', to: 'now' } }
+}));
+
+// Prometheus: which scrape targets are up
+const METRICS_LINK = exploreLink('metrics', {
+  datasource: { type: 'prometheus', uid: 'prometheus' },
+  expr: 'up',
+  editorMode: 'code'
+});
+
+// Loki: every Nemesis container's logs (service_name is the label infra/alloy/config.alloy sets)
+const LOGS_LINK = exploreLink('logs', {
+  datasource: { type: 'loki', uid: 'loki' },
+  expr: '{service_name=~".+"}',
+  editorMode: 'code',
+  queryType: 'range'
+});
+
+// Tempo: the Dapr file_enrichment workflow's traces
 const TRACES_LINK = '/grafana/explore?schemaVersion=1&panes=' + encodeURIComponent(JSON.stringify({
   traces: {
     datasource: 'tempo',
@@ -55,14 +75,14 @@ const allServices = [
     conditional: true,  // Part of monitoring profile
     subpages: [
       {
-        path: '/grafana/explore/metrics',
-        link: '/grafana/explore/metrics/trail?from=now-1h&to=now&timezone=browser',
+        path: '/grafana/explore',
+        link: METRICS_LINK,
         title: 'Metrics',
         description: 'Metrics being collected by Prometheus'
       },
       {
-        path: '/grafana/a/grafana-lokiexplore-app/explore',
-        link: '/grafana/a/grafana-lokiexplore-app/explore',
+        path: '/grafana/explore',
+        link: LOGS_LINK,
         title: 'Logs',
         description: 'View container logs collected by Loki'
       },
@@ -116,7 +136,10 @@ const allServices = [
   }
 ];
 
-/** Where a link goes: an operations tool through the /operations page, which signs the browser in to it first. */
+/**
+ * Where a link goes: an operations tool through the /operations page, which signs the browser in to it first. The
+ * links send the referrer (rel="noopener" only): the page opens the tool without a click only when it came from here.
+ */
 const href = (service, link) => (service.operations ? operationsLink(link) : link);
 
 const HelpPage = () => {
@@ -173,13 +196,14 @@ const HelpPage = () => {
                 {/* Sub-page links sit beside (not inside) the service link: nested <a> is invalid HTML */}
                 <div className="p-2 pt-1 rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors">
                   <div className="space-y-2">
+                    {/* eslint-disable-next-line react/jsx-no-target-blank -- same-origin link: the referrer is wanted (see href) */}
                     <a
                       href={href(service, service.link)}
                       target="_blank"
-                      rel="noopener noreferrer"
+                      rel="noopener"
                       className="block cursor-pointer space-y-2"
                     >
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <h3 className="font-semibold text-gray-900 dark:text-white">
                           {service.title}
                         </h3>
@@ -202,15 +226,17 @@ const HelpPage = () => {
                     {service.subpages && (
                       <div className="mt-3 pl-4 border-l-2 border-gray-200 dark:border-gray-700">
                         {service.subpages.map((doc) => (
+                          // eslint-disable-next-line react/jsx-no-target-blank -- same-origin link: the referrer is wanted (see href)
                           <a
-                            key={doc.path}
+                            key={doc.title}
                             href={href(service, doc.link)}
                             target="_blank"
-                            rel="noopener noreferrer"
+                            rel="noopener"
                             className="block mt-2 group"
                           >
-                            <div className="flex items-center justify-between">
-                              <div>
+                            {/* Stacked on narrow screens, so the description isn't squeezed beside the path */}
+                            <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                              <div className="min-w-0">
                                 <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 group-hover:text-gray-900 dark:group-hover:text-white">
                                   {doc.title}
                                 </h4>
@@ -218,7 +244,7 @@ const HelpPage = () => {
                                   {doc.description}
                                 </p>
                               </div>
-                              <code className="px-2 py-1 bg-gray-100 dark:bg-gray-800 rounded text-sm text-gray-900 dark:text-gray-300">
+                              <code className="self-start sm:self-auto shrink-0 px-2 py-1 bg-gray-100 dark:bg-gray-800 rounded text-sm text-gray-900 dark:text-gray-300">
                                 {doc.path}
                               </code>
                             </div>

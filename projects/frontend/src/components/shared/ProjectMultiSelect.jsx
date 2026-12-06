@@ -4,11 +4,14 @@ import { useEffect, useRef, useState } from 'react';
 import { useUser } from '@/contexts/UserContext';
 
 /**
- * Pick any number of the signed-in user's projects from a dropdown of checkboxes. None picked shows `emptyLabel`.
- * @param {{ id?: string, value: string[], onChange: (projects: string[]) => void, emptyLabel?: string, className?: string }} props
+ * Pick any number of projects from a dropdown of checkboxes: the signed-in user's, or `options` (null while they
+ * load). None picked shows `emptyLabel`.
+ * @param {{ id?: string, value: string[], onChange: (projects: string[]) => void, emptyLabel?: string, className?: string, options?: { name: string, archived: boolean }[] | null }} props
  */
-const ProjectMultiSelect = ({ id, value, onChange, emptyLabel = 'All projects', className = '' }) => {
-  const { projects, projectsLoaded } = useUser();
+const ProjectMultiSelect = ({ id, value, onChange, emptyLabel = 'All projects', className = '', options }) => {
+  const user = useUser();
+  const projects = options === undefined ? user.projects : options ?? [];
+  const projectsLoaded = options === undefined ? user.projectsLoaded : options !== null;
   const [open, setOpen] = useState(false);
   const root = useRef(/** @type {HTMLDivElement | null} */ (null));
 

@@ -2,15 +2,28 @@
 // when it connects), and the server then shows and accepts only that project's data. Without one, a request reaches
 // all of the user's projects.
 
+import { onSessionChange } from './session.js';
+
 export const ACTIVE_PROJECT_HEADER = 'X-Nemesis-Project';
 
 let active = '';
 const listeners = new Set();
 // Settled once the signed-in user's projects have loaded and the active project is known (it may be '': none)
 let markKnown;
-const known = new Promise((resolve) => {
-  markKnown = resolve;
-});
+let known;
+let isKnown = true;
+// A promise someone may already be waiting on is kept: it settles with the next user's project
+const unknown = () => {
+  if (!isKnown) return;
+  isKnown = false;
+  known = new Promise((resolve) => {
+    markKnown = () => {
+      isKnown = true;
+      resolve();
+    };
+  });
+};
+unknown();
 
 export function getActiveProject() {
   return active;
@@ -28,6 +41,23 @@ export function setActiveProject(project) {
   active = project;
   listeners.forEach((listener) => listener(project));
 }
+
+/**
+ * Forget the active project: the next user's isn't known until their projects have loaded (UserContext sets it), and
+ * until then no request or socket may name the previous user's.
+ */
+export function resetActiveProject() {
+  unknown();
+  if (active === '') return;
+  active = '';
+  listeners.forEach((listener) => listener(''));
+}
+
+// On sign-out (here, in another tab, or a 401). Registered before anything else listens to the session, so the
+// GraphQL socket that reopens for the next user already waits for their project.
+onSessionChange((session) => {
+  if (session === null) resetActiveProject();
+});
 
 /** @param {(project: string) => void} listener @returns {() => void} unsubscribe */
 export function onActiveProjectChange(listener) {

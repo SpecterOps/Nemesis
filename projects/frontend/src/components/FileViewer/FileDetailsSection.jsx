@@ -326,19 +326,18 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
 
     const mutation = {
       query: `
-        mutation InsertFileFeedback($object_id: uuid!, $missing_parser: Boolean!, $missing_file_viewer: Boolean!, $sensitive_info_not_detected: Boolean!, $comments: String, $automated: Boolean!) {
+        mutation InsertFileFeedback($object_id: uuid!, $missing_parser: Boolean!, $missing_file_viewer: Boolean!, $sensitive_info_not_detected: Boolean!, $comments: String) {
           insert_files_feedback_one(
             object: {
               object_id: $object_id,
               missing_parser: $missing_parser,
               missing_file_viewer: $missing_file_viewer,
               sensitive_info_not_detected: $sensitive_info_not_detected,
-              comments: $comments,
-              automated: $automated
+              comments: $comments
             },
             on_conflict: {
               constraint: files_feedback_pkey,
-              update_columns: [missing_parser, missing_file_viewer, sensitive_info_not_detected, comments, automated]
+              update_columns: [missing_parser, missing_file_viewer, sensitive_info_not_detected, comments]
             }
           ) {
             object_id
@@ -351,8 +350,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
         missing_parser: feedback.missing_parser,
         missing_file_viewer: feedback.missing_file_viewer,
         sensitive_info_not_detected: feedback.sensitive_info_not_detected,
-        comments: commentsToSave,
-        automated: false
+        comments: commentsToSave
       }
     };
 

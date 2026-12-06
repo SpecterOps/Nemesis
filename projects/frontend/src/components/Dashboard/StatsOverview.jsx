@@ -27,6 +27,7 @@ import {
   YAxis
 } from 'recharts';
 import { ActiveProjectSelect } from '@/components/shared/ProjectSelect';
+import { useAuth } from '@/contexts/AuthContext';
 
 import { buildQueueRows } from './queueRows';
 
@@ -170,8 +171,9 @@ const fetchDashboardStats = async () => {
 // Poll `fn` every `intervalMs` while the tab is visible, never overlapping requests
 // (a slow aggregate must not pile up concurrent copies of itself), and refresh
 // immediately when the tab becomes visible again.
-const usePolling = (fn, intervalMs) => {
+const usePolling = (fn, intervalMs, enabled = true) => {
   useEffect(() => {
+    if (!enabled) return undefined;
     let inFlight = false;
     const tick = async () => {
       if (inFlight || document.hidden) return;
@@ -192,10 +194,12 @@ const usePolling = (fn, intervalMs) => {
       clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [fn, intervalMs]);
+  }, [fn, intervalMs, enabled]);
 };
 
 const StatsOverview = () => {
+  const { can } = useAuth();
+  const canReadQueues = can('system:Read');
   const [stats, setStats] = useState(null);
   const [enrichmentStats, setEnrichmentStats] = useState(null);
   const [failedWorkflows, setFailedWorkflows] = useState(null);
@@ -568,7 +572,7 @@ const StatsOverview = () => {
       setQueueStats(data);
       setQueueError(null);
     } catch (err) {
-      console.error('Error fetching queue stats:', err);;
+      console.error('Error fetching queue stats:', err);
       setQueueError(err.message);
     } finally {
       setIsQueueLoading(false);
@@ -579,7 +583,7 @@ const StatsOverview = () => {
   usePolling(fetchEnrichmentStatus, POLL_INTERVAL);
   usePolling(fetchFailedWorkflows, POLL_INTERVAL);
   usePolling(fetchTimeSeriesData, TIME_SERIES_POLL_INTERVAL);
-  usePolling(fetchQueueStats, POLL_INTERVAL);
+  usePolling(fetchQueueStats, POLL_INTERVAL, canReadQueues);
   const queueRows = useMemo(() => buildQueueRows(queueStats?.queue_details), [queueStats]);
 
   // Processing time breakdown data
@@ -808,7 +812,7 @@ const StatsOverview = () => {
           </div>
 
           {/* Queued Files Breakdown */}
-          <div className="mt-4">
+          {canReadQueues && <div className="mt-4">
             <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2">Enrichment Queues</h3>
             <div className="space-y-1">
               {isQueueLoading ? (
@@ -841,7 +845,7 @@ const StatsOverview = () => {
                 </div>
               )}
             </div>
-          </div>
+          </div>}
 
           {!isEnrichmentLoading && processingTimeData && (
             <div className="h-48 mt-4">
@@ -971,7 +975,7 @@ const StatsOverview = () => {
         </div>
       )}
 
-      {queueError && (
+      {canReadQueues && queueError && (
         <div className="p-4 bg-yellow-50 dark:bg-yellow-900/20 rounded-lg flex items-center space-x-2 transition-colors mt-4">
           <AlertTriangle className="w-5 h-5 text-yellow-500 dark:text-yellow-400" />
           <div className="flex flex-col">

@@ -322,7 +322,7 @@ const FileList = () => {
         await hasuraRequest(`
           mutation InsertFileViews($objects: [files_view_history_insert_input!]!) {
             insert_files_view_history(objects: $objects) { affected_rows }
-          }`, { objects: ids.map((id) => ({ object_id: id, automated: false })) });
+          }`, { objects: ids.map((id) => ({ object_id: id })) });
         const doneAt = Date.now();
         ids.forEach((id) => {
           const p = pendingViews.current.get(id);
@@ -356,7 +356,7 @@ const FileList = () => {
           await hasuraRequest(`
             mutation InsertFileViews($objects: [files_view_history_insert_input!]!) {
               insert_files_view_history(objects: $objects) { affected_rows }
-            }`, { objects: ids.map((id) => ({ object_id: id, automated: false })) });
+            }`, { objects: ids.map((id) => ({ object_id: id })) });
           progress(ids.length);
         },
       }),
