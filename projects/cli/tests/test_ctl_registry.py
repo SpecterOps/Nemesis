@@ -30,12 +30,18 @@ def _example_names() -> list[str]:
     ]
 
 
+def _compose_refs(line: str, pattern: str) -> list[str]:
+    """The variables a compose line takes from the environment: "$$" is compose's escape for a literal "$" (a variable
+    the container's shell expands, such as LiteLLM's $${PROXY_BASE_URL%/}), not a setting."""
+    return re.findall(pattern, line.replace("$$", ""))
+
+
 def _compose_names() -> set[str]:
     names = set()
     for path in COMPOSE_FILES:
         for line in path.read_text().splitlines():
             if not line.lstrip().startswith("#"):
-                names |= set(re.findall(r"\$\{([A-Z][A-Z0-9_]*)", line))
+                names |= set(_compose_refs(line, r"\$\{([A-Z][A-Z0-9_]*)"))
     return {n for n in names if not n.endswith("_URLENC")} - COMPUTED
 
 
@@ -53,7 +59,7 @@ def test_compose_has_no_default_for_a_setting():
         for number, line in enumerate(path.read_text().splitlines(), 1):
             if line.lstrip().startswith("#"):
                 continue
-            for name in re.findall(r"\$\{([A-Z][A-Z0-9_]*):?-", line):
+            for name in _compose_refs(line, r"\$\{([A-Z][A-Z0-9_]*):?-"):
                 assert name.endswith("_URLENC") or name in COMPUTED, f"{path.name}:{number}: {name} has a default"
 
 
