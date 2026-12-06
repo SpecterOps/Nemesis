@@ -25,7 +25,7 @@ from urllib.parse import unquote
 from common.auth.permissions import Permission
 from common.auth.principal import ExternalIdentity, Principal
 from common.auth.store import resolve_identity, resolve_token
-from common.auth.tokens import token_kind
+from common.auth.tokens import TokenKind, token_kind
 from common.dapr_auth import DAPR_API_TOKEN_HEADER
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.routing import APIRoute
@@ -38,9 +38,15 @@ INTERNAL_PATH_PREFIXES = ("/dapr/",)
 _PUBLIC = "__nemesis_public__"
 _INTERNAL = "__nemesis_internal__"
 _REQUIRES = "__nemesis_requires__"
+_ANY_PROJECT = "__nemesis_any_project__"
 
 _UNAUTHENTICATED = HTTPException(
     status_code=401, detail="Authentication required", headers={"WWW-Authenticate": "Bearer"}
+)
+
+
+_NO_ACTIVE_PROJECT = HTTPException(
+    status_code=400, detail="Choose a project to work in: the web interface names it in X-Nemesis-Project"
 )
 
 
@@ -48,6 +54,24 @@ def public[F: Callable[..., Any]](endpoint: F) -> F:
     """Mark a route's function as callable without authentication. Put it directly above the function."""
     setattr(endpoint, _PUBLIC, True)
     return endpoint
+
+
+def any_project[F: Callable[..., Any]](endpoint: F) -> F:
+    """Mark a route's function as one the web interface may call without naming an active project: it reads or
+    changes no project's data (accounts, projects, settings, system state). Every other route refuses a browser
+    session that names none (see Authenticator)."""
+    setattr(endpoint, _ANY_PROJECT, True)
+    return endpoint
+
+
+def any_project_routes(router: Any) -> None:
+    """Mark every route of ROUTER with any_project: for a router that holds no project data at all."""
+    for route in router.routes:
+        any_project(route.endpoint)
+
+
+def _is_any_project(route: Any) -> bool:
+    return bool(getattr(getattr(route, "endpoint", None), _ANY_PROJECT, False))
 
 
 def internal[F: Callable[..., Any]](endpoint: F) -> F:
@@ -122,7 +146,17 @@ class Authenticator:
         if _is_internal(route):
             _check_sidecar(request)
             return
-        request.state.principal = self.resolve(request)
+        principal = self.resolve(request)
+        if (
+            principal.credential is TokenKind.SESSION
+            and principal.active_project is None
+            and not _is_any_project(route)
+        ):
+            # The web interface names its active project on every request. One that doesn't is a mistake in it, and
+            # would otherwise quietly show all of the user's projects at once: refuse it. Scripts (API tokens) do
+            # reach all of their projects without the header.
+            raise _NO_ACTIVE_PROJECT
+        request.state.principal = principal
 
     def resolve(self, request: Request) -> Principal:
         """The caller, or 401. For public routes that authenticate the caller themselves."""

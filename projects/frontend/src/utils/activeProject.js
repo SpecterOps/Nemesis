@@ -69,14 +69,25 @@ export function onActiveProjectChange(listener) {
 export const projectHeaderValue = (project) => encodeURIComponent(project);
 
 /**
- * The active project, the one every page shows and new data goes to: the stored choice while the user can still
- * reach it (an archived project can be looked at), else their first open project, else their first project, else
- * none.
+ * The active project, the one every page shows and new data goes to: the user's choice while they can still reach it
+ * (an archived project can be looked at), else none, and the web interface asks them to choose one. Never a project
+ * picked for them: data must not land in a project nobody chose.
  * @param {string} stored
  * @param {{ name: string, archived: boolean }[] | null} projects null while they are loading
  */
 export const currentProject = (stored, projects) => {
   if (projects === null) return '';
-  if (projects.some((p) => p.name === stored)) return stored;
-  return (projects.find((p) => !p.archived) ?? projects[0])?.name ?? '';
+  return projects.some((p) => p.name === stored) ? stored : '';
 };
+
+/**
+ * What to tell a user who has no active project, once their projects have loaded:
+ * - `lost`: the project they worked in, when it was deleted or they lost access to it ('' otherwise)
+ * - `choices`: the projects to choose from (open ones first; an archived one can still be looked at)
+ * @param {string} stored
+ * @param {{ name: string, archived: boolean }[]} projects
+ */
+export const projectPrompt = (stored, projects) => ({
+  lost: stored && !projects.some((p) => p.name === stored) ? stored : '',
+  choices: [...projects.filter((p) => !p.archived), ...projects.filter((p) => p.archived)]
+});

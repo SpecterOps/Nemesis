@@ -497,3 +497,41 @@ def test_a_role_assigned_to_users_cannot_be_deleted(error):
     with pytest.raises(HTTPException) as e:
         service.delete_role(Conn(), ADMIN, RID)
     assert e.value.status_code == 409 and "assigned to users" in e.value.detail
+
+
+# --- the web interface's active project ----------------------------------------------------------------------
+
+
+def test_get_me_names_the_active_project_only_while_the_user_reaches_it():
+    conn, pool = conn_for([[user_row()], [("alpha",)]])
+    assert service.get_me(conn, UID)["active_project"] == "alpha"
+    assert "JOIN auth.project_access pa ON pa.user_id = u.id AND pa.project = u.active_project" in sql_of(pool)[1]
+    # Removed from the project, or a role without projects:AccessAll: no row, so the web interface asks again
+    conn, _ = conn_for([[user_row()], []])
+    assert service.get_me(conn, UID)["active_project"] is None
+
+
+def test_set_active_project_checks_all_of_the_users_projects_not_the_requests():
+    """The request still names the project being left: its header must not narrow the check."""
+    caller = make_principal(active_project="alpha")
+    conn, pool = conn_for([[(1,)], []])
+    service.set_active_project(conn, caller, "beta")
+    check, update = pool.executed
+    assert "auth.project_access WHERE user_id = %s AND project = %s" in check[0]
+    assert check[1] == (caller.user_id, "beta")
+    assert update[1] == ("beta", caller.user_id)
+
+
+def test_set_active_project_refuses_a_project_the_user_cannot_reach():
+    conn, pool = conn_for([[]])
+    with pytest.raises(HTTPException) as e:
+        service.set_active_project(conn, make_principal(), "secret")
+    assert e.value.status_code == 404
+    assert len(pool.executed) == 1  # nothing written
+
+
+def test_set_active_project_none_forgets_the_choice():
+    caller = make_principal()
+    conn, pool = conn_for([[]])
+    service.set_active_project(conn, caller, None)
+    assert pool.executed[0][1] == (None, caller.user_id)

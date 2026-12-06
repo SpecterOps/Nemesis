@@ -358,6 +358,33 @@ def _get_user(cur: Any, user_id: UUID, *, lock: bool = False) -> dict[str, Any]:
     return _user_row(row)
 
 
+def get_me(conn: Any, user_id: UUID) -> dict[str, Any]:
+    """The user, with the project the web interface last worked in: None once they can no longer reach it (removed
+    from it, or a role without projects:AccessAll), so the web interface asks them to choose again."""
+    with conn.cursor() as cur:
+        user = _get_user(cur, user_id)
+        cur.execute(
+            "SELECT u.active_project FROM auth.users u JOIN auth.project_access pa "
+            "ON pa.user_id = u.id AND pa.project = u.active_project WHERE u.id = %s",
+            (user_id,),
+        )
+        row = cur.fetchone()
+    return {**user, "active_project": row[0] if row else None}
+
+
+def set_active_project(conn: Any, principal: Principal, project: str | None) -> None:
+    """Remember PROJECT as the one the web interface works in for the user (None: forget it). Checked against all of
+    the user's projects: the request still names the project being left in its header."""
+    with conn.cursor() as cur:
+        if project is not None:
+            cur.execute(
+                "SELECT 1 FROM auth.project_access WHERE user_id = %s AND project = %s", (principal.user_id, project)
+            )
+            if cur.fetchone() is None:
+                raise HTTPException(status_code=404, detail="Project not found")
+        cur.execute("UPDATE auth.users SET active_project = %s WHERE id = %s", (project, principal.user_id))
+
+
 def _assignable_role(cur: Any, principal: Principal, role_name: str) -> UUID:
     """The id of a role the caller may hand out (all of its permissions are ones the caller holds)."""
     cur.execute(

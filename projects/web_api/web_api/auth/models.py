@@ -53,6 +53,16 @@ class UserResponse(BaseModel):
     permissions: list[str]
 
 
+class MeResponse(UserResponse):
+    active_project: str | None = Field(
+        description="The project the web interface last worked in, while the user can still reach it (null: none chosen)"
+    )
+
+
+class SetActiveProjectRequest(_Strict):
+    project: ProjectName | None = Field(description="A project you can reach, or null to forget the choice")
+
+
 class ChangePasswordRequest(_Strict):
     current_password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
     new_password: NewPassword

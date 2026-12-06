@@ -1219,6 +1219,9 @@ CREATE TABLE IF NOT EXISTS auth.users (
     failed_logins INTEGER NOT NULL DEFAULT 0,
     locked_until TIMESTAMP WITH TIME ZONE,
     last_login_at TIMESTAMP WITH TIME ZONE,
+    -- The project the web interface last worked in, so every browser and sign-in starts there (deleting the
+    -- project clears it; web-api ignores it once the user can no longer reach the project)
+    active_project VARCHAR(255) REFERENCES projects(name) ON DELETE SET NULL,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CHECK ((oidc_issuer IS NULL) = (oidc_subject IS NULL)),

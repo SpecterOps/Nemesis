@@ -144,11 +144,28 @@ def test_login_rejects_malformed_bodies(test_client, svc, monkeypatch, body):
 
 
 def test_me_returns_the_caller(test_client, svc):
-    svc.get_user.return_value = user()
+    svc.get_me.return_value = user(active_project="alpha")
     with signed_in_as(make_principal()):  # no permissions needed
         response = test_client.get("/auth/me")
     assert response.status_code == 200
     assert response.json()["username"] == "bob" and response.json()["permissions"] == ["files:Read"]
+    assert response.json()["active_project"] == "alpha"
+
+
+def test_choosing_the_active_project(test_client, svc):
+    caller = make_principal()  # no permissions needed
+    with signed_in_as(caller):
+        assert test_client.put("/auth/me/project", json={"project": "Client A"}).status_code == 204
+        assert test_client.put("/auth/me/project", json={"project": None}).status_code == 204
+        assert test_client.put("/auth/me/project", json={"project": "a/b"}).status_code == 422
+        assert test_client.put("/auth/me/project", json={}).status_code == 422
+    assert [c.args[1:] for c in svc.set_active_project.call_args_list] == [(caller, "Client A"), (caller, None)]
+
+
+def test_an_api_token_cannot_choose_the_active_project(test_client, svc):
+    with signed_in_as(make_principal(credential=TokenKind.API)):
+        assert test_client.put("/auth/me/project", json={"project": "alpha"}).status_code == 403
+    svc.set_active_project.assert_not_called()
 
 
 def test_logout(test_client, svc):
@@ -342,6 +359,20 @@ def test_hasura_hook_names_the_caller_and_gives_everyone_the_one_role(test_clien
     closes = parsedate_to_datetime(response.headers["Expires"])
     assert timedelta(minutes=4) < closes - datetime.now(UTC) <= timedelta(minutes=5)
     assert resolved["seen"] == ["Bearer nms_token"]
+
+
+def test_hasura_hook_gives_a_browser_without_an_active_project_no_projects(test_client, resolved):
+    """The REST API refuses such requests; GraphQL still answers the tables of no project (settings)."""
+    resolved["principal"] = make_principal(Permission.FILES_READ)
+    with signed_in_as(None):
+        response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_token"})
+    assert response.json()["X-Hasura-Projects"] == "{}"
+    assert resolved["asked"] == []
+    # A script's token without the header reaches all of its projects
+    resolved["principal"] = make_principal(Permission.FILES_READ, credential=TokenKind.API)
+    with signed_in_as(None):
+        response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nem_token"})
+    assert response.json()["X-Hasura-Projects"] == '{"alpha","b,c"}'
 
 
 def test_hasura_hook_ends_the_connection_with_a_credential_that_runs_out_sooner(test_client, resolved):

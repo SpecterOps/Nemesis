@@ -19,10 +19,11 @@ import {
   Upload,
   X
 } from 'lucide-react';
-import { Fragment, lazy, Suspense, useEffect, useState } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
 import { hasuraQuery, subscribeToChangeSignal } from '@/utils/hasura';
-import { Navigate, Route, BrowserRouter as Router, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { getToken } from '@/utils/session';
+import { Link, Navigate, Route, BrowserRouter as Router, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 
 // Providers
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
@@ -31,6 +32,7 @@ import { UserProvider, useUser } from '@/contexts/UserContext';
 import { ThemeProvider } from './components/ThemeProvider';
 
 // Components
+import ProjectGate from '@/components/shared/ProjectGate';
 import StorageWarningBanner from '@/components/shared/StorageWarningBanner';
 import Tooltip from '@/components/shared/Tooltip2';
 import LoginPage from '@/components/Auth/LoginPage';
@@ -89,6 +91,8 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
   const [features] = useFeatures();
   const { can } = useAuth();
   const canReadFindings = can('findings:Read');
+  // The count is the active project's: counted again when it changes
+  const { project } = useUser();
 
   useEffect(() => {
     document.documentElement.style.setProperty('--navbar-width', `${isCollapsed ? 64 : 256}px`);
@@ -144,6 +148,8 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
       {
         debounceMs: 1000,
         onError: (error) => {
+          // Signing out closes the socket on purpose: nothing to report, and no session to count with
+          if (cancelled || getToken() === null) return;
           console.error('Subscription error:', error);
           fetchFindingsCount();
         },
@@ -159,7 +165,7 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
       clearInterval(refreshId);
       unsubscribe();
     };
-  }, [canReadFindings]);
+  }, [canReadFindings, project]);
 
   const toggleCollapse = () => {
     const newState = !storedCollapsed;
@@ -329,15 +335,48 @@ const LlmOnly = ({ children }) => {
   return features.llm ? children : <Navigate to="/" replace />;
 };
 
+const Refusal = ({ children }) => (
+  <div className="max-w-2xl mx-auto">
+    <p role="alert" className="m-2 rounded-md bg-amber-50 dark:bg-amber-900/30 p-3 text-sm text-amber-800 dark:text-amber-200">
+      {children}
+    </p>
+  </div>
+);
+
+// A page reached by its URL without the permission its menu entry needs: say so instead of failing to load
+const Needs = ({ permission, what, children }) => {
+  const { can } = useAuth();
+  if (can(permission)) return children;
+  return <Refusal>Your role doesn&apos;t include {what} ({permission}). Ask an administrator.</Refusal>;
+};
+
+const NotFound = () => (
+  <div className="max-w-2xl mx-auto m-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-dark-secondary p-4 space-y-2">
+    <h1 className="font-semibold text-gray-900 dark:text-white">Page not found</h1>
+    <p className="text-sm text-gray-600 dark:text-gray-400">Nemesis has no page at this address.</p>
+    <Link to="/" className="inline-block text-sm text-blue-600 dark:text-blue-400 hover:underline">Go to the dashboard</Link>
+  </div>
+);
+
 const FileViewerRoute = () => {
   const { objectId } = useParams();
   return <FileViewer key={objectId} />;
 };
 
-// The pages show the active project's data only: they wait until it is known, and start afresh when it changes
+// Pages that don't show project data: usable without an active project (a manager creates the first project in
+// Settings, and anyone can change their account)
+const PROJECT_FREE = ['/settings', '/help', '/operations', '/account', '/access', '/cli-login'];
+const projectFree = (path) => PROJECT_FREE.some((p) => path === p || path.startsWith(`${p}/`));
+
+// The pages show the active project's data only: they wait until it is known, start afresh when it changes, and
+// ask for one while there is none
 const ProjectScope = ({ children }) => {
   const { project, projectsLoaded } = useUser();
+  const { user } = useAuth();
+  const { pathname } = useLocation();
   if (!projectsLoaded) return <LoadingState message="Loading projects..." />;
+  // Without a role there is nothing to show anyway: the banner above says so
+  if (!project && user.permissions.length > 0 && !projectFree(pathname)) return <ProjectGate />;
   return <Fragment key={project}>{children}</Fragment>;
 };
 
@@ -351,13 +390,42 @@ const Shell = () => {
   const narrow = useIsNarrow();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const menuOpen = narrow && drawerOpen;
+  const drawer = useRef(/** @type {HTMLDivElement | null} */ (null));
+  const content = useRef(/** @type {HTMLDivElement | null} */ (null));
+  const menuToggle = useRef(/** @type {HTMLButtonElement | null} */ (null));
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const panel = drawer.current;
+    const background = content.current;
+    const toggle = menuToggle.current;
+    if (!panel || !background) return undefined;
+    panel.inert = narrow && !menuOpen;
     if (!menuOpen) return undefined;
-    const onKey = (e) => e.key === 'Escape' && setDrawerOpen(false);
+
+    const buttons = () => Array.from(panel.querySelectorAll('button')).filter((button) => !button.disabled);
+    buttons()[0]?.focus();
+    background.inert = true;
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setDrawerOpen(false);
+      } else if (e.key === 'Tab') {
+        const focusable = buttons();
+        const first = focusable[0];
+        const last = focusable.at(-1);
+        if (!panel.contains(document.activeElement) || document.activeElement === (e.shiftKey ? first : last)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first)?.focus();
+        }
+      }
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [menuOpen]);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      background.inert = false;
+      toggle?.focus();
+    };
+  }, [menuOpen, narrow]);
 
   return (
     <UserProvider>
@@ -369,16 +437,20 @@ const Shell = () => {
                 <div className="fixed inset-0 z-[55] bg-black/40" aria-hidden="true" onClick={() => setDrawerOpen(false)} />
               )}
               <div
+                ref={drawer}
                 className={`fixed inset-y-0 left-0 transition-all duration-300 ease-in-out z-[60] ${narrow ? `w-60 ${menuOpen ? 'translate-x-0 shadow-xl' : '-translate-x-full'}` : sidebarCollapsed ? 'w-14' : 'w-48'}`}
-                inert={narrow && !menuOpen ? '' : undefined}
+                role={menuOpen ? 'dialog' : undefined}
+                aria-modal={menuOpen ? true : undefined}
+                aria-label={menuOpen ? 'Navigation menu' : undefined}
               >
                 <Sidebar onCollapse={setSidebarCollapsed} narrow={narrow} onClose={() => setDrawerOpen(false)} />
               </div>
-              <div className={`flex-1 min-w-0 transition-all duration-300 ease-in-out ${narrow ? 'ml-0' : sidebarCollapsed ? 'ml-14' : 'ml-48'
+              <div ref={content} className={`flex-1 min-w-0 transition-all duration-300 ease-in-out ${narrow ? 'ml-0' : sidebarCollapsed ? 'ml-14' : 'ml-48'
                 }`}>
                 {narrow && (
                   <header className="sticky top-0 z-50 flex items-center gap-2 h-12 px-2 bg-white dark:bg-dark-secondary border-b dark:border-gray-700">
                     <button
+                      ref={menuToggle}
                       type="button"
                       onClick={() => setDrawerOpen(true)}
                       className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800"
@@ -402,19 +474,19 @@ const Shell = () => {
                   <Routes>
                     <Route path="/" element={can('files:Read') ? <StatsOverview /> : <Navigate to="/settings/profile" replace />} />
                     <Route path="/login" element={<Navigate to="/" replace />} />
-                    <Route path="/files" element={<FileList />} />
-                    <Route path="/files/:objectId" element={<FileViewerRoute />} />
-                    <Route path="/file-browser" element={<FileBrowser />} />
-                    <Route path="/upload" element={<FileUpload />} />
-                    <Route path="/search" element={<DocumentSearch />} />
-                    <Route path="/findings" element={<FindingsListContainer />} />
-                    <Route path="/chrome-dpapi" element={<ChromiumDpapi />} />
-                    <Route path="/yara-rules" element={<YaraRulesManager />} />
-                    <Route path="/containers" element={<Containers />} />
-                    <Route path="/chatbot" element={<LlmOnly><ChatbotPage /></LlmOnly>} />
-                    <Route path="/reporting" element={<ReportingPage />} />
-                    <Route path="/reporting/source/:sourceName" element={<SourceReportPage />} />
-                    <Route path="/reporting/system" element={<SystemReportPage />} />
+                    <Route path="/files" element={<Needs permission="files:Read" what="files"><FileList /></Needs>} />
+                    <Route path="/files/:objectId" element={<Needs permission="files:Read" what="files"><FileViewerRoute /></Needs>} />
+                    <Route path="/file-browser" element={<Needs permission="files:Read" what="files"><FileBrowser /></Needs>} />
+                    <Route path="/upload" element={<Needs permission="files:Upload" what="uploading files"><FileUpload /></Needs>} />
+                    <Route path="/search" element={<Needs permission="files:Read" what="files"><DocumentSearch /></Needs>} />
+                    <Route path="/findings" element={<Needs permission="findings:Read" what="findings"><FindingsListContainer /></Needs>} />
+                    <Route path="/chrome-dpapi" element={<Needs permission="credentials:Read" what="credentials"><ChromiumDpapi /></Needs>} />
+                    <Route path="/yara-rules" element={<Needs permission="files:Read" what="files"><YaraRulesManager /></Needs>} />
+                    <Route path="/containers" element={<Needs permission="files:Read" what="files"><Containers /></Needs>} />
+                    <Route path="/chatbot" element={<LlmOnly><Needs permission="chatbot:Use" what="the chatbot"><ChatbotPage /></Needs></LlmOnly>} />
+                    <Route path="/reporting" element={<Needs permission="reports:Read" what="reports"><ReportingPage /></Needs>} />
+                    <Route path="/reporting/source/:sourceName" element={<Needs permission="reports:Read" what="reports"><SourceReportPage /></Needs>} />
+                    <Route path="/reporting/system" element={<Needs permission="reports:Read" what="reports"><SystemReportPage /></Needs>} />
                     {/* The former Access and Account pages are sections of Settings now */}
                     <Route path="/access" element={<Navigate to="/settings/projects" replace />} />
                     <Route path="/account" element={<MovedTo path="/settings/profile" />} />
@@ -422,6 +494,7 @@ const Shell = () => {
                     <Route path="/settings/:section" element={<SettingsPage />} />
                     <Route path="/help" element={<HelpPage />} />
                     <Route path="/operations" element={<OperationsPage />} />
+                    <Route path="*" element={<NotFound />} />
                   </Routes>
                   </Suspense>
                   </ProjectScope>

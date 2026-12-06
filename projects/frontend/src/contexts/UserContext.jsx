@@ -8,6 +8,8 @@ import { msUntilDatePasses, normalizeExpiration } from '@/utils/dataExpiration';
 
 const UserContext = createContext(null);
 
+const PROJECTS_RECHECK_MS = 5 * 60 * 1000;
+
 // localStorage can throw (blocked site data, some private modes); the app still works with in-memory values
 const readStored = (key) => {
   try {
@@ -23,7 +25,9 @@ export const UserProvider = ({ children }) => {
   const username = user?.username ?? '';
   // The projects the user can reach (null until loaded) and the one new data goes to
   const [projects, setProjects] = useState(/** @type {any[] | null} */ (null));
-  const [storedProject, setStoredProject] = useState(() => readStored('project') || '');
+  // The project the user chose, kept on their account (GET /auth/me) so every browser and sign-in starts there. The
+  // Shell is keyed by user, so this starts afresh for each account.
+  const [storedProject, setStoredProject] = useState(() => user?.active_project ?? '');
   const project = currentProject(storedProject, projects);
   // Once the projects have loaded, and before any page's effects run, so their first requests already name it
   const loaded = projects !== null;
@@ -45,6 +49,22 @@ export const UserProvider = ({ children }) => {
     reloadProjects();
   }, [reloadProjects, user?.id]);
 
+  // A project can be deleted, or the user removed from it, while they work in it: look again when they come back
+  // to the tab and every few minutes, so the pages stop showing it and ask them to choose another
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') reloadProjects();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    const timer = setInterval(onVisible, PROJECTS_RECHECK_MS);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+      clearInterval(timer);
+    };
+  }, [reloadProjects]);
+
   // { days, date }: exactly one is set and valid (see utils/dataExpiration), so consumers never see NaN, an empty
   // setting or a past date, including values left in localStorage by an older build or a date that has passed
   const [dataExpiration, setDataExpiration] = useState(() =>
@@ -54,13 +74,12 @@ export const UserProvider = ({ children }) => {
 
   useEffect(() => {
     try {
-      if (project) localStorage.setItem('project', project);
       localStorage.setItem('dataExpirationDays', dataExpirationDays);
       localStorage.setItem('dataExpirationDate', dataExpirationDate);
     } catch {
       // Not persisted; the in-memory values still apply
     }
-  }, [project, dataExpirationDays, dataExpirationDate]);
+  }, [dataExpirationDays, dataExpirationDate]);
 
   // A fixed date stops being valid once it passes: switch back to the default days then, so uploads made after
   // that never get an expiration in the past
@@ -73,7 +92,13 @@ export const UserProvider = ({ children }) => {
     return () => clearTimeout(timer);
   }, [dataExpiration, dataExpirationDate]);
 
-  const setProject = setStoredProject;
+  // Takes effect at once; saved on the account for the next sign-in (if that fails, it still applies here)
+  const setProject = useCallback((name) => {
+    setStoredProject(name);
+    apiJson('/api/auth/me/project', { method: 'PUT', body: { project: name || null } }).catch((e) => {
+      console.error('Could not save the active project:', e);
+    });
+  }, []);
 
   // Sets either a number of days or a fixed date (they are mutually exclusive). An invalid value (cleared picker,
   // NaN, 0 or negative days, a past date) falls back to the default number of days.
@@ -90,6 +115,8 @@ export const UserProvider = ({ children }) => {
       value={{
         username,
         project,
+        // The chosen project, even when out of reach (see projectPrompt)
+        storedProject,
         projects: projects ?? [],
         projectsLoaded: projects !== null,
         setProject,

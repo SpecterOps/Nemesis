@@ -29,12 +29,14 @@ from web_api.auth.models import (
     CreateUserRequest,
     LoginRequest,
     MemberResponse,
+    MeResponse,
     PermissionResponse,
     PersonResponse,
     ProjectName,
     ProjectResponse,
     RoleResponse,
     SessionResponse,
+    SetActiveProjectRequest,
     TokenResponse,
     UpdateProjectRequest,
     UpdateRoleRequest,
@@ -292,12 +294,27 @@ def logout(principal: CurrentPrincipal) -> Response:
     return Response(status_code=204)
 
 
-@router.get(
-    "/auth/me", tags=["auth"], summary="The signed-in user", response_model=UserResponse, dependencies=_ANY_USER
-)
+@router.get("/auth/me", tags=["auth"], summary="The signed-in user", response_model=MeResponse, dependencies=_ANY_USER)
 def me(principal: CurrentPrincipal) -> dict:
     with get_db_pool().connection() as conn:
-        return service.get_user(conn, principal.user_id)
+        return service.get_me(conn, principal.user_id)
+
+
+@router.put(
+    "/auth/me/project",
+    tags=["auth"],
+    summary="Choose the project the web interface works in",
+    description="Remembered on the account, so every browser and sign-in starts there. It only tells the web "
+    "interface where to start: requests are narrowed by the X-Nemesis-Project header alone.",
+    status_code=204,
+    dependencies=_ANY_USER,
+)
+def set_active_project(body: SetActiveProjectRequest, principal: CurrentPrincipal) -> Response:
+    if principal.credential is not TokenKind.SESSION:
+        raise HTTPException(status_code=403, detail="Sign in to do this: it is a setting of the web interface")
+    with get_db_pool().connection() as conn:
+        service.set_active_project(conn, principal, body.project)
+    return Response(status_code=204)
 
 
 @router.get(
@@ -322,8 +339,13 @@ def hasura_session(request: Request, response: Response) -> dict[str, str]:
     if principal.expires_at is not None:
         expires = min(expires, principal.expires_at.astimezone(UTC))
     response.headers["Expires"] = format_datetime(expires, usegmt=True)
-    with get_db_pool().connection() as conn:
-        projects = service.visible_projects(conn, principal)
+    if principal.credential is TokenKind.SESSION and principal.active_project is None:
+        # The web interface without an active project (none chosen yet): no project's rows, as the REST API refuses
+        # such requests. The tables of no project (settings) still answer.
+        projects = []
+    else:
+        with get_db_pool().connection() as conn:
+            projects = service.visible_projects(conn, principal)
     # Every caller gets the one role; what they see is decided per query from these values
     # (infra/hasura/metadata/tables.yaml), against the same views the REST API's row filters use.
     # X-Hasura-Projects narrows that to the projects this request may see: the active project when one is chosen.

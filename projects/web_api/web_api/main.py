@@ -18,7 +18,7 @@ from uuid import UUID
 
 import httpx
 import psycopg
-from common.auth.deps import bind_caller, caller, internal, public, require
+from common.auth.deps import any_project, any_project_routes, bind_caller, caller, internal, public, require
 from common.auth.permissions import Permission
 from common.auth.store import mint_delegated_token
 from common.auth.tokens import AGENTS_AUDIENCE
@@ -285,6 +285,10 @@ def require_llm() -> None:
         raise HTTPException(status_code=404, detail=LLM_DISABLED)
 
 
+# Accounts, projects, the operations sign-in and connectors hold no project's data: the web interface may call them
+# without an active project (it has none until the user chooses one)
+for _router in (auth_router, operations_router, connectors_router):
+    any_project_routes(_router)
 app.include_router(auth_router)
 app.include_router(operations_router)
 # Connectors are for the agents (the chatbot): there are none without the LLM services
@@ -676,6 +680,7 @@ _OBJECT_PROJECT = """
     "the request names as active: the web interface uses it to offer switching to a linked file's project. 404 as "
     "for a file that doesn't exist when the file is in none of them.",
 )
+@any_project
 async def get_file_project(object_id: UUID = Path(..., description="The file's object ID")) -> dict[str, str]:
     def lookup() -> str | None:
         with user_db_any_project().connection() as conn, conn.cursor() as cur:
@@ -1198,6 +1203,7 @@ async def get_failed():
     summary="List enrichment modules",
     description="Get a list of all available enrichment modules",
 )
+@any_project
 async def list_enrichments():
     """List all available enrichment modules by forwarding to file-enrichment service."""
     try:
@@ -1240,6 +1246,7 @@ async def _decompilers() -> DecompilersResponse:
     summary="List decompilers",
     description="The decompilers the Decompile button offers, the file formats each one loads, and whether it is installed",
 )
+@any_project
 async def list_decompilers() -> DecompilersResponse:
     return await _decompilers()
 
@@ -1623,6 +1630,7 @@ async def submit_dpapi_credential(
     summary="Get queue statistics",
     description="Get comprehensive queue metrics for all workflow topics",
 )
+@any_project
 async def get_queue_metrics():
     """Get queue metrics for all workflow topics."""
     try:
@@ -1643,6 +1651,7 @@ async def get_queue_metrics():
     summary="Get single queue statistics",
     description="Get metrics for a specific queue topic",
 )
+@any_project
 async def get_single_queue_metrics(queue_name: str = Path(..., description="Name of the queue to get metrics for")):
     """Get metrics for a specific queue topic."""
     try:
@@ -1670,6 +1679,7 @@ async def get_single_queue_metrics(queue_name: str = Path(..., description="Name
     summary="Reload Yara rules",
     description="Trigger a reload of all Yara rules in the backend across all workers/replicas",
 )
+@any_project
 async def reload_yara_rules():
     try:
         # Send PostgreSQL NOTIFY to trigger yara reload on all workers/replicas
@@ -1698,6 +1708,7 @@ async def reload_yara_rules():
     "If housekeeping reports an error the request fails with 502 (504 on timeout, 503 if unreachable) and "
     "nothing is purged.",
 )
+@any_project
 async def trigger_cleanup(request: CleanupRequest = Body(default=None, description="Optional cleanup parameters")):
     """
     Forward a cleanup request to the housekeeping service through Dapr service invocation. A full wipe
@@ -1830,6 +1841,7 @@ async def _run_health_check(name: str, check: Callable[[], Awaitable[object]]) -
     description="Reports 'healthy' when PostgreSQL and object storage are reachable, otherwise 'degraded' "
     "(always HTTP 200 so liveness probes don't restart the API over a dependency outage).",
 )
+@any_project
 async def healthcheck():
     global _health_cache
     now = time.monotonic()
@@ -1852,6 +1864,7 @@ async def healthcheck():
     tags=["system"],
     summary="Check upload readiness",
 )
+@any_project
 async def upload_health() -> dict[str, str]:
     return {"status": (await healthcheck())["status"]}
 
@@ -1873,6 +1886,7 @@ async def liveness():
     description="Free space on each SeaweedFS data disk (from its Prometheus metrics, cached for 30 seconds) "
     "and whether it is below DISK_SPACE_ALERT_THRESHOLD_PERCENT. The UI shows a warning while it is.",
 )
+@any_project
 async def system_storage_status(response: Response):
     response.headers["Cache-Control"] = "no-store"
     return await get_storage_status()
@@ -1886,6 +1900,7 @@ async def system_storage_status(response: Response):
     summary="API information",
     description="Root endpoint that shows API information",
 )
+@any_project
 async def root():
     return {
         "name": "Enrichment API",
@@ -1900,6 +1915,7 @@ async def root():
     summary="Get Apprise alert information",
     description="Get information about configured alert channels (currently Slack only)",
 )
+@any_project
 async def get_apprise_info():
     """Forward request to alerting service to get Apprise configuration info."""
     try:
@@ -1955,6 +1971,7 @@ async def _scan_agent_metadata():
     summary="Get available agents",
     description="Get a list of available AI agents with their metadata and capabilities",
 )
+@any_project
 async def get_available_agents():
     """
     Get a list of available agents with their descriptions and capabilities.
@@ -1987,6 +2004,7 @@ async def get_available_agents():
     summary="Get LLM spend and usage data",
     description="Get total spend and token usage statistics from LiteLLM logs",
 )
+@any_project
 async def get_agents_spend_data():
     """
     Get LLM spend and token usage data by forwarding request to agents service.
@@ -2233,6 +2251,7 @@ async def chatbot_stream(
     "and the LLM services (agents, chatbot, LiteLLM, Phoenix; --llm, Helm's llm.enabled). The web interface hides "
     "what isn't there.",
 )
+@any_project
 async def get_features():
     settings = get_settings()
     return {"monitoring": settings.monitoring_enabled, "llm": settings.llm_enabled}
@@ -2245,6 +2264,7 @@ async def get_features():
     summary="Container monitor status",
     description="Get the status of the container file monitor",
 )
+@any_project
 async def get_container_monitor_status():
     """Get container monitor status information"""
     try:

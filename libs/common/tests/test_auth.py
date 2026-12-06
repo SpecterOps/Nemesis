@@ -9,6 +9,7 @@ from common.auth.access import file_visible
 from common.auth.deps import (
     ACTIVE_PROJECT_HEADER,
     Authenticator,
+    any_project,
     bind_caller,
     caller,
     internal,
@@ -477,7 +478,8 @@ def build_app(rows):
     return app, conn
 
 
-BEARER = {"Authorization": f"Bearer {new_token(TokenKind.SESSION)}"}
+# A browser session, which names its active project (see test_a_browser_session_must_name_an_active_project...)
+BEARER = {"Authorization": f"Bearer {new_token(TokenKind.SESSION)}", ACTIVE_PROJECT_HEADER: "alpha"}
 
 
 def test_public_route_needs_no_token_and_makes_no_lookup():
@@ -704,6 +706,7 @@ def test_the_authenticator_reads_the_active_project_header(monkeypatch, header, 
     app = FastAPI(dependencies=[Depends(Authenticator(connection))])
 
     @app.get("/me", dependencies=[Depends(require())])
+    @any_project
     def me(request: Request):
         return {"active": request.state.principal.active_project}
 
@@ -711,3 +714,37 @@ def test_the_authenticator_reads_the_active_project_header(monkeypatch, header, 
     if header is not None:
         headers[ACTIVE_PROJECT_HEADER] = header
     assert TestClient(app).get("/me", headers=headers).json() == {"active": expected}
+
+
+def test_a_browser_session_must_name_an_active_project_where_project_data_is(monkeypatch):
+    """A web interface request without the header is a mistake in it: refused, not answered from all projects.
+    Routes marked any_project (accounts, settings) don't need one, and scripts' tokens never do."""
+    import common.auth.deps as deps
+
+    kind = {"credential": TokenKind.SESSION}
+    monkeypatch.setattr(deps, "resolve_token", lambda conn, token, audience: principal_with(**kind))
+
+    @contextmanager
+    def connection():
+        yield None
+
+    app = FastAPI(dependencies=[Depends(Authenticator(connection))])
+
+    @app.get("/data", dependencies=[Depends(require())])
+    def data():
+        return {}
+
+    @app.get("/settings", dependencies=[Depends(require())])
+    @any_project
+    def settings():
+        return {}
+
+    client = TestClient(app)
+    session = {"Authorization": f"Bearer {new_token(TokenKind.SESSION)}"}
+    refused = client.get("/data", headers=session)
+    assert refused.status_code == 400 and "Choose a project" in refused.json()["detail"]
+    assert client.get("/data", headers={**session, ACTIVE_PROJECT_HEADER: "%20"}).status_code == 400
+    assert client.get("/data", headers={**session, ACTIVE_PROJECT_HEADER: "alpha"}).status_code == 200
+    assert client.get("/settings", headers=session).status_code == 200
+    kind["credential"] = TokenKind.API
+    assert client.get("/data", headers={"Authorization": f"Bearer {new_token(TokenKind.API)}"}).status_code == 200

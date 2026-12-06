@@ -7,7 +7,7 @@ import re
 
 import pytest
 from auth_helpers import make_principal, signed_in_as
-from common.auth.deps import _is_internal, _is_public, route_permissions, unprotected_routes
+from common.auth.deps import _is_any_project, _is_internal, _is_public, route_permissions, unprotected_routes
 from common.auth.permissions import Permission
 from fastapi.routing import APIRoute
 from web_api.main import app
@@ -24,6 +24,28 @@ PUBLIC = {
     ("GET", "/connectors/oauth/callback/{connector_name}"),  # the browser returns by navigation; the state says whose
     ("GET", "/auth/hasura"),  # authenticates the caller itself: Hasura needs 401, never a redirect or 403
     ("GET", "/auth/operations/check"),  # the proxy's check for the operations tools: authenticates the caller itself
+}
+
+# Routes the web interface may call without naming an active project: they hold no project's data. Every other route
+# refuses a browser session that names none. Adding to this list is a decision to make in review.
+ANY_PROJECT_PREFIXES = ("/auth/", "/users", "/roles", "/permissions", "/tokens", "/projects", "/people", "/connectors")
+ANY_PROJECT = {
+    ("GET", "/files/{object_id}/project"),  # which of the user's projects a linked file is in, to offer switching
+    ("GET", "/enrichments"),
+    ("GET", "/decompilers"),
+    ("GET", "/queues"),
+    ("GET", "/queues/{queue_name}"),
+    ("GET", "/agents"),
+    ("GET", "/agents/spend-data"),
+    ("POST", "/system/yara/reload"),
+    ("POST", "/system/cleanup"),
+    ("GET", "/system/health"),
+    ("GET", "/system/upload-health"),
+    ("GET", "/system/storage-status"),
+    ("GET", "/system/info"),
+    ("GET", "/system/apprise-info"),
+    ("GET", "/system/features"),
+    ("GET", "/system/container-monitor/status"),
 }
 
 
@@ -48,6 +70,22 @@ def test_every_route_declares_who_may_call_it():
 def test_the_public_routes_are_exactly_the_reviewed_list():
     public = {(method, route.path) for route in routes() if _is_public(route) for method in route.methods}
     assert public == PUBLIC
+
+
+def test_the_routes_usable_without_an_active_project_are_exactly_the_reviewed_list():
+    marked = {
+        (method, route.path)
+        for route in routes()
+        if _is_any_project(route) and not _is_public(route)
+        for method in route.methods
+    }
+    expected = {
+        (method, route.path)
+        for route in routes()
+        if route.path.startswith(ANY_PROJECT_PREFIXES) and not _is_public(route)
+        for method in route.methods
+    } | ANY_PROJECT
+    assert marked == expected
 
 
 def test_internal_routes_are_only_the_dapr_ones():
