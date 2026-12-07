@@ -21,11 +21,11 @@ import socket
 import sys
 import threading
 import webbrowser
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
@@ -71,7 +71,7 @@ def _write(data: dict[str, dict]) -> None:
 
 
 @contextlib.contextmanager
-def _locked() -> Iterator[None]:
+def _locked() -> Generator[None]:
     """Hold the credentials lock: one process at a time renews, signs in or out (a refresh token works once)."""
     lock = credentials_path().with_name("credentials.lock")
     lock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -182,7 +182,10 @@ class _Callback(HTTPServer):
 
 
 class _CallbackHandler(BaseHTTPRequestHandler):
-    server: _Callback
+    @property
+    def callback(self) -> _Callback:
+        """The server that took this request: always the _Callback that made this handler."""
+        return cast("_Callback", self.server)
 
     def do_GET(self) -> None:  # noqa: N802  # http.server's name
         parts = urlsplit(self.path)
@@ -191,7 +194,7 @@ class _CallbackHandler(BaseHTTPRequestHandler):
             return
         query = {key: values[0] for key, values in parse_qs(parts.query).items()}
         # The state ties the answer to this login: another page can't hand the CLI a code of its choosing
-        if not secrets.compare_digest(query.get("state", ""), self.server.expected_state):
+        if not secrets.compare_digest(query.get("state", ""), self.callback.expected_state):
             self.send_error(400, "Not this sign-in")
             return
         if "code" in query:
@@ -204,8 +207,8 @@ class _CallbackHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-        self.server.outcome = query
-        self.server.arrived.set()
+        self.callback.outcome = query
+        self.callback.arrived.set()
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002  # http.server's signature
         pass  # nothing on the terminal for the browser's visit
@@ -308,9 +311,10 @@ class StoredCredential:
     def __init__(self, host: str, verify: Any = True):
         self.host, self.verify = host, verify
         self._lock = threading.Lock()
-        self._entry = stored_login(host)
-        if self._entry is None:
+        entry = stored_login(host)
+        if entry is None:
             raise LoginError(f"Not signed in to {host}: run `nemesis login -h {host}`, {TOKEN_HELP}")
+        self._entry: dict = entry
 
     def __call__(self) -> str:
         with self._lock:

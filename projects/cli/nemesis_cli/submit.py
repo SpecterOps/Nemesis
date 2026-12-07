@@ -594,7 +594,7 @@ def stream_files(paths: list[Path], recursive: bool, file_queue: Queue, max_file
 def bearer_headers(token: str | Callable[[], str] | None) -> dict[str, str]:
     """The Authorization header for a Nemesis API token (nem_...), or for the sign-in `nemesis login` kept (a
     callable giving its current access token, renewed as it runs out); nothing without one."""
-    if callable(token):
+    if token is not None and not isinstance(token, str):
         token = token()
     return {"Authorization": f"Bearer {token}"} if token else {}
 

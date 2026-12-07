@@ -99,6 +99,8 @@ def _ca_certificate(
     public_key = key.public_key()
     issuer_name = issuer.subject if issuer is not None else name
     issuer_key = issuer.public_key() if issuer is not None else public_key
+    if not isinstance(issuer_key, ec.EllipticCurvePublicKey):
+        raise TypeError(f"The issuer's key is {type(issuer_key).__name__}, not an EC key")
     return (
         x509.CertificateBuilder()
         .subject_name(name)
@@ -123,7 +125,7 @@ def _ca_certificate(
             critical=True,
         )  # fmt: skip
         .add_extension(x509.SubjectKeyIdentifier.from_public_key(public_key), critical=False)
-        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key), critical=False)  # type: ignore[arg-type]
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key), critical=False)
         .sign(signer, hashes.SHA256())
     )
 
