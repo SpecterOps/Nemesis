@@ -33,6 +33,7 @@ class FakeNemesis:
         self.challenges: dict[str, tuple[str, str | None]] = {}  # code -> (challenge, redirect_uri)
         self.refresh_tokens: dict[str, str] = {}  # refresh token -> login id
         self.revoked: list[str] = []
+        self.access_tokens: dict[str, str] = {}  # access token -> login id
         self.calls: list[tuple[str, str, str | None, dict | None]] = []
         self.n = 0
 
@@ -46,6 +47,7 @@ class FakeNemesis:
         self.n += 1
         refresh = f"nmr_{self.n}"
         self.refresh_tokens[refresh] = login_id
+        self.access_tokens[f"nmc_{self.n}"] = login_id
         return httpx.Response(
             200,
             json={
@@ -75,6 +77,13 @@ class FakeNemesis:
             if login_id is None or login_id in self.revoked:
                 return httpx.Response(400, json={"detail": "invalid_grant"})
             return self._tokens(login_id)
+        if (request.method, request.url.path) == ("GET", "/api/healthz"):
+            return httpx.Response(200, json={"status": "healthy"})
+        if (request.method, request.url.path) == ("GET", "/api/auth/me"):
+            login_id = self.access_tokens.get((request.headers.get("Authorization") or "").removeprefix("Bearer "))
+            if login_id is None or login_id in self.revoked:
+                return httpx.Response(401, json={"detail": "Not signed in"})
+            return httpx.Response(200, json={"username": self.username})
         if request.method == "DELETE" and request.url.path.startswith("/api/auth/cli/logins/"):
             self.revoked.append(request.url.path.rsplit("/", 1)[1])
             return httpx.Response(204)
@@ -149,6 +158,36 @@ def test_a_refused_code_keeps_nothing():
     server, said = FakeNemesis(), []
     with pytest.raises(LoginError, match="nemesis login"):
         login(client_for(server), HOST, use_browser=False, say=said.append, ask=lambda _: "made-up")
+    assert not credentials_path().exists()
+
+
+def nothing_asked(_):
+    raise AssertionError("the sign-in started although Nemesis can't be reached")
+
+
+def test_an_untrusted_certificate_stops_the_sign_in_before_the_browser_opens():
+    def self_signed(request):
+        raise httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] self-signed certificate", request=request)
+
+    with (
+        patch.object(login_module.webbrowser, "open", nothing_asked),
+        pytest.raises(LoginError, match=r"certificate verification failed.*--ca-file"),
+    ):
+        login(client_for(self_signed), HOST, use_browser=True, say=nothing_asked)
+
+
+def test_a_server_that_is_down_stops_the_sign_in_before_a_code_is_asked_for():
+    def unreachable(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    with pytest.raises(LoginError, match="Could not connect"):
+        login(client_for(unreachable), HOST, use_browser=False, say=nothing_asked, ask=nothing_asked)
+
+    def no_api(request):
+        return httpx.Response(502, text="Bad Gateway")
+
+    with pytest.raises(LoginError, match=r"isn't ready.*HTTP 502: Bad Gateway"):
+        login(client_for(no_api), HOST, use_browser=False, say=nothing_asked, ask=nothing_asked)
     assert not credentials_path().exists()
 
 
@@ -270,4 +309,58 @@ def test_the_login_command_pastes_without_a_display(monkeypatch):
     ):
         result = CliRunner().invoke(cli, ["login", "-h", HOST])
     assert result.exit_code == 0, result.output
-    assert shown[-1] == f"Signed in to {HOST} as alice."
+    assert shown[-1] == f"Signed in to {HOST} as alice. Tokens saved to {credentials_path()}"
+
+
+def login_command(monkeypatch, server, *args):
+    """`nemesis login -h HOST --no-browser ARGS` against SERVER: what it showed, and how many codes it asked for."""
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        "nemesis_cli.main.httpx.Client", lambda **kw: real_client(transport=httpx.MockTransport(server))
+    )
+    shown, asked = [], []
+
+    def prompt(text, **kwargs):
+        asked.append(text)
+        query = parse_qs(urlsplit(shown[-1].split()[-1]).query)
+        return server.issue_code(query["code_challenge"][0], None)
+
+    with (
+        patch("nemesis_cli.main.click.echo", side_effect=lambda m="", **k: shown.append(str(m))),
+        patch("nemesis_cli.main.click.prompt", side_effect=prompt),
+    ):
+        result = CliRunner().invoke(cli, ["login", "-h", HOST, "--no-browser", *args])
+    assert result.exit_code == 0, result.output
+    return shown, len(asked)
+
+
+def test_login_keeps_a_sign_in_that_still_works(monkeypatch):
+    server = FakeNemesis()
+    kept = signed_in(server)
+    shown, asked = login_command(monkeypatch, server)
+    assert asked == 0 and shown[-1].startswith(f"Already signed in to {HOST} as alice; tokens are in ")
+    assert json.loads(credentials_path().read_text())[HOST]["refresh_token"] == kept["refresh_token"]
+    assert ("GET", "/api/auth/me", f"Bearer {kept['access_token']}", None) in server.calls
+
+
+def test_login_renews_a_kept_access_token_that_ran_out_and_keeps_the_sign_in(monkeypatch):
+    server = FakeNemesis(access_seconds=60)  # within RENEW_BEFORE: renewed before it is tried
+    kept = signed_in(server)
+    shown, asked = login_command(monkeypatch, server)
+    assert asked == 0 and shown[-1].startswith("Already signed in")
+    entry = json.loads(credentials_path().read_text())[HOST]
+    assert entry["login_id"] == kept["login_id"] and entry["access_token"] != kept["access_token"]
+
+
+def test_login_signs_in_again_when_the_kept_sign_in_was_ended_or_with_force(monkeypatch):
+    server = FakeNemesis()
+    kept = signed_in(server)
+    server.revoked.append(kept["login_id"])  # revoked under Settings > API tokens
+    shown, asked = login_command(monkeypatch, server)
+    assert asked == 1 and shown[-1].startswith(f"Signed in to {HOST} as alice.")
+    replaced = json.loads(credentials_path().read_text())[HOST]
+    assert replaced["login_id"] != kept["login_id"]
+
+    shown, asked = login_command(monkeypatch, server, "--force")
+    assert asked == 1 and shown[-1].startswith(f"Signed in to {HOST} as alice.")
+    assert server.revoked[-1] == replaced["login_id"]  # the sign-in --force replaced is ended

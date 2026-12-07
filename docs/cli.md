@@ -133,7 +133,9 @@ does this for you through `NEMESIS_CA_FILE` and `MYTHIC_CA_FILE`, which override
   working. `submit` and `monitor` use them when no token is given. The sign-in reaches all of your projects; unused
   for 30 days it ends, and changing your password ends it too. **Settings > API tokens** lists it under "CLI sign-ins",
   where you can end it; `nemesis logout -h HOST` ends it from the terminal. Without a display (over SSH), or with
-  `--no-browser`, it prints the address to open in any browser, and the page there shows a code to paste back.
+  `--no-browser`, it prints the address to open in any browser, and the page there shows a code to paste back. It
+  first checks the sign-in already kept for the host: while Nemesis still accepts it, `nemesis login` says so and
+  keeps it (`--force` signs in again and ends the old one).
 - **With an API token** (scripts, containers, or a token limited to some projects): in the web interface open
   **Settings > API tokens** and create a token. Pass it with `-t/--token`, or better, set `NEMESIS_API_TOKEN` so it
   stays off the command line and out of shell history; it is used instead of a sign-in. `./tools/submit.sh` and

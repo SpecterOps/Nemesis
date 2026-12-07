@@ -16,7 +16,7 @@ from nemesis_cli.connector_config import (
 from nemesis_cli.ctl import DEPLOY_COMMANDS
 from nemesis_cli.env_hints import env_hints, known_names
 from nemesis_cli.log import setup_logging
-from nemesis_cli.login import LoginError, browser_available, token_for
+from nemesis_cli.login import LoginError, browser_available, credentials_path, current_login, token_for
 from nemesis_cli.login import login as login_main
 from nemesis_cli.login import logout as logout_main
 from nemesis_cli.monitor import monitor_main
@@ -411,27 +411,35 @@ def resolve_token(host: str, token: str | None, ignore_cert_errors: bool, ca_fil
     is_flag=True,
     help="Don't open a browser here: show the address to open elsewhere and paste the code it gives (e.g. over SSH)",
 )
+@click.option("--force", is_flag=True, help="Sign in again even when the kept sign-in still works")
 @ignore_cert_errors_option
 @ca_file_option
-def login(host: str, no_browser: bool, ignore_cert_errors: bool = False, ca_file: str | None = None):
+def login(host: str, no_browser: bool, force: bool, ignore_cert_errors: bool = False, ca_file: str | None = None):
     """Sign the CLI in through the browser.
 
     Opens Nemesis in the browser, where you sign in (password or single sign-on) and allow the CLI. It then gets an
     access token and a refresh token, kept for --host in the CLI's credentials file and renewed as they run out;
     submit and monitor use them when no --token is given. Unused for 30 days, the sign-in ends. See it, or end it,
     under Settings > API tokens, or with `nemesis logout`. Without a display (over SSH) the page shows a code to paste
-    here instead.
+    here instead. When the sign-in kept for --host still works, it says so and keeps it (--force signs in again).
     """
     host = normalize_host(host)
     use_browser = not no_browser and browser_available()
     try:
         with httpx.Client(verify=httpx_verify(not ignore_cert_errors, ca_file)) as client:
+            current = None if force else current_login(client, host)
+            if current is not None:
+                click.echo(
+                    f"Already signed in to {host} as {current['username']}; tokens are in {credentials_path()}. "
+                    "Use --force to sign in again."
+                )
+                return
             entry = login_main(
                 client, host, use_browser=use_browser, say=click.echo, ask=lambda text: click.prompt(text)
             )
     except LoginError as e:
         raise click.ClickException(str(e)) from e
-    click.echo(f"Signed in to {host} as {entry['username']}.")
+    click.echo(f"Signed in to {host} as {entry['username']}. Tokens saved to {credentials_path()}")
 
 
 @cli.command()

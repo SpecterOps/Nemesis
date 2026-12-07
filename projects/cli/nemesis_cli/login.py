@@ -111,6 +111,14 @@ def _request(client: httpx.Client, method: str, host: str, path: str, token: str
         raise LoginError(f"Error talking to {host}: {type(e).__name__}: {e}") from e
 
 
+def check_server(client: httpx.Client, host: str) -> None:
+    """Make sure Nemesis answers at HOST (web-api's public liveness route), so that an untrusted certificate, a wrong
+    host or a server that is down shows before the browser opens rather than after the user signed in there."""
+    response = _request(client, "GET", host, "/api/healthz")
+    if response.status_code != 200:
+        raise LoginError(f"Nemesis at {host} isn't ready: it answered {describe_status(response)}")
+
+
 def _entry(body: dict[str, Any]) -> dict[str, str]:
     """What is kept of a token response."""
     access_expires = datetime.now(UTC) + timedelta(seconds=int(body["expires_in"]))
@@ -239,6 +247,25 @@ def _code_pasted(host: str, challenge: str, say: Callable[[str], None], ask: Cal
     return code
 
 
+def current_login(client: httpx.Client, host: str) -> dict[str, str] | None:
+    """The sign-in kept for HOST when it still works: its refresh token hasn't run out, its access token (renewed if
+    it is about to run out) is accepted by Nemesis. None when there is none, or Nemesis ended it (revoked, or the
+    password changed): signing in again replaces it. LoginError when Nemesis can't be asked."""
+    if stored_login(host) is None:
+        return None
+    check_server(client, host)
+    try:
+        entry = renew(host, client=client)
+    except LoginError:
+        return None  # a refresh Nemesis refused: the sign-in ended
+    response = _request(client, "GET", host, "/api/auth/me", entry["access_token"])
+    if response.status_code == 401:
+        return None
+    if response.status_code != 200:
+        raise LoginError(f"Checking the kept sign-in failed: Nemesis answered {describe_status(response)}")
+    return entry
+
+
 def login(
     client: httpx.Client,
     host: str,
@@ -248,6 +275,7 @@ def login(
     ask: Callable[[str], str] = input,
 ) -> dict[str, str]:
     """Sign in through the browser and keep the tokens for HOST. Replaces (and revokes) a sign-in kept before."""
+    check_server(client, host)
     verifier, challenge = pkce_pair()
     if use_browser:
         code, redirect_uri = _code_from_browser(host, challenge, say)
@@ -291,18 +319,21 @@ class StoredCredential:
             return self._entry["access_token"]
 
 
-def renew(host: str, verify: Any = True) -> dict[str, str]:
-    """A fresh access token for the sign-in kept for HOST (another process may have renewed it already)."""
+def renew(host: str, verify: Any = True, client: httpx.Client | None = None) -> dict[str, str]:
+    """A fresh access token for the sign-in kept for HOST (another process may have renewed it already). The
+    entry as it is while its access token has time left."""
     with _locked():
         entry = _read().get(host)
         if entry is None:
             raise LoginError(f"Signed out of {host}: run `nemesis login -h {host}`")
         if not _expired(entry["access_expires_at"], RENEW_BEFORE):
             return entry
-        with httpx.Client(verify=verify) as client:
-            renewed = _token_request(
-                client, host, {"grant_type": "refresh_token", "refresh_token": entry["refresh_token"]}
-            )
+        body = {"grant_type": "refresh_token", "refresh_token": entry["refresh_token"]}
+        if client is not None:
+            renewed = _token_request(client, host, body)
+        else:
+            with httpx.Client(verify=verify) as own:
+                renewed = _token_request(own, host, body)
         data = _read()
         data[host] = renewed
         _write(data)
