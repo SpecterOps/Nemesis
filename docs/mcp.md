@@ -58,6 +58,7 @@ A client is the user (or service account) whose token it holds. The rules are th
 - **Projects.** The client reads only the data of the token owner's projects. The database enforces this, not the tools. A token limited to some projects is limited here too, and `X-Nemesis-Project` narrows further. The one exception is [the SQL tool](#the-sql-tool), which reads every project.
 - **Permissions.** Each tool needs a permission (see the table below). A tool the token owner lacks the permission for is not listed to the client, and is refused with `Unknown tool` if called anyway.
 - **Changes apply at once.** Roles, project membership and disabled accounts are read on every request.
+- **If the filtering breaks, nothing is listed.** The tool list is filtered per caller by a hook in the MCP SDK that the SDK marks provisional. If an SDK update changes it so that the server no longer recognises its shape, the server lists no tools at all, not every tool. Calls to tools are still refused for a caller without the permission (this is checked again inside each tool call).
 
 An API token carries all of its owner's permissions. You cannot make a token of your own that only reads. To give an agent less than you have, use a service account with a narrower role. For example, a role with `files:Read` and `findings:Read` and nothing else gives a client that can search and read.
 
@@ -121,6 +122,7 @@ These rules hold for every tool unless a tool says otherwise.
 - **Output size.** Each response is capped at about 20,000 characters (`MCP_OUTPUT_CHAR_BUDGET`). If a page of rows does not fit, rows are dropped from its end, a note says so, and `next_cursor` continues after the last row shown. Text from a single long field is cut with a marker that says how to fetch the rest.
 - **Cell cuts.** One value in a row is cut at 300 characters (`…[+N chars]`); snippets from `search_content` at 600, the SQL tool's cells at 1,000, the fields of `get_finding` at 1,000 (the finding's own fields) or 1,500 (triage history).
 - **Statement time limit.** Every database statement of a read tool runs in a read-only transaction and is stopped after 10 seconds, which is not configurable. A search that is too expensive fails with a timeout error: narrow the filters.
+- **Request time limit and body size.** web_api answers `504` (`Request timeout`) to a request on `/api/mcp` that runs longer than 60 seconds, whatever the tool is doing; that is why `MCP_SQL_TIMEOUT_MS` stops at 55,000. A request body over 4 MiB (the MCP SDK's default, which Nemesis does not change) is refused with `413`.
 - **Text matches run without their index.** Row-level security hides other projects' rows by adding the policy's conditions to every query, and PostgreSQL will not use an index for a caller's condition whose operator is not marked leakproof (it could raise an error that reveals a hidden row) when a policy condition applies to the same table. The operators behind `search_content`'s word match (`@@`), the `hash` filter of `search_files` (jsonb `@>`) and the case-insensitive *contains* filters on `path` (`ILIKE`) are not marked leakproof, so each is evaluated on every row the caller can see rather than through its text-search, JSON or trigram index. Results are correct; the cost grows with the amount of data the caller can see. In particular, a `search_content` query reads the text of every file the caller can see, and on a large deployment it can reach the 10 second limit. The REST API's searches, which run as the same database role, have the same property. This has not been measured at production scale; in a test database of 300,000 one-chunk files the `search_content` query took about 0.6 to 0.9 seconds with row-level security and a few milliseconds without it. Narrowing with `project`, `source` or time filters does not remove the cost.
 - **Text filters.** `source`, `path` and the other text filters are *contains* matches, case-insensitive, and `%`, `_` and `\` in your text mean themselves (no wildcards). `project` and `agent_id` are exact matches. Blank text counts as not given. A time without a zone is read as UTC, and `start_time` after `end_time` is an error.
 - **Time filters** mean different things per tool; see the table below.
@@ -193,7 +195,7 @@ Parameters: `project`, `source`, `folder`, `limit`, `cursor`.
 Parameters: the seven shared filters, plus `file_name` (contains), `extension` (exact, with or without the dot, any case), `hash` (an MD5, SHA-1 or SHA-256 digest; the type is chosen by length), `mime_type` (contains), `tag` (exact), `has_findings`, `is_container`, `enrichment_module` (files that have a result from this module), `enrichment_contains` (text in that module's result; needs `enrichment_module`), `group_by`, `sort`, `limit`, `cursor`.
 
 - Sort: `timestamp` (default, newest first), `size`, `findings_count`, `created_at`.
-- `group_by`: `project`, `source`, `extension`, `mime_type`, `tag`, `enrichment_module`. A file with three tags is counted three times under `tag`, and a file with several enrichments is counted once per module under `enrichment_module`, so the group counts can add up to more than the number of files.
+- `group_by`: `project`, `source`, `extension`, `mime_type`, `tag`, `enrichment_module`. A file with three tags is counted three times under `tag`, and a file with several enrichments is counted once per module under `enrichment_module`, so the group counts can add up to more than the number of files. Grouping by both, `group_by=["tag", "enrichment_module"]`, counts one for each file, tag and module together, so a file with 3 tags and 4 module results counts 12 times in total.
 - `has_findings` uses the stored findings count for the file.
 - `enrichment_contains` is a case-insensitive text match on the module's whole JSON result. No index serves it, so on a large instance it scans that module's results; combine it with other filters. Matching rows get a 200-character `excerpt` around the first match.
 - Rows show size, MIME type, findings count, tags and timestamp. Hashes are in `get_file`.
@@ -214,7 +216,7 @@ Parameters: `query`, the seven shared filters, `group_by`, `limit`, `cursor`. Qu
 
 Needs `findings:Read` and is hidden without it. Parameters: the seven shared filters, `object_id`, `category` (a list), `min_severity` (0 to 10), `triage_value` (a list), `triage_automated`, `origin_name` (contains), `finding_name` (contains), `data_contains`, `group_by`, `sort`, `limit`, `cursor`.
 
-- Categories: `credential`, `extracted_hash`, `extracted_data`, `vulnerability`, `yara_match`, `pii`, `misc`, `informational`. Triage values: `true_positive`, `false_positive`, `needs_review`, `error`, `untriaged` (never triaged, or stored as `not_triaged`).
+- Categories: `credential`, `extracted_hash`, `extracted_data`, `vulnerability`, `yara_match`, `pii`, `misc`, `informational`. Triage values: `true_positive`, `false_positive`, `needs_review`, `error`, `untriaged` (never triaged, or stored as `not_triaged`). Both lists are fixed in the code and are not read from the database: a category or triage value that Nemesis adds later is refused as unknown until the lists are updated.
 - `triage_automated=false` also matches findings that were never triaged.
 - Sort: `created_at` (default, newest first), `severity`, `finding_name`, `file_path`.
 - `group_by`: `category`, `severity`, `triage_value`, `origin_name`, `source`, `finding_name`. Counts are findings. A category-only grouping gives counts without severities: add `severity` to the `group_by` list for those.
@@ -240,7 +242,7 @@ Parameters: `kind` (required), `project`, `source`, `agent_id`, `start_time`, `e
 
 ### `get_file`
 
-Parameters: `object_id`, `include` (any of `enrichments`, `transforms`, `findings`, `related`), `detail` (`summary`, or `full` to add `security_info`). The core record has hashes, times, tags, the names of its enrichment modules, a transform count and, with `findings:Read`, finding counts by category and triage state.
+Parameters: `object_id`, `include` (any of `enrichments`, `transforms`, `findings`, `related`), `detail` (`summary`, or `full` to add `security_info`). The core record has hashes, times, tags, the names of its enrichment modules, a transform count and, with `findings:Read`, finding counts by category and triage state. Each text value in it is cut at 300 characters with a marker (`…[+N chars]`), so a very long path is shown cut.
 
 - `enrichments`: each module's name, time, result size in characters and its first 20 top-level keys; never the result itself (use `get_enrichment`). Up to 100 modules, with a note when cut that points to `get_enrichment` (one module's result) and `search_files(enrichment_module=…)`.
 - `transforms`: up to 100, with a note when cut. Metadata cells are cut at 300 characters.
@@ -285,7 +287,7 @@ Parameters: `object_id` (a file's `object_id`, or a `transform_object_id` of a f
 **What it does.**
 
 - One statement per call (`SELECT`, `WITH`, `EXPLAIN` or `SHOW`; a single trailing semicolon is dropped). Two statements are refused. The statement is at most 20,000 characters.
-- `limit` is the most rows to return: 100 by default, at most 1,000. Rows beyond it are not read, and a note says the result was truncated. One value in a row is cut at 1,000 characters, and the whole result is held to the output size cap.
+- `limit` is the most rows to return: 100 by default, at most 1,000. Rows beyond it are not read, and a note (`truncated: the statement returned more than limit=…`) says the result was truncated. A statement that returns no rows gives an empty table with no column names. One value in a row is cut at 1,000 characters, and the whole result is held to the output size cap.
 - Each call runs in its own read-only transaction that is always rolled back, and the connection's session is then cleared (`DISCARD ALL`: a `PREPARE`, `LISTEN` or session setting does not reach the next call); a connection that cannot be cleared is closed, not reused.
 - A statement is cancelled after `MCP_SQL_TIMEOUT_MS` (15 seconds by default, 100 to 55,000). The role also has a 2-second lock timeout, a 1 GB limit on temporary files, and at most 20 connections; each web-api replica runs at most 2 statements at once, and a third call waits up to 5 seconds, then is told the tool is busy.
 - The database's own error messages are shown inside the data block, because they can quote values.
@@ -363,7 +365,27 @@ Set these like any other Nemesis setting (see [configuration.md](./configuration
 
 In the Docker Compose deployment, Traefik applies a per-client request limit to the whole Nemesis entry point, `/api/mcp` included (`infra/traefik/config/auth.yml`). The defaults are an average of 100 requests a second with a burst of 200, read from `TRAEFIK_RATE_LIMIT_AVERAGE` and `TRAEFIK_RATE_LIMIT_BURST` in Traefik's environment. The production Compose file does not set these, so the defaults apply; the development override raises them. The Helm chart has no rate-limit setting, so none is configured for Kubernetes by this chart.
 
-Nobody has yet measured a polling client or a burst of tool calls against this limit, so whether it is enough for your use is unverified.
+The limit is one bucket for each client source address, as Traefik sees it. Clients behind one proxy or NAT share a single bucket, and so do several MCP clients that run on one machine.
+
+**Measured on the development stack, against the raised limit (average 2000, burst 5000), on 2026-12-07.** 4,075 requests to `/api/mcp`: a client polling once a second, one client calling `get_overview` one after another (about 19 a second), bursts of up to 400 at once, and a steady 50, 100 and 150 requests a second for 10 seconds each. Every request was answered `200`; none was refused with `429`. That says nothing about the production default, which is 20 times lower on average.
+
+**Measured against the production default (average 100, burst 200).** This used Traefik alone: a separate Traefik 3.8.0 container with the same `rateLimit` settings (no `sourceCriterion`) in front of a trivial backend that answers at once. It is the limiter in isolation, not the Nemesis stack, so it shows when Traefik refuses a request and not how fast Nemesis answers. Each run used a fresh bucket (a pause of several seconds between runs).
+
+| Load | Requests | Answered `200` | Refused `429` |
+|---|---|---|---|
+| Polling, 1 a second for 20 s | 20 | 20 | 0 |
+| One at a time, as fast as possible for 10 s (about 24 a second) | 237 | 237 | 0 |
+| Burst of 50 at once | 50 | 50 | 0 |
+| Burst of 150 at once | 150 | 150 | 0 |
+| Burst of 250 at once | 250 | 201 | 49 |
+| Burst of 400 at once | 400 | 201 | 199 |
+| Steady 50 a second for 10 s | 500 | 500 | 0 |
+| Steady 100 a second for 10 s | 1,000 | 1,000 | 0 |
+| Steady 150 a second for 10 s | 1,500 | 1,199 | 301 |
+
+So a polling client or a few tool calls in a row are far inside the default. A burst larger than about 200 requests at once, or a steady rate above 100 a second, is refused for the excess.
+
+**What a refusal looks like.** It is an HTTP response from Traefik, before the request reaches web_api, not a JSON-RPC error: status `429 Too Many Requests`, a `Retry-After: 1` header, an `X-Retry-In` header with the time until a request would be allowed (for example `14.777625ms`), and the plain-text body `Too Many Requests`. A client that treats any non-`200` answer as a failed tool call will report that as a transport error and should retry after the delay.
 
 ## Replacing the chatbot's old tools
 

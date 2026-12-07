@@ -167,6 +167,28 @@ def test_rows_are_capped_with_a_note(pg):
 
 
 @needs_sql_role
+def test_explain_show_and_with_statements_run_and_return_their_columns(pg):
+    """The statement kinds the tool's description promises, unwrapped: each returns real columns and rows."""
+    w = pg.world
+    explained = sql_ok(pg, f"EXPLAIN SELECT object_id FROM files_enriched WHERE project = '{w.a.name}'").table
+    assert explained["columns"] == ["QUERY PLAN"]
+    assert explained["rows"] and all(isinstance(r[0], str) for r in explained["rows"])
+    assert any("files_enriched" in r[0] for r in explained["rows"])
+
+    shown = sql_ok(pg, "SHOW statement_timeout").table
+    assert shown["columns"] == ["statement_timeout"]
+    assert shown["rows"] == [["15s"]]  # the limit the harness gives the tool (15000 ms), set for this transaction
+
+    counted = sql_ok(
+        pg,
+        f"WITH mine AS (SELECT object_id FROM files_enriched WHERE project = '{w.a.name}') "
+        "SELECT count(*) AS n FROM mine",
+    ).table
+    assert counted["columns"] == ["n"]
+    assert counted["rows"] == [[len(w.a.files)]]
+
+
+@needs_sql_role
 def test_session_state_does_not_carry_over(pg):
     default_work_mem = one(pg, "SHOW work_mem")[0]
     assert not sql(pg, "SET work_mem = '1MB'").error

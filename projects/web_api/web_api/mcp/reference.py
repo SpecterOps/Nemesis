@@ -1,8 +1,8 @@
 """Reference topics: static or slow-changing information about this Nemesis instance, in one place.
 
-`get_reference(topic, name)` serves them as a tool; the MCP resources (`nemesis://<topic>`) will be generated from
-the same registry, so the two never differ. A new topic is one `Topic` entry in TOPICS: the tool's description lists
-the topics from it.
+`get_reference(topic, name)` serves them as a tool; the MCP resources (`nemesis://<topic>`, resources.py) are
+generated from the same registry, so the two never differ. A new topic is one `Topic` entry in TOPICS: the tool's
+description lists the topics from it.
 
     ctx = default_context(principal)
     text = await render_topic(ctx, "guide", None)
@@ -79,7 +79,8 @@ the schema topic).""",
 Search tools share these filters (a tool lists the ones it takes):
 - project: exactly this project. source, path: contain this text, case-insensitive; % and _ are literal.
 - agent_id: exactly this collector.
-- start_time, end_time: the file's own timestamp (findings: when raised), inclusive. ISO 8601, UTC if no zone.
+- start_time, end_time: the file's own timestamp (findings: when raised; browser records: when the record was
+  created), inclusive. ISO 8601, UTC if no zone.
 - created_after: rows added after this time (exclusive), for polling.
 - limit (default 25, max 200) and cursor: paging. A page ends with next_cursor when more rows exist; pass it back
   unchanged with the same filters and sort. A bad or altered cursor is an error: start again without one.
