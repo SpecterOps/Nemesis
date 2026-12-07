@@ -138,7 +138,7 @@ def _read_cookie_rows(conn: sqlite3.Connection) -> tuple[int | None, list[tuple]
     meta_version = read_cookie_db_meta_version(conn)
     # Columns added over Chromium versions (last_update_utc: cookie DB v18, ~Chrome 114) read as NULL when absent
     columns = select_list(conn, "cookies", COOKIE_COLUMNS, required=("host_key", "name", "encrypted_value"))
-    rows = conn.execute(f"SELECT {columns} FROM cookies").fetchall()
+    rows = conn.execute(f"SELECT {columns} FROM cookies").fetchall()  # noqa: S608  # columns from a constant list, quoted
     return meta_version, rows
 
 

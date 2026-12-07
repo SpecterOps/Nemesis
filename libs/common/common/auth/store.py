@@ -24,7 +24,7 @@ _SESSION_SQL = f"""
     JOIN auth.users u ON u.id = s.user_id
     LEFT JOIN auth.roles r ON r.id = u.role_id
     WHERE s.token_sha256 = %s AND s.expires_at > now() AND NOT u.disabled
-"""
+"""  # noqa: S608  # constant column list
 
 _API_TOKEN_SQL = f"""
     SELECT {_PRINCIPAL_COLUMNS}, t.projects, t.id::text, t.expires_at
@@ -33,7 +33,7 @@ _API_TOKEN_SQL = f"""
     LEFT JOIN auth.roles r ON r.id = u.role_id
     WHERE t.token_sha256 = %s AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > now())
       AND NOT u.disabled
-"""
+"""  # noqa: S608  # constant column list
 
 # At most one write a minute per token, so reading with a token stays cheap
 _API_TOKEN_USED_SQL = """
@@ -47,7 +47,7 @@ _DELEGATED_SQL = f"""
     JOIN auth.users u ON u.id = d.user_id
     LEFT JOIN auth.roles r ON r.id = u.role_id
     WHERE d.token_sha256 = %s AND d.audience = %s AND d.expires_at > now() AND NOT u.disabled
-"""
+"""  # noqa: S608  # constant column list
 
 # Valid while its sign-in is: revoking the sign-in (or its user's removal) ends its access tokens at once
 _CLI_SQL = f"""
@@ -57,7 +57,7 @@ _CLI_SQL = f"""
     JOIN auth.users u ON u.id = l.user_id
     LEFT JOIN auth.roles r ON r.id = u.role_id
     WHERE a.token_sha256 = %s AND a.expires_at > now() AND l.revoked_at IS NULL AND NOT u.disabled
-"""
+"""  # noqa: S608  # constant column list
 
 _CLI_USED_SQL = """
     UPDATE auth.cli_logins SET last_used_at = now()
@@ -131,7 +131,7 @@ _IDENTITY_SQL = f"""
     FROM auth.users u
     LEFT JOIN auth.roles r ON r.id = u.role_id
     WHERE u.oidc_issuer = %s AND u.oidc_subject = %s AND NOT u.disabled
-"""
+"""  # noqa: S608  # constant column list
 
 
 # The role the provider's groups give, written as a sign-in writes it (only when it changes, so nothing is written

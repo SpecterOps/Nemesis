@@ -79,6 +79,7 @@ select = [
     "S318",
     "S319",  # stdlib XML parsers on untrusted files; use defusedxml
     "S324",  # md5/sha1 without usedforsecurity=False (fine for file hashes, not for security decisions)
+    "S608",  # SQL built from strings: values must be parameters; noqa only constant or quoted identifiers
     "RUF012",  # mutable class attribute shared by every instance (annotate with ClassVar)
     "RUF019",  # key check before a dict access that already handles a missing key
     "RUF059",  # unpacked variable never used
@@ -100,7 +101,7 @@ ignore = [
 # - A test's event loop runs only that test, and an example script's only its demo.
 "libs/file_enrichment_modules/file_enrichment_modules/**" = ["ASYNC230", "ASYNC240"]
 # Tests rebuild the hashes and formats Nemesis parses, and may swallow errors on purpose
-"**/tests/**" = ["ASYNC230", "ASYNC240", "S110", "S112", "S324"]
+"**/tests/**" = ["ASYNC230", "ASYNC240", "S110", "S112", "S324", "S608"]
 "libs/nemesis_dpapi/examples/**" = ["ASYNC230", "ASYNC240"]
 
 # TODO: Enable this later and address problems

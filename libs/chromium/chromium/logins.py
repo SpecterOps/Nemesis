@@ -111,7 +111,7 @@ def _read_login_rows(conn: sqlite3.Connection) -> list[tuple]:
     require_tables(conn, "logins")
     # date_password_modified is newer than the insecure_credentials table should_process requires; NULL when absent
     columns = select_list(conn, "logins", LOGIN_COLUMNS, required=("origin_url", "username_value", "password_value"))
-    return conn.execute(f"SELECT {columns} FROM logins").fetchall()
+    return conn.execute(f"SELECT {columns} FROM logins").fetchall()  # noqa: S608  # columns from a constant list, quoted
 
 
 async def _insert_logins(

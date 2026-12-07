@@ -93,7 +93,7 @@ async def publish_alerts_for_findings(
         UPDATE findings SET alerted_at = now()
         WHERE {" AND ".join(where_clauses)}
         RETURNING finding_id, finding_name, category, severity, origin_name, raw_data
-    """
+    """  # noqa: S608  # constant clauses; values are parameters
 
     assert global_vars.asyncpg_pool is not None
     async with global_vars.asyncpg_pool.acquire() as conn:

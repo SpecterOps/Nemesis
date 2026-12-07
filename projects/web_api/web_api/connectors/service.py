@@ -87,7 +87,7 @@ def list_connectors(conn: Any, user_id: UUID, *, include_disabled: bool) -> list
             LEFT JOIN auth.user_connections uc ON uc.connector_id = c.id AND uc.user_id = %s
             WHERE c.enabled OR %s
             ORDER BY c.name
-            """,
+            """,  # noqa: S608  # constant column list
             (user_id, include_disabled),
         )
         return [_row(row) for row in cur.fetchall()]
@@ -100,7 +100,7 @@ def _get(cur: Any, user_id: UUID, connector_id: UUID) -> dict[str, Any]:
         FROM auth.connectors c
         LEFT JOIN auth.user_connections uc ON uc.connector_id = c.id AND uc.user_id = %s
         WHERE c.id = %s
-        """,
+        """,  # noqa: S608  # constant column list
         (user_id, connector_id),
     )
     row = cur.fetchone()
