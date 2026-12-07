@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The file page against a stubbed API: the LLM action buttons, transform tabs and text decoding.
 import assert from 'node:assert/strict';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, it, vi } from 'vitest';
@@ -120,7 +120,11 @@ describe('the LLM action buttons', () => {
     renderFile();
 
     await user.click(await screen.findByRole('button', { name: SUMMARIZE }));
-    assert.match((await screen.findByRole('alert')).textContent ?? '', /file has no text/);
+    const alert = await screen.findByRole('alert');
+    assert.match(alert.textContent ?? '', /The AI service could not start the summarization\./);
+    // The agents service's reason is the details, folded away, and in the console
+    assert.equal(within(alert).getByText('file has no text').closest('details')?.open, false);
+    assert.ok(vi.mocked(console.error).mock.calls.some((call) => call.includes('file has no text')));
     screen.getByRole('button', { name: `Retry: ${SUMMARIZE}` });
   });
 });

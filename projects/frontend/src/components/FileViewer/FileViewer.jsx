@@ -14,6 +14,7 @@ import { useUser } from '@/contexts/UserContext';
 import { cachedFetch } from '@/utils/fileCache';
 import { Archive, ArrowLeft, Database, Download, Eye, File, FileText, Image } from 'lucide-react';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { BlobFrame } from './blobUrl';
@@ -1381,7 +1382,7 @@ const FileViewer = () => {
     if (agentRuns[agent].state === 'running') return false;
     setAgentRuns((runs) => ({ ...runs, [agent]: { state: 'running' } }));
     const run = await startAgentRun(agent, body, apiJson);
-    if (run.state === 'error') console.error(`Starting ${agent} failed:`, run.message);
+    if (run.state === 'error') console.error(`Starting ${agent} failed:`, run.message, run.details ?? '');
     setAgentRuns((runs) => ({ ...runs, [agent]: run }));
     return run.state === 'started';
   };
@@ -1599,30 +1600,22 @@ const FileViewer = () => {
                 <span role="status" className="text-sm text-green-700 dark:text-green-400">Summarization started: results appear here when done</span>
               )}
               {agentRuns.text_summarizer.state === 'error' && (
-                <span role="alert" className="text-sm text-red-600 dark:text-red-400">
-                  Summarization failed: {agentRuns.text_summarizer.message}
-                </span>
+                <ErrorNotice className="basis-full" message={agentRuns.text_summarizer.message} details={agentRuns.text_summarizer.details} />
               )}
               {agentRuns.llm_credential_analysis.state === 'started' && (
                 <span role="status" className="text-sm text-green-700 dark:text-green-400">Credential extraction started: results appear here when done</span>
               )}
               {agentRuns.llm_credential_analysis.state === 'error' && (
-                <span role="alert" className="text-sm text-red-600 dark:text-red-400">
-                  Credential extraction failed: {agentRuns.llm_credential_analysis.message}
-                </span>
+                <ErrorNotice className="basis-full" message={agentRuns.llm_credential_analysis.message} details={agentRuns.llm_credential_analysis.details} />
               )}
               {agentRuns.dotnet_analysis.state === 'error' && (
-                <span role="alert" className="text-sm text-red-600 dark:text-red-400">
-                  .NET analysis failed: {agentRuns.dotnet_analysis.message}
-                </span>
+                <ErrorNotice className="basis-full" message={agentRuns.dotnet_analysis.message} details={agentRuns.dotnet_analysis.details} />
               )}
               {agentRuns.translate.state === 'started' && (
                 <span role="status" className="text-sm text-green-700 dark:text-green-400">Translation started: results appear here when done</span>
               )}
               {agentRuns.translate.state === 'error' && (
-                <span role="alert" className="text-sm text-red-600 dark:text-red-400">
-                  Translation failed: {agentRuns.translate.message}
-                </span>
+                <ErrorNotice className="basis-full" message={agentRuns.translate.message} details={agentRuns.translate.details} />
               )}
             </div>
           </CardHeader>

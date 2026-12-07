@@ -145,6 +145,16 @@ def test_publish_failure_is_503(client, wired):
     assert post(client).status_code == 503
 
 
+def test_failures_are_explained_with_their_details(client, wired):
+    dapr, publisher, _ = wired
+    publisher.publish_event.side_effect = RuntimeError("pubsub down")
+    body = post(client).json()
+    assert "couldn't be queued" in body["detail"] and body["details"] == "RuntimeError('pubsub down')"
+    dapr.side_effect = httpx.ConnectError("refused")
+    body = client.get("/decompilers").json()
+    assert "decompiler service isn't reachable" in body["detail"] and "refused" in body["details"]
+
+
 def test_decompile_adds_a_queued_placeholder(client, wired):
     _, publisher, _ = wired
     assert post(client, resolve_symbols=False).status_code == 202

@@ -70,26 +70,40 @@ export async function apiFetch(input, init = {}) {
 }
 
 /**
- * The detail of a web-api error response (FastAPI's `detail`), or a fallback naming the status.
+ * A web-api error response: its `detail` (FastAPI's; what went wrong, for people) or a fallback naming the status,
+ * and its `details` when it has them (the underlying error, which the page shows on request).
  * @param {Response} response
- * @returns {Promise<string>}
+ * @returns {Promise<{ message: string, details?: string }>}
  */
-export async function errorDetail(response) {
+export async function readError(response) {
+  const fallback = `Request failed (${response.status})`;
   try {
     const body = await response.clone().json();
-    if (typeof body?.detail === 'string') return body.detail;
+    const details = typeof body?.details === 'string' && body.details ? body.details : undefined;
+    if (typeof body?.detail === 'string') return { message: body.detail, details };
     if (Array.isArray(body?.detail) && body.detail.length) {
-      return body.detail.map((/** @type {{ loc?: unknown[], msg?: string }} */ d) => `${(d.loc ?? []).slice(1).join('.')}: ${d.msg}`).join('; ');
+      const message = body.detail
+        .map((/** @type {{ loc?: unknown[], msg?: string }} */ d) => `${(d.loc ?? []).slice(1).join('.')}: ${d.msg}`)
+        .join('; ');
+      return { message, details };
     }
   } catch {
     // Not JSON
   }
-  return `Request failed (${response.status})`;
+  return { message: fallback };
 }
 
 /**
- * Call the REST API with a JSON body and get the JSON answer; throws an Error with the server's explanation, and
- * the HTTP status as its `status`.
+ * The message of a web-api error response (see readError).
+ * @param {Response} response
+ */
+export async function errorDetail(response) {
+  return (await readError(response)).message;
+}
+
+/**
+ * Call the REST API with a JSON body and get the JSON answer; throws an Error with the server's explanation, the
+ * HTTP status as its `status`, and the underlying error as its `details` when the server gave one.
  * @param {string} path e.g. '/api/users'
  * @param {{ method?: string, body?: unknown, signal?: AbortSignal }} [options]
  */
@@ -100,7 +114,10 @@ export async function apiJson(path, { method = 'GET', body, signal } = {}) {
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!response.ok) throw Object.assign(new Error(await errorDetail(response)), { status: response.status });
+  if (!response.ok) {
+    const { message, details } = await readError(response);
+    throw Object.assign(new Error(message), { status: response.status, details });
+  }
   return response.status === 204 ? null : response.json();
 }
 

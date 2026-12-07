@@ -18,36 +18,52 @@ describe('startAgentRun', () => {
     ]);
   });
 
-  it("reports a refusal with the server's explanation", async () => {
+  it("reports a refusal with the server's explanation and the underlying error", async () => {
     const request = async () => {
-      throw Object.assign(new Error('Agent service unavailable'), { status: 503 });
+      throw Object.assign(new Error("The AI service isn't reachable, so the summarization didn't start."), {
+        status: 503,
+        details: 'ERR_DIRECT_INVOKE: failed to invoke target agents',
+      });
     };
     assert.deepEqual(await startAgentRun('text_summarizer', { object_id: 'abc' }, request), {
       state: 'error',
-      message: 'Agent service unavailable',
+      message: "The AI service isn't reachable, so the summarization didn't start.",
+      details: 'ERR_DIRECT_INVOKE: failed to invoke target agents',
     });
   });
 
-  it('reports a job the agents service answered with success: false as failed', async () => {
+  it('reports a job the agents service answered with success: false as failed, its reason as details', async () => {
     const refused = async () => ({ success: false, error: 'file has no text' });
     assert.deepEqual(await startAgentRun('text_summarizer', { object_id: 'abc' }, refused), {
       state: 'error',
-      message: 'file has no text',
+      message: 'The AI service could not start the summarization.',
+      details: 'file has no text',
     });
     const unexplained = async () => ({ success: false });
-    assert.deepEqual(await startAgentRun('text_summarizer', { object_id: 'abc' }, unexplained), {
+    assert.deepEqual(await startAgentRun('translate', { object_id: 'abc' }, unexplained), {
       state: 'error',
-      message: 'The agents service did not start the job',
+      message: 'The AI service could not start the translation.',
     });
   });
 
-  it('reports a network failure without an explanation as a failed request', async () => {
+  it('explains a request that got no answer, with the browser error as details', async () => {
     const request = async () => {
-      throw new Error('');
+      throw new TypeError('Failed to fetch');
     };
     assert.deepEqual(await startAgentRun('dotnet_analysis', { object_id: 'abc' }, request), {
       state: 'error',
-      message: 'Request failed',
+      message: "Nemesis couldn't be reached, so the .NET analysis didn't start. Check your connection and try again.",
+      details: 'Failed to fetch',
+    });
+  });
+
+  it('names the status of an answer without an explanation', async () => {
+    const request = async () => {
+      throw Object.assign(new Error('Request failed (502)'), { status: 502 });
+    };
+    assert.deepEqual(await startAgentRun('llm_credential_analysis', { object_id: 'abc' }, request), {
+      state: 'error',
+      message: "The credential extraction didn't start: the server answered HTTP 502.",
     });
   });
 });

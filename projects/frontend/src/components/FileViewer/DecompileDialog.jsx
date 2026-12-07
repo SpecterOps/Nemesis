@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import Dialog from '../ui/dialog';
 import { DECOMPILER_OPTIONS_KEY, PREFERRED_DECOMPILER_KEY, initialOptions } from './decompilation.js';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 
 /**
  * @param {string} key
@@ -36,17 +37,19 @@ const rememberedOptions = (name) =>
 const selectClass =
   'w-full text-sm py-1.5 px-2 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary text-gray-900 dark:text-gray-100';
 
+/** Why a request failed: in plain words, and the underlying error. @typedef {{ message: string, details?: string }} Failure */
+
 /**
  * The Decompile dialog: pick a decompiler and its options (each backend lists its own: kuna's effort and output
  * language), and whether to resolve a PE's symbols. Submits through `onSubmit({decompiler, options,
- * resolveSymbols})`, which resolves to an error message or null; the last choices are remembered per decompiler.
+ * resolveSymbols})`, which resolves to a failure ({message, details}) or null; the last choices are remembered per decompiler.
  * @param {{open: boolean, onClose: () => void, fileName: string, format: string,
  *   decompilers: Array<{name: string, display_name: string, available: boolean, version?: string | null,
  *     options?: Array<{name: string, label: string, description?: string | null, default: string,
  *       choices: Array<{value: string, label: string, description?: string | null}>}>}>,
  *   initialDecompiler: string | null,
  *   onSubmit: (request: {decompiler: string, options: Record<string, string>, resolveSymbols: boolean}) =>
- *     Promise<string | null>}} props
+ *     Promise<Failure | null>}} props
  */
 const DecompileDialog = ({ open, onClose, fileName, format, decompilers, initialDecompiler, onSubmit }) => {
   const [selected, setSelected] = useState(initialDecompiler);
@@ -54,7 +57,7 @@ const DecompileDialog = ({ open, onClose, fileName, format, decompilers, initial
   const [options, setOptions] = useState(() => initialOptions(info, selected ? rememberedOptions(selected) : null));
   const [resolveSymbols, setResolveSymbols] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState(/** @type {string | null} */ (null));
+  const [error, setError] = useState(/** @type {Failure | null} */ (null));
 
   /** @param {string} name */
   const choose = (name) => {
@@ -152,7 +155,7 @@ const DecompileDialog = ({ open, onClose, fileName, format, decompilers, initial
           </label>
         )}
 
-        {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+        {error && <ErrorNotice message={error.message} details={error.details} />}
 
         <div className="flex justify-end gap-2 pt-2">
           <button

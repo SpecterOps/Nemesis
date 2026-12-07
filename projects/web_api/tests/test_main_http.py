@@ -211,6 +211,50 @@ class TestAgentRoutes:
             == 503
         )
 
+    @pytest.mark.parametrize(
+        ("answer", "status", "message", "details"),
+        [
+            # Dapr answers for the agents service when it can't reach it
+            (
+                _response(500, json_body={"errorCode": "ERR_DIRECT_INVOKE", "message": "failed to invoke"}),
+                503,
+                "isn't reachable",
+                "ERR_DIRECT_INVOKE",
+            ),
+            (_response(500, text="Traceback: KeyError 'model'"), 502, "ran into an error", "KeyError"),
+            (_response(403, json_body={"detail": "no access"}), 403, "refused to start", "no access"),
+            (
+                _response(json_body={"success": False, "error": "file has no text"}),
+                502,
+                "could not start",
+                "file has no text",
+            ),
+        ],
+    )
+    def test_a_job_that_did_not_start_is_explained_and_logged(
+        self, client, http_mock, monkeypatch, answer, status, message, details
+    ):
+        logger = MagicMock()
+        monkeypatch.setattr(main, "logger", logger)
+        http_mock.return_value = answer
+        response = client.post("/agents/text_summarizer", json={"object_id": "00000000-0000-0000-0000-0000000000ab"})
+        assert response.status_code == status
+        body = response.json()
+        # A sentence for people, naming the job; the agents service's own answer as the details
+        assert message in body["detail"] and "summarization" in body["detail"]
+        assert details in body["details"]
+        logged = logger.error.call_args or logger.warning.call_args
+        assert logged.kwargs["agent"] == "text_summarizer"
+        assert details in str(logged.kwargs.get("body", logged.kwargs.get("error")))
+
+    def test_an_unreachable_agents_service_is_logged_with_its_traceback(self, client, http_mock, monkeypatch):
+        logger = MagicMock()
+        monkeypatch.setattr(main, "logger", logger)
+        http_mock.side_effect = httpx.ConnectError("refused")
+        response = client.post("/agents/translate", json={"object_id": "00000000-0000-0000-0000-0000000000ab"})
+        assert response.json()["details"] == "ConnectError('refused')"
+        logger.exception.assert_called_once()
+
 
 class TestFeatures:
     @pytest.mark.parametrize(("monitoring", "llm"), [("enabled", "disabled"), ("disabled", "enabled"), ("", "")])

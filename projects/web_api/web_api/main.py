@@ -79,6 +79,7 @@ from web_api.connectors.routes import router as connectors_router
 from web_api.container_monitor import get_monitor, start_monitor, stop_monitor
 from web_api.cross_site import CrossSiteRequestBlocker
 from web_api.db import get_db_pool, user_db, user_db_any_project
+from web_api.errors import ServiceError, add_service_error_handler
 from web_api.large_containers import (
     ContainerExtractionError,
     ContainerMetadataError,
@@ -217,6 +218,7 @@ app = FastAPI(
         {"name": "system", "description": "System and health check endpoints"},
     ],
 )
+add_service_error_handler(app)
 setup_tracing(app, "web_api")
 # Refuse requests another site makes a logged-in browser send (see web_api/cross_site.py)
 app.add_middleware(CrossSiteRequestBlocker)
@@ -1229,12 +1231,18 @@ async def list_enrichments():
 async def _decompilers() -> DecompilersResponse:
     """The decompilers the decompiler service offers (Dapr service invocation)."""
     url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/decompiler-service/method/decompilers"
+    unreachable = (
+        "The decompiler service isn't reachable. Try again shortly; if it keeps failing, check that it is running."
+    )
     try:
         response = await _dapr_request("GET", url, timeout=10)
     except UPSTREAM_ERRORS as e:
-        raise HTTPException(status_code=503, detail="Decompiler service unavailable") from e
+        logger.exception("Could not reach the decompiler service")
+        raise ServiceError(503, unreachable, repr(e)) from e
     if response.status_code != 200:
-        raise HTTPException(status_code=503, detail="Decompiler service unavailable")
+        body = response.text[:2000]
+        logger.error("The decompiler service did not list its decompilers", status=response.status_code, body=body)
+        raise ServiceError(503, unreachable, f"HTTP {response.status_code}: {body}")
     return DecompilersResponse.model_validate(response.json())
 
 
@@ -1315,7 +1323,11 @@ async def start_decompilation(request: DecompileRequest = Body(...)) -> Decompil
     except Exception as e:
         logger.exception(message="Could not queue the decompilation", object_id=request.object_id)
         await asyncio.to_thread(_remove_decompilation_placeholder, placeholder.object_id, request)
-        raise HTTPException(status_code=503, detail="Could not queue the decompilation") from e
+        raise ServiceError(
+            503,
+            "The decompilation couldn't be queued: the message broker didn't accept it. Try again shortly.",
+            repr(e),
+        ) from e
 
     logger.info(
         "Decompilation requested",
@@ -2045,6 +2057,89 @@ async def get_agents_spend_data():
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
+# The AI actions on a file, by agent: what the job is called in messages to the user
+AGENT_JOBS = {
+    "text_summarizer": "summarization",
+    "llm_credential_analysis": "credential extraction",
+    "dotnet_analysis": ".NET analysis",
+    "translate": "translation",
+}
+
+
+async def _start_agent_job(agent: str, request: dict) -> dict:
+    """Ask the agents service to start AGENT's background job on the request's file. A failure is logged with the
+    agents service's answer and raised as a ServiceError: what went wrong in plain words, that answer as its details."""
+    job = AGENT_JOBS[agent]
+    await require_request_object(request)
+    object_id = request.get("object_id")
+    try:
+        response = await _agents_request("POST", agent, json_body=request, timeout=10)  # returns once queued
+    except httpx.TimeoutException as e:
+        logger.exception("Timed out starting an AI job", agent=agent, object_id=object_id)
+        raise ServiceError(
+            504,
+            f"The AI service took too long to answer, so the {job} may not have started. Try again shortly.",
+            repr(e),
+        ) from e
+    except UPSTREAM_ERRORS as e:
+        logger.exception("Could not reach the agents service", agent=agent, object_id=object_id)
+        raise ServiceError(503, _agents_unreachable(job), repr(e)) from e
+
+    if response.status_code == 200:
+        try:
+            answer = response.json()
+        except json.JSONDecodeError as e:
+            logger.exception(
+                "The agents service answered with something other than JSON", agent=agent, body=response.text[:2000]
+            )
+            raise ServiceError(
+                502, f"The AI service gave an unreadable answer; the {job} may not have started.", response.text[:2000]
+            ) from e
+        # The agents service answers 200 with {success: false, error} when it could not start the job
+        if isinstance(answer, dict) and answer.get("success") is False:
+            reason = str(answer.get("error") or "no reason given")
+            logger.error("The agents service did not start the job", agent=agent, object_id=object_id, error=reason)
+            raise ServiceError(502, f"The AI service could not start the {job}.", reason)
+        return answer
+
+    body = response.text[:2000]
+    # Dapr answers for the agents service when it can't reach it (not running, restarting)
+    if "ERR_DIRECT_INVOKE" in body:
+        logger.error(
+            "Could not reach the agents service",
+            agent=agent,
+            object_id=object_id,
+            status=response.status_code,
+            body=body,
+        )
+        raise ServiceError(503, _agents_unreachable(job), body)
+    if response.status_code < 500:
+        logger.warning(
+            "The agents service refused the job",
+            agent=agent,
+            object_id=object_id,
+            status=response.status_code,
+            body=body,
+        )
+        raise ServiceError(response.status_code, f"The AI service refused to start the {job}.", body)
+    logger.error(
+        "The agents service failed to start the job",
+        agent=agent,
+        object_id=object_id,
+        status=response.status_code,
+        body=body,
+    )
+    raise ServiceError(
+        502,
+        f"The AI service ran into an error starting the {job}. Try again; if it keeps failing, check its logs.",
+        body,
+    )
+
+
+def _agents_unreachable(job: str) -> str:
+    return f"The AI service isn't reachable, so the {job} didn't start. Try again shortly; if it keeps failing, check that the agents service is running."
+
+
 @app.post(
     "/agents/text_summarizer",
     dependencies=[Depends(require(Permission.AGENTS_RUN)), Depends(require_llm)],
@@ -2054,29 +2149,7 @@ async def get_agents_spend_data():
 )
 async def run_text_summarizer(request: dict = Body(..., description="Request containing object_id")):
     """Trigger text summarization in agents service (returns immediately)."""
-    try:
-        await require_request_object(request)
-
-        response = await _agents_request(
-            "POST", "text_summarizer", json_body=request, timeout=10
-        )  # Returns immediately
-        if response.status_code == 200:
-            return response.json()
-        else:
-            logger.warning(f"Failed to start text summarizer: {response.status_code}")
-            raise HTTPException(status_code=response.status_code, detail=f"Error from agents service: {response.text}")
-
-    except httpx.TimeoutException as e:
-        logger.exception("Timeout starting text summarizer")
-        raise HTTPException(status_code=504, detail="Request to agents service timed out") from e
-    except UPSTREAM_ERRORS as e:
-        logger.exception(message="Error connecting to agents service")
-        raise HTTPException(status_code=503, detail="Agents service unavailable") from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception(message="Error starting text summarizer")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+    return await _start_agent_job("text_summarizer", request)
 
 
 @app.post(
@@ -2088,29 +2161,7 @@ async def run_text_summarizer(request: dict = Body(..., description="Request con
 )
 async def run_llm_credential_analysis(request: dict = Body(..., description="Request containing object_id")):
     """Trigger credential analysis in agents service (returns immediately)."""
-    try:
-        await require_request_object(request)
-
-        response = await _agents_request(
-            "POST", "llm_credential_analysis", json_body=request, timeout=10
-        )  # Returns immediately
-        if response.status_code == 200:
-            return response.json()
-        else:
-            logger.warning(f"Failed to start credential analysis: {response.status_code}")
-            raise HTTPException(status_code=response.status_code, detail=f"Error from agents service: {response.text}")
-
-    except httpx.TimeoutException as e:
-        logger.exception("Timeout starting credential analysis")
-        raise HTTPException(status_code=504, detail="Request to agents service timed out") from e
-    except UPSTREAM_ERRORS as e:
-        logger.exception(message="Error connecting to agents service")
-        raise HTTPException(status_code=503, detail="Agents service unavailable") from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception(message="Error starting credential analysis")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+    return await _start_agent_job("llm_credential_analysis", request)
 
 
 @app.post(
@@ -2122,27 +2173,7 @@ async def run_llm_credential_analysis(request: dict = Body(..., description="Req
 )
 async def run_dotnet_analysis(request: dict = Body(..., description="Request containing object_id")):
     """Trigger .NET assembly analysis in agents service (returns immediately)."""
-    try:
-        await require_request_object(request)
-        response = await _agents_request(
-            "POST", "dotnet_analysis", json_body=request, timeout=10
-        )  # Returns immediately
-        if response.status_code == 200:
-            return response.json()
-        else:
-            logger.warning(f"Failed to start .NET analysis: {response.status_code}")
-            raise HTTPException(status_code=response.status_code, detail=f"Error from agents service: {response.text}")
-    except httpx.TimeoutException as e:
-        logger.exception("Timeout starting .NET analysis")
-        raise HTTPException(status_code=504, detail="Request to agents service timed out") from e
-    except UPSTREAM_ERRORS as e:
-        logger.exception(message="Error connecting to agents service")
-        raise HTTPException(status_code=503, detail="Agents service unavailable") from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception(message="Error starting .NET analysis")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+    return await _start_agent_job("dotnet_analysis", request)
 
 
 @app.post(
@@ -2156,25 +2187,7 @@ async def run_translation(
     request: dict = Body(..., description="Request containing object_id and optional target_language"),
 ):
     """Trigger text translation in agents service (returns immediately)."""
-    try:
-        await require_request_object(request)
-        response = await _agents_request("POST", "translate", json_body=request, timeout=10)  # Returns immediately
-        if response.status_code == 200:
-            return response.json()
-        else:
-            logger.warning(f"Failed to start translation: {response.status_code}")
-            raise HTTPException(status_code=response.status_code, detail=f"Error from agents service: {response.text}")
-    except httpx.TimeoutException as e:
-        logger.exception("Timeout starting translation")
-        raise HTTPException(status_code=504, detail="Request to agents service timed out") from e
-    except UPSTREAM_ERRORS as e:
-        logger.exception(message="Error connecting to agents service")
-        raise HTTPException(status_code=503, detail="Agents service unavailable") from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception(message="Error starting translation")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+    return await _start_agent_job("translate", request)
 
 
 @app.post(
