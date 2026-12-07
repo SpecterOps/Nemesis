@@ -392,6 +392,24 @@ def test_get_file_enrichments_section_is_sizes_and_keys_not_payloads(run):
     assert '"pe","2026-01-01T00:00:00+00:00",1234' in text
 
 
+def test_get_file_enrichments_section_is_capped_with_a_note(run):
+    many = [(f"m{i}", T1, 10, ["a"]) for i in range(files.ENRICHMENT_CAP + 1)]
+    text, executed = run(files.get_file, [*CORE, many], object_id=str(OID), include=["enrichments"])
+    sql, params = executed[-1]
+    assert "LIMIT %(n)s" in sql and params["n"] == files.ENRICHMENT_CAP + 1
+    assert f"enrichments: only the first {files.ENRICHMENT_CAP} modules are listed" in text
+    assert "get_enrichment(" in text and "search_files(enrichment_module=" in text
+    data = re.search(r"## enrichments\n<(untrusted-data-\w+)>\n(.*?)\n</\1>", text, re.S).group(2)
+    assert len(json.loads(data)["rows"]) == files.ENRICHMENT_CAP
+    assert f'"m{files.ENRICHMENT_CAP}"' not in data
+
+
+def test_get_file_enrichments_at_exactly_the_cap_has_no_note(run):
+    exact = [(f"m{i}", T1, 10, ["a"]) for i in range(files.ENRICHMENT_CAP)]
+    text, _ = run(files.get_file, [*CORE, exact], object_id=str(OID), include=["enrichments"])
+    assert "only the first" not in text
+
+
 def test_get_file_transforms_section(run):
     text, executed = run(
         files.get_file,

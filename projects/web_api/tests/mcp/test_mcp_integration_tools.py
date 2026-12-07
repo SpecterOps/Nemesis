@@ -631,6 +631,20 @@ def test_get_file_sections_are_capped(pg, A, monkeypatch):
     assert len(related(pg, A, "sam")[2]) == 1 and len(related(pg, A, "zip")[1]) == 1
 
 
+def test_get_file_enrichments_section_is_capped(pg, A, monkeypatch):
+    """The notes file has two modules: a cap of one lists the first by name and says how to get the rest."""
+    full = pg.ok("a", "get_file", object_id=A.oid("notes"), include=["enrichments"])
+    names = [r[0] for r in json.loads(full.sections["enrichments"])["rows"]]
+    assert names == ["module_one", "module_two"] and not any("enrichments: only" in n for n in full.notes)
+    monkeypatch.setattr(files_tool, "ENRICHMENT_CAP", 1)
+    out = pg.ok("a", "get_file", object_id=A.oid("notes"), include=["enrichments"])
+    assert [r[0] for r in json.loads(out.sections["enrichments"])["rows"]] == ["module_one"]
+    assert any(n.startswith("enrichments: only the first 1 modules") and "get_enrichment" in n for n in out.notes)
+    monkeypatch.setattr(files_tool, "ENRICHMENT_CAP", 2)
+    out = pg.ok("a", "get_file", object_id=A.oid("notes"), include=["enrichments"])
+    assert not any("enrichments: only" in n for n in out.notes)
+
+
 def test_get_file_without_findings_read(pg, A):
     out = pg.ok("a_nofindings", "get_file", object_id=A.oid("notes"), include=["findings"])
     r = record(out)
@@ -1017,10 +1031,11 @@ def test_search_content_query_shape_can_use_the_text_index(pg):
 
 @pytest.mark.xfail(
     strict=True,
-    reason="TOOL BUG (performance): as nemesis_api the text index can't serve search_content's match. The `@@` "
-    "operator (ts_match_vq) is not LEAKPROOF, so under row-level security Postgres must apply the policy's "
-    "quals before it and can't use idx_plaintext_content_vector: even with every other path disabled it picks a "
-    "(disabled) scan of every visible chunk, filtered by the match.",
+    reason="KNOWN LIMITATION (database design, not fixed here; see 'Text matches run without their index' in "
+    "docs/mcp.md): as nemesis_api the text index can't serve search_content's match. `@@` (ts_match_vq) is not "
+    "LEAKPROOF, so with row-level security on plaintext_content Postgres will not use an index for it and evaluates "
+    "it per visible chunk, after the policy's EXISTS. The same holds for jsonb `@>` (search_files hash) and ILIKE "
+    "against the trigram index. Expected to pass once the operators are leakproof or the database design changes.",
 )
 def test_search_content_query_can_use_the_text_index_as_nemesis_api(pg):
     """The tool's query as it runs: nemesis_api, the caller named, read-only."""

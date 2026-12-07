@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_helpers import Tokens, build_app, call, headers, text_of, tool_names
 from psycopg import errors
+from psycopg.pq import TransactionStatus
 from psycopg_pool import PoolTimeout
 from web_api.mcp import db as mcp_db
 from web_api.mcp import policy
@@ -111,15 +112,44 @@ def test_the_tool_is_not_registered_while_switched_off(monkeypatch):
 
 
 class Conn:
-    def __init__(self, cursor=None):
+    """A connection that logs what happens to it, in order, in `events` (each SQL text, "rollback", "autocommit=...",
+    "close"). FAIL_ON is a SQL text whose execution raises."""
+
+    def __init__(self, cursor=None, in_transaction=True, fail_on=None):
         self.cursor_obj = cursor or Cursor()
         self.rolled_back = 0
+        self.events = []
+        self.fail_on = fail_on
+        self.closed = False
+        self._status = TransactionStatus.INTRANS if in_transaction else TransactionStatus.INERROR
+        self.pgconn = self
+        self._autocommit = False
+        self.cursor_obj.log = self.events
+
+    @property
+    def transaction_status(self):
+        return self._status
+
+    @property
+    def autocommit(self):
+        return self._autocommit
+
+    @autocommit.setter
+    def autocommit(self, value):
+        self._autocommit = value
+        self.events.append(f"autocommit={value}")
 
     def cursor(self):
+        self.cursor_obj.fail_on = self.fail_on
         return self.cursor_obj
 
     def rollback(self):
         self.rolled_back += 1
+        self.events.append("rollback")
+
+    def close(self):
+        self.closed = True
+        self.events.append("close")
 
 
 class Cursor:
@@ -140,6 +170,9 @@ class Cursor:
 
     def execute(self, query, params=None):
         self.executed.append((query, params))
+        getattr(self, "log", []).append(query)
+        if query == getattr(self, "fail_on", None):
+            raise psycopg.OperationalError("boom")
 
     def stream(self, query, params=None):
         self.streamed.append((query, params))
@@ -179,14 +212,54 @@ def test_each_call_is_read_only_time_limited_and_rolled_back(monkeypatch):
     monkeypatch.setattr(mcp_db, "_get_sql_pool", lambda: pool)
     with mcp_db.sql_connection(1234) as conn:
         assert conn is pool.conn
-    ((query, params),) = pool.conn.cursor_obj.executed
+    (query, params), *cleanup = pool.conn.cursor_obj.executed
+    assert [q for q, _ in cleanup] == ["DEALLOCATE ALL", "DISCARD ALL"]
     assert query == (
         "SELECT set_config('transaction_read_only', 'on', true), set_config('statement_timeout', %s, true), "
         "set_config('lock_timeout', %s, true), set_config('idle_in_transaction_session_timeout', %s, true), "
         "set_config('search_path', %s, true)"
     )
     assert params == ("1234", "2000", "60000", "public")
-    assert pool.conn.rolled_back == 1 and pool.returned == [pool.conn]
+    assert pool.conn.rolled_back == 1 and pool.returned == [pool.conn] and not pool.conn.closed
+
+
+def test_the_cleanup_runs_in_this_order_and_autocommit_is_restored(monkeypatch):
+    # DEALLOCATE ALL inside the call's transaction, the rollback, then DISCARD ALL outside any transaction block
+    pool = Pool()
+    monkeypatch.setattr(mcp_db, "_get_sql_pool", lambda: pool)
+    with mcp_db.sql_connection(1000):
+        pool.conn.events.clear()
+    assert pool.conn.events == ["DEALLOCATE ALL", "rollback", "autocommit=True", "DISCARD ALL", "autocommit=False"]
+    assert pool.conn.autocommit is False and pool.returned == [pool.conn]
+
+
+def test_an_aborted_transaction_skips_the_deallocate_and_is_still_discarded(monkeypatch):
+    pool = Pool(Conn(in_transaction=False))  # INERROR: nothing can run until the rollback
+    monkeypatch.setattr(mcp_db, "_get_sql_pool", lambda: pool)
+    with mcp_db.sql_connection(1000):
+        pool.conn.events.clear()
+    assert pool.conn.events == ["rollback", "autocommit=True", "DISCARD ALL", "autocommit=False"]
+
+
+@pytest.mark.parametrize("failing", ["DEALLOCATE ALL", "DISCARD ALL"])
+def test_a_connection_that_cannot_be_cleaned_is_closed_before_it_goes_back(monkeypatch, failing):
+    pool = Pool(Conn(fail_on=failing))
+    monkeypatch.setattr(mcp_db, "_get_sql_pool", lambda: pool)
+    with mcp_db.sql_connection(1000):
+        pass
+    assert pool.conn.closed  # psycopg_pool discards a closed connection and opens a new one
+    assert pool.conn.autocommit is False
+    assert pool.returned == [pool.conn]
+    assert pool.conn.events.index("close") > pool.conn.events.index(failing)
+
+
+def test_a_failing_rollback_also_closes_the_connection(monkeypatch):
+    pool = Pool()
+    pool.conn.rollback = lambda: (_ for _ in ()).throw(psycopg.OperationalError("gone"))
+    monkeypatch.setattr(mcp_db, "_get_sql_pool", lambda: pool)
+    with mcp_db.sql_connection(1000):
+        pass
+    assert pool.conn.closed and "DISCARD ALL" not in pool.conn.events
 
 
 def test_a_failing_statement_still_rolls_back_and_returns_the_connection(monkeypatch):

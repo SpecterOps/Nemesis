@@ -180,20 +180,11 @@ def test_session_state_does_not_carry_over(pg):
 
 
 @needs_sql_role
-@pytest.mark.xfail(
-    strict=True,
-    reason="TOOL BUG: a PREPAREd statement outlives the call. PREPARE is not undone by the rollback that "
-    "db.sql_connection relies on, so the pooled mcp_readonly connection keeps it and the next call (any caller's) "
-    "can EXECUTE it, or fails to PREPARE the same name. The tool's own note ('Nothing it changed lasts: every call "
-    "is rolled back') and db.sql_connection's docstring say otherwise; a DEALLOCATE ALL (or DISCARD ALL) when the "
-    "connection is returned would end it.",
-)
 def test_a_prepared_statement_does_not_carry_over(pg):
     assert not sql(pg, "PREPARE mcpit_p AS SELECT 42").error
-    try:
-        assert one(pg, "SELECT count(*) FROM pg_prepared_statements") == [0]
-    finally:
-        sql(pg, "DEALLOCATE mcpit_p")  # (does nothing once the bug is fixed: a separate call)
+    assert one(pg, "SELECT count(*) FROM pg_prepared_statements") == [0]
+    assert not sql(pg, "PREPARE mcpit_p AS SELECT 42").error  # the name is free again
+    assert one(pg, "SELECT count(*) FROM pg_prepared_statements") == [0]
 
 
 @needs_sql_role

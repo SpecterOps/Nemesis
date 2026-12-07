@@ -39,12 +39,16 @@ from uuid import UUID
 
 from common.auth.scoped import scoped_connection_str
 from common.db import get_postgres_connection_str
+from common.logger import get_logger
+from psycopg.pq import TransactionStatus
 from psycopg_pool import ConnectionPool, PoolTimeout
 from web_api.db import user_db
 from web_api.mcp.filters import DEFAULT_LIMIT, MAX_LIMIT, Where, choose, choose_one, no_percent
 from web_api.settings import get_settings
 
 from mcp.server.mcpserver.exceptions import ToolError
+
+logger = get_logger(__name__)
 
 # How long one statement of a read tool may run. Well under the 60 s request timeout web_api applies to /mcp.
 READ_STATEMENT_TIMEOUT_MS = 10_000
@@ -105,8 +109,9 @@ def _get_sql_pool() -> ConnectionPool:
 def sql_connection(statement_timeout_ms: int) -> Generator[Any]:
     """One read-only transaction as mcp_readonly, each statement limited to STATEMENT_TIMEOUT_MS, always rolled back.
 
-    For run_readonly_sql only. Nothing a statement does in it outlasts it: SET, set_config and LISTEN end with the
-    rollback."""
+    For run_readonly_sql only. Nothing a statement does in it outlasts it: SET and set_config end with the rollback,
+    and DISCARD ALL then drops what a rollback leaves (PREPAREd statements, LISTEN, session settings made after a
+    COMMIT). A connection that cannot be cleaned is closed, not returned to the pool."""
     if isinstance(statement_timeout_ms, bool) or not isinstance(statement_timeout_ms, int) or statement_timeout_ms < 1:
         # 0 would mean "no limit" to Postgres
         raise ValueError(f"statement_timeout_ms must be a positive integer, not {statement_timeout_ms!r}")
@@ -128,11 +133,33 @@ def sql_connection(statement_timeout_ms: int) -> Generator[Any]:
             )
         yield conn
     finally:
+        _clean_and_return(pool, conn)
+
+
+def _clean_and_return(pool: ConnectionPool, conn: Any) -> None:
+    """Roll back, clear the session (DISCARD ALL, which cannot run inside a transaction block: so with autocommit on
+    for that one statement), and give CONN back to POOL. Any failure closes CONN instead: the pool discards a
+    closed connection and opens a new one, and nothing a caller left behind is ever served to the next."""
+    try:
+        if conn.pgconn.transaction_status == TransactionStatus.INTRANS:
+            # Inside the call's own transaction, so behind pgbouncer's transaction pooling it reaches the same server
+            # connection as the call did; a PREPARE would otherwise stay on that one
+            with conn.cursor() as cur:
+                cur.execute("DEALLOCATE ALL")
+        conn.rollback()
+        conn.autocommit = True
         try:
-            conn.rollback()
-        except Exception:  # noqa: BLE001, S110 - a broken connection, which putconn discards
+            with conn.cursor() as cur:
+                cur.execute("DISCARD ALL")
+        finally:
+            conn.autocommit = False
+    except Exception:  # noqa: BLE001 - whatever went wrong, this connection is not reused
+        logger.warning("run_readonly_sql: could not clean a connection; closing it")
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001, S110 - already broken
             pass
-        pool.putconn(conn)
+    pool.putconn(conn)
 
 
 # --- Row caps and paging -----------------------------------------------------------------------------------------

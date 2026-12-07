@@ -235,6 +235,7 @@ INCLUDE = ("enrichments", "transforms", "findings", "related")
 DETAILS = ("summary", "full")
 SECTION_CAP = 50  # rows of the findings, children and links sections
 TRANSFORM_CAP = 100
+ENRICHMENT_CAP = 100  # modules listed in the enrichments section
 FILE_COLUMNS = (
     "object_id, path, file_name, source, project, agent_id, extension, size, mime_type, magic_type, is_plaintext, "
     "is_container, originating_object_id, nesting_level, timestamp, file_creation_time, file_access_time, "
@@ -317,13 +318,20 @@ async def get_file(
                         "SELECT module_name, created_at, length(result_data::text), CASE WHEN "
                         "jsonb_typeof(result_data) = 'object' THEN (SELECT array_agg(k) FROM "
                         "(SELECT jsonb_object_keys(result_data) AS k LIMIT 20) s) END "
-                        "FROM enrichments WHERE object_id = %(oid)s ORDER BY module_name",
-                        {"oid": oid},
+                        "FROM enrichments WHERE object_id = %(oid)s ORDER BY module_name LIMIT %(n)s",
+                        {"oid": oid, "n": ENRICHMENT_CAP + 1},
                     )
+                    rows, more = _capped(cur.fetchall(), ENRICHMENT_CAP)
+                    if more:
+                        notes.append(
+                            f"enrichments: only the first {ENRICHMENT_CAP} modules are listed; "
+                            "get_enrichment(object_id=…, module_name=…) reads any one, and "
+                            "search_files(enrichment_module=…) finds files by module."
+                        )
                     sections.append(
                         Section(
                             "enrichments",
-                            _table(["module_name", "created_at", "size", "keys"], cur.fetchall()),
+                            _table(["module_name", "created_at", "size", "keys"], rows),
                             hint="get_enrichment(object_id=…, module_name=…) returns a module's result",
                         )
                     )

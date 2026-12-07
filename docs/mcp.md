@@ -121,6 +121,7 @@ These rules hold for every tool unless a tool says otherwise.
 - **Output size.** Each response is capped at about 20,000 characters (`MCP_OUTPUT_CHAR_BUDGET`). If a page of rows does not fit, rows are dropped from its end, a note says so, and `next_cursor` continues after the last row shown. Text from a single long field is cut with a marker that says how to fetch the rest.
 - **Cell cuts.** One value in a row is cut at 300 characters (`…[+N chars]`); snippets from `search_content` at 600, the SQL tool's cells at 1,000, the fields of `get_finding` at 1,000 (the finding's own fields) or 1,500 (triage history).
 - **Statement time limit.** Every database statement of a read tool runs in a read-only transaction and is stopped after 10 seconds, which is not configurable. A search that is too expensive fails with a timeout error: narrow the filters.
+- **Text matches run without their index.** Row-level security hides other projects' rows by adding the policy's conditions to every query, and PostgreSQL will not use an index for a caller's condition whose operator is not marked leakproof (it could raise an error that reveals a hidden row) when a policy condition applies to the same table. The operators behind `search_content`'s word match (`@@`), the `hash` filter of `search_files` (jsonb `@>`) and the case-insensitive *contains* filters on `path` (`ILIKE`) are not marked leakproof, so each is evaluated on every row the caller can see rather than through its text-search, JSON or trigram index. Results are correct; the cost grows with the amount of data the caller can see. In particular, a `search_content` query reads the text of every file the caller can see, and on a large deployment it can reach the 10 second limit. The REST API's searches, which run as the same database role, have the same property. This has not been measured at production scale; in a test database of 300,000 one-chunk files the `search_content` query took about 0.6 to 0.9 seconds with row-level security and a few milliseconds without it. Narrowing with `project`, `source` or time filters does not remove the cost.
 - **Text filters.** `source`, `path` and the other text filters are *contains* matches, case-insensitive, and `%`, `_` and `\` in your text mean themselves (no wildcards). `project` and `agent_id` are exact matches. Blank text counts as not given. A time without a zone is read as UTC, and `start_time` after `end_time` is an error.
 - **Time filters** mean different things per tool; see the table below.
 - **Not found.** An ID that does not exist and an ID in a project you cannot see give the same `not found` error, and the message does not repeat the ID.
@@ -207,6 +208,7 @@ Parameters: `query`, the seven shared filters, `group_by`, `limit`, `cursor`. Qu
 - Each row has the file, `chunk_number`, a character `offset` for `read_file`, and a snippet with matches in `«»`.
 - Text extracted from a PDF or Office file is indexed under a derived file; such hits also give `original_object_id` and `original_path` for the real document.
 - Only files that have indexed text are searched.
+- **Speed.** The word match is evaluated per visible chunk, not through the text-search index, so on a large deployment a search reads the text of every file the caller can see and can hit the 10 second limit. See [Shared behaviour](#shared-behaviour) ("Text matches run without their index").
 
 ### `search_findings`
 
@@ -240,7 +242,7 @@ Parameters: `kind` (required), `project`, `source`, `agent_id`, `start_time`, `e
 
 Parameters: `object_id`, `include` (any of `enrichments`, `transforms`, `findings`, `related`), `detail` (`summary`, or `full` to add `security_info`). The core record has hashes, times, tags, the names of its enrichment modules, a transform count and, with `findings:Read`, finding counts by category and triage state.
 
-- `enrichments`: each module's name, time, result size in characters and its first 20 top-level keys; never the result itself (use `get_enrichment`). Not capped by count.
+- `enrichments`: each module's name, time, result size in characters and its first 20 top-level keys; never the result itself (use `get_enrichment`). Up to 100 modules, with a note when cut that points to `get_enrichment` (one module's result) and `search_files(enrichment_module=…)`.
 - `transforms`: up to 100, with a note when cut. Metadata cells are cut at 300 characters.
 - `findings`: up to 50, worst first, with the same columns as `search_findings` rows; a note points to `search_findings(object_id=…)` for the rest.
 - `related`: the parent container, up to 50 children and up to 50 links (files this one requires or is required by, matched by exact path, source and project, with whether the other file was collected), each with a note when cut.
@@ -284,7 +286,7 @@ Parameters: `object_id` (a file's `object_id`, or a `transform_object_id` of a f
 
 - One statement per call (`SELECT`, `WITH`, `EXPLAIN` or `SHOW`; a single trailing semicolon is dropped). Two statements are refused. The statement is at most 20,000 characters.
 - `limit` is the most rows to return: 100 by default, at most 1,000. Rows beyond it are not read, and a note says the result was truncated. One value in a row is cut at 1,000 characters, and the whole result is held to the output size cap.
-- Each call runs in its own read-only transaction that is always rolled back, so nothing a statement does lasts.
+- Each call runs in its own read-only transaction that is always rolled back, and the connection's session is then cleared (`DISCARD ALL`: a `PREPARE`, `LISTEN` or session setting does not reach the next call); a connection that cannot be cleared is closed, not reused.
 - A statement is cancelled after `MCP_SQL_TIMEOUT_MS` (15 seconds by default, 100 to 55,000). The role also has a 2-second lock timeout, a 1 GB limit on temporary files, and at most 20 connections; each web-api replica runs at most 2 statements at once, and a third call waits up to 5 seconds, then is told the tool is busy.
 - The database's own error messages are shown inside the data block, because they can quote values.
 
