@@ -69,6 +69,20 @@ uv run --with requests python smoke_test.py
 their groups, and that access tokens are for `nemesis-api` while ID tokens are for `nemesis`. To look at a user's
 tokens yourself: `uv run --with requests python dev_token.py dev-manager --claims`.
 
+### Creating the accounts without a browser
+
+Nemesis creates a user's account at their first single sign-on, so after a database reset none of the development
+users has one. To create them all without a browser (development only, for the throwaway users above):
+
+```bash
+uv run --no-project --with requests python dev_signin.py            # or name users: dev_signin.py dev-admin
+```
+
+It walks the same redirects a browser does (Nemesis' sign-in start, Keycloak's login form, Nemesis' callback), then
+checks each account with `/api/auth/me` and prints one line per user with the role and permission count, or the step
+that failed. It exits non-zero if any user failed. `dev-outsider` is expected to show "no role". Certificate
+verification is off for `https://localhost:7443` only.
+
 ### 2. Signing in
 
 1. Open `https://localhost:7443/`. The sign-in page offers "Sign in with Keycloak (dev)" next to the password form.
