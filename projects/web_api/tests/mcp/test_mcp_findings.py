@@ -449,3 +449,61 @@ def test_a_not_found_finding_is_an_error_result_over_http(client, tokens, monkey
         client.post("/mcp", json=call("get_finding", {"finding_id": 0}), headers=headers(tokens.issue(READER)))
     )
     assert error
+
+
+# --- data_contains (the credential-findings-by-host question) ------------------------------------------------------
+
+
+def test_data_contains_is_a_case_insensitive_text_match_on_the_data_as_a_parameter(monkeypatch):
+    _, cur = search(monkeypatch, [[], [(0,)]], data_contains="Srv_01.corp%", category=["credential"])
+    sql, params = cur.executed[0]
+    assert "f.data::text ILIKE %(p1)s ESCAPE" in sql and "f.category = ANY(%(p0)s)" in sql
+    assert params["p1"] == "%Srv\\_01.corp\\%%"  # wildcards in the text are literal
+    assert "Srv" not in sql and "%" not in re.sub(r"%\(\w+\)s", "", sql)
+    assert cur.executed[1][1]["p1"] == params["p1"]  # the count uses the same condition
+
+
+def test_data_contains_cannot_inject_sql(monkeypatch):
+    _, cur = search(monkeypatch, [[], [(0,)]], data_contains="'; DROP TABLE findings; --")
+    for sql, _ in cur.executed:
+        assert "DROP" not in sql
+
+
+def test_blank_data_contains_is_not_a_filter(monkeypatch):
+    _, cur = search(monkeypatch, [[], [(0,)]], data_contains="   ")
+    assert "ILIKE" not in cur.executed[0][0]
+
+
+def test_data_contains_works_with_group_by(monkeypatch):
+    _, cur = search(monkeypatch, [[("credential", 2)]], data_contains="dc01", group_by=["category"])
+    assert "f.data::text ILIKE" in cur.executed[0][0] and "GROUP BY 1" in cur.executed[0][0]
+
+
+def test_a_cursor_is_bound_to_data_contains(monkeypatch):
+    text, _ = search(monkeypatch, [[row(2), row(1)], [(5,)]], limit=1, data_contains="dc01")
+    cursor = re.search(r"next_cursor: (\S+)", text).group(1)
+    _, cur = search(monkeypatch, [[], [(0,)]], limit=1, data_contains="dc01", cursor=cursor)
+    assert "(COALESCE(f.created_at" in cur.executed[0][0]
+    for other in ("dc02", None):
+        cur = fake_db(monkeypatch, [])
+        with pytest.raises(ToolError, match="Invalid cursor"):
+            asyncio.run(findings.search_findings(limit=1, data_contains=other, cursor=cursor))
+        assert cur.executed == []
+
+
+def test_data_contains_has_a_length_limit_in_the_definition():
+    import inspect
+
+    annotation = inspect.signature(findings.search_findings).parameters["data_contains"].annotation
+    assert "slow" in str(annotation) and "500" in str(annotation)
+
+
+# --- empty results -------------------------------------------------------------------------------------------------
+
+
+def test_no_findings_is_an_empty_result_not_an_error(monkeypatch):
+    text, cur = search(monkeypatch, [[], [(0,)]], category=["credential"])
+    assert "total_count: 0" in text and "returned: 0" in text and "next_cursor" not in text
+    assert json.loads(body(text))["rows"] == []
+    text, cur = search(monkeypatch, [[]], group_by=["category"])
+    assert '"columns":["category","count"]' in text and "More groups" not in text

@@ -106,7 +106,9 @@ def _cookie_conditions(where: Where, p: Params) -> None:
     if p.browser:
         _contains(where, "c.browser", p.browser)
     if p.name:
-        where.equals("c.name", p.name)
+        _contains(where, "c.name", p.name)
+    if p.decrypted_only:
+        where.add("c.is_decrypted IS TRUE")
     if p.not_expired:
         where.add("(c.expires_utc IS NULL OR c.expires_utc > now())")
 
@@ -183,10 +185,10 @@ KINDS: dict[str, KindHandler] = {
         groups={**_groups("c"), "host_key": "c.host_key"},
         alias="c",
         add_conditions=_cookie_conditions,
-        kind_filters=frozenset({"name", "not_expired"}),
+        kind_filters=frozenset({"decrypted_only", "name", "not_expired"}),
     ),
 }
-KIND_FILTERS = {"decrypted_only": "browser_logins", "name": "browser_cookies", "not_expired": "browser_cookies"}
+KIND_FILTERS = {"name": "browser_cookies", "not_expired": "browser_cookies"}  # applies to one kind only
 
 
 def _check_against_reference() -> None:
@@ -228,8 +230,8 @@ async def search_extracted_data(
     url_or_host: Annotated[str | None, Field(description="URL or host contains this.", max_length=1000)] = None,
     username: Annotated[str | None, Field(description="User contains this.", max_length=_TEXT)] = None,
     browser: Annotated[str | None, Field(description="Browser contains this.", max_length=_TEXT)] = None,
-    decrypted_only: Annotated[bool, Field(description="browser_logins: decrypted only.")] = False,
-    name: Annotated[str | None, Field(description="browser_cookies: exact name.", max_length=_TEXT)] = None,
+    decrypted_only: Annotated[bool, Field(description="Decrypted only (logins, cookies).")] = False,
+    name: Annotated[str | None, Field(description="browser_cookies: name contains.", max_length=_TEXT)] = None,
     not_expired: Annotated[bool, Field(description="browser_cookies: unexpired only.")] = False,
     group_by: GroupBy = None,
     sort: Sort = None,

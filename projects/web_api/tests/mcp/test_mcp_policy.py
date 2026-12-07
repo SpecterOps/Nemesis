@@ -96,8 +96,8 @@ def test_the_server_registers_exactly_the_phase_1_tools_from_the_table():
 # --- the registration helper --------------------------------------------------------------------------------
 
 
-def fresh() -> NemesisMcp:
-    return NemesisMcp(nemesis_url=NEMESIS_URL, resolve=resolver())
+def fresh(*, write_tools: bool = True) -> NemesisMcp:
+    return NemesisMcp(nemesis_url=NEMESIS_URL, resolve=resolver(), enable_write_tools=write_tools)
 
 
 async def get_reference() -> str:

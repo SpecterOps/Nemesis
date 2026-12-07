@@ -124,6 +124,16 @@ class McpSettings(ServiceSettings):
     mcp_enable_sql_tool: bool = True
     mcp_sql_timeout_ms: Annotated[int, Field(ge=100, le=55_000)] = 15_000
     mcp_db_password: str = ""
+    # Write tools exist only while this is on (none exist yet; the switch is read once, when the server is built).
+    mcp_enable_write_tools: bool = False
+    # The most characters one tool result holds (long text is cut with a marker that says how to read the rest)
+    # (never under 1000: a smaller value counts as 1000)
+    mcp_output_char_budget: int = 20_000
+
+    @field_validator("mcp_output_char_budget")
+    @classmethod
+    def _budget_minimum(cls, value: int) -> int:
+        return max(value, 1_000)
 
 
 class Settings(

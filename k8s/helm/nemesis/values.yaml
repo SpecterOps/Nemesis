@@ -564,6 +564,10 @@ webApi:
     # milliseconds (100 to 55000)
     mcpEnableSqlTool: "true"
     mcpSqlTimeoutMs: "15000"
+    # Whether the MCP server has write tools (none exist yet), and the most characters one tool result holds (1000 or
+    # more)
+    mcpEnableWriteTools: "false"
+    mcpOutputCharBudget: "20000"
   resources:
     requests:
       cpu: 100m

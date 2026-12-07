@@ -64,6 +64,10 @@ spec:
               value: {{ .Values.webApi.env.mcpEnableSqlTool | quote }}
             - name: MCP_SQL_TIMEOUT_MS
               value: {{ .Values.webApi.env.mcpSqlTimeoutMs | quote }}
+            - name: MCP_ENABLE_WRITE_TOOLS
+              value: {{ .Values.webApi.env.mcpEnableWriteTools | quote }}
+            - name: MCP_OUTPUT_CHAR_BUDGET
+              value: {{ .Values.webApi.env.mcpOutputCharBudget | quote }}
             - name: MCP_DB_PASSWORD
               valueFrom:
                 secretKeyRef:

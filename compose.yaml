@@ -95,6 +95,9 @@ services:
       # the database role it runs as
       - MCP_ENABLE_SQL_TOOL=${MCP_ENABLE_SQL_TOOL:?MCP_ENABLE_SQL_TOOL must be set}
       - MCP_SQL_TIMEOUT_MS=${MCP_SQL_TIMEOUT_MS:?MCP_SQL_TIMEOUT_MS must be set}
+      # Whether the MCP server has write tools, and the most characters one tool result holds
+      - MCP_ENABLE_WRITE_TOOLS=${MCP_ENABLE_WRITE_TOOLS:?MCP_ENABLE_WRITE_TOOLS must be set}
+      - MCP_OUTPUT_CHAR_BUDGET=${MCP_OUTPUT_CHAR_BUDGET:?MCP_OUTPUT_CHAR_BUDGET must be set}
       - MCP_DB_PASSWORD=${MCP_DB_PASSWORD:?MCP_DB_PASSWORD must be set}
       # Connectors (docs/network.md): the key their stored credentials are encrypted with, and the proxy user their
       # OAuth requests leave through (role connectors, EGRESS_PROXY_CONNECTORS_ALLOW)

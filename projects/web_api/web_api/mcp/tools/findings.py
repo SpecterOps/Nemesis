@@ -36,6 +36,7 @@ from web_api.mcp.filters import (
     Where,
     apply_filters,
     choose,
+    contains_pattern,
 )
 from web_api.mcp.formatting import Section, cell, render_groups, render_rows, render_sections
 from web_api.mcp.server import NemesisMcp
@@ -87,6 +88,8 @@ COLUMNS = (
     "created_at",
     "data_excerpt",
 )
+# What get_file(include=["findings"]) runs: the same columns as the search (SELECT), for one file, worst first
+FILE_FINDINGS_SQL = SELECT + " WHERE f.object_id = %(oid)s ORDER BY f.severity DESC, f.finding_id LIMIT %(n)s"
 ORDER = Order(
     {
         "created_at": SortKey("COALESCE(f.created_at, 'epoch'::timestamptz)", "timestamp"),
@@ -154,6 +157,7 @@ async def search_findings(
     triage_automated: Annotated[bool | None, Field(description="Triaged by an agent (or a person).")] = None,
     origin_name: Annotated[str | None, Field(description="Raised by (contains).", max_length=255)] = None,
     finding_name: Annotated[str | None, Field(description="Name contains this text.", max_length=255)] = None,
+    data_contains: Annotated[str | None, Field(description="Data contains this text (slow).", max_length=500)] = None,
     group_by: GroupBy = None,
     sort: Sort = None,
     limit: Limit = DEFAULT_LIMIT,
@@ -192,6 +196,10 @@ async def search_findings(
     name = _text(finding_name)
     if name:
         where.contains("f.finding_name", name)
+    needle = _text(data_contains)
+    if needle:
+        # findings.data is JSONB and no index serves a substring match on its text form: this scans (see docs)
+        where.add("f.data::text ILIKE {} ESCAPE '\\'", contains_pattern(needle))
     groups = choose(group_by, GROUP_COLUMNS, "group_by", max_count=3)
     if groups and cursor:
         raise ToolError("cursor does not apply with group_by; omit it.")
@@ -205,6 +213,7 @@ async def search_findings(
         "triage_automated": triage_automated,
         "origin_name": origin,
         "finding_name": name,
+        "data_contains": needle,
     }
     # Everything above is validated before the connection opens; an invalid value never costs a query
     keyset = None if groups else ORDER.keyset(sort, True, cursor, scope=scope)
@@ -307,7 +316,8 @@ def register(server: NemesisMcp) -> None:
         search_findings,
         description=(
             "Search findings (credentials, hashes, vulnerabilities, YARA matches, PII) by category, severity, "
-            "triage state, origin, name or file. Rows carry a data excerpt; get_finding has the rest. "
+            "triage state, origin, name, file or text in the data (data_contains, e.g. a host name). "
+            "Rows carry a data excerpt; get_finding has the rest. "
             f"category: {', '.join(CATEGORIES)}. triage_value: {', '.join(TRIAGE_VALUES)}. "
             "sort: created_at (default, newest first), severity, finding_name, file_path. "
             f"group_by: {', '.join(GROUP_COLUMNS)}."

@@ -18,6 +18,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_helpers import Tokens, build_app, call, headers, initialize, rpc, text_of, tool_names
 from web_api.mcp.caller import Caller
 from web_api.mcp.tools import files
+from web_api.mcp.tools import findings as findings_tool
 
 OID = UUID("00000000-0000-0000-0000-0000000000f1")
 OID2 = UUID("00000000-0000-0000-0000-0000000000f2")
@@ -318,6 +319,7 @@ def test_file_derived_text_is_only_inside_the_block(run):
 # --- get_file ----------------------------------------------------------------------------------------------------
 
 
+FINDING_ROW = (7, "Password", "credential", 8, "/c/a.txt", OID, "host1", "mod", "true_positive", False, T1, '[{"a":1}]')
 CORE = [[file_row()], [("pe",), ("strings",)], [(3,)], [("credential", "untriaged", 2)]]
 
 
@@ -366,18 +368,16 @@ def test_get_file_without_findings_read_omits_findings_with_a_note(run):
 
 
 def test_get_file_findings_section_with_permission(run):
-    results = [
-        *CORE,
-        [(7, "Password", "credential", 8, "mod", "true_positive", T1)],
-    ]
+    results = [*CORE, [FINDING_ROW]]
     text, executed = run(files.get_file, results, object_id=str(OID), include=["findings"])
     sql, params = executed[-1]
-    assert "FROM findings WHERE object_id = %(oid)s ORDER BY severity DESC, finding_id" in sql and params["n"] == 51
+    assert sql == findings_tool.FILE_FINDINGS_SQL and params == {"oid": OID, "n": 51}
+    assert "WHERE f.object_id = %(oid)s ORDER BY f.severity DESC, f.finding_id LIMIT %(n)s" in sql
     assert "## findings" in text and '"Password"' in text
 
 
 def test_get_file_findings_section_cap_note(run):
-    many = [(i, "f", "misc", 1, "m", None, T1) for i in range(51)]
+    many = [(i, "f", *FINDING_ROW[2:]) for i in range(51)]
     text, _ = run(files.get_file, [*CORE, many], object_id=str(OID), include=["findings"])
     assert "only the first 50 are listed" in text and "search_findings(object_id=" in text
     assert text.count('"f"') == 50
@@ -551,3 +551,86 @@ def test_definitions_are_small_and_have_no_output_schema(tokens):
     assert all("outputSchema" not in t for t in found)
     assert sizes["search_files"] < 3300 and sizes["get_file"] < 1500 and sizes["get_enrichment"] < 1500
     assert initialize()  # the helper stays imported for the live check below
+
+
+# --- empty results and section caps --------------------------------------------------------------------------------
+
+
+def test_search_files_with_no_match_is_an_empty_result(run):
+    text, _ = run(files.search_files, [[], [(0,)]], file_name="nothing")
+    head, data = parts(text)
+    assert "total_count: 0" in head and "returned: 0" in head and "next_cursor" not in head
+    assert json.loads(data) == {"columns": files.COLUMNS, "rows": []}
+    text, _ = run(files.search_files, [[]], group_by=["source"])
+    assert json.loads(parts(text)[1]) == {"columns": ["source", "count"], "rows": []}
+
+
+def test_search_files_with_enrichment_contains_and_no_rows_runs_no_excerpt_query(run):
+    _, executed = run(files.search_files, [[], [(0,)]], enrichment_module="pe", enrichment_contains="x")
+    assert len(executed) == 2
+
+
+def test_get_file_with_nothing_attached_has_empty_sections(run):
+    results = [[file_row(findings_count=0)], [], [(0,)], [], [], [], [], [], []]
+    text, executed = run(
+        files.get_file, results[:4] + [[], [], [], [], []], object_id=str(OID),
+        include=["enrichments", "transforms", "findings", "related"],
+    )  # fmt: skip
+    record = json.loads(re.search(r"## file\n<(untrusted-data-\w+)>\n(.*?)\n</\1>", text, re.S).group(2))
+    assert record["enrichment_modules"] == [] and record["transform_count"] == 0 and record["findings"] == []
+    for name in ("enrichments", "transforms", "findings"):
+        section = re.search(rf"## {name}\n<(untrusted-data-\w+)>\n(.*?)\n</\1>", text, re.S).group(2)
+        assert json.loads(section)["rows"] == []
+    related = re.search(r"## related\n<(untrusted-data-\w+)>\n(.*?)\n</\1>", text, re.S).group(2)
+    assert "parent: null" in related and '"rows":[\n\n]' in related
+    assert "only the first" not in text
+
+
+def test_get_file_transforms_section_is_capped_with_a_note(run):
+    many = [(i, "t", "m", {}, OID2) for i in range(files.TRANSFORM_CAP + 1)]
+    text, executed = run(files.get_file, [*CORE, many], object_id=str(OID), include=["transforms"])
+    assert executed[-1][1]["n"] == files.TRANSFORM_CAP + 1
+    assert f"transforms: only the first {files.TRANSFORM_CAP} are listed" in text
+    data = re.search(r"## transforms\n<(untrusted-data-\w+)>\n(.*?)\n</\1>", text, re.S).group(2)
+    assert len(json.loads(data)["rows"]) == files.TRANSFORM_CAP
+
+
+def related_results(children, links):
+    return [[file_row()], [("pe",)], [(0,)], [], children, links]
+
+
+def test_get_file_related_children_are_capped_with_a_note(run):
+    many = [(OID2, f"/c/a.txt/{i}", 1) for i in range(files.SECTION_CAP + 1)]
+    text, executed = run(files.get_file, related_results(many, []), object_id=str(OID), include=["related"])
+    assert executed[-2][1]["n"] == files.SECTION_CAP + 1
+    assert f"related: only the first {files.SECTION_CAP} children are listed" in text
+    assert text.count("/c/a.txt/") == files.SECTION_CAP and "links are listed" not in text
+
+
+def test_get_file_related_links_are_capped_with_a_note(run):
+    many = [("requires", "import", f"/c/dep{i}.dll", True) for i in range(files.SECTION_CAP + 1)]
+    text, executed = run(files.get_file, related_results([], many), object_id=str(OID), include=["related"])
+    assert executed[-1][1]["n"] == files.SECTION_CAP + 1
+    assert f"related: only the first {files.SECTION_CAP} links are listed" in text
+    assert text.count("/c/dep") == files.SECTION_CAP and "children are listed" not in text
+
+
+# --- the findings section is the search_findings row ---------------------------------------------------------------
+
+
+def test_the_findings_section_has_the_search_findings_columns_by_construction(run):
+    from web_api.mcp.tools import findings as findings_tool
+
+    text, executed = run(files.get_file, [*CORE, [FINDING_ROW]], object_id=str(OID), include=["findings"])
+    # the same column list, from the same SQL text the search uses
+    assert executed[-1][0].startswith(findings_tool.SELECT)
+    assert len(findings_tool.COLUMNS) == len(FINDING_ROW)
+    data = re.search(r"## findings\n<(untrusted-data-\w+)>\n(.*?)\n</\1>", text, re.S).group(2)
+    assert json.loads(data)["columns"] == list(findings_tool.COLUMNS)
+    # ... and the row renders as the search renders it
+    from web_api.mcp.formatting import render_rows
+
+    searched = render_rows(findings_tool.COLUMNS, [FINDING_ROW])
+    searched_body = re.search(r"<(untrusted-data-\w+)>\n(.*?)\n</\1>", searched, re.S).group(2)
+    assert json.loads(data) == json.loads(searched_body)
+    assert findings_tool.FILE_FINDINGS_SQL.startswith(findings_tool.SELECT)

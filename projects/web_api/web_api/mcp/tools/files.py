@@ -41,6 +41,7 @@ from web_api.mcp.filters import (
 )
 from web_api.mcp.formatting import Section, cell, output_budget, render, render_groups, render_rows, render_sections
 from web_api.mcp.server import NemesisMcp
+from web_api.mcp.tools import findings as findings_tool
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -250,7 +251,7 @@ def parse_object_id(object_id: str) -> UUID:
 
 def _table(columns: list[str], rows: list[tuple[Any, ...]]) -> str:
     lines = ",\n".join(json.dumps([cell(v) for v in row], ensure_ascii=False, separators=(",", ":")) for row in rows)
-    return '{"columns":' + json.dumps(columns) + ',"rows":[\n' + lines + "\n]}"
+    return '{"columns":' + json.dumps(columns, separators=(",", ":")) + ',"rows":[\n' + lines + "\n]}"
 
 
 def _json(value: Any) -> str:
@@ -341,11 +342,8 @@ async def get_file(
                         )
                     )
                 elif name == "findings":
-                    cur.execute(
-                        f"SELECT finding_id, finding_name, category, severity, origin_name, {UNTRIAGED}, created_at "
-                        "FROM findings WHERE object_id = %(oid)s ORDER BY severity DESC, finding_id LIMIT %(n)s",
-                        {"oid": oid, "n": SECTION_CAP + 1},
-                    )
+                    cur.execute(findings_tool.FILE_FINDINGS_SQL, {"oid": oid, "n": SECTION_CAP + 1})
+                    # the search_findings row: the same columns from the same SQL text
                     rows, more = _capped(cur.fetchall(), SECTION_CAP)
                     if more:
                         notes.append(
@@ -354,18 +352,7 @@ async def get_file(
                     sections.append(
                         Section(
                             "findings",
-                            _table(
-                                [
-                                    "finding_id",
-                                    "finding_name",
-                                    "category",
-                                    "severity",
-                                    "origin_name",
-                                    "triage_value",
-                                    "created_at",
-                                ],
-                                rows,
-                            ),
+                            _table(list(findings_tool.COLUMNS), rows),
                             hint="search_findings(object_id=…) lists them",
                         )
                     )

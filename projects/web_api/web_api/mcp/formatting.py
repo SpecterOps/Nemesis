@@ -20,14 +20,18 @@ Pure functions: nothing here touches the database.
 """
 
 import json
-import os
 import secrets
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
+
+from common.settings import SettingsError, load_settings
+from web_api.settings import McpSettings
 
 DEFAULT_OUTPUT_CHAR_BUDGET = 20_000  # well under Claude Code's 25k-token default limit on tool responses
 MIN_OUTPUT_CHAR_BUDGET = 1_000
@@ -38,12 +42,42 @@ _WRAPPER_RESERVE = 120  # tags, section titles and the like around a piece of da
 
 
 def output_budget() -> int:
-    """The character budget of one response: MCP_OUTPUT_CHAR_BUDGET, default 20000 (never under 1000)."""
+    """The character budget of one response: MCP_OUTPUT_CHAR_BUDGET (McpSettings), default 20000, never under 1000.
+
+    Read from the environment on each call (a few fields, cheap) rather than from the cached settings: the value is
+    validated at startup like every setting, and a bad one met later falls back to the default."""
     try:
-        value = int(os.environ.get("MCP_OUTPUT_CHAR_BUDGET", DEFAULT_OUTPUT_CHAR_BUDGET))
-    except ValueError:
-        value = DEFAULT_OUTPUT_CHAR_BUDGET
-    return max(value, MIN_OUTPUT_CHAR_BUDGET)
+        return max(load_settings(McpSettings).mcp_output_char_budget, MIN_OUTPUT_CHAR_BUDGET)
+    except SettingsError:
+        return DEFAULT_OUTPUT_CHAR_BUDGET
+
+
+@dataclass
+class CallStats:
+    """What one tool call reports about itself, for the call log: rows shown by render_rows / render_groups."""
+
+    rows: int | None = None
+
+
+_stats: ContextVar[CallStats | None] = ContextVar("nemesis_mcp_call_stats", default=None)
+
+
+@contextmanager
+def track_call() -> Generator[CallStats]:
+    """Collect CallStats for the code run inside. The holder is shared, not copied, by worker threads
+    (asyncio.to_thread copies the context but not the object in it), so rows counted there reach the caller."""
+    stats = CallStats()
+    token = _stats.set(stats)
+    try:
+        yield stats
+    finally:
+        _stats.reset(token)
+
+
+def _count_rows(shown: int) -> None:
+    stats = _stats.get()
+    if stats is not None:
+        stats.rows = (stats.rows or 0) + shown
 
 
 def truncate(text: str, limit: int, hint: str = "") -> tuple[str, int]:
@@ -172,6 +206,7 @@ def render_rows(
     cursor = cursor_for(shown) if more and cursor_for else None
     if more and cursor is None and shown == len(rows) and not notes:
         notes.append("More rows exist than this page returns; narrow the filters.")
+    _count_rows(shown)
     meta = {"total_count": total_count, "returned": shown, "next_cursor": cursor}
     body = '{"columns":' + json.dumps(list(columns), separators=(",", ":")) + ',"rows":[\n' + ",\n".join(lines[:shown])
     return render(meta, body + "\n]}", notes=notes, budget=budget)

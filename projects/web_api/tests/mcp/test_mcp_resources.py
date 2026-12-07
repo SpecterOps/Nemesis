@@ -1,0 +1,126 @@
+"""nemesis://<topic> resources: generated from reference.TOPICS, listed and read per caller, within the budget."""
+
+import pytest
+from auth_helpers import make_principal
+from common.auth.permissions import Permission
+from fastapi.testclient import TestClient
+from mcp_helpers import BASE_URL, Tokens, build_app, headers, result, rpc
+from web_api.mcp import reference, resources
+
+READER = make_principal(Permission.FILES_READ, username="reader")
+NOBODY = make_principal(username="nobody")
+EVERYTHING = make_principal(*Permission, username="admin")
+
+
+@pytest.fixture
+def tokens(monkeypatch):
+    return Tokens().install(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def offline_sources(monkeypatch):
+    """The topics' live data (file-enrichment service, catalog) replaced by fixed values."""
+
+    async def modules():
+        return ["pe", "dpapi"]
+
+    monkeypatch.setattr(reference, "_fetch_enrichment_modules", modules)
+    monkeypatch.setattr(
+        reference, "_fetch_schema_columns", lambda: [("public", "files", "object_id", "uuid", "the file")]
+    )
+
+
+@pytest.fixture
+def client():
+    app, _server = build_app()
+    with TestClient(app, base_url=BASE_URL) as c:
+        yield c
+
+
+def post(client, tokens, principal, method, params=None):
+    return client.post("/mcp", json=rpc(method, params), headers=headers(tokens.issue(principal)))
+
+
+def listed(client, tokens, principal) -> set[str]:
+    return {r["uri"] for r in result(post(client, tokens, principal, "resources/list"))["resources"]}
+
+
+def expected(principal) -> set[str]:
+    return {resources.topic_uri(name) for name in reference.topic_names(principal)}
+
+
+def test_every_topic_is_a_resource_named_like_it():
+    _app, server = build_app()
+    assert server.resources == {resources.topic_uri(name): name for name in reference.TOPICS}
+    assert all(uri.startswith("nemesis://") for uri in server.resources)
+
+
+@pytest.mark.parametrize("principal", [NOBODY, READER, EVERYTHING], ids=["nobody", "reader", "everything"])
+def test_the_list_holds_the_topics_the_caller_may_read(client, tokens, principal):
+    found = listed(client, tokens, principal)
+    assert found == expected(principal)
+
+
+def test_the_schema_topic_is_listed_only_for_callers_who_have_the_sql_tool(client, tokens):
+    assert "nemesis://schema" not in listed(client, tokens, READER)
+    assert "nemesis://schema" in listed(client, tokens, EVERYTHING)
+    assert {"nemesis://guide", "nemesis://enrichment_modules"} <= listed(client, tokens, READER)
+
+
+def test_the_list_stays_minimal(client, tokens):
+    found = result(post(client, tokens, EVERYTHING, "resources/list"))["resources"]
+    for entry in found:
+        assert set(entry) <= {"uri", "name", "description", "mimeType"}
+    assert result(post(client, tokens, EVERYTHING, "resources/templates/list"))["resourceTemplates"] == []
+
+
+@pytest.mark.parametrize("topic", list(reference.TOPICS))
+def test_each_topic_reads_as_get_reference_serves_it(client, tokens, topic):
+    contents = result(post(client, tokens, EVERYTHING, "resources/read", {"uri": f"nemesis://{topic}"}))["contents"]
+    assert len(contents) == 1 and contents[0]["uri"] == f"nemesis://{topic}"
+    ctx = reference.default_context(EVERYTHING)
+    import asyncio
+
+    assert contents[0]["text"] == asyncio.run(reference.render_topic(ctx, topic, None))
+
+
+@pytest.mark.parametrize("uri", ["nemesis://nope", "nemesis://", "file:///etc/passwd", "nemesis://guide/../schema", ""])
+def test_an_unknown_resource_is_refused(client, tokens, uri):
+    response = post(client, tokens, EVERYTHING, "resources/read", {"uri": uri})
+    body = response.json()
+    assert "result" not in body and body["error"]["message"] == "Unknown resource"
+
+
+def test_a_resource_the_caller_may_not_read_is_refused_like_an_unknown_one(client, tokens):
+    denied = post(client, tokens, READER, "resources/read", {"uri": "nemesis://schema"}).json()
+    unknown = post(client, tokens, READER, "resources/read", {"uri": "nemesis://nope"}).json()
+    assert denied["error"]["message"] == unknown["error"]["message"] == "Unknown resource"
+    assert "files" not in str(denied)
+
+
+def test_a_caller_with_no_permissions_still_reads_the_open_topics_but_not_files_only_ones(client, tokens):
+    # guide has no permission of its own beyond being signed in
+    body = post(client, tokens, NOBODY, "resources/read", {"uri": "nemesis://guide"}).json()
+    assert "Nemesis" in body["result"]["contents"][0]["text"]
+    assert "error" in post(client, tokens, NOBODY, "resources/read", {"uri": "nemesis://schema"}).json()
+
+
+def test_a_resource_read_without_a_token_is_401(client):
+    assert client.post("/mcp", json=rpc("resources/list"), headers=headers()).status_code == 401
+
+
+def test_a_resource_respects_the_output_budget(client, tokens, monkeypatch):
+    monkeypatch.setenv("MCP_OUTPUT_CHAR_BUDGET", "1000")
+    text = result(post(client, tokens, EVERYTHING, "resources/read", {"uri": "nemesis://guide"}))["contents"][0]["text"]
+    assert len(text) <= 1000 and "truncated" in text
+
+
+def test_a_topic_that_fails_is_an_error_not_a_crash(client, tokens, monkeypatch):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    async def down():
+        raise ToolError("The enrichment service is not available right now; try again later.")
+
+    monkeypatch.setattr(reference, "_fetch_enrichment_modules", down)
+    body = post(client, tokens, READER, "resources/read", {"uri": "nemesis://enrichment_modules"}).json()
+    assert "not available" in body["error"]["message"]

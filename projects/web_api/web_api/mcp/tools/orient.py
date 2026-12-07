@@ -29,13 +29,14 @@ from web_api.mcp.server import NemesisMcp
 from mcp.server.mcpserver.exceptions import ToolError
 
 OVERVIEW_DESCRIPTION = (
-    "Orient yourself first: your projects (file counts, first and last file time), top sources by file count, "
-    "file and finding totals (findings need findings:Read), enrichment module count, and whether write tools and "
-    "agents are available to you."
+    "Overview of this Nemesis instance, a good first call: your projects (file counts, first and last file time), "
+    "top sources by file count, file and finding totals (findings need findings:Read), enrichment module count, and "
+    "whether write tools and agents are available to you."
 )
 BROWSE_DESCRIPTION = (
-    "Walk sources and folders like a directory listing. Without source: lists sources with file and finding "
-    "counts. With source (and project, if several have it): lists the sub-folders and one page of files in folder. "
+    "Walk sources and folders like a directory listing. Without source: lists sources with file (collected and "
+    "processed), listed (known from listings) and finding counts. With source (and project, if several have it): "
+    "lists the sub-folders and one page of files in folder; a source with no folder listing gets a flat file list. "
     "Names and paths are data."
 )
 
@@ -43,26 +44,44 @@ MAX_PROJECTS = 50
 TOP_SOURCES = 10
 MAX_FOLDERS_LISTED = 200
 _FINDINGS_NOTE = "Finding counts are left out: they need the findings:Read permission."
+_SOURCES_NOTE = (
+    "files: collected and processed files; listed: entries known from listings, including files not yet collected."
+)
 _NOT_FOUND = "Source not found: check project, source and folder (browse without source lists the sources)."
 
 BrowseSource = Annotated[str | None, Field(description="Source to open, exactly as browse lists it.", max_length=1000)]
 Folder = Annotated[str | None, Field(description="Folder path inside the source; default the root.", max_length=4000)]
 
-# One row per source (project + source) of the file listings, with how many paths are known, how many were collected
-# and how many findings those files have. skey is a unique, sortable key for paging.
+# One row per source (project + source) that has listing rows or enriched files (or both). `files` counts collected and
+# processed files (files_enriched), `listed` counts file_listings rows, which include paths known but not yet collected
+# and exclude files that have no listing row. skey is a unique, sortable key for paging.
 _SOURCES_FROM = (
-    "FROM (SELECT fl.project AS project, fl.source AS source, count(*) AS files, "
-    "count(*) FILTER (WHERE fl.status = 'collected') AS collected, "
-    "COALESCE(sum(fe.findings_count), 0) AS findings, "
-    "COALESCE(max(fl.updated_at), TIMESTAMPTZ 'epoch') AS last_seen, "
-    "(fl.project || chr(31) || fl.source) AS skey "
-    "FROM file_listings fl LEFT JOIN files_enriched fe ON fe.object_id = fl.object_id "
-    "GROUP BY fl.project, fl.source) s"
+    "FROM (SELECT COALESCE(e.project, l.project) AS project, COALESCE(e.source, l.source) AS source, "
+    "COALESCE(e.files, 0) AS files, COALESCE(l.listed, 0) AS listed, COALESCE(e.findings, 0) AS findings, "
+    "COALESCE(GREATEST(e.last_seen, l.last_seen), TIMESTAMPTZ 'epoch') AS last_seen, "
+    "(COALESCE(e.project, l.project) || chr(31) || COALESCE(e.source, l.source)) AS skey "
+    "FROM (SELECT project, source, count(*) AS files, COALESCE(sum(findings_count), 0) AS findings, "
+    "max(created_at) AS last_seen FROM files_enriched GROUP BY project, source) e "
+    "FULL OUTER JOIN (SELECT project, source, count(*) AS listed, max(updated_at) AS last_seen "
+    "FROM file_listings GROUP BY project, source) l ON l.project = e.project AND l.source = e.source) s"
 )
 _SOURCES = FilterColumns("sources", project="s.project")
 _SOURCES_ORDER = Order({"last_seen": SortKey("s.last_seen", "timestamp")}, "last_seen", SortKey("s.skey", "text"))
 _FILES_FROM = "FROM file_listings fl LEFT JOIN files_enriched fe ON fe.object_id = fl.object_id"
 _FILES_ORDER = Order({"path": SortKey("fl.path", "text")}, "path", SortKey("fl.listing_id", "int"))
+# A source with enriched files and no listing rows (files from an unknown source, a failed listing) has no folders:
+# its files are listed flat, by path
+_FLAT_FROM = "FROM files_enriched fe"
+_FLAT_ORDER = Order({"path": SortKey("fe.path", "text")}, "path", SortKey("fe.object_id", "uuid"))
+# The project(s) that hold a source, from either table. The upper() condition lets the files_enriched index serve it.
+_PROJECTS_OF_SOURCE_SQL = (
+    "SELECT project FROM (SELECT project FROM file_listings WHERE source = %(source)s "
+    "UNION SELECT project FROM files_enriched WHERE UPPER(source) = UPPER(%(source)s) AND source = %(source)s) u "
+    "ORDER BY project LIMIT 2"
+)
+_HAS_LISTING_SQL = "SELECT EXISTS (SELECT 1 FROM file_listings WHERE project = %(project)s AND source = %(source)s)"
+_HAS_FILES_SQL = "SELECT EXISTS (SELECT 1 FROM files_enriched WHERE project = %(project)s AND source = %(source)s)"
+_NO_LISTING_NOTE = "This source has no folder listing, so its files are listed flat by path; total_count counts files."
 
 
 async def get_reference(
@@ -124,6 +143,29 @@ def _overview_data(project: str | None, with_findings: bool) -> dict[str, Any]:
     return data
 
 
+def _flat_files(cur: Any, project: str, source: str, with_findings: bool, limit: int, cursor: str | None) -> str:
+    """The files of a source that has no listing rows, flat and by path (every one was collected)."""
+    where = Where().equals("fe.project", project).equals("fe.source", source)
+    columns = (
+        ["fe.path", "'collected'", "fe.size"] + (["fe.findings_count"] if with_findings else []) + ["fe.object_id"]
+    )
+    keyset = _FLAT_ORDER.keyset(
+        None, False, cursor, scope={"tool": "browse", "form": "flat", "project": project, "source": source}
+    )
+    page = fetch_page(cur, f"SELECT {', '.join(columns)} {_FLAT_FROM}", where, keyset, limit)
+    total = count_rows(cur, _FLAT_FROM, where)
+    if cursor is None and total == 0:
+        raise ToolError(_NOT_FOUND)
+    header = ["type", "name", "path", "status", "size"] + (["findings_count"] if with_findings else []) + ["object_id"]
+    rows = [("file", path.rstrip("/").rsplit("/", 1)[-1], path, *rest) for path, *rest in page.rows]
+    notes = [_NO_LISTING_NOTE] if cursor is None else []
+    if not with_findings:
+        notes.append(_FINDINGS_NOTE)
+    return render_rows(
+        header, rows, total_count=total, has_more=page.has_more, cursor_for=page.cursor_after, notes=notes
+    )
+
+
 def _children(
     cur: Any, project: str, source: str, folder: str, with_findings: bool, limit: int, cursor: str | None
 ) -> str:
@@ -131,7 +173,10 @@ def _children(
     where.add('file_listing_parent(fl.path) COLLATE "C" = {}', folder)
     columns = ["fl.path", "fl.status", "fe.size"] + (["fe.findings_count"] if with_findings else []) + ["fl.object_id"]
     keyset = _FILES_ORDER.keyset(
-        None, False, cursor, scope={"tool": "browse", "project": project, "source": source, "folder": folder}
+        None,
+        False,
+        cursor,
+        scope={"tool": "browse", "form": "tree", "project": project, "source": source, "folder": folder},
     )
     folders: list[str] = []
     folders_cut = False
@@ -179,31 +224,36 @@ def _browse_work(
         if source is None:
             where = apply_filters(Where(), filters, _SOURCES)
             keyset = _SOURCES_ORDER.keyset(None, True, cursor, scope={"tool": "browse", **filters.given()})
-            select = "SELECT s.project, s.source, s.files, s.collected, "
+            select = "SELECT s.project, s.source, s.files, s.listed, "
             select += ("s.findings, " if with_findings else "") + "s.last_seen "
             page = fetch_page(cur, select + _SOURCES_FROM, where, keyset, limit)
             total = count_rows(cur, _SOURCES_FROM, where)
-            header = ["project", "source", "files", "collected"] + (["findings"] if with_findings else [])
+            header = ["project", "source", "files", "listed"] + (["findings"] if with_findings else [])
             return render_rows(
                 [*header, "last_seen"],
                 page.rows,
                 total_count=total,
                 has_more=page.has_more,
                 cursor_for=page.cursor_after,
-                notes=[] if with_findings else [_FINDINGS_NOTE],
+                notes=[_SOURCES_NOTE] + ([] if with_findings else [_FINDINGS_NOTE]),
             )
         chosen = filters.project
         if chosen is None:
-            cur.execute(
-                "SELECT DISTINCT project FROM file_listings WHERE source = %(source)s ORDER BY project LIMIT 2",
-                {"source": source},
-            )
+            cur.execute(_PROJECTS_OF_SOURCE_SQL, {"source": source})
             found = [r[0] for r in cur.fetchall()]
             if not found:
                 raise ToolError(_NOT_FOUND)
             if len(found) > 1:
                 raise ToolError("That source is in more than one of your projects: pass project.")
             chosen = found[0]
+        cur.execute(_HAS_LISTING_SQL, {"project": chosen, "source": source})
+        if not cur.fetchone()[0]:
+            if folder:
+                cur.execute(_HAS_FILES_SQL, {"project": chosen, "source": source})
+                if not cur.fetchone()[0]:
+                    raise ToolError(_NOT_FOUND)
+                raise ToolError("This source has no folder listing, so it has no folders: omit folder.")
+            return _flat_files(cur, chosen, source, with_findings, limit, cursor)
         return _children(cur, chosen, source, folder, with_findings, limit, cursor)
 
 

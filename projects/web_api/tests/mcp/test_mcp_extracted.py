@@ -100,12 +100,19 @@ async def test_logins_query_shape_and_output(db):
 @pytest.mark.asyncio
 async def test_cookies_query_shape(db):
     cur = db.script([COOKIE_ROW + (T, 1)], [(1,)])
-    await run(kind="browser_cookies", url_or_host="a.com", name="sid", not_expired=True, sort="-expires_utc")
+    await run(
+        kind="browser_cookies",
+        url_or_host="a.com",
+        name="sid",
+        decrypted_only=True,
+        not_expired=True,
+        sort="-expires_utc",
+    )
     q, params = sql(cur)
-    assert "FROM chromium.cookies c" in q and "c.host_key ILIKE" in q and "c.name = %(p" in q
-    assert "c.expires_utc > now()" in q
+    assert "FROM chromium.cookies c" in q and "c.host_key ILIKE" in q and "c.name ILIKE %(p" in q
+    assert "c.is_decrypted IS TRUE" in q and "c.expires_utc > now()" in q
+    assert "%sid%" in params.values()  # a contains match, as a parameter
     assert "ORDER BY COALESCE(c.expires_utc, 'epoch'::timestamptz) DESC, c.id DESC" in q
-    assert "sid" in params.values()
 
 
 @pytest.mark.asyncio
@@ -148,7 +155,6 @@ def test_filters_the_tables_do_not_have_are_not_parameters(name):
 @pytest.mark.parametrize(
     ("kind", "kw", "applies"),
     [
-        ("browser_cookies", {"decrypted_only": True}, "browser_logins"),
         ("browser_logins", {"name": "sid"}, "browser_cookies"),
         ("browser_logins", {"not_expired": True}, "browser_cookies"),
     ],
@@ -307,3 +313,64 @@ def test_definition_is_small_and_has_no_output_schema(monkeypatch):
         listed = client.post("/mcp", json=rpc("tools/list"), headers=headers(token)).json()["result"]["tools"]
     tool = next(t for t in listed if t["name"] == "search_extracted_data")
     assert "outputSchema" not in tool and tool["inputSchema"]["required"] == ["kind"]
+
+
+# --- cookies: name is a contains match, decrypted_only applies to both kinds ----------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_cookie_name_is_a_case_insensitive_contains_with_literal_wildcards(db):
+    cur = db.script([], [(0,)])
+    await run(kind="browser_cookies", name="s_id%")
+    q, params = sql(cur)
+    assert "c.name ILIKE %(p0)s ESCAPE" in q and "%s\\_id\\%%" in params.values()
+    assert "c.name =" not in q
+
+
+@pytest.mark.asyncio
+async def test_decrypted_only_applies_to_cookies_and_logins_and_is_off_by_default(db):
+    for kind, column in (("browser_cookies", "c.is_decrypted IS TRUE"), ("browser_logins", "l.is_decrypted IS TRUE")):
+        cur = db.script([], [(0,)])
+        await run(kind=kind, decrypted_only=True)
+        assert column in sql(cur)[0]
+        cur = db.script([], [(0,)])
+        await run(kind=kind)
+        assert "is_decrypted IS TRUE" not in sql(cur)[0]
+    cur = db.script([("a.com", 2)])
+    await run(kind="browser_cookies", decrypted_only=True, group_by=["host_key"])  # counts honour it too
+    assert "c.is_decrypted IS TRUE" in sql(cur)[0]
+
+
+@pytest.mark.asyncio
+async def test_a_cookie_cursor_is_bound_to_name_and_decrypted_only(db):
+    db.script([COOKIE_ROW + (T, 2), COOKIE_ROW + (T, 1)], [(5,)])
+    out = await run(kind="browser_cookies", limit=1, name="sid", decrypted_only=True)
+    cursor = next(line.split(": ", 1)[1] for line in out.splitlines() if line.startswith("next_cursor"))
+    db.script([], [(0,)])
+    await run(kind="browser_cookies", limit=1, name="sid", decrypted_only=True, cursor=cursor)
+    for other in (
+        {"name": "other", "decrypted_only": True},
+        {"name": "sid"},
+        {"name": "sid", "decrypted_only": True, "not_expired": True},
+    ):
+        with pytest.raises(ToolError, match="Invalid cursor"):
+            await run(kind="browser_cookies", limit=1, cursor=cursor, **other)
+
+
+@pytest.mark.parametrize("kind", ["browser_logins", "browser_cookies"])
+@pytest.mark.asyncio
+async def test_no_matching_records_is_an_empty_result_not_an_error(db, kind):
+    db.script([], [(0,)])
+    out = await run(kind=kind, url_or_host="nothing")
+    assert "total_count: 0" in out and "returned: 0" in out
+    assert "next_cursor" not in out and '"rows":[\n\n]' in out
+    db.script([])
+    out = await run(kind=kind, group_by=["browser"])
+    assert '"columns":["browser","count"]' in out and '"rows":[\n\n]' in out
+
+
+def test_the_reference_describes_the_cookie_filters():
+    cookies = reference.EXTRACTED_DATA_KINDS["browser_cookies"].filters
+    assert any(f.startswith("name:") and "contains" in f for f in cookies)
+    assert any(f.startswith("decrypted_only:") for f in cookies)
+    assert not any("equals" in f for f in cookies)

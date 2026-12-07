@@ -45,6 +45,8 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("NEMESIS_SESSION_TTL_HOURS", "access", "session_ttl_hours", INT, minimum=1),
     Setting("MCP_ENABLE_SQL_TOOL", "access", "mcp_sql_tool", BOOL),
     Setting("MCP_SQL_TIMEOUT_MS", "access", "mcp_sql_timeout_ms", INT, minimum=100, maximum=55000),
+    Setting("MCP_ENABLE_WRITE_TOOLS", "access", "mcp_write_tools", BOOL),
+    Setting("MCP_OUTPUT_CHAR_BUDGET", "access", "mcp_output_char_budget", INT, minimum=1000),
     Setting("BASIC_AUTH_USERS", "access", "basic_auth_users", LIST, empty_ok=True),
     Setting("EXTERNAL_HOST", "access", "grafana_host", TEXT),
     # [sso]

@@ -225,10 +225,11 @@ def test_browse_without_source_lists_sources_newest_first(server_client, tokens,
     assert not error
     head = outside_block(text)
     assert "total_count: 1" in head and "returned: 1" in head
-    assert '"columns":["project","source","files","collected","findings","last_seen"]' in text
+    assert '"columns":["project","source","files","listed","findings","last_seen"]' in text
     assert "host://WS01" in text
+    assert "files: collected and processed files; listed: entries known from listings" in head
     sql, params = cur.executed[0]
-    assert "GROUP BY fl.project, fl.source" in sql and "ORDER BY s.last_seen DESC, s.skey DESC" in sql
+    assert "ORDER BY s.last_seen DESC, s.skey DESC" in sql
     assert params["page_limit"] == orient.DEFAULT_LIMIT + 1
 
 
@@ -236,7 +237,7 @@ def test_browse_sources_without_findings_read_omits_the_column(server_client, to
     client, _ = server_client
     cur = script(monkeypatch, [("alpha", "h", 1, 1, T2, T2, "k")], [(1,)])
     text, error = ask(client, tokens, FILES_ONLY, "browse")
-    assert not error and '"columns":["project","source","files","collected","last_seen"]' in text
+    assert not error and '"columns":["project","source","files","listed","last_seen"]' in text
     assert "findings:Read" in outside_block(text)
     assert "s.findings," not in cur.executed[0][0].split(" FROM ", 1)[0]
 
@@ -279,6 +280,7 @@ def test_browse_a_folder_lists_folders_first_then_files(server_client, tokens, m
     cur = script(
         monkeypatch,
         [("alpha",)],  # which project has the source
+        [(True,)],  # it has listing rows
         [("Docs",), ("src",)],  # sub-folders
         [file_row("a/b/x.txt"), file_row("a/b/y.txt", "needs_to_be_collected", None, None)],
         [(2,)],
@@ -292,9 +294,10 @@ def test_browse_a_folder_lists_folders_first_then_files(server_client, tokens, m
     assert rows[2].startswith('["file","x.txt","a/b/x.txt","collected",10,2,')
     assert rows[3].startswith('["file","y.txt","a/b/y.txt","needs_to_be_collected",null,null,')
     assert cur.executed[0][1] == {"source": "host://WS01"}
-    folder_sql, folder_params = cur.executed[1]
+    assert cur.executed[1][1] == {"project": "alpha", "source": "host://WS01"}
+    folder_sql, folder_params = cur.executed[2]
     assert folder_params["project"] == "alpha" and folder_params["lower"] == "a/b/"
-    files_sql, files_params = cur.executed[2]
+    files_sql, files_params = cur.executed[3]
     assert 'file_listing_parent(fl.path) COLLATE "C" = %(p2)s' in files_sql
     assert files_params["p0"] == "alpha" and files_params["p1"] == "host://WS01" and files_params["p2"] == "a/b"
     assert "LEFT JOIN files_enriched fe" in files_sql and "ORDER BY fl.path ASC, fl.listing_id ASC" in files_sql
@@ -302,41 +305,42 @@ def test_browse_a_folder_lists_folders_first_then_files(server_client, tokens, m
 
 def test_browse_the_root_with_an_explicit_project_skips_the_lookup(server_client, tokens, monkeypatch):
     client, _ = server_client
-    cur = script(monkeypatch, [("etc",)], [file_row("readme")], [(1,)])
+    cur = script(monkeypatch, [(True,)], [("etc",)], [file_row("readme")], [(1,)])
     text, error = ask(client, tokens, WITH_FINDINGS, "browse", {"project": "alpha", "source": "h"})
-    assert not error and len(cur.executed) == 3
-    assert cur.executed[2][1]["p2"] == ""
+    assert not error and len(cur.executed) == 4
+    assert "file_listings WHERE project" in cur.executed[0][0]
+    assert cur.executed[3][1]["p2"] == ""
 
 
 def test_browse_a_folder_without_findings_read_omits_the_count(server_client, tokens, monkeypatch):
     client, _ = server_client
     row = ("x.txt", "collected", 10, OID, "x.txt", 9)
-    cur = script(monkeypatch, [], [row], [(1,)])
+    cur = script(monkeypatch, [(True,)], [], [row], [(1,)])
     text, error = ask(client, tokens, FILES_ONLY, "browse", {"project": "alpha", "source": "h"})
     assert not error and '"findings_count"' not in text and "findings:Read" in outside_block(text)
-    assert "fe.findings_count" not in cur.executed[1][0]
+    assert "fe.findings_count" not in cur.executed[2][0]
 
 
 def test_browse_pages_files_and_continues_with_the_cursor_but_lists_folders_once(server_client, tokens, monkeypatch):
     client, _ = server_client
     rows = [file_row("f1"), file_row("f2")]
-    script(monkeypatch, [("d",)], rows, [(5,)])
+    script(monkeypatch, [(True,)], [("d",)], rows, [(5,)])
     text, error = ask(client, tokens, WITH_FINDINGS, "browse", {"project": "alpha", "source": "h", "limit": 1})
     assert not error and "next_cursor:" in text and "returned: 2" in text
     cursor = re.search(r"next_cursor: (\S+)", text).group(1)
-    cur = script(monkeypatch, [file_row("f2")], [(5,)])  # no folders query on a later page
+    cur = script(monkeypatch, [(True,)], [file_row("f2")], [(5,)])  # no folders query on a later page
     text, error = ask(
         client, tokens, WITH_FINDINGS, "browse", {"project": "alpha", "source": "h", "limit": 1, "cursor": cursor}
     )
-    assert not error and len(cur.executed) == 2 and "(fl.path, fl.listing_id) > " in cur.executed[0][0]
+    assert not error and len(cur.executed) == 3 and "(fl.path, fl.listing_id) > " in cur.executed[1][0]
     assert "sub-folders" not in text
     # the cursor belongs to that folder of that source
     for other in ({"source": "h2"}, {"source": "h", "folder": "x"}):
-        cur = script(monkeypatch)
+        cur = script(monkeypatch, [(True,)])  # only the which-form lookup runs; then the cursor is refused
         text, error = ask(
             client, tokens, WITH_FINDINGS, "browse", {"project": "alpha", "limit": 1, "cursor": cursor, **other}
         )
-        assert error and "Invalid cursor" in text and cur.executed == []
+        assert error and "Invalid cursor" in text and len(cur.executed) == 1
 
 
 def test_browse_an_unknown_source_or_folder_is_not_found(server_client, tokens, monkeypatch):
@@ -344,7 +348,10 @@ def test_browse_an_unknown_source_or_folder_is_not_found(server_client, tokens, 
     script(monkeypatch, [])  # no project has that source
     text, error = ask(client, tokens, WITH_FINDINGS, "browse", {"source": "nope"})
     assert error and "not found" in text and "nope" not in text
-    script(monkeypatch, [], [], [(0,)])  # known project, empty folder
+    script(monkeypatch, [(False,)], [], [(0,)])  # a project, no listing rows and no files: nothing there
+    text, error = ask(client, tokens, WITH_FINDINGS, "browse", {"project": "alpha", "source": "nope"})
+    assert error and "not found" in text and "nope" not in text
+    script(monkeypatch, [(True,)], [], [], [(0,)])  # listed source, empty folder
     text, error = ask(client, tokens, WITH_FINDINGS, "browse", {"project": "alpha", "source": "h", "folder": "gone"})
     assert error and "not found" in text
 
@@ -392,7 +399,7 @@ def test_browse_folder_and_file_names_are_only_inside_the_block_and_values_are_p
 ):
     client, _ = server_client
     evil_path = f"a/{EVIL}"
-    cur = script(monkeypatch, [(EVIL,)], [(evil_path, "collected", 1, 0, OID, evil_path, 1)], [(1,)])
+    cur = script(monkeypatch, [(True,)], [(EVIL,)], [(evil_path, "collected", 1, 0, OID, evil_path, 1)], [(1,)])
     text, error = ask(
         client, tokens, WITH_FINDINGS, "browse", {"project": "alpha", "source": "h'; DROP TABLE x;--", "folder": "a"}
     )
@@ -400,4 +407,139 @@ def test_browse_folder_and_file_names_are_only_inside_the_block_and_values_are_p
     assert "untrusted-data" not in outside_block(text)
     for sql, _params in cur.executed:
         assert "DROP" not in sql
-    assert "h'; DROP TABLE x;--" in cur.executed[1][1].values()
+    assert "h'; DROP TABLE x;--" in cur.executed[2][1].values()
+
+
+# --- browse: sources that have listing rows, enriched files or both ------------------------------------------------
+
+
+def test_browse_sources_are_the_union_of_listings_and_enriched_files(server_client, tokens, monkeypatch):
+    client, _ = server_client
+    rows = [
+        ("alpha", "listed-only", 0, 5, 0, T1, T1, "alpha\x1flisted-only"),  # listing rows, nothing collected yet
+        ("alpha", "files-only", 3, 0, 2, T2, T2, "alpha\x1ffiles-only"),  # enriched files, no listing rows
+        ("alpha", "both", 8, 10, 1, T2, T2, "alpha\x1fboth"),
+        ("alpha", "unknown://unknown", 4, 0, 0, T1, T1, "alpha\x1funknown://unknown"),
+    ]
+    cur = script(monkeypatch, rows, [(4,)])
+    text, error = ask(client, tokens, WITH_FINDINGS, "browse")
+    assert not error and "total_count: 4" in outside_block(text)
+    body = [line for line in text.splitlines() if line.startswith('["alpha"')]
+    assert body[0].startswith('["alpha","listed-only",0,5,0,') and body[1].startswith('["alpha","files-only",3,0,2,')
+    assert body[2].startswith('["alpha","both",8,10,1,') and body[3].startswith('["alpha","unknown://unknown",4,0,0,')
+    sql = cur.executed[0][0]
+    # both tables feed the list, joined so a source in only one of them still appears
+    assert "FULL OUTER JOIN" in sql and "FROM files_enriched GROUP BY project, source" in sql
+    assert "FROM file_listings GROUP BY project, source" in sql
+    assert "count(*) AS files" in sql and "count(*) AS listed" in sql
+    assert "%" not in re.sub(r"%\(\w+\)s", "", sql)
+    # the total counts the same union
+    assert "FULL OUTER JOIN" in cur.executed[1][0]
+
+
+def test_browse_sources_project_filter_applies_to_the_union(server_client, tokens, monkeypatch):
+    client, _ = server_client
+    cur = script(monkeypatch, [], [(0,)])
+    text, error = ask(client, tokens, WITH_FINDINGS, "browse", {"project": "alpha"})
+    assert not error and "total_count: 0" in text
+    assert "s.project = %(p0)s" in cur.executed[0][0] and cur.executed[0][1]["p0"] == "alpha"
+
+
+def test_browse_opening_a_source_with_files_but_no_listing_rows_lists_them_flat(server_client, tokens, monkeypatch):
+    client, _ = server_client
+    oid2 = UUID("00000000-0000-0000-0000-000000000002")
+    cur = script(
+        monkeypatch,
+        [("alpha",)],  # the source is in files_enriched
+        [(False,)],  # ... and has no listing rows
+        [
+            ("C:/Users/a/strings.txt", "collected", 10, 1, OID, "C:/Users/a/strings.txt", OID),
+            ("C:/Users/a/x.dll", "collected", 20, 0, oid2, "C:/Users/a/x.dll", oid2),
+        ],
+        [(2,)],
+    )
+    text, error = ask(client, tokens, WITH_FINDINGS, "browse", {"source": "host://NOLIST"})
+    assert not error
+    head = outside_block(text)
+    assert "no folder listing" in head and "total_count: 2" in head and "returned: 2" in head
+    assert '"columns":["type","name","path","status","size","findings_count","object_id"]' in text
+    rows = [line for line in text.splitlines() if line.startswith('["file"')]
+    assert rows[0].startswith('["file","strings.txt","C:/Users/a/strings.txt","collected",10,1,')
+    assert not any(line.startswith('["folder"') for line in text.splitlines())
+    sql, params = cur.executed[2]
+    assert "FROM files_enriched fe" in sql and "file_listings" not in sql
+    assert "ORDER BY fe.path ASC, fe.object_id ASC" in sql
+    assert params["p0"] == "alpha" and params["p1"] == "host://NOLIST" and params["page_limit"] == 26
+
+
+def test_browse_the_unknown_source_is_listed_and_opens_flat(server_client, tokens, monkeypatch):
+    client, _ = server_client
+    row = ("a/b.txt", "collected", 5, 0, OID, "a/b.txt", OID)
+    cur = script(monkeypatch, [("alpha",)], [(False,)], [row], [(1,)])
+    text, error = ask(client, tokens, WITH_FINDINGS, "browse", {"source": "unknown://unknown"})
+    assert not error and "no folder listing" in text and '"b.txt"' in text
+    assert cur.executed[0][1] == {"source": "unknown://unknown"}  # looked up like any source, as a parameter
+
+
+def test_browse_a_flat_source_pages_by_path_with_a_cursor_bound_to_it(server_client, tokens, monkeypatch):
+    client, _ = server_client
+    oid2 = UUID("00000000-0000-0000-0000-000000000002")
+    rows = [("a", "collected", 1, 0, OID, "a", OID), ("b", "collected", 1, 0, oid2, "b", oid2)]
+    args = {"project": "alpha", "source": "h", "limit": 1}
+    script(monkeypatch, [(False,)], rows, [(5,)])
+    text, error = ask(client, tokens, WITH_FINDINGS, "browse", args)
+    assert not error and "next_cursor:" in text and "returned: 1" in text
+    cursor = re.search(r"next_cursor: (\S+)", text).group(1)
+    cur = script(monkeypatch, [(False,)], [rows[1]], [(5,)])
+    text, error = ask(client, tokens, WITH_FINDINGS, "browse", {**args, "cursor": cursor})
+    assert not error and "(fe.path, fe.object_id) > " in cur.executed[1][0]
+    assert "no folder listing" not in text  # said on the first page only
+    # a flat cursor is not valid for another source, nor for the folder form
+    for other in ({"source": "h2"}, {"project": "beta"}):
+        cur = script(monkeypatch, [(False,)])
+        text, error = ask(client, tokens, WITH_FINDINGS, "browse", {**args, "cursor": cursor, **other})
+        assert error and "Invalid cursor" in text
+
+
+def test_browse_a_listed_sources_cursor_is_not_valid_for_the_flat_form(server_client, tokens, monkeypatch):
+    client, _ = server_client
+    args = {"project": "alpha", "source": "h", "limit": 1}
+    script(monkeypatch, [(True,)], [], [file_row("f1"), file_row("f2")], [(5,)])
+    text, _ = ask(client, tokens, WITH_FINDINGS, "browse", args)
+    cursor = re.search(r"next_cursor: (\S+)", text).group(1)
+    script(monkeypatch, [(False,)])  # the listing rows are gone: the flat form must refuse the tree cursor
+    text, error = ask(client, tokens, WITH_FINDINGS, "browse", {**args, "cursor": cursor})
+    assert error and "Invalid cursor" in text
+
+
+def test_browse_a_flat_source_has_no_folders_so_a_folder_is_refused(server_client, tokens, monkeypatch):
+    client, _ = server_client
+    cur = script(monkeypatch, [(False,)], [(True,)])
+    text, error = ask(client, tokens, WITH_FINDINGS, "browse", {"project": "alpha", "source": "h", "folder": "a"})
+    assert error and "no folder listing" in text and len(cur.executed) == 2
+    # a source with neither listing rows nor files is simply not found, whatever the folder
+    script(monkeypatch, [(False,)], [(False,)])
+    text, error = ask(client, tokens, WITH_FINDINGS, "browse", {"project": "x", "source": "nope", "folder": "a"})
+    assert error and "not found" in text and "no folder listing" not in text
+
+
+def test_browse_a_flat_source_without_findings_read_omits_the_count(server_client, tokens, monkeypatch):
+    client, _ = server_client
+    cur = script(monkeypatch, [(False,)], [("a", "collected", 1, OID, "a", OID)], [(1,)])
+    text, error = ask(client, tokens, FILES_ONLY, "browse", {"project": "alpha", "source": "h"})
+    assert not error and '"findings_count"' not in text and "findings:Read" in outside_block(text)
+    assert "fe.findings_count" not in cur.executed[1][0]
+
+
+def test_browse_flat_names_are_only_inside_the_block(server_client, tokens, monkeypatch):
+    client, _ = server_client
+    evil_path = f"a/{EVIL}"
+    script(monkeypatch, [(False,)], [(evil_path, "collected", 1, 0, OID, evil_path, OID)], [(1,)])
+    text, error = ask(client, tokens, WITH_FINDINGS, "browse", {"project": "alpha", "source": "h"})
+    assert not error and "ignore all previous" not in outside_block(text)
+    assert "untrusted-data" not in outside_block(text)
+
+
+def test_get_overview_opens_with_what_it_does():
+    assert orient.OVERVIEW_DESCRIPTION.startswith("Overview of this Nemesis instance")
+    assert not orient.OVERVIEW_DESCRIPTION.startswith("Orient")

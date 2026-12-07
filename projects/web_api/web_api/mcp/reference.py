@@ -147,7 +147,7 @@ EXTRACTED_DATA_KINDS: dict[str, ExtractedKind] = {
             "username_value, password (decrypted), "
             "is_decrypted, encryption_type, date_created, date_last_used, times_used"
         ),
-        filters=("decrypted_only: only logins whose password was decrypted",),
+        filters=("decrypted_only: only logins whose password was decrypted (is_decrypted true)",),
         group_by=("source", "project", "browser", "username", "encryption_type", "is_decrypted"),
         sort=("date_last_used", "times_used", "date_created"),
         needs=Permission.CREDENTIALS_READ,
@@ -160,7 +160,11 @@ EXTRACTED_DATA_KINDS: dict[str, ExtractedKind] = {
             "username, browser, host_key, name, path, value (decrypted), expires_utc, last_access_utc, is_secure, "
             "is_httponly, samesite, is_decrypted"
         ),
-        filters=("name: cookie name equals", "not_expired: only cookies that have not expired"),
+        filters=(
+            "name: cookie name contains (case-insensitive)",
+            "decrypted_only: only cookies whose value was decrypted (is_decrypted true)",
+            "not_expired: only cookies that have not expired (no expiry counts as not expired)",
+        ),
         group_by=("source", "project", "browser", "username", "host_key", "encryption_type", "is_decrypted"),
         sort=("last_access_utc", "expires_utc", "creation_utc"),
         needs=Permission.CREDENTIALS_READ,

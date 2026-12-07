@@ -324,7 +324,7 @@ def _slice_result(
         "total_length": total,
         "offset": offset,
         "returned": len(piece),
-        "next_offset": end if end < total else "null",
+        "next_offset": end if end < total else None,
     }
     return render(meta, piece, notes=notes or (), hint=f"read_file(object_id=…, offset={end})")
 

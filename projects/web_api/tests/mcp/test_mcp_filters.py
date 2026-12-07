@@ -198,3 +198,9 @@ def test_the_shared_parameter_types_describe_themselves_briefly():
     for name in ("Project", "Source", "AgentId", "PathLike", "StartTime", "EndTime", "CreatedAfter", "Limit", "Cursor"):
         meta = getattr(filters, name).__metadata__[0]
         assert 0 < len(meta.description) < 100, name
+
+
+def test_like_escape_is_the_file_browsers_function_not_a_copy():
+    from web_api import file_browser_routes
+
+    assert like_escape is file_browser_routes._like_escape

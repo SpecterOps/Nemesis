@@ -281,7 +281,8 @@ async def test_read_slices_indexed_text_across_chunks_in_characters(db, storage)
 async def test_read_the_last_slice_has_no_next_offset(db, storage):
     db.script([(True,)], [(1, 10)], [(0, 10)], [("world",)])
     out = await content.read_file(str(OID), offset=5, length=100)
-    assert "next_offset: null" in out and block_of(out) == "world"
+    # the same form get_enrichment uses for its last slice: no next_offset line at all
+    assert "next_offset" not in out.split("<untrusted-data-")[0] and block_of(out) == "world"
 
 
 @pytest.mark.asyncio

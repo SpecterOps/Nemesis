@@ -31,6 +31,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from pydantic import Field
+from web_api.file_browser_routes import _like_escape as like_escape  # the REST routes' rule, not a copy
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -54,11 +55,6 @@ Detail = Annotated[str, Field(description="'summary' (default) or 'full'.")]
 
 _IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?")
 _NAME_ECHO = 60
-
-
-def like_escape(term: str) -> str:
-    """TERM with LIKE wildcards made literal (same rule as file_browser_routes._like_escape)."""
-    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def contains_pattern(term: str) -> str:
