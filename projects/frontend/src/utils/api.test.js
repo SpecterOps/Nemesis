@@ -166,7 +166,7 @@ describe('apiJson', () => {
 
   it('throws the reason the server gave', async () => {
     globalThis.fetch = mock.fn(async () => respond(409, { detail: 'A user with that name already exists' }));
-    await assert.rejects(apiJson('/api/users', { method: 'POST', body: {} }), /already exists/);
+    await assert.rejects(apiJson('/api/users', { method: 'POST', body: {} }), { message: /already exists/, status: 409 });
   });
 });
 

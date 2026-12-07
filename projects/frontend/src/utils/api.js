@@ -72,7 +72,8 @@ export async function errorDetail(response) {
 }
 
 /**
- * Call the REST API with a JSON body and get the JSON answer; throws an Error with the server's explanation.
+ * Call the REST API with a JSON body and get the JSON answer; throws an Error with the server's explanation, and
+ * the HTTP status as its `status`.
  * @param {string} path e.g. '/api/users'
  * @param {{ method?: string, body?: unknown, signal?: AbortSignal }} [options]
  */
@@ -83,7 +84,7 @@ export async function apiJson(path, { method = 'GET', body, signal } = {}) {
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!response.ok) throw new Error(await errorDetail(response));
+  if (!response.ok) throw Object.assign(new Error(await errorDetail(response)), { status: response.status });
   return response.status === 204 ? null : response.json();
 }
 

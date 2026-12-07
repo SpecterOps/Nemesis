@@ -65,6 +65,11 @@ const CliLoginPage = () => {
         setState('sent');
       }
     } catch (e) {
+      // 409: allowed meanwhile, in another tab
+      if (e.status === 409) {
+        setState('used');
+        return;
+      }
       setError(e.message);
       setState('ask');
     }
