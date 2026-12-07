@@ -5,7 +5,11 @@
 set -eu
 src=/opt/tessdata
 dest=/ocr-languages
-languages="eng $(printf '%s' "${TIKA_OCR_LANGUAGES:-eng}" | tr '+-' ' _')"
+# English always, then each requested language once, in order
+languages=eng
+for language in $(printf '%s' "${TIKA_OCR_LANGUAGES:-}" | tr '+-' ' _'); do
+  case " $languages " in *" $language "*) ;; *) languages="$languages $language" ;; esac
+done
 
 # Debian keeps the script models ("script/Latin" to Tesseract) beside the languages
 source() { printf '%s/%s.traineddata' "$src" "${1#script/}"; }
