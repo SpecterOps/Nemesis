@@ -655,10 +655,9 @@ def test_every_s3_client_gets_the_storage_settings():
 def test_the_bundled_store_is_behind_its_profile():
     services = _services()
     assert services["seaweedfs"]["profiles"] == ["seaweedfs"]
-    assert services["seaweedfs-init"]["profiles"] == ["seaweedfs"]
     for name, svc in services.items():
         dependency = (svc.get("depends_on") or {}).get("seaweedfs") if isinstance(svc.get("depends_on"), dict) else None
-        if dependency and name != "seaweedfs-init":
+        if dependency:
             assert dependency.get("required") is False, name
 
 
@@ -667,7 +666,7 @@ def test_an_external_store_runs_no_seaweedfs(tmp_path):
     """STORAGE_BACKEND=s3: the start scripts leave the seaweedfs profile off; compose still resolves (the
     dependencies on seaweedfs are optional)."""
     services = _resolved(tmp_path, "-f", "compose.yaml", "--profile", "llm", seaweedfs=False)["services"]
-    assert "seaweedfs" not in services and "seaweedfs-init" not in services
+    assert "seaweedfs" not in services
     assert S3_CLIENTS <= set(services)
 
 

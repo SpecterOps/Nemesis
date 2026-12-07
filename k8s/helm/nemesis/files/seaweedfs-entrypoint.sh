@@ -1,11 +1,11 @@
 #!/bin/sh
-# The bundled object store's S3 identities (s3.json), then SeaweedFS. Helm serves a copy
-# (k8s/helm/nemesis/files/seaweedfs-entrypoint.sh): change both.
+# The bundled object store's S3 identities (s3.json), then SeaweedFS, which creates the bucket (S3_BUCKET) once it
+# answers. Helm serves a copy (k8s/helm/nemesis/files/seaweedfs-entrypoint.sh): change both.
 #
-# "admin" (S3_ACCESS_KEY / S3_SECRET_KEY) may do anything; only the bucket-creating init job uses it. Each service has
-# its own identity with only the actions it needs on the bucket (S3_BUCKET): access key "<S3_ACCESS_KEY>-<service>",
-# secret key the SHA-256 (hex) of "<service>:<S3_SECRET_KEY>", which the start scripts and Helm derive the same way
-# for that service alone. A service's key never gives another service's access or the admin's.
+# Each service has its own identity with only the actions it needs on the bucket: access key
+# "<S3_ACCESS_KEY>-<service>", secret key the SHA-256 (hex) of "<service>:<S3_SECRET_KEY>", which the start scripts
+# and Helm derive the same way for that service alone. A service's key never gives another service's access, and no
+# identity may do more (the bucket is created through the master on loopback, not S3).
 set -eu
 
 : "${S3_ACCESS_KEY:?}" "${S3_SECRET_KEY:?}" "${S3_BUCKET:?}"
@@ -38,8 +38,6 @@ service() {
 umask 077
 {
   echo '{"identities": ['
-  identity admin "$S3_ACCESS_KEY" "$S3_SECRET_KEY" Admin Read List Tagging Write
-  printf ',\n'
   service web-api Read Write List # uploads, downloads, deletes; "delete all files" lists the bucket
   printf ',\n'
   service file-enrichment Read Write
@@ -57,5 +55,18 @@ umask 077
   service housekeeping List Write # lists and deletes expired files, never reads them
   printf '\n]}\n'
 } > /etc/seaweedfs/s3.json
+
+# The bucket, through the shell on loopback (the master has no network listener); the health checks wait for
+# /tmp/bucket-ready. A bucket that exists already is kept.
+weed_shell() { printf '%s\n' "$1" | timeout 30 weed shell -master=127.0.0.1:9333 2>/dev/null; }
+rm -f /tmp/bucket-ready
+(
+  until weed_shell s3.bucket.list | awk -v bucket="$S3_BUCKET" '$1 == bucket { found = 1 } END { exit !found }'; do
+    weed_shell "s3.bucket.create -name $S3_BUCKET" >/dev/null || true
+    sleep 2
+  done
+  touch /tmp/bucket-ready
+  echo "Bucket $S3_BUCKET is ready"
+) &
 
 exec weed "$@"

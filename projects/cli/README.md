@@ -85,7 +85,7 @@ the containers are started. With `--wait` (or `wait = true` in `nemesis.toml`) i
 it changes. A service counts as ready when it is healthy, running without a healthcheck, or a one-shot
 init container that exited 0. It exits non-zero as soon as a service exits with an error, or after
 `--wait-timeout` seconds (default 600). This is not `docker compose up --wait`, which fails on the
-one-shot `scheduler-init` and `seaweedfs-init` containers even when they succeed.
+one-shot init containers (such as `scheduler-init`) even when they succeed.
 
 The checkout or deployment is `--project-dir` (or `$NEMESIS_PROJECT_DIR`), else the first found of: the current
 directory or a parent, the checkout the CLI is installed from (an editable install), and the default deployment

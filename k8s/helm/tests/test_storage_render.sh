@@ -89,10 +89,11 @@ def proxy_egress(objs):
 
 # --- the bundled store (default) ---
 bundled = docs("bundled.yaml")
-check("bundled: SeaweedFS and its bucket Job render",
-      find(bundled, "StatefulSet", "seaweedfs") and find(bundled, "Job", "seaweedfs-init"))
-check("bundled: the init Job creates storage.s3.bucket only",
-      "s3://files " in str(find(bundled, "Job", "seaweedfs-init")) and "loki-data" not in str(find(bundled, "Job", "seaweedfs-init")))
+seaweedfs = find(bundled, "StatefulSet", "seaweedfs")
+check("bundled: SeaweedFS renders and creates its bucket itself (no init Job)",
+      seaweedfs is not None and find(bundled, "Job", "seaweedfs-init") is None
+      and {"name": "S3_BUCKET", "value": "files"} in seaweedfs["spec"]["template"]["spec"]["containers"][0]["env"]
+      and "bucket-ready" in str(seaweedfs["spec"]["template"]["spec"]["containers"][0]["readinessProbe"]))
 for app in S3_CLIENTS:
     e = env(bundled, app)
     check(f"bundled: {app} gets the bundled store, no proxy",
@@ -102,8 +103,8 @@ check("bundled: the proxy has no storage destinations", env(bundled, "egress-pro
 check("bundled: only the proxy clients reach the proxy", list(proxy_ingress(bundled)) == [3128])
 check("bundled: the proxy's egress keeps the private ranges blocked", len(proxy_egress(bundled)) == 1)
 seaweedfs_np = find(bundled, "NetworkPolicy", "allow-seaweedfs")
-check("bundled: the S3 clients (and the bucket Job) reach SeaweedFS",
-      seaweedfs_np is not None and "seaweedfs-init" in str(seaweedfs_np) and "dotnet-service" in str(seaweedfs_np))
+check("bundled: the S3 clients reach SeaweedFS",
+      seaweedfs_np is not None and "seaweedfs-init" not in str(seaweedfs_np) and "dotnet-service" in str(seaweedfs_np))
 check("bundled: prometheus scrapes SeaweedFS", "seaweedfs:9324" in str(find(bundled, "ConfigMap", "prometheus-config")))
 
 # Each service's own identity: its keys in its environment, derived as the entrypoint (and the start scripts) do

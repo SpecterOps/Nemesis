@@ -103,10 +103,10 @@ spec:
             - name: entrypoint
               mountPath: /entrypoint.sh
               subPath: entrypoint.sh
+          # Ready once S3 answers and the entrypoint has created the bucket
           readinessProbe:
-            httpGet:
-              path: /status
-              port: s3
+            exec:
+              command: ["sh", "-c", "test -f /tmp/bucket-ready && wget -q --spider http://127.0.0.1:8333/status"]
             initialDelaySeconds: 10
             periodSeconds: 10
           livenessProbe:
@@ -145,57 +145,4 @@ spec:
     - port: 9324
       targetPort: metrics
       name: metrics
----
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: seaweedfs-init
-  namespace: {{ include "nemesis.namespace" . }}
-  labels:
-    {{- include "nemesis.labels" . | nindent 4 }}
-  annotations:
-    "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "10"
-    "helm.sh/hook-delete-policy": before-hook-creation
-spec:
-  backoffLimit: 5
-  template:
-    metadata:
-      labels:
-        {{- include "nemesis.selectorLabels" (dict "name" "seaweedfs-init" "context" .) | nindent 8 }}
-      annotations:
-        dapr.io/enabled: "false"
-    spec:
-      {{- include "nemesis.podDns" $ | nindent 6 }}
-      automountServiceAccountToken: false
-      restartPolicy: OnFailure
-      containers:
-        - name: seaweedfs-init
-          image: amazon/aws-cli:2.42.5
-          command:
-            - /bin/sh
-            - -c
-            - |
-              echo "Waiting for SeaweedFS to be ready..."
-              until aws --endpoint-url http://seaweedfs:8333 s3 ls 2>/dev/null; do
-                echo "SeaweedFS not ready, retrying in 3s..."
-                sleep 3
-              done
-              echo "SeaweedFS is ready."
-              aws --endpoint-url http://seaweedfs:8333 s3 mb s3://{{ .Values.storage.s3.bucket }} --region us-east-1 2>/dev/null || true
-              echo "Bucket '{{ .Values.storage.s3.bucket }}' ensured."
-              echo "SeaweedFS initialization complete."
-          env:
-            - name: AWS_ACCESS_KEY_ID
-              valueFrom:
-                secretKeyRef:
-                  name: nemesis-secrets
-                  key: S3_ACCESS_KEY
-            - name: AWS_SECRET_ACCESS_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: nemesis-secrets
-                  key: S3_SECRET_KEY
-            - name: AWS_DEFAULT_REGION
-              value: "us-east-1"
 {{- end }}

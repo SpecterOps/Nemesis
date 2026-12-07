@@ -389,11 +389,11 @@ def _entrypoint_identities(tmp_path: Path, script: Path, access: str, secret: st
 
 def test_seaweedfs_gives_each_service_its_least_privilege_identity(tmp_path):
     """The entrypoint (and Helm's copy) derives each service's keys as the start scripts do, and scopes its actions
-    to the bucket: only the admin (the bucket-creating init job) may do more."""
+    to the bucket: no identity may do more."""
     script = REPO / "infra/seaweedfs/entrypoint.sh"
     assert script.read_bytes() == (REPO / "k8s/helm/nemesis/files/seaweedfs-entrypoint.sh").read_bytes()
     identities = _entrypoint_identities(tmp_path, script, "nemesis", 'k"3\\y', "files")
-    assert identities.pop("admin")["credentials"] == [{"accessKey": "nemesis", "secretKey": 'k"3\\y'}]
+    assert "admin" not in identities  # the bucket is created through the master on loopback, not S3
     keys = envfile.s3_service_keys("seaweedfs", "nemesis", 'k"3\\y')
     assert set(identities) == set(envfile.S3_SERVICES)
     for service, identity in identities.items():
@@ -410,7 +410,7 @@ def test_seaweedfs_gives_each_service_its_least_privilege_identity(tmp_path):
         assert actions[service] == {"Read", "Write"}, service
 
 
-def test_seaweedfs_init_alone_uses_the_admin_keys():
+def test_only_seaweedfs_gets_the_s3_keys_its_identities_derive_from():
     services = _services()
-    assert _env(services["seaweedfs-init"])["AWS_ACCESS_KEY_ID"] == "${S3_ACCESS_KEY}"
+    assert "seaweedfs-init" not in services
     assert _env(services["seaweedfs"])["S3_BUCKET"].startswith("${S3_BUCKET:?")

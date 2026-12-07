@@ -65,8 +65,8 @@ Every service that stores or reads files has its own S3 identity, allowed only w
 | titus | read |
 | housekeeping | list, write (delete) |
 
-`S3_ACCESS_KEY` and `S3_SECRET_KEY` are the admin identity, which only the bucket-creating `seaweedfs-init` uses. A
-service's keys are derived from them: access key `<S3_ACCESS_KEY>-<service>`, secret key the SHA-256 of
+No identity may do more than these (the store creates its bucket itself, through its master on loopback).
+`S3_ACCESS_KEY` and `S3_SECRET_KEY` only derive each service's keys: access key `<S3_ACCESS_KEY>-<service>`, secret key the SHA-256 of
 `<service>:<S3_SECRET_KEY>`. The start scripts (Helm: `nemesis-secrets`) put each service's own keys in its
 environment and no others; no Dapr sidecar holds S3 keys. With an external store (`STORAGE_BACKEND=s3`) every service
 uses the store's own keys: give Nemesis keys limited to its bucket.

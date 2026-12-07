@@ -49,11 +49,11 @@ control plane (dapr-system) and are never dialed by it. The sidecar API ports (3
   (dict "name" "postgres" "rules" (list
     (dict "from" $pgDirect "ports" (list 5432))))
 }}
-{{- /* The bundled object store: its clients (and its bucket-creating Job); an external store is reached through the
+{{- /* The bundled object store: its clients; an external store is reached through the
 egress proxy's storage listener instead (below) */ -}}
 {{- if $bundledStore }}
 {{- $matrix = append $matrix (dict "name" "seaweedfs" "rules" (list
-    (dict "from" (append $s3Clients "seaweedfs-init") "ports" (list 8333))
+    (dict "from" $s3Clients "ports" (list 8333))
     (dict "from" (append $prom "web-api") "ports" (list 9324))
     (dict "from" (list "seaweedfs")))) }}
 {{- end }}

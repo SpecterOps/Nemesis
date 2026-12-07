@@ -1,7 +1,7 @@
 """Decide from `docker compose ps --all --format json` whether a deployment has finished starting.
 
 `docker compose up --wait` can't be used: it fails as soon as any container exits, even a one-shot
-init container (scheduler-init, seaweedfs-init) that exited 0 as intended.
+init container (scheduler-init) that exited 0 as intended.
 """
 
 import json
