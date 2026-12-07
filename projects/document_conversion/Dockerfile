@@ -35,7 +35,9 @@ RUN apt-get update && \
     { dpkg --compare-versions "${JDK_VERSION}" ge "${MIN_OPENJDK_VERSION}" || \
         { echo "ERROR: openjdk-21-jre-headless ${JDK_VERSION} < ${MIN_OPENJDK_VERSION} (CVE-2026-114938)"; exit 1; }; } && \
     # Download and verify Tika (used in-process through JPype; classpath /opt/tika/lib/*)
-    wget -q https://archive.apache.org/dist/tika/${TIKA_VERSION}/tika-app-${TIKA_VERSION}.zip -O /tmp/tika.zip && \
+    # The CDN carries current releases only, and archive.apache.org is often slow or unreachable: try the CDN first
+    (wget -q https://dlcdn.apache.org/tika/${TIKA_VERSION}/tika-app-${TIKA_VERSION}.zip -O /tmp/tika.zip || \
+     wget -q https://archive.apache.org/dist/tika/${TIKA_VERSION}/tika-app-${TIKA_VERSION}.zip -O /tmp/tika.zip) && \
     echo "${TIKA_SHA512}  /tmp/tika.zip" | sha512sum -c - && \
     python3 -m zipfile -e /tmp/tika.zip /opt/tika && \
     rm /tmp/tika.zip && \
