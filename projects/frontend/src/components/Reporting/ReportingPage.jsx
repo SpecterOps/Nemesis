@@ -1,4 +1,6 @@
-import { apiFetch } from '@/utils/api';
+import { apiJson } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BarChart2, FileText, Search, TrendingUp, AlertCircle, ArrowUpRight, Clock } from 'lucide-react';
@@ -18,7 +20,7 @@ const ReportingPage = () => {
   const [sources, setSources] = useState(/** @type {SourceSummary[]} */ ([]));
   const [systemStats, setSystemStats] = useState(/** @type {SystemReport | null} */ (null));
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(/** @type {string | null} */ (null));
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const [searchTerm, setSearchTerm] = useState('');
   const [sortField, setSortField] = useState(/** @type {SortField} */ ('last_activity'));
   const [sortDirection, setSortDirection] = useState(/** @type {'asc' | 'desc'} */ ('desc'));
@@ -30,20 +32,13 @@ const ReportingPage = () => {
       try {
         // One request: the system report computes the per-source stats anyway, so ask it for all
         // sources instead of running the same aggregation twice (/reports/sources + /reports/system).
-        const systemRes = await apiFetch('/api/reports/system?sources_limit=0');
-
-        if (!systemRes.ok) {
-          throw new Error('Failed to fetch reporting data');
-        }
-
         /** @type {SystemReport} */
-        const systemData = await systemRes.json();
+        const systemData = await apiJson('/api/reports/system?sources_limit=0');
 
         setSources(systemData.sources);
         setSystemStats(systemData);
       } catch (err) {
-        console.error('Error fetching reporting data:', err);
-        setError(err instanceof Error ? err.message : String(err));
+        setError(reportFailure(err, "Couldn't load the reporting data"));
       } finally {
         setLoading(false);
       }
@@ -100,10 +95,7 @@ const ReportingPage = () => {
 
   if (error) {
     return (
-      <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2">
-        <AlertCircle className="w-5 h-5 text-red-500 dark:text-red-400" />
-        <span className="text-red-600 dark:text-red-400">Error loading reporting data: {error}</span>
-      </div>
+      <ErrorNotice variant="banner" message={error.message} details={error.details} />
     );
   }
 

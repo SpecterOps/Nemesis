@@ -1,9 +1,10 @@
 import { Plug, PlusCircle } from 'lucide-react';
 import { useState } from 'react';
 
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { apiJson } from '@/utils/api';
 
-import { Button, cellClass, ErrorNote, headClass, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
+import { Button, cellClass, headClass, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
 
 const KINDS = [
   { value: 'mcp_oauth', label: 'Users approve access at the server (OAuth)' },
@@ -15,7 +16,7 @@ const EMPTY = { name: '', kind: 'mcp_oauth', url: '', description: '', client_id
 
 // Connectors: MCP servers the chatbot can use as the user who is asking (each user connects in Settings > Connections)
 const ConnectorsTab = () => {
-  const connectors = useRows('/api/connectors');
+  const connectors = useRows('/api/connectors', "Couldn't load the connectors");
   const [form, setForm] = useState(EMPTY);
   const action = useAction();
   const confirm = useConfirm();
@@ -33,7 +34,7 @@ const ConnectorsTab = () => {
       body.issuer = form.issuer.trim();
     }
     if (oauth && form.client_id && form.client_secret) body.client_secret = form.client_secret;
-    const ok = await action.run(() => apiJson('/api/connectors', { method: 'POST', body }));
+    const ok = await action.run("Couldn't add the connector", () => apiJson('/api/connectors', { method: 'POST', body }));
     if (ok) {
       setForm(EMPTY);
       await connectors.reload();
@@ -46,7 +47,7 @@ const ConnectorsTab = () => {
    * @param {object} [body]
    */
   const change = (connector, method, body) =>
-    action.run(async () => {
+    action.run(`Couldn't ${method === 'DELETE' ? 'delete' : 'change'} ${connector.name}`, async () => {
       await apiJson(`/api/connectors/${connector.id}`, { method, body });
       await connectors.reload();
     });
@@ -62,6 +63,8 @@ const ConnectorsTab = () => {
     void change(connector, 'DELETE');
   };
 
+  const failure = action.error ?? connectors.error;
+
   return (
     <div className="space-y-6">
       {confirm.dialog}
@@ -76,7 +79,7 @@ const ConnectorsTab = () => {
           </>
         }
       >
-        <ErrorNote>{action.error || connectors.error}</ErrorNote>
+        {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
         {connectors.rows.length === 0 && !connectors.loading ? (
           <p className="text-sm text-gray-600 dark:text-gray-400">No connectors yet.</p>
         ) : (

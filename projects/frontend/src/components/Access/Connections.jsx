@@ -1,9 +1,10 @@
 import { useState } from 'react';
 
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { apiJson } from '@/utils/api';
 import { connectorOutcome, isWebUrl } from '@/utils/connectorOutcome';
 
-import { Button, ErrorNote, formatDate, inputClass, successClass, useAction, useRows } from './shared';
+import { Button, formatDate, inputClass, successClass, useAction, useRows } from './shared';
 
 // The outcome of a connection made at another server arrives in the URL fragment: read once, then removed
 const takeOutcome = () => {
@@ -26,7 +27,7 @@ const kindNote = {
 
 // The caller's own connections to the connectors an administrator has set up
 const Connections = () => {
-  const connectors = useRows('/api/connectors');
+  const connectors = useRows('/api/connectors', "Couldn't load the connectors");
   const [outcome] = useState(takeOutcome);
   const [pasting, setPasting] = useState(/** @type {string | null} */ (null));
   const [token, setToken] = useState('');
@@ -34,7 +35,7 @@ const Connections = () => {
 
   /** @param {Connector} connector */
   const connect = (connector) =>
-    action.run(async () => {
+    action.run(`Couldn't connect to ${connector.name}`, async () => {
       if (connector.kind === 'static_bearer') {
         await apiJson(`/api/connectors/${connector.id}/connect`, { method: 'POST', body: { token } });
         setPasting(null);
@@ -49,16 +50,18 @@ const Connections = () => {
 
   /** @param {Connector} connector */
   const disconnect = (connector) =>
-    action.run(async () => {
+    action.run(`Couldn't disconnect from ${connector.name}`, async () => {
       await apiJson(`/api/connectors/${connector.id}/connection`, { method: 'DELETE' });
       await connectors.reload();
     });
 
+  // The outcome of connecting at another server is already a plain answer: it has no details
+  const failure = action.error ?? connectors.error ?? (outcome?.error ? { message: outcome.error } : null);
   const usable = /** @type {Connector[]} */ (connectors.rows).filter((c) => c.enabled);
 
   return (
     <div className="space-y-3">
-      <ErrorNote>{action.error || connectors.error || outcome?.error}</ErrorNote>
+      {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
       {outcome?.connected && (
         <p role="status" className={successClass}>Connected to {outcome.connected}.</p>
       )}

@@ -9,7 +9,8 @@
     tools/version.py notes [X.Y.Z]      print a release's CHANGELOG.md section (the GitHub release notes)
 
 The bump follows the Unreleased section's headings (Keep a Changelog): a Removed section or a line marked BREAKING is
-a major release, Added, Changed or Deprecated a minor one, and only Fixed or Security a patch. --bump overrides it.
+a major release, Added, Changed or Deprecated a minor one, and only Fixed, Security or Development a patch. --bump
+overrides it.
 
 Written: the static [project] version of every pyproject.toml under projects/ and libs/, the local packages' versions
 in their uv.lock files, the frontend's package.json and package-lock.json, and the Helm chart's version and

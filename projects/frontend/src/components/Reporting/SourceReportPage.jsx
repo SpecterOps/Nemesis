@@ -1,5 +1,7 @@
 import { useFeatures } from '@/hooks/useFeatures';
-import { apiFetch } from '@/utils/api';
+import { apiFetch, apiJson, readError } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
@@ -96,11 +98,12 @@ const SourceReportPage = () => {
   const navigate = useNavigate();
   const [report, setReport] = useState(/** @type {SourceReport | null} */ (null));
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(/** @type {string | null} */ (null));
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const [features] = useFeatures();
   const [llmReport, setLlmReport] = useState(/** @type {LlmSynthesis | null} */ (null));
   const [llmLoading, setLlmLoading] = useState(false);
-  const [llmError, setLlmError] = useState(/** @type {string | null} */ (null));
+  const [llmError, setLlmError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
+  const [pdfError, setPdfError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
 
   // Reset per-source state when navigating to a different source (adjusted during render, not in an effect).
   // Clearing the AI report also stops a previous source's synthesis from being shown or put in this PDF.
@@ -111,24 +114,18 @@ const SourceReportPage = () => {
     setError(null);
     setLlmReport(null);
     setLlmError(null);
+    setPdfError(null);
   }
 
   useEffect(() => {
     let cancelled = false;
     const fetchReport = async () => {
       try {
-        const response = await apiFetch(`/api/reports/source?source=${encodeURIComponent(sourceName)}`);
-
-        if (!response.ok) {
-          throw new Error(`Failed to fetch report: ${response.status}`);
-        }
-
         /** @type {SourceReport} */
-        const data = await response.json();
+        const data = await apiJson(`/api/reports/source?source=${encodeURIComponent(sourceName)}`);
         if (!cancelled) setReport(data);
       } catch (err) {
-        console.error('Error fetching report:', err);
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+        if (!cancelled) setError(reportFailure(err, "Couldn't load the source report"));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -144,16 +141,8 @@ const SourceReportPage = () => {
       setLlmError(null);
       setLlmLoading(true);
 
-      const response = await apiFetch(`/api/reports/source/synthesize?source=${encodeURIComponent(sourceName)}`, {
-        method: 'POST'
-      });
-
-      if (!response.ok) {
-        throw new Error(`Failed to generate AI report: ${response.status}`);
-      }
-
       /** @type {LlmSynthesis} */
-      const data = await response.json();
+      const data = await apiJson(`/api/reports/source/synthesize?source=${encodeURIComponent(sourceName)}`, { method: 'POST' });
 
       if (!data.success) {
         throw new Error(data.error || 'AI synthesis failed');
@@ -161,14 +150,14 @@ const SourceReportPage = () => {
 
       setLlmReport(data);
     } catch (err) {
-      console.error('Error generating AI report:', err);
-      setLlmError(err instanceof Error ? err.message : String(err));
+      setLlmError(reportFailure(err, 'AI risk assessment failed'));
     } finally {
       setLlmLoading(false);
     }
   };
 
   const handleDownloadPDF = async () => {
+    setPdfError(null);
     try {
       // Prepare AI synthesis data if it exists
       const requestBody = llmReport ? {
@@ -187,7 +176,8 @@ const SourceReportPage = () => {
       });
 
       if (!response.ok) {
-        throw new Error(`Failed to generate PDF: ${response.status}`);
+        const { message, details } = await readError(response);
+        throw Object.assign(new Error(message), { status: response.status, details });
       }
 
       // Get filename from Content-Disposition header or use default
@@ -211,8 +201,7 @@ const SourceReportPage = () => {
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
     } catch (err) {
-      console.error('Error downloading PDF:', err);
-      alert(`Failed to download PDF: ${err instanceof Error ? err.message : String(err)}`);
+      setPdfError(reportFailure(err, "Couldn't download the PDF"));
     }
   };
 
@@ -227,10 +216,7 @@ const SourceReportPage = () => {
   if (error) {
     return (
       <div className="p-6">
-        <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2">
-          <AlertCircle className="w-5 h-5 text-red-500 dark:text-red-400" />
-          <span className="text-red-600 dark:text-red-400">Error loading report: {error}</span>
-        </div>
+        <ErrorNotice variant="banner" message={error.message} details={error.details} />
       </div>
     );
   }
@@ -301,6 +287,8 @@ const SourceReportPage = () => {
           </button>
         </div>
       </div>
+
+      {pdfError && <ErrorNotice variant="banner" message={pdfError.message} details={pdfError.details} />}
 
       {/* Summary Stats */}
       <DashboardSection title="Summary Statistics">
@@ -505,10 +493,7 @@ const SourceReportPage = () => {
 
       {/* AI Risk Assessment Section */}
       {llmError && (
-        <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2">
-          <AlertCircle className="w-5 h-5 text-red-500 dark:text-red-400" />
-          <span className="text-red-600 dark:text-red-400">AI synthesis error: {llmError}</span>
-        </div>
+        <ErrorNotice variant="banner" message={llmError.message} details={llmError.details} />
       )}
 
       {llmReport && (

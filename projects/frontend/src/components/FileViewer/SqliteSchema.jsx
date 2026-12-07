@@ -1,4 +1,6 @@
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { copyText } from '@/utils/clipboard';
+import { reportFailure } from '@/utils/failure';
 import { Check, Copy, Eye, Table } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import DataTable from './DataTable';
@@ -75,7 +77,7 @@ const SqliteSchema = ({ db, focus, onShowAll, onOpenData }) => {
     try {
       return { objects: loadSchema(db), error: null };
     } catch (err) {
-      return { objects: /** @type {ReturnType<typeof loadSchema>} */ ([]), error: `Failed to read the schema: ${err instanceof Error ? err.message : String(err)}` };
+      return { objects: /** @type {ReturnType<typeof loadSchema>} */ ([]), error: reportFailure(err, "Couldn't read the database schema") };
     }
   }, [db]);
   const shown = focus ? schema.objects.filter(o => o.name === focus) : schema.objects;
@@ -87,7 +89,7 @@ const SqliteSchema = ({ db, focus, onShowAll, onOpenData }) => {
 
   return (
     <div className="h-full overflow-auto bg-white dark:bg-gray-800 p-4 space-y-6">
-      {schema.error && <p className="text-sm text-red-600 dark:text-red-400">{schema.error}</p>}
+      {schema.error && <ErrorNotice message={schema.error.message} details={schema.error.details} />}
       <div className="flex items-center gap-4 text-sm">
         {focus ? (
           <button type="button" onClick={onShowAll} className="text-blue-600 dark:text-blue-400 hover:underline">

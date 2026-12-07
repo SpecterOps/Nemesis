@@ -1,9 +1,11 @@
 import { CheckCell, CheckHeaderCell, LIST_ROW_HEIGHT, SortableHeader, listRowClassName } from '@/components/shared/ListTable';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import Tooltip from '@/components/shared/Tooltip2';
 import { useUser } from '@/contexts/UserContext';
 import { fetchPage, forEachIdChunk, hasuraRequest, isEditableTarget, isKeyboardFocusedControl } from '@/hooks/pagedList';
 import { useBulkAction } from '@/hooks/useBulkAction';
 import { usePagedList } from '@/hooks/usePagedList';
+import { toFailure } from '@/utils/failure';
 import { AlertTriangle, ChevronDown, Eye, Search, Tag, X } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
@@ -781,15 +783,8 @@ const FileList = () => {
       </div>
 
       {/* Error state */}
-      {error && (
-        <div className="p-2 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2 m-4">
-          <AlertTriangle className="w-5 h-5 text-red-500 dark:text-red-400" />
-          <div className="flex flex-col">
-            <span className="text-red-600 dark:text-red-400">Error loading files: {error}</span>
-            <span className="text-sm text-red-500 dark:text-red-400">Check browser console for details</span>
-          </div>
-        </div>
-      )}
+      {/* usePagedList keeps the error (and logs it) */}
+      {error && <ErrorNotice variant="banner" className="m-4" {...toFailure(error, "Couldn't load the files")} />}
 
       {/* Loading state */}
       {isLoading && files.length === 0 && (

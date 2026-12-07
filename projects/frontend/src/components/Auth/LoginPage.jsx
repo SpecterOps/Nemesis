@@ -1,31 +1,45 @@
 import { useState } from 'react';
 
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useAuth } from '@/contexts/AuthContext';
 import logoDark from '@/img/nemesis_logo_dark.png';
 import logoLight from '@/img/nemesis_logo_light.png';
+import { reportFailure } from '@/utils/failure';
 import { rememberReturnPath } from '@/utils/returnPath';
+
+/**
+ * Whether web-api refused the sign-in with an explanation of its own ("Invalid username or password"): that is the
+ * whole answer. Anything else (no answer, a server error) is a failure to sign in.
+ * @param {unknown} err
+ */
+const refused = (err) =>
+  err instanceof Error &&
+  'status' in err &&
+  typeof err.status === 'number' &&
+  err.status < 500 &&
+  !/^Request failed \(\d+\)$/.test(err.message);
 
 const LoginPage = () => {
   const { config, error: authError, login } = useAuth();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const [busy, setBusy] = useState(false);
 
   /** @param {import('react').FormEvent} e */
   const handleSubmit = async (e) => {
     e.preventDefault();
     setBusy(true);
-    setError('');
+    setError(null);
     try {
       await login(username.trim(), password);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(refused(err) ? { message: /** @type {Error} */ (err).message } : reportFailure(err, "Couldn't sign in"));
       setBusy(false);
     }
   };
 
-  const message = error || authError;
+  const failure = error ?? (authError ? { message: authError } : null);
   const inputClass =
     'w-full px-3 py-2 border rounded-md dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500';
 
@@ -38,11 +52,7 @@ const LoginPage = () => {
         </div>
         <h1 className="text-xl font-semibold text-center text-gray-900 dark:text-gray-100 mb-4">Sign in</h1>
 
-        {message && (
-          <p role="alert" className="mb-4 text-sm text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-900/30 rounded-md p-3">
-            {message}
-          </p>
-        )}
+        {failure && <ErrorNotice variant="banner" className="mb-4" message={failure.message} details={failure.details} />}
 
         {config?.sso && (
           // A navigation, not a request: the server redirects the browser to the identity provider

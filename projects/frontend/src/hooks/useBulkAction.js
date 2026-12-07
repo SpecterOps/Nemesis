@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { reportFailure } from '@/utils/failure';
 
 // Confirm-then-run state for bulk actions on "all results" selections, which can touch hundreds
 // of thousands of rows from a single keypress.
@@ -21,7 +22,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 /**
  * @typedef {({ phase: 'confirm' } & BulkRequest)
  *   | { phase: 'running', label: string, total: number, done: number }
- *   | { phase: 'done' | 'error', message: string }} BulkState
+ *   | { phase: 'done', message: string } | { phase: 'error', message: string, details?: string }} BulkState
  */
 
 /**
@@ -57,8 +58,7 @@ export const useBulkAction = () => {
       const n = await b.work((count) => setBulk((cur) => (cur?.phase === 'running' ? { ...cur, done: cur.done + count } : cur)));
       setBulk({ phase: 'done', message: b.doneMessage(n) });
     } catch (err) {
-      console.error('Bulk action failed:', err);
-      setBulk({ phase: 'error', message: `Failed: ${err instanceof Error ? err.message : String(err)}` });
+      setBulk({ phase: 'error', ...reportFailure(err, `${b.label} failed`) });
     } finally {
       b.onFinish?.();
     }

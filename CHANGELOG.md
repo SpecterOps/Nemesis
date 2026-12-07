@@ -23,13 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - End-to-end tracing of file deliveries
 - Original file times and ownership are kept
 - Warnings for old or misspelled Nemesis env vars
-- `start dev` rebuilds a service when its dependencies or Dockerfile change (`docker compose watch` in the background); alerting reloads code in dev like the other Python services
 - Parsers: .NET, PE signatures/TLS/exports, more certificate formats and private keys, KeePass 1.x, `unattend.xml`, more GPP files, EVTX scheduled-task events, encrypted archive members
 - DPAPI masterkeys are verified; conflicting keys become findings
 - UI: server-side paging for Files, Findings, Chromium and DPAPI; shared data table; low-storage warning; queue health on the dashboard
 - `YARA_MAX_MATCHES_PER_PATTERN` (default 10000)
 - Helm: NetworkPolicies, a ServiceAccount per app, `fileEnrichment.extraEnv`
-- Opt-in smoke test suite (`tests/smoke`)
 - User accounts with sign-in, roles and permissions: built-in Operator, Manager and Admin roles plus custom roles ([docs](docs/authentication.md))
 - Projects with assigned members; a user sees only their projects' data, in the UI, the API and GraphQL
 - A `default` project in a new deployment; the web interface works in one active project at a time (chosen on the Dashboard), and every page, the chatbot included, shows only its data; a link to a file in another project offers to switch
@@ -41,15 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [Scripting](docs/scripting.md) docs: the REST and GraphQL APIs from your own code with an API token
 - Grafana searches traces (Explore, Tempo data source); **Help > Grafana Dashboard > Traces**
 - Docker Compose: the Dapr sidecars and Scheduler use mTLS, each sidecar with a certificate for its own app ID only (Sentry, per-deployment CA and tokens in `infra/dapr/pki`); no app may operate on another app's workflows (Compose and Helm); each app may be invoked only by its callers; web-api's sidecar token is its own secret, `DAPR_APP_API_TOKEN` ([docs](docs/network.md#dapr-sidecar-identities))
-- Git hooks with [prek](https://prek.j178.dev) (`prek.toml`): ruff, tombi, ESLint, file hygiene and a version check on commit, tsc and ty on push; CI runs the commit hooks
-- Stricter checking: the frontend type check enforces null safety and typed ESLint finds unhandled promises; ruff flags silently swallowed errors, SQL built from strings, unsafe XML parsing, shared mutable class attributes and weak hashes used without `usedforsecurity=False`; ESLint flags unsanitized HTML sinks and components that remount on every render; tsc and ty warnings fail like errors, and CI runs ty
-- Frontend tests run on Vitest, with component tests that render pages against a stubbed API; the frontend type-checks under full TypeScript `strict`
-- A **Release** workflow: the next SemVer version follows the changelog's Unreleased headings, then the release is tagged, published and its images built
 - Each service has its own S3 identity in the bundled SeaweedFS, allowed only what it does on the bucket; SeaweedFS serves only S3 and metrics on the network ([docs](docs/network.md#object-store-identities))
 
 ### Changed
 
-- The AI actions on a file and the decompiler say in plain words why they failed, with the underlying error under Details; web-api logs each failure with the agents or decompiler service's answer, and its error responses for them carry that answer as `details`
+- The web interface explains errors in plain words, with the underlying error under **Details**, and logs them to the browser console; web-api logs failed AI and decompiler requests
 - Smaller service images (up to 350 MB less): locked `uv sync` installs, no pip, pytest or Rust; stripped genai-toolbox, .NET runtime only
 - OCR languages are a runtime setting: English is built in, others come from the `ocr-languages` image (pulled only for them); no rebuild
 - PII detection's spaCy model is a separate `pii-model` image, pulled only with PII detection on (file-enrichment is ~350 MB smaller)
@@ -57,8 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Python base images build with the services (`docker buildx bake`, compose): no separate base-image step; published images use zstd layers
 - The bundled SeaweedFS creates its bucket itself: no aws-cli init container and no admin S3 identity
 - RabbitMQ runs on Alpine; third-party images are pinned by digest in compose and Helm
-- Dev images: dependency layers survive code edits; the venv lives at `/venv`, so a rebuild's new dependencies are never hidden
-- One SemVer version for all of Nemesis in `VERSION`, written by `tools/version.py` into every package, the frontend and the Helm chart (`version` and `appVersion`); the web API reports it
+- One SemVer version for all of Nemesis, the Helm chart included; the web API reports it
 - `tools/nemesis-ctl.sh` is deprecated
 - Every setting is required and listed in `env.example`; no hidden defaults
 - Microsoft's symbol store is an explicit `SYMBOL_STORES` entry
@@ -104,11 +97,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Titus and .NET no longer retry hopeless files forever
 - Bulk enrichment failed every task
 - JSON views rounded integers above 2^53
-- File views: CSV transforms opened as an empty tab, and a file starting with a UTF-32 byte-order mark failed to load at all
-- Leaving the chatbot or clearing its history now stops a reply still streaming
-- A file's linked-files list showed an empty badge for a path linked more than once, and a text transform without a file name crashed the file page
-- An AI action on a file that failed after it started (no LLM provider configured, a provider error, a full token budget) showed as started forever; the file page now shows it failed, why, and a retry, as it happens. The agents service records each run as an `agent_run` transform of the file, and its LLM client no longer retries refusals (a missing or wrong API key) for minutes, only rate limits, timeouts and server errors
-- The LLM actions on a file (summarize, extract credentials, .NET analysis, translate) show when they fail to start and can be clicked again to retry; before, the button vanished as if the job had started
+- AI actions on a file (summarize, extract credentials, .NET analysis, translate) that failed looked started forever; the file page now shows the failure and why as it happens, with **Retry**. A rejected LLM API key fails at once instead of being retried for minutes
+- File page: CSV transforms opened empty, files with a UTF-32 byte-order mark didn't load, a path linked twice showed an empty badge, and a text transform without a file name crashed the page
+- Leaving the chatbot or clearing its history didn't stop a streaming reply
 - Web interface crashes on missing data: search results with no extension or text, YARA rules with no source, keyboard shortcuts while a file loads, ZIP archives holding a file and a folder of the same name, empty chatbot replies
 - The markdown views and chatbot no longer rebuild the whole message on every update (lost text selection while a reply streamed)
 - SeaweedFS used up to 200% CPU while idle (#120)
@@ -130,12 +121,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - All internet egress goes through the authenticated, allowlisted egress proxy
 - Gotenberg is sandboxed; a PDF-report SSRF and a Java4Shell-vulnerable JRE are fixed
 - Crafted files can no longer hang or exhaust enrichment (archive, decompression-bomb, KDF and ReDoS limits)
-- Enrichment modules parse XML from collected files with defusedxml (no entity expansion or external entities)
+- XML from collected files is parsed without entity expansion or external entities
 - Helm: no ServiceAccount reads Secrets; pods don't mount API tokens
 - Debug ports bind to localhost; `.env` stays out of the frontend; SVG previews open as text
 - Every API route requires a signed-in user and a permission; Hasura no longer serves unauthenticated requests
 - Project access is enforced in the database (row-level security) for the API and by the same rule in Hasura
 - Other audit and Dependabot fixes
+
+### Development
+
+- Git hooks with [prek](https://prek.j178.dev) (`prek.toml`): lint and file checks on commit, type checks on push; CI runs the commit hooks
+- Stricter checks: TypeScript `strict` and typed ESLint in the frontend, ty in CI, and more ruff and ESLint rules; warnings fail
+- Frontend tests run on Vitest, with component tests against a stubbed API
+- A **Release** workflow: `tools/version.py` picks the next version from the changelog's Unreleased headings and writes it everywhere, then the release is tagged, published and its images built
+- `start dev` rebuilds a service when its dependencies or Dockerfile change; alerting reloads code in dev
+- Dev images keep their dependency layers across code edits; the venv lives at `/venv`
+- Opt-in smoke test suite (`tests/smoke`)
 
 ## [2.2.3]
 

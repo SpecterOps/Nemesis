@@ -1,4 +1,5 @@
-import { apiFetch, readError } from '@/utils/api';
+import { apiFetch, httpError } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useEffect, useState } from 'react';
 import DecompileDialog from './DecompileDialog';
@@ -18,7 +19,7 @@ import {
 
 // How often a run in progress is re-checked for going stale (its updates re-render the panel anyway)
 /** @typedef {import('./decompilation.js').Decompiler} Decompiler */
-/** @typedef {import('./DecompileDialog.jsx').Failure} Failure */
+/** @typedef {import('@/utils/failure').Failure} Failure */
 
 const STALE_CHECK_MS = 15 * 1000;
 
@@ -51,8 +52,6 @@ const DecompilePanel = ({ fileData }) => {
     if (!format) return undefined;
     let cancelled = false;
     void (async () => {
-      /** @type {Failure} */
-      let failure;
       try {
         const response = await apiFetch('/api/decompilers');
         if (response.ok) {
@@ -64,12 +63,11 @@ const DecompilePanel = ({ fileData }) => {
           setSelected(initialDecompiler(usable, readRemembered()));
           return;
         }
-        failure = await readError(response);
+        throw await httpError(response);
       } catch (error) {
-        failure = { message: "Nemesis couldn't be reached.", details: error instanceof Error ? error.message : String(error) };
+        const failure = reportFailure(error, "Decompiling isn't available right now");
+        if (!cancelled) setListError(failure);
       }
-      console.error('Listing the decompilers failed:', failure.message, failure.details ?? '');
-      if (!cancelled) setListError({ message: `Decompiling isn't available right now. ${failure.message}`, details: failure.details });
     })();
     return () => {
       cancelled = true;
@@ -101,8 +99,6 @@ const DecompilePanel = ({ fileData }) => {
    */
   const startDecompilation = async ({ decompiler, options, resolveSymbols }) => {
     const before = runKey(transforms, decompiler);
-    /** @type {Failure | null} */
-    let failure = null;
     try {
       const response = await apiFetch('/api/decompile', {
         method: 'POST',
@@ -114,16 +110,9 @@ const DecompilePanel = ({ fileData }) => {
           options,
         }),
       });
-      if (!response.ok) failure = await readError(response);
+      if (!response.ok) throw await httpError(response);
     } catch (error) {
-      failure = {
-        message: "Nemesis couldn't be reached, so the decompilation didn't start. Check your connection and try again.",
-        details: error instanceof Error ? error.message : String(error),
-      };
-    }
-    if (failure) {
-      console.error(`Starting a decompilation with ${decompiler} failed:`, failure.message, failure.details ?? '');
-      return failure;
+      return reportFailure(error, `The decompilation with ${decompiler} didn't start`);
     }
     setSelected(decompiler);
     setNow(Date.now());

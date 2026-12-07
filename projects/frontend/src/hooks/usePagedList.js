@@ -63,7 +63,7 @@ export const usePagedList = ({
   const [total, setTotalState] = useState(/** @type {number | null} */ (null));
   const [isLoading, setIsLoading] = useState(true); // no rows for the current filters yet
   const [isFetching, setIsFetching] = useState(false); // any request in flight
-  const [error, setError] = useState(/** @type {string | null} */ (null));
+  const [error, setError] = useState(/** @type {Error | null} */ (null));
   const [checked, setCheckedState] = useState(() => /** @type {Set<unknown>} */ (new Set())); // multi-selection (triage mode only)
   // Every result of the current filters is selected (second Ctrl+A); spans all pages, ids aren't loaded
   const [allSelected, setAllSelectedState] = useState(false);
@@ -295,8 +295,9 @@ export const usePagedList = ({
       }
     }).catch((err) => {
       if (controller.signal.aborted || requestId !== requestRef.current) return;
+      // The page shows it with toFailure, which keeps an API error's explanation and details
       console.error(`Error fetching ${listKey}:`, err);
-      setError(err.message);
+      setError(err instanceof Error ? err : new Error(String(err)));
       queueRef.current = [];
       n.loading = false;
       setIsLoading(false);

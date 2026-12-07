@@ -3,6 +3,8 @@ import Papa from 'papaparse';
 import { useMemo } from 'react';
 import { csvColumns, padRow } from './csvTable';
 import DataTable from './DataTable';
+import ErrorNotice from '@/components/shared/ErrorNotice';
+import { reportFailure } from '@/utils/failure';
 
 // Only the first rows are parsed (the table sorts, filters and summarizes these); the full file stays downloadable
 const MAX_PARSED_ROWS = 50000;
@@ -31,8 +33,7 @@ const parseCsv = (content) => {
         }
         return { data: result.data, error: null };
     } catch (e) {
-        console.error('CSV parsing error:', e);
-        return { data: [], error: 'Error parsing CSV content' };
+        return { data: [], error: reportFailure(e, "Couldn't read this file as CSV") };
     }
 };
 
@@ -45,9 +46,7 @@ const CsvViewer = ({ content, fileName = '', toolbarExtra = null }) => {
 
     if (error) {
         return (
-            <div className="text-red-500 p-4">
-                {error}
-            </div>
+            <ErrorNotice variant="banner" className="m-4" message={error.message} details={error.details} />
         );
     }
 

@@ -1,5 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { cachedFetch } from '@/utils/fileCache';
+import { httpError } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
 
 const MAX_VIEW_SIZE = 10 * 1024 * 1024; // 10MB preview limit
 
@@ -12,8 +14,8 @@ const MAX_VIEW_SIZE = 10 * 1024 * 1024; // 10MB preview limit
 export function useLazyFileContent(objectId, fileData) {
   const [previewContent, setPreviewContent] = useState(/** @type {ArrayBuffer | null} */ (null));
   const [fullFileContent, setFullFileContent] = useState(/** @type {ArrayBuffer | null} */ (null));
-  const [previewError, setPreviewError] = useState(/** @type {string | null} */ (null));
-  const [fullFileError, setFullFileError] = useState(/** @type {string | null} */ (null));
+  const [previewError, setPreviewError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
+  const [fullFileError, setFullFileError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [isFullFileLoading, setIsFullFileLoading] = useState(false);
 
@@ -29,7 +31,7 @@ export function useLazyFileContent(objectId, fileData) {
 
     try {
       const response = await cachedFetch(`/api/files/${objectId}?length=${MAX_VIEW_SIZE}`);
-      if (!response.ok) throw new Error(`Failed to fetch preview: ${response.status}`);
+      if (!response.ok) throw await httpError(response);
       const buffer = await response.arrayBuffer();
       setPreviewContent(buffer);
       // If the file is small enough, also set it as the full content
@@ -38,7 +40,7 @@ export function useLazyFileContent(objectId, fileData) {
         fullFileFetchedRef.current = true;
       }
     } catch (err) {
-      setPreviewError(err instanceof Error ? err.message : String(err));
+      setPreviewError(reportFailure(err, "Couldn't load the file's content"));
       previewFetchedRef.current = false; // Allow retry on error
     } finally {
       setIsPreviewLoading(false);
@@ -54,7 +56,7 @@ export function useLazyFileContent(objectId, fileData) {
     try {
       const url = `/api/files/${objectId}`;
       const response = await cachedFetch(url);
-      if (!response.ok) throw new Error(`Failed to fetch file: ${response.status}`);
+      if (!response.ok) throw await httpError(response);
       const buffer = await response.arrayBuffer();
       setFullFileContent(buffer);
       // If we don't have preview content yet, derive it
@@ -63,7 +65,7 @@ export function useLazyFileContent(objectId, fileData) {
         previewFetchedRef.current = true;
       }
     } catch (err) {
-      setFullFileError(err instanceof Error ? err.message : String(err));
+      setFullFileError(reportFailure(err, "Couldn't load the file"));
       fullFileFetchedRef.current = false; // Allow retry on error
     } finally {
       setIsFullFileLoading(false);

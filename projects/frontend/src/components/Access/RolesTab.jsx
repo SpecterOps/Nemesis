@@ -1,10 +1,11 @@
 import { PlusCircle, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useAuth } from '@/contexts/AuthContext';
 import { apiJson } from '@/utils/api';
 
-import { Button, ErrorNote, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
+import { Button, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
 import { togglePermission } from './togglePermission.js';
 
 /** A permission as GET /api/permissions lists it @typedef {{ name: string, requires: string[] }} Permission */
@@ -44,7 +45,7 @@ const RoleEditor = ({ role, catalog, editable, onSaved }) => {
   const changed = description !== role.description || permissions.join() !== catalog.map((p) => p.name).filter((p) => role.permissions.includes(p)).join();
 
   const save = () =>
-    action.run(async () => {
+    action.run(`Couldn't save the role ${role.name}`, async () => {
       await apiJson(`/api/roles/${role.id}`, { method: 'PATCH', body: { description, permissions } });
       await onSaved();
     });
@@ -56,7 +57,7 @@ const RoleEditor = ({ role, catalog, editable, onSaved }) => {
       confirmLabel: 'Delete role',
     });
     if (!sure) return;
-    void action.run(async () => {
+    void action.run(`Couldn't delete the role ${role.name}`, async () => {
       await apiJson(`/api/roles/${role.id}`, { method: 'DELETE' });
       await onSaved();
     });
@@ -79,7 +80,7 @@ const RoleEditor = ({ role, catalog, editable, onSaved }) => {
           </div>
         )}
       </div>
-      <ErrorNote>{action.error}</ErrorNote>
+      {action.error && <ErrorNotice variant="banner" message={action.error.message} details={action.error.details} />}
       {editable ? (
         <input aria-label={`Description of ${role.name}`} value={description} onChange={(e) => setDescription(e.target.value)} className={inputClass} maxLength={1000} placeholder="Description" />
       ) : (
@@ -93,8 +94,8 @@ const RoleEditor = ({ role, catalog, editable, onSaved }) => {
 const RolesTab = () => {
   const { can } = useAuth();
   const manage = can('roles:Manage');
-  const roles = useRows('/api/roles');
-  const catalog = useRows('/api/permissions');
+  const roles = useRows('/api/roles', "Couldn't load the roles");
+  const catalog = useRows('/api/permissions', "Couldn't load the permissions");
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [permissions, setPermissions] = useState(/** @type {string[]} */ ([]));
@@ -103,7 +104,7 @@ const RolesTab = () => {
   /** @param {import('react').FormEvent} e */
   const create = async (e) => {
     e.preventDefault();
-    const ok = await action.run(async () => {
+    const ok = await action.run("Couldn't create the role", async () => {
       await apiJson('/api/roles', { method: 'POST', body: { name: name.trim(), description: description.trim(), permissions } });
       await roles.reload();
     });
@@ -113,6 +114,8 @@ const RolesTab = () => {
       setPermissions([]);
     }
   };
+
+  const failure = roles.error ?? catalog.error;
 
   return (
     <div className="space-y-6">
@@ -130,7 +133,7 @@ const RolesTab = () => {
               </div>
             </div>
             <PermissionBoxes catalog={catalog.rows} selected={permissions} onChange={setPermissions} disabled={false} idPrefix="new-role" />
-            <ErrorNote>{action.error}</ErrorNote>
+            {action.error && <ErrorNotice variant="banner" message={action.error.message} details={action.error.details} />}
             <Button kind="primary" type="submit" disabled={action.busy || !name.trim()}>Create role</Button>
           </form>
         </Panel>
@@ -146,7 +149,7 @@ const RolesTab = () => {
           </>
         }
       >
-        <ErrorNote>{roles.error || catalog.error}</ErrorNote>
+        {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
         <ul className="divide-y divide-gray-200 dark:divide-gray-700">
           {roles.rows.map((role) => (
             <RoleEditor

@@ -3,8 +3,10 @@ import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 
 import { Button, CopyButton } from '@/components/Access/shared';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useAuth, useCurrentUser } from '@/contexts/AuthContext';
 import { apiJson } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
 
 import { callbackUrl, parseCliRequest } from './cliLogin.js';
 
@@ -24,7 +26,7 @@ const CliLoginPage = () => {
     /** @type {'checking' | 'ask' | 'busy' | 'sent' | 'used' | 'denied'} */ ('checking'),
   );
   const [code, setCode] = useState('');
-  const [error, setError] = useState('');
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const challenge = 'challenge' in request ? request.challenge : null;
   const mayAllow = can('tokens:Manage');
 
@@ -45,14 +47,14 @@ const CliLoginPage = () => {
     return (
       <section className={panel}>
         <h1 className="font-semibold text-gray-900 dark:text-white">Sign in the Nemesis CLI</h1>
-        <p role="alert" className="text-sm text-red-700 dark:text-red-300">{request.error}</p>
+        <ErrorNotice message={request.error} />
       </section>
     );
   }
 
   const allow = async () => {
     setState('busy');
-    setError('');
+    setError(null);
     try {
       const { code: issued } = await apiJson('/api/auth/cli/authorize', {
         method: 'POST',
@@ -71,7 +73,7 @@ const CliLoginPage = () => {
         setState('used');
         return;
       }
-      setError(e instanceof Error ? e.message : String(e));
+      setError(reportFailure(e, "Couldn't sign in the CLI"));
       setState('ask');
     }
   };
@@ -122,7 +124,7 @@ const CliLoginPage = () => {
           <p className="text-xs text-gray-500 dark:text-gray-400">
             Allow it only if you just ran nemesis login yourself.
           </p>
-          {error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}
+          {error && <ErrorNotice message={error.message} details={error.details} />}
           <div className="flex gap-2">
             <Button kind="primary" disabled={state === 'busy'} onClick={() => void allow()}>Allow</Button>
             <Button disabled={state === 'busy'} onClick={deny}>Cancel</Button>

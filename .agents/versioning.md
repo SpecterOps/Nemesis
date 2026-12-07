@@ -62,15 +62,17 @@ Every user-visible change gets an entry under `## [Unreleased]` in `CHANGELOG.md
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings. The release bump follows the headings that have
 entries:
 
-| Unreleased has                                    | Release |
-|---------------------------------------------------|---------|
-| `### Removed`, or any entry containing `BREAKING` | major   |
-| `### Added`, `### Changed` or `### Deprecated`    | minor   |
-| only `### Fixed` or `### Security`                | patch   |
+| Unreleased has                                        | Release |
+|-------------------------------------------------------|---------|
+| `### Removed`, or any entry containing `BREAKING`     | major   |
+| `### Added`, `### Changed` or `### Deprecated`        | minor   |
+| only `### Fixed`, `### Security` or `### Development` | patch   |
 
 So:
 
 - Put only user-visible removals under Removed; dropping something internal is Changed or Fixed.
+- Keep entries short and about what users see. Changes to tooling, tests, type checks, hooks and the dev
+  environment go under `### Development`, last in the section.
 - A breaking change under Changed, Fixed or Security must contain `BREAKING`, for example
   `- BREAKING: OIDC_ISSUER is renamed OIDC_ISSUER_URL`. Otherwise the release comes out minor or patch.
 

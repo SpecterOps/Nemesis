@@ -1,5 +1,7 @@
 import { apiFetch } from '@/utils/api';
-import { AlertTriangle, ChevronDown, FileText, Filter, Loader2, Search } from 'lucide-react';
+import { reportFailure } from '@/utils/failure';
+import ErrorNotice from '@/components/shared/ErrorNotice';
+import { ChevronDown, FileText, Filter, Loader2, Search } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { wildcardToLike } from '@/utils/likePattern';
@@ -32,7 +34,7 @@ const DocumentSearch = () => {
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(() => hasSearchFilters(filters));
   const [searchResults, setSearchResults] = useState(/** @type {SearchResult[]} */ ([]));
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(/** @type {string | null} */ (null));
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   // The URL this page last wrote, to tell its own updates from back/forward navigation
   const writtenParams = useRef(searchParams.toString());
 
@@ -268,7 +270,7 @@ const DocumentSearch = () => {
         });
 
         if (!response.ok) {
-          throw new Error('Network response was not ok');
+          throw new Error(`Network response error: ${response.status}`);
         }
 
         const data = await response.json();
@@ -296,8 +298,7 @@ const DocumentSearch = () => {
 
         setSearchResults(processedResults);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-        console.error('Search error:', err);
+        setError(reportFailure(err, 'Search failed'));
       } finally {
         setLoading(false);
       }
@@ -426,10 +427,7 @@ const DocumentSearch = () => {
       )}
 
       {error && (
-        <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg flex items-center gap-2 transition-colors">
-          <AlertTriangle className="h-4 w-4 text-red-500 dark:text-red-400" />
-          <span className="text-red-700 dark:text-red-400">{error}</span>
-        </div>
+        <ErrorNotice variant="banner" className="mb-6" message={error.message} details={error.details} />
       )}
 
       {loading && (

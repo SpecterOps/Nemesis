@@ -1,5 +1,7 @@
 import DataTable from '@/components/FileViewer/DataTable';
-import { AlertTriangle, Download } from 'lucide-react';
+import ErrorNotice from '@/components/shared/ErrorNotice';
+import { reportFailure } from '@/utils/failure';
+import { Download } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -53,6 +55,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
+  const [exportError, setExportError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
 
   // Keep the URL in step with the query (replace: typing a filter shouldn't add history entries)
   useEffect(() => {
@@ -66,7 +69,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
   const where = useMemo(() => buildHasuraWhere(columns, query, keyField), [columns, query, keyField]);
   const orderBy = useMemo(() => buildHasuraOrderBy(columns, query.sorting, defaultSort, keyField), [columns, query, defaultSort, keyField]);
   const { records, totalCount, isLoading, error } = useHasuraTable({
-    table, fields, where, orderBy, currentPage: page, pageSize,
+    table, label, fields, where, orderBy, currentPage: page, pageSize,
   });
 
   const columnNames = useMemo(() => columns.map(c => c.label), [columns]);
@@ -111,6 +114,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
     if (!csv) return; // the export button only renders with csv
     setIsExporting(true);
     setExportProgress(0);
+    setExportError(null);
     try {
       // Stream ALL rows matching the current filters in chunks (tables can hold millions of rows)
       const exported = await exportHasuraTableToCsv({
@@ -124,8 +128,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
         alert('No data to export');
       }
     } catch (err) {
-      console.error('Error exporting CSV:', err);
-      alert(`Error exporting CSV: ${err instanceof Error ? err.message : String(err)}`);
+      setExportError(reportFailure(err, 'CSV export failed'));
     } finally {
       setIsExporting(false);
     }
@@ -173,14 +176,11 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
 
   return (
     <div className="flex flex-col h-[calc(100dvh-158px)] md:h-[calc(100vh-110px)] min-h-[320px]">
-      {error && (
-        <div className="p-2 m-2 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2" role="alert">
-          <AlertTriangle className="w-5 h-5 text-red-500 dark:text-red-400" />
-          <div className="flex flex-col">
-            <span className="text-red-600 dark:text-red-400">Error loading {label}: {error}</span>
-            <span className="text-sm text-red-500 dark:text-red-400">Check browser console for details</span>
-          </div>
-        </div>
+      {error && <ErrorNotice variant="banner" className="m-2" message={error.message} details={error.details} />}
+      {exportError && (
+        <ErrorNotice variant="banner" className="m-2" message={exportError.message} details={exportError.details}>
+          <button type="button" onClick={() => setExportError(null)} className="underline">Dismiss</button>
+        </ErrorNotice>
       )}
       <DataTable
         className={`flex-1 ${isLoading ? '[&_tbody]:opacity-60' : ''}`}

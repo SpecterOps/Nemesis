@@ -1,5 +1,7 @@
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { copyText } from '@/utils/clipboard';
-import { AlertCircle, Check, Copy, Download, Filter, Server } from 'lucide-react';
+import { reportFailure } from '@/utils/failure';
+import { Check, Copy, Download, Filter, Server } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { downloadBlob } from './blobUrl';
 import DataTable from './DataTable';
@@ -101,7 +103,7 @@ const formatDateTime = (date, time) => {
 /**
  * Parse a whole log file; returns the entries and their sorted unique component names.
  * @param {string | null | undefined} fileContent
- * @returns {{logs: LogEntry[], components: string[], error: string | null}}
+ * @returns {{logs: LogEntry[], components: string[], error: import('@/utils/failure').Failure | null}}
  */
 const parseLogFile = (fileContent) => {
   if (!fileContent) return { logs: [], components: [], error: null };
@@ -110,8 +112,7 @@ const parseLogFile = (fileContent) => {
     const components = [...new Set(parsedLogs.map(log => log.component))].sort();
     return { logs: parsedLogs, components, error: null };
   } catch (err) {
-    console.error('Error parsing log file:', err);
-    return { logs: [], components: [], error: `Failed to parse log file: ${err instanceof Error ? err.message : String(err)}` };
+    return { logs: [], components: [], error: reportFailure(err, "Couldn't read this SCCM log") };
   }
 };
 
@@ -198,10 +199,7 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
 
   if (error) {
     return (
-      <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center">
-        <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 mr-2" />
-        <p className="text-red-600 dark:text-red-400">{error}</p>
-      </div>
+      <ErrorNotice variant="banner" message={error.message} details={error.details} />
     );
   }
 

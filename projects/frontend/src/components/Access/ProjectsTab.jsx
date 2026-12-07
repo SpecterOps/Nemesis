@@ -1,19 +1,20 @@
 import { FolderOpen, FolderPlus } from 'lucide-react';
 import { useState } from 'react';
 
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useAuth } from '@/contexts/AuthContext';
 import { useUser } from '@/contexts/UserContext';
 import { apiJson } from '@/utils/api';
 
-import { Button, ErrorNote, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
+import { Button, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
 
 /** @param {string} name */
 const projectPath = (name) => `/api/projects/${encodeURIComponent(name)}`;
 
 /** @param {{ project: string, onChange: () => Promise<void> }} props */
 const Members = ({ project, onChange }) => {
-  const members = useRows(`${projectPath(project)}/members`);
-  const people = useRows('/api/people');
+  const members = useRows(`${projectPath(project)}/members`, `Couldn't load the members of ${project}`);
+  const people = useRows('/api/people', "Couldn't load the people who can be added");
   const [adding, setAdding] = useState('');
   const action = useAction();
 
@@ -24,16 +25,18 @@ const Members = ({ project, onChange }) => {
 
   /** @param {'PUT' | 'DELETE'} method @param {string} userId */
   const change = (method, userId) =>
-    action.run(async () => {
+    action.run(method === 'PUT' ? "Couldn't add the member" : "Couldn't remove the member", async () => {
       await apiJson(`${projectPath(project)}/members/${userId}`, { method });
       setAdding('');
       await members.reload();
       void onChange();
     });
 
+  const failure = action.error ?? members.error ?? people.error;
+
   return (
     <div className="space-y-3 border-t dark:border-gray-700 pt-3">
-      <ErrorNote>{action.error || members.error || people.error}</ErrorNote>
+      {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
       {members.rows.length === 0 && everywhere.length === 0 && !members.loading && (
         <p className="text-sm text-gray-600 dark:text-gray-400">No members yet.</p>
       )}
@@ -73,7 +76,7 @@ const ProjectsTab = () => {
   const { can } = useAuth();
   const { reloadProjects } = useUser();
   const manage = can('projects:Manage');
-  const projects = useRows('/api/projects');
+  const projects = useRows('/api/projects', "Couldn't load the projects");
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [open, setOpen] = useState(/** @type {string | null} */ (null));
@@ -88,7 +91,7 @@ const ProjectsTab = () => {
   /** @param {import('react').FormEvent} e */
   const create = async (e) => {
     e.preventDefault();
-    const ok = await action.run(async () => {
+    const ok = await action.run("Couldn't create the project", async () => {
       await apiJson('/api/projects', { method: 'POST', body: { name: name.trim(), description: description.trim() } });
       await reload();
     });
@@ -100,7 +103,7 @@ const ProjectsTab = () => {
 
   /** @param {string} project @param {{ archived: boolean }} body */
   const update = (project, body) =>
-    action.run(async () => {
+    action.run(`Couldn't ${body.archived ? 'archive' : 'reopen'} ${project}`, async () => {
       await apiJson(projectPath(project), { method: 'PATCH', body });
       await reload();
     });
@@ -113,12 +116,14 @@ const ProjectsTab = () => {
       confirmLabel: 'Delete project',
     });
     if (!sure) return;
-    void action.run(async () => {
+    void action.run(`Couldn't delete ${project}`, async () => {
       await apiJson(projectPath(project), { method: 'DELETE' });
       if (open === project) setOpen(null);
       await reload();
     });
   };
+
+  const failure = action.error ?? projects.error;
 
   return (
     <div className="space-y-6">
@@ -140,7 +145,7 @@ const ProjectsTab = () => {
       )}
 
       <Panel title="Projects" icon={FolderOpen}>
-        <ErrorNote>{action.error || projects.error}</ErrorNote>
+        {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
         {!projects.loading && projects.rows.length === 0 && (
           <p className="text-sm text-gray-600 dark:text-gray-400">
             {manage ? 'No projects yet. Data can only be uploaded to a project.' : 'You are not a member of any project.'}

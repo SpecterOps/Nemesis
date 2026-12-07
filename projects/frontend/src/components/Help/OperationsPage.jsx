@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useAuth } from '@/contexts/AuthContext';
-import { apiFetch, errorDetail } from '@/utils/api';
+import { apiFetch, readError } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
 import { cameFromNemesis, toolName, toolPath } from '@/utils/operations';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
 
@@ -16,7 +18,7 @@ const OperationsPage = () => {
   const allowed = can('system:Operate');
   const [automatic] = useState(() => cameFromNemesis(document.referrer, window.location.origin));
   const [opening, setOpening] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
 
   // Gets the cookie, then goes to the tool. ISCANCELLED: the page has gone meanwhile.
   const open = useCallback(async (/** @type {() => boolean} */ isCancelled) => {
@@ -25,15 +27,14 @@ const OperationsPage = () => {
       const response = await apiFetch('/api/auth/operations', { method: 'POST' });
       if (isCancelled()) return;
       if (!response.ok) {
-        setError(await errorDetail(response));
-        setOpening(false);
-        return;
+        const { message, details } = await readError(response);
+        throw Object.assign(new Error(message), { status: response.status, details });
       }
       // replace: Back returns to where the user came from, not to this page (which would open the tool again)
       window.location.replace(next);
-    } catch {
+    } catch (e) {
       if (!isCancelled()) {
-        setError('Nemesis could not be reached. Try again.');
+        setError(reportFailure(e, `Couldn't open ${toolName(next)}`));
         setOpening(false);
       }
     }
@@ -52,8 +53,14 @@ const OperationsPage = () => {
   let message = null;
   if (!next) message = 'This link does not lead to one of the operations tools.';
   else if (!allowed) message = 'Your role does not include the operations tools (system:Operate). Ask an administrator.';
-  else if (error) message = error;
 
+  if (error) {
+    return (
+      <div className="max-w-2xl mx-auto">
+        <ErrorNotice variant="banner" className="m-2" message={error.message} details={error.details} />
+      </div>
+    );
+  }
   if (message || !next) {
     return (
       <div className="max-w-2xl mx-auto">
@@ -78,7 +85,7 @@ const OperationsPage = () => {
           type="button"
           onClick={() => {
             setOpening(true);
-            setError('');
+            setError(null);
             void open(() => false);
           }}
           className="px-3 py-1.5 text-sm rounded-md bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white"

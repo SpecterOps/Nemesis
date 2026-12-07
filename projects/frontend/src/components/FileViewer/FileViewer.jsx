@@ -1,5 +1,5 @@
 import { useFeatures } from '@/hooks/useFeatures';
-import { apiFetch, apiJson, downloadFile, errorDetail, openTextInNewTab } from '@/utils/api';
+import { apiFetch, apiJson, downloadFile, httpError, openTextInNewTab } from '@/utils/api';
 import { getHasuraWsClient } from '@/utils/hasura';
 import MarkdownRenderer from '@/components/shared/MarkdownRenderer';
 import {
@@ -15,6 +15,7 @@ import { cachedFetch } from '@/utils/fileCache';
 import { Archive, ArrowLeft, Database, Download, Eye, File, FileText, Image } from 'lucide-react';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
 import ErrorNotice from '@/components/shared/ErrorNotice';
+import { reportFailure } from '@/utils/failure';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { BlobFrame } from './blobUrl';
@@ -80,12 +81,13 @@ const DERIVED_TRANSFORMS_SELECTION = `
 
 /**
  * A displayable transform's tab: its content (null until fetched) and how to show it.
- * @typedef {{content: ArrayBuffer | null, type: string | undefined, fileName: string | undefined}} TransformTab
+ * @typedef {{content: ArrayBuffer | null, type: string | undefined, fileName: string | undefined,
+ *   error?: import('@/utils/failure').Failure}} TransformTab
  */
 
 /**
  * An enrichment's result_data, loaded on demand.
- * @typedef {{loading: true} | {json: string} | {error: string}} EnrichmentResult
+ * @typedef {{loading: true} | {json: string} | {error: import('@/utils/failure').Failure}} EnrichmentResult
  */
 
 /**
@@ -234,14 +236,14 @@ const FileViewer = () => {
   const [pdfContent, setPdfContent] = useState(/** @type {ArrayBuffer | null} */ (null));
   const [textContent, setTextContent] = useState(/** @type {string | null} */ (null));
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(/** @type {string | null} */ (null));
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const [currentLanguage, setCurrentLanguage] = useState('plaintext');
   const [isContentTruncated, setIsContentTruncated] = useState(false);
   const fileContentRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   const [transformData, setTransformData] = useState(/** @type {Record<string, TransformTab>} */ ({}));
   const { username } = useUser();
   // Container extraction request: idle → running → started, or error (the button comes back to retry)
-  const [containerAnalysis, setContainerAnalysis] = useState(/** @type {{state: 'idle' | 'running' | 'started' | 'error', message?: string}} */ ({ state: 'idle' }));
+  const [containerAnalysis, setContainerAnalysis] = useState(/** @type {{state: 'idle' | 'running' | 'started' | 'error', failure?: import('@/utils/failure').Failure}} */ ({ state: 'idle' }));
   const containerAbortRef = useRef(/** @type {AbortController | null} */ (null));
   useEffect(() => () => containerAbortRef.current?.abort(), []);
   // The LLM actions: a failed request offers its button again, to retry
@@ -436,8 +438,7 @@ const FileViewer = () => {
             }
           },
           error: (/** @type {unknown} */ err) => {
-            console.error('Subscription error:', err);
-            setError('Error in real-time updates');
+            setError(reportFailure(err, "Couldn't keep this file's details up to date"));
           },
           complete: () => {
             // console.log('Subscription completed');
@@ -445,8 +446,8 @@ const FileViewer = () => {
         },
       );
     } catch (err) {
-      console.error('Subscription error:', err);
-      setError('Error in real-time updates');
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- only when subscribing throws at once
+      setError(reportFailure(err, "Couldn't keep this file's details up to date"));
     }
 
     return () => {
@@ -643,6 +644,7 @@ const FileViewer = () => {
   const [enrichmentResults, setEnrichmentResults] = useState(/** @type {Record<string, EnrichmentResult>} */ ({}));
   const enrichmentFetchedRef = useRef(/** @type {Record<string, boolean>} */ ({}));
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a per-file cache, emptied when another file opens
     setEnrichmentResults({});
     enrichmentFetchedRef.current = {};
   }, [objectId]);
@@ -667,14 +669,14 @@ const FileViewer = () => {
         const content = await response.arrayBuffer();
         setTransformData(prev => ({
           ...prev,
-          [tabId]: { ...prev[tabId], content }
+          [tabId]: { ...prev[tabId], content, error: undefined }
         }));
       } else {
-        console.error(`Failed to fetch transform content: ${response.status}`);
-        transformFetchedRef.current[tabId] = false; // Allow retry
+        throw await httpError(response);
       }
     } catch (err) {
-      console.error('Error fetching transform content:', err);
+      const error = reportFailure(err, "Couldn't load this tab's content");
+      setTransformData(prev => ({ ...prev, [tabId]: { ...prev[tabId], error } }));
       transformFetchedRef.current[tabId] = false; // Allow retry
     } finally {
       setTransformsLoading(prev => ({ ...prev, [tabId]: false }));
@@ -692,14 +694,14 @@ const FileViewer = () => {
         const content = await response.arrayBuffer();
         setTransformData(prev => ({
           ...prev,
-          [tabId]: { ...prev[tabId], content }
+          [tabId]: { ...prev[tabId], content, error: undefined }
         }));
       } else {
-        console.error(`Failed to fetch full transform content: ${response.status}`);
-        transformFullFetchedRef.current[tabId] = false;
+        throw await httpError(response);
       }
     } catch (err) {
-      console.error('Error fetching full transform content:', err);
+      const error = reportFailure(err, "Couldn't load this tab's full content");
+      setTransformData(prev => ({ ...prev, [tabId]: { ...prev[tabId], error } }));
       transformFullFetchedRef.current[tabId] = false;
     } finally {
       setTransformsLoading(prev => ({ ...prev, [tabId]: false }));
@@ -727,7 +729,7 @@ const FileViewer = () => {
           variables: { objectId, enrichmentId }
         })
       });
-      if (!response.ok) throw new Error(`Network response error: ${response.status}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       // Parsed losslessly: response.json() would round integers above 2^53 (FILETIMEs, LUIDs, inode numbers)
       const result = parseLossless(await response.text());
       if (result.errors) throw new Error(result.errors[0].message);
@@ -735,9 +737,9 @@ const FileViewer = () => {
       // Stringify once here instead of on every render
       setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { json: stringifyLossless(resultData, 2) } }));
     } catch (err) {
-      console.error('Error fetching enrichment result:', err);
       enrichmentFetchedRef.current[enrichmentId] = false;
-      setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { error: err instanceof Error ? err.message : String(err) } }));
+      const failure = reportFailure(err, "Couldn't load the enrichment's results");
+      setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { error: failure } }));
     }
   }, [objectId]);
 
@@ -776,6 +778,7 @@ const FileViewer = () => {
   useEffect(() => {
     if (fullFileContent && isContentTruncated && fileData?.is_plaintext) {
       const decoder = new TextDecoder(textEncoding);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- the full file arrived: show all of it
       setTextContent(decoder.decode(fullFileContent));
       setIsContentTruncated(false);
     }
@@ -796,6 +799,7 @@ const FileViewer = () => {
 
       // Only a tab that is actually rendered can be picked (a download-only .zip transform has none)
       const initialTab = initialFileTab(tabs, fileData);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot pick once the file's tabs are known
       if (initialTab) setActiveTab(initialTab);
       initialTabSet.current = true;
       setTabInitialized(true);
@@ -819,6 +823,7 @@ const FileViewer = () => {
     }
     // Auto-selected transform tabs (e.g. converted_pdf)
     if (transformData[activeTab] && !transformData[activeTab].content && !transformsLoading[activeTab]) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- starts the tab's fetch, which flags it as loading
       void fetchTransformContent(activeTab);
     }
     const enrichmentId = enrichmentIdFromTab(activeTab);
@@ -828,6 +833,7 @@ const FileViewer = () => {
 
   useEffect(() => {
     const fetchFileData = async () => {
+      let context = "Couldn't load the file";
       try {
         // Fetch file metadata
         const query = {
@@ -890,7 +896,7 @@ const FileViewer = () => {
         });
 
         if (!response.ok) {
-          throw new Error('Network response was not ok');
+          throw new Error(`HTTP ${response.status}`);
         }
 
         const result = await response.json();
@@ -903,7 +909,8 @@ const FileViewer = () => {
 
         // Check if file exists
         if (!file) {
-          throw new Error(`File not found: The file with UUID ${objectId} does not exist in the database`);
+          context = "Couldn't find this file";
+          throw new Error(`No file has the ID ${objectId}`);
         }
 
         // Merge transforms from derived files (like extracted_plaintext.txt)
@@ -969,7 +976,7 @@ const FileViewer = () => {
           setTransformData(newTransformData);
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(reportFailure(err, context));
       } finally {
         setLoading(false);
       }
@@ -988,12 +995,16 @@ const FileViewer = () => {
       if (transformsLoading[tabId]) {
         return <LoadingState message="Loading content..." />;
       }
-      // Loading finished but content is null — show retry
+      // Loading finished but content is null — show why, with a retry
       return (
-        <div className="flex flex-col items-center justify-center py-12 text-gray-400">
-          <p className="mb-3">Failed to load content</p>
+        <ErrorNotice
+          variant="banner"
+          className="m-4"
+          message={transform.error?.message ?? "Couldn't load this tab's content."}
+          details={transform.error?.details}
+        >
           <button
-            className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors"
+            className="px-3 py-1 bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors"
             onClick={() => {
               transformFetchedRef.current[tabId] = false;
               void fetchTransformContent(tabId);
@@ -1001,7 +1012,7 @@ const FileViewer = () => {
           >
             Retry
           </button>
-        </div>
+        </ErrorNotice>
       );
     }
 
@@ -1098,8 +1109,7 @@ const FileViewer = () => {
     if (!loaded || 'loading' in loaded) return <LoadingState message="Loading enrichment results..." />;
     if ('error' in loaded) {
       return (
-        <div className="p-4 text-center">
-          <p className="text-red-500 mb-2">Error loading enrichment: {loaded.error}</p>
+        <ErrorNotice variant="banner" className="m-4" message={loaded.error.message} details={loaded.error.details}>
           <button
             onClick={() => {
               enrichmentFetchedRef.current[enrichmentKey] = false;
@@ -1109,7 +1119,7 @@ const FileViewer = () => {
           >
             Retry
           </button>
-        </div>
+        </ErrorNotice>
       );
     }
 
@@ -1134,10 +1144,9 @@ const FileViewer = () => {
     if (isFullFileLoading) return <LoadingState message={loadingMsg} />;
     if (fullFileError) {
       return (
-        <div className="p-4 text-center">
-          <p className="text-red-500 mb-2">Error loading file: {fullFileError}</p>
+        <ErrorNotice variant="banner" className="m-4" message={fullFileError.message} details={fullFileError.details}>
           <button onClick={() => void fetchFullFile()} className="text-blue-500 hover:underline">Retry</button>
-        </div>
+        </ErrorNotice>
       );
     }
     if (fullFileContent) return renderContent();
@@ -1230,10 +1239,9 @@ const FileViewer = () => {
     if (isPreviewLoading) return <LoadingState message="Loading hex view..." />;
     if (previewError) {
       return (
-        <div className="p-4 text-center">
-          <p className="text-red-500 mb-2">Error loading hex view: {previewError}</p>
+        <ErrorNotice variant="banner" className="m-4" message={previewError.message} details={previewError.details}>
           <button onClick={() => void fetchPreviewContent()} className="text-blue-500 hover:underline">Retry</button>
-        </div>
+        </ErrorNotice>
       );
     }
     const hexSource = fullFileContent || previewContent;
@@ -1335,14 +1343,14 @@ const FileViewer = () => {
     return () => window.removeEventListener('keydown', onKeyDownCapture, true);
   }, []);
 
-  const [downloadError, setDownloadError] = useState('');
+  const [downloadError, setDownloadError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const handleDownload = async () => {
     if (!fileData) return;
-    setDownloadError('');
+    setDownloadError(null);
     try {
       // Saved under the file's own name (the server would suggest its object ID)
       const response = await apiFetch(`/api/files/${fileData.object_id}`);
-      if (!response.ok) throw new Error(await errorDetail(response));
+      if (!response.ok) throw await httpError(response);
       const url = URL.createObjectURL(await response.blob());
       const a = document.createElement('a');
       a.href = url;
@@ -1352,7 +1360,7 @@ const FileViewer = () => {
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (e) {
-      setDownloadError(e instanceof Error ? e.message : String(e));
+      setDownloadError(reportFailure(e, "Couldn't download the file"));
     }
   };
 
@@ -1368,21 +1376,11 @@ const FileViewer = () => {
         body: JSON.stringify({ object_id: fileData.object_id }),
         signal: controller.signal,
       });
-      if (!response.ok) {
-        let detail = `HTTP ${response.status}`;
-        try {
-          const body = await response.json();
-          if (typeof body?.detail === 'string') detail = body.detail;
-        } catch {
-          // Not JSON: keep the status
-        }
-        throw new Error(detail);
-      }
+      if (!response.ok) throw await httpError(response);
       setContainerAnalysis({ state: 'started' });
     } catch (error) {
       if (controller.signal.aborted) return;
-      console.error('Error triggering container analysis:', error);
-      setContainerAnalysis({ state: 'error', message: (error instanceof Error && error.message) || 'Request failed' });
+      setContainerAnalysis({ state: 'error', failure: reportFailure(error, "Couldn't start the container extraction") });
     }
   };
 
@@ -1461,9 +1459,7 @@ const FileViewer = () => {
   if (error) {
     return (
       <FileInOtherProject objectId={objectId}>
-        <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg">
-          <p className="text-red-600 dark:text-red-400">Error loading file: {error}</p>
-        </div>
+        <ErrorNotice variant="banner" message={error.message} details={error.details} />
       </FileInOtherProject>
     );
   }
@@ -1554,18 +1550,12 @@ const FileViewer = () => {
                   {containerAnalysis.state === 'running' ? 'Starting container extraction…' : 'Extract/Process Container Contents'}
                 </button>
               )}
-              {downloadError && (
-                <span role="alert" className="text-sm text-red-600 dark:text-red-400">
-                  Download failed: {downloadError}
-                </span>
-              )}
+              {downloadError && <ErrorNotice className="basis-full" message={downloadError.message} details={downloadError.details} />}
               {containerAnalysis.state === 'started' && (
                 <span role="status" className="text-sm text-green-700 dark:text-green-400">Container extraction started</span>
               )}
-              {containerAnalysis.state === 'error' && (
-                <span role="alert" className="text-sm text-red-600 dark:text-red-400">
-                  Container extraction failed: {containerAnalysis.message}
-                </span>
+              {containerAnalysis.failure && (
+                <ErrorNotice className="basis-full" message={containerAnalysis.failure.message} details={containerAnalysis.failure.details} />
               )}
               {shouldShowSummarizationButton() && (
                 <button
@@ -1655,7 +1645,7 @@ const FileViewer = () => {
 
                 <div className="ml-2 border-l border-gray-200 dark:border-gray-700 pl-2 flex flex-wrap gap-2">
                   <button
-                    onClick={() => void openTextInNewTab(`/api/files/${fileData?.object_id}?raw=True`).catch((e) => console.error('Could not show the raw file:', e))}
+                    onClick={() => void openTextInNewTab(`/api/files/${fileData?.object_id}?raw=True`).catch((e) => setDownloadError(reportFailure(e, "Couldn't show the raw file")))}
                     className="inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 h-9 text-sm font-medium text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
                   >
                     <Eye className="w-4 h-4 mr-2" />
@@ -1680,7 +1670,7 @@ const FileViewer = () => {
                             downloadFile(
                               `/api/files/${transform.transform_object_id}${name ? `?name=${encodeURIComponent(name)}` : ''}`,
                               name,
-                            ).catch((e) => console.error('Download failed:', e));
+                            ).catch((e) => setDownloadError(reportFailure(e, "Couldn't download the file")));
                           }
                         }}
                         className="inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 h-9 text-sm font-medium text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
@@ -1694,6 +1684,7 @@ const FileViewer = () => {
               </TabsList>
 
               {/* Render tab content */}
+              {/* eslint-disable-next-line react-hooks/refs -- the fetched-in-full flags only pick the truncation notice; each fetch also sets state, so this re-renders */}
               {getAvailableTabs().map(tab => (
                 <TabsContent key={tab.id} value={tab.id} className="mt-2">
                   {/* Same height for every viewer so switching tabs doesn't make the page jump; each viewer

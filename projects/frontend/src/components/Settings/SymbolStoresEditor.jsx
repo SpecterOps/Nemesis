@@ -1,5 +1,9 @@
 import { Plus, Save, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+
+import ErrorNotice from '@/components/shared/ErrorNotice';
+import { reportFailure } from '@/utils/failure';
+
 import {
   AUTH_TYPES,
   DELETE_STORE,
@@ -31,9 +35,10 @@ const statusStyle = {
   blocked: 'text-amber-700 dark:text-amber-400',
 };
 
+/** @typedef {import('@/utils/failure').Failure} Failure */
+
 /** @param {{ text?: string }} props */
-const FieldError = ({ text }) =>
-  text ? <p className="mt-1 text-xs text-red-600 dark:text-red-400">{text}</p> : null;
+const FieldError = ({ text }) => (text ? <ErrorNotice message={text} className="mt-1" /> : null);
 
 // One store: edit its URL, priority and authentication, enable/disable it, set or clear its secret, delete it
 /** @param {{ store: SymbolStore, onSaved: (saved: SymbolStore) => void, onDeleted: (name: string) => void }} props */
@@ -46,20 +51,20 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
   });
   const [errors, setErrors] = useState(/** @type {Record<string, string>} */ ({}));
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState(/** @type {string | null} */ (null));
+  const [failure, setFailure] = useState(/** @type {Failure | null} */ (null));
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const changed =
     draft.url !== store.url || Number(draft.priority) !== store.priority || draft.auth_type !== store.auth_type || draft.secret;
 
-  /** @param {() => Promise<void>} operation */
-  const run = async (operation) => {
+  /** @param {string} context @param {() => Promise<void>} operation */
+  const run = async (context, operation) => {
     setBusy(true);
-    setMessage(null);
+    setFailure(null);
     try {
       await operation();
     } catch (error) {
-      setMessage(`Could not save: ${error instanceof Error ? error.message : String(error)}`);
+      setFailure(reportFailure(error, context));
     } finally {
       setBusy(false);
     }
@@ -67,7 +72,7 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
 
   /** @param {{ enabled?: boolean, url?: string, priority?: number, auth_type?: string, auth_secret?: string | null }} changes */
   const save = (changes) =>
-    run(async () => {
+    run(`Couldn't save the symbol store ${store.name}`, async () => {
       const data = await hasura(UPDATE_STORE, { name: store.name, changes });
       onSaved(data.update_symbol_stores_by_pk);
       setDraft((d) => ({ ...d, secret: '' }));
@@ -85,7 +90,7 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
   };
 
   const handleDelete = () =>
-    run(async () => {
+    run(`Couldn't delete the symbol store ${store.name}`, async () => {
       await hasura(DELETE_STORE, { name: store.name });
       onDeleted(store.name);
     });
@@ -181,7 +186,7 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
         >
           <Save className="w-3 h-3" /> Save
         </button>
-        {message && <span role="alert" className="text-sm text-red-600 dark:text-red-400">{message}</span>}
+        {failure && <ErrorNotice message={failure.message} details={failure.details} />}
       </div>
     </div>
   );
@@ -190,11 +195,11 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
 // The symbol stores the decompiler service queries for PDBs (one symbol_stores row each)
 const SymbolStoresEditor = () => {
   const [stores, setStores] = useState(/** @type {SymbolStore[] | null} */ (null));
-  const [loadError, setLoadError] = useState(/** @type {string | null} */ (null));
+  const [loadError, setLoadError] = useState(/** @type {Failure | null} */ (null));
   const [draft, setDraft] = useState(EMPTY);
   const [errors, setErrors] = useState(/** @type {Record<string, string>} */ ({}));
   const [adding, setAdding] = useState(false);
-  const [addError, setAddError] = useState(/** @type {string | null} */ (null));
+  const [addError, setAddError] = useState(/** @type {Failure | null} */ (null));
 
   useEffect(() => {
     let cancelled = false;
@@ -203,7 +208,7 @@ const SymbolStoresEditor = () => {
         if (!cancelled) setStores(data.symbol_stores);
       })
       .catch((/** @type {unknown} */ error) => {
-        if (!cancelled) setLoadError(error instanceof Error ? error.message : String(error));
+        if (!cancelled) setLoadError(reportFailure(error, "Couldn't load the symbol stores"));
       });
     return () => {
       cancelled = true;
@@ -224,14 +229,14 @@ const SymbolStoresEditor = () => {
       setStores((list) => sortStores([...(list || []), data.insert_symbol_stores_one]));
       setDraft(EMPTY);
     } catch (error) {
-      setAddError(error instanceof Error ? error.message : String(error));
+      setAddError(reportFailure(error, "Couldn't add the symbol store"));
     } finally {
       setAdding(false);
     }
   };
 
   if (loadError) {
-    return <p role="alert" className="text-sm text-red-600 dark:text-red-400">Could not load the symbol stores: {loadError}</p>;
+    return <ErrorNotice variant="banner" message={loadError.message} details={loadError.details} />;
   }
   if (!stores) return <p className="text-sm text-gray-500 dark:text-gray-400">Loading…</p>;
 
@@ -303,7 +308,7 @@ const SymbolStoresEditor = () => {
           >
             <Plus className="w-3 h-3" /> Add
           </button>
-          {addError && <span role="alert" className="text-sm text-red-600 dark:text-red-400">Could not add: {addError}</span>}
+          {addError && <ErrorNotice message={addError.message} details={addError.details} />}
         </div>
       </div>
     </div>

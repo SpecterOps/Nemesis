@@ -1,5 +1,7 @@
 // src/components/Yara/YaraManager.jsx
-import { apiFetch } from '@/utils/api';
+import { apiFetch, httpError, readError } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import '@/utils/monacoSetup';
 import { useTheme } from '@/components/ThemeProvider';
 import { useUser } from '@/contexts/UserContext';
@@ -120,8 +122,8 @@ const YaraRulesManager = () => {
   const { username } = useUser();
   const [rules, setRules] = useState(/** @type {YaraRule[]} */ ([]));
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(/** @type {string | null} */ (null));
-  const [operationError, setOperationError] = useState(/** @type {string | null} */ (null));
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
+  const [operationError, setOperationError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
 
   // Filter states
   const [nameFilter, setNameFilter] = useState('');
@@ -176,7 +178,7 @@ const YaraRulesManager = () => {
         });
 
         if (!response.ok) {
-          throw new Error(`Network response error: ${response.status}`);
+          throw await httpError(response);
         }
 
         const result = await response.json();
@@ -186,8 +188,7 @@ const YaraRulesManager = () => {
 
         setRules(result.data.yara_rules);
       } catch (err) {
-        console.error('Error fetching rules:', err);
-        setError(err instanceof Error ? err.message : String(err));
+        setError(reportFailure(err, "Couldn't load the Yara rules"));
       } finally {
         setLoading(false);
       }
@@ -237,7 +238,7 @@ const YaraRulesManager = () => {
           variables: { name: rule.name }
         })
       });
-      if (!response.ok) throw new Error(`Network response error: ${response.status}`);
+      if (!response.ok) throw await httpError(response);
       const result = await response.json();
       if (result.errors) throw new Error(result.errors[0].message);
       const content = result.data.yara_rules_by_pk?.content ?? '';
@@ -246,7 +247,7 @@ const YaraRulesManager = () => {
       setIsEditorOpen(true);
       setIsNewRule(false);
     } catch (err) {
-      setOperationError(`Failed to load rule: ${err instanceof Error ? err.message : String(err)}`);
+      setOperationError(reportFailure(err, "Couldn't load the rule"));
     }
   };
 
@@ -279,7 +280,7 @@ const YaraRulesManager = () => {
         body: JSON.stringify(mutation)
       });
 
-      if (!response.ok) throw new Error('Network error');
+      if (!response.ok) throw await httpError(response);
 
       const result = await response.json();
       if (result.errors) throw new Error(result.errors[0].message);
@@ -292,7 +293,7 @@ const YaraRulesManager = () => {
       setShowReloadAlert(true);
       setIsEditorOpen(false);
     } catch (err) {
-      setOperationError(`Failed to update rule: ${err instanceof Error ? err.message : String(err)}`);
+      setOperationError(reportFailure(err, "Couldn't save the rule"));
     }
   };
 
@@ -345,7 +346,7 @@ const YaraRulesManager = () => {
         body: JSON.stringify(mutation)
       });
 
-      if (!response.ok) throw new Error('Network error');
+      if (!response.ok) throw await httpError(response);
 
       const result = await response.json();
       if (result.errors) throw new Error(result.errors[0].message);
@@ -362,7 +363,7 @@ const YaraRulesManager = () => {
       setNewRuleSource('');
       setEditedContent('');
     } catch (err) {
-      setOperationError(`Failed to create rule: ${err instanceof Error ? err.message : String(err)}`);
+      setOperationError(reportFailure(err, "Couldn't create the rule"));
     }
   };
 
@@ -395,7 +396,7 @@ const YaraRulesManager = () => {
         body: JSON.stringify(mutation)
       });
 
-      if (!response.ok) throw new Error('Network error');
+      if (!response.ok) throw await httpError(response);
 
       const result = await response.json();
       if (result.errors) throw new Error(result.errors[0].message);
@@ -407,7 +408,7 @@ const YaraRulesManager = () => {
       setNeedsReload(true);
       setShowReloadAlert(true);
     } catch (err) {
-      setOperationError(`Failed to toggle rule: ${err instanceof Error ? err.message : String(err)}`);
+      setOperationError(reportFailure(err, "Couldn't change whether the rule is enabled"));
     }
   };
 
@@ -416,7 +417,11 @@ const YaraRulesManager = () => {
     try {
       setIsReloading(true);
       setShowReloadAlert(false);
-      await apiFetch('/api/system/yara/reload', { method: 'POST' });
+      const response = await apiFetch('/api/system/yara/reload', { method: 'POST' });
+      if (!response.ok) {
+        const { message, details } = await readError(response);
+        throw Object.assign(new Error(message), { status: response.status, details });
+      }
       setNeedsReload(false);
 
       // Show reload notification for 20 seconds
@@ -424,20 +429,14 @@ const YaraRulesManager = () => {
         setIsReloading(false);
       }, 20000);
     } catch (err) {
-      setOperationError(`Failed to reload Yara engine: ${err instanceof Error ? err.message : String(err)}`);
+      setOperationError(reportFailure(err, 'Reloading the Yara engine failed'));
       setIsReloading(false);
     }
   };
 
   if (error) {
     return (
-      <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2">
-        <AlertTriangle className="w-5 h-5 text-red-500 dark:text-red-400" />
-        <div className="flex flex-col">
-          <span className="text-red-600 dark:text-red-400">Error: {error}</span>
-          <span className="text-sm text-red-500 dark:text-red-400">Please try again or check console for details</span>
-        </div>
-      </div>
+      <ErrorNotice variant="banner" message={error.message} details={error.details} />
     );
   }
 
@@ -479,20 +478,9 @@ const YaraRulesManager = () => {
 
           {/* Alert Messages */}
           {operationError && (
-            <div className="mt-4 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg flex items-center justify-between">
-              <div className="flex items-center space-x-2">
-                <AlertTriangle className="w-5 h-5 text-red-600 dark:text-red-400" />
-                <span className="text-red-800 dark:text-red-300 font-medium">
-                  {operationError}
-                </span>
-              </div>
-              <button
-                onClick={() => setOperationError(null)}
-                className="text-red-600 dark:text-red-400 hover:text-red-800 dark:hover:text-red-200"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+            <ErrorNotice variant="banner" className="mt-4" message={operationError.message} details={operationError.details}>
+              <button type="button" onClick={() => setOperationError(null)} className="underline">Dismiss</button>
+            </ErrorNotice>
           )}
 
           {showReloadAlert && needsReload && !isReloading && (

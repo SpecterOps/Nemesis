@@ -1,4 +1,6 @@
-import { apiFetch } from '@/utils/api';
+import { apiFetch, httpError } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useCallback, useEffect, useState, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { containsLike } from '@/utils/likePattern';
@@ -500,7 +502,7 @@ const Containers = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const [containers, setContainers] = useState(/** @type {ContainerRow[]} */ ([]));
   const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState(/** @type {string | null} */ (null));
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const [lastUpdated, setLastUpdated] = useState(/** @type {Date | null} */ (null));
   const [hasMore, setHasMore] = useState(true);
   const [page, setPage] = useState(0);
@@ -629,13 +631,12 @@ const Containers = () => {
       });
 
       if (!response.ok) {
-        throw new Error(`Network response error: ${response.status}`);
+        throw await httpError(response);
       }
 
       const result = await response.json();
 
       if (result.errors) {
-        console.error('GraphQL errors:', result.errors);
         throw new Error(result.errors[0].message);
       }
 
@@ -657,8 +658,7 @@ const Containers = () => {
       setLastUpdated(new Date());
       setError(null);
     } catch (err) {
-      console.error('Error fetching containers:', err);
-      setError(err instanceof Error ? err.message : String(err));
+      setError(reportFailure(err, "Couldn't load the containers"));
     } finally {
       setIsLoading(false);
     }
@@ -790,13 +790,7 @@ const Containers = () => {
 
   if (error) {
     return (
-      <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2 transition-colors">
-        <AlertTriangle className="w-5 h-5 text-red-500 dark:text-red-400" />
-        <div className="flex flex-col">
-          <span className="text-red-600 dark:text-red-400">Error loading containers: {error}</span>
-          <span className="text-sm text-red-500 dark:text-red-400">Check browser console for details</span>
-        </div>
-      </div>
+      <ErrorNotice variant="banner" message={error.message} details={error.details} />
     );
   }
 

@@ -1,55 +1,35 @@
 import { AlertTriangle, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 
-import { Button, ErrorNote, Panel, successClass } from '@/components/Access/shared';
+import { Button, Panel, successClass } from '@/components/Access/shared';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import Dialog from '@/components/ui/dialog';
-import { apiFetch } from '@/utils/api';
+import { apiJson } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
 
 // Deleting every file and result (system:Cleanup). How long new uploads are kept is each user's own preference.
 const DataSection = () => {
   // New state variables for delete functionality
   const [showDeleteConfirmation, setShowDeleteConfirmation] = useState(false);
   const [deleteStatus, setDeleteStatus] = useState('');
-  const [deleteError, setDeleteError] = useState('');
+  const [deleteError, setDeleteError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const [isDeleting, setIsDeleting] = useState(false);
 
   // New handler for delete data button
   const handleDeleteData = async () => {
     setIsDeleting(true);
     setDeleteStatus('');
-    setDeleteError('');
+    setDeleteError(null);
 
     try {
       // Call the trigger-cleanup endpoint with "all" option
-      const response = await apiFetch('/api/system/cleanup', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          expiration: 'all'
-        }),
-      });
-
-      if (!response.ok) {
-        // The API answers failures with an ErrorResponse body ({detail}); 422s carry a list of validation errors
-        let detail = '';
-        try {
-          const body = await response.json();
-          detail = typeof body?.detail === 'string' ? body.detail : '';
-        } catch {
-          // Non-JSON error body (e.g. from the proxy); fall back to the status code
-        }
-        throw new Error(detail || `HTTP error! Status: ${response.status}`);
-      }
+      await apiJson('/api/system/cleanup', { method: 'POST', body: { expiration: 'all' } });
 
       setDeleteStatus('success');
       setShowDeleteConfirmation(false);
       setTimeout(() => setDeleteStatus(''), 5000);
     } catch (error) {
-      console.error('Error deleting data:', error);
-      setDeleteError(error instanceof Error ? error.message : String(error));
-      setDeleteStatus('error');
+      setDeleteError(reportFailure(error, "Couldn't start deleting the data"));
     } finally {
       setIsDeleting(false);
     }
@@ -65,8 +45,8 @@ const DataSection = () => {
         <Button kind="danger" icon={Trash2} onClick={() => setShowDeleteConfirmation(true)}>Delete Nemesis data</Button>
       </div>
       {deleteStatus === 'success' && <p role="status" className={successClass}>Data deletion started.</p>}
-      {deleteStatus === 'error' && !showDeleteConfirmation && (
-        <ErrorNote>Failed to start data deletion{deleteError ? `: ${deleteError}` : '.'}</ErrorNote>
+      {deleteError && !showDeleteConfirmation && (
+        <ErrorNotice variant="banner" message={deleteError.message} details={deleteError.details} />
       )}
 
 
@@ -83,12 +63,7 @@ const DataSection = () => {
             </p>
           </div>
 
-          {deleteStatus === 'error' && (
-            <div className="flex items-start gap-2 text-red-600 dark:text-red-400 text-sm">
-              <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-              <span>Failed to trigger data deletion{deleteError ? `: ${deleteError}` : '.'}</span>
-            </div>
-          )}
+          {deleteError && <ErrorNotice message={deleteError.message} details={deleteError.details} />}
 
           <div className="flex justify-center gap-4 mt-4">
             <button

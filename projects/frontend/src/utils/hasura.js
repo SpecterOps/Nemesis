@@ -4,7 +4,7 @@
 // sent as a header over HTTP and in the connection parameters of the websocket.
 import { createClient } from 'graphql-ws';
 
-import { apiFetch } from './api.js';
+import { apiFetch, httpError } from './api.js';
 import { ACTIVE_PROJECT_HEADER, onActiveProjectChange, projectHeaderValue, whenActiveProjectKnown } from './activeProject.js';
 import { getToken, onSessionChange } from './session.js';
 
@@ -23,7 +23,7 @@ export async function hasuraQuery(query, variables = {}, { signal } = {}) {
     body: JSON.stringify({ query, variables }),
     signal,
   });
-  if (!response.ok) throw new Error(`Network response error: ${response.status}`);
+  if (!response.ok) throw await httpError(response);
   const result = await response.json();
   if (result.errors) throw new Error(result.errors[0].message);
   return result.data;

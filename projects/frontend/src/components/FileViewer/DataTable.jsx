@@ -1,4 +1,6 @@
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { copyText } from '@/utils/clipboard';
+import { reportFailure } from '@/utils/failure';
 import {
   columnFilteringFeature, columnSizingFeature, columnVisibilityFeature, createFilteredRowModel, createSortedRowModel,
   globalFilteringFeature, rowSortingFeature, tableFeatures, useTable,
@@ -161,7 +163,7 @@ const usePopoverClose = (open, close) => {
 
 /**
  * Per-column summary: counts, numeric range and the most common values (click one to filter on it).
- * @param {{column: string, summary: ColumnSummary | null, error?: string, scope: string,
+ * @param {{column: string, summary: ColumnSummary | null, error?: import('@/utils/failure').Failure, scope: string,
  *   onFilter: (value: string) => void, onClose: () => void}} props
  */
 const SummaryPanel = ({ column, summary, error, scope, onFilter, onClose }) => {
@@ -179,7 +181,7 @@ const SummaryPanel = ({ column, summary, error, scope, onFilter, onClose }) => {
           <X className="w-4 h-4" />
         </button>
       </div>
-      {error && <p className="text-red-600 dark:text-red-400">{error}</p>}
+      {error && <ErrorNotice message={error.message} details={error.details} />}
       {!error && !summary && <p className="text-gray-500 dark:text-gray-400">Calculating…</p>}
       {summary && (
         <div className="flex flex-wrap gap-x-8 gap-y-2">
@@ -372,7 +374,7 @@ const DataTable = ({
   const [showFilters, setShowFilters] = useState(() => (initialQuery?.columnFilters ?? []).some(f => f.value));
   const [columnsMenuOpen, setColumnsMenuOpen] = useState(false);
   const [summaryCol, setSummaryCol] = useState(/** @type {number | null} */ (null));
-  const [summary, setSummary] = useState(/** @type {{key?: string, summary: ColumnSummary | null, error?: string}} */ ({ summary: null }));
+  const [summary, setSummary] = useState(/** @type {{key?: string, summary: ColumnSummary | null, error?: import('@/utils/failure').Failure}} */ ({ summary: null }));
   const [visibleCount, setVisibleCount] = useState(ROWS_PER_PAGE);
   const [active, setActive] = useState(/** @type {{rowId: string, c: number} | null} */ (null));
   const [copied, setCopied] = useState(false);
@@ -481,7 +483,7 @@ const DataTable = ({
     const t = setTimeout(() => {
       summarize(summaryCol, { sorting: [], globalFilter, columnFilters })
         .then(s => { if (!cancelled) setSummary({ key: summaryKey, summary: s }); })
-        .catch(err => { if (!cancelled) setSummary({ key: summaryKey, summary: null, error: String(err?.message ?? err) }); });
+        .catch(err => { if (!cancelled) setSummary({ key: summaryKey, summary: null, error: reportFailure(err, "Couldn't summarize the column") }); });
     }, QUERY_DEBOUNCE_MS);
     return () => { cancelled = true; clearTimeout(t); };
   }, [summarize, summaryCol, globalFilter, columnFilters, summaryKey]);

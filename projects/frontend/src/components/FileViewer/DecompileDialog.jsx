@@ -37,7 +37,7 @@ const rememberedOptions = (name) =>
 const selectClass =
   'w-full text-sm py-1.5 px-2 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary text-gray-900 dark:text-gray-100';
 
-/** Why a request failed: in plain words, and the underlying error. @typedef {{ message: string, details?: string }} Failure */
+/** @typedef {import('@/utils/failure').Failure} Failure */
 
 /**
  * The Decompile dialog: pick a decompiler and its options (each backend lists its own: kuna's effort and output

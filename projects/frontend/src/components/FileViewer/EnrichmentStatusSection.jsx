@@ -1,4 +1,6 @@
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { apiFetch } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
 import { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CheckCircle, XCircle, Clock, AlertCircle } from 'lucide-react';
@@ -14,7 +16,7 @@ import Tooltip from '@/components/shared/Tooltip';
 const EnrichmentStatusSection = ({ objectId }) => {
   const [workflowData, setWorkflowData] = useState(/** @type {WorkflowRow[] | null} */ (null));
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(/** @type {string | null} */ (null));
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
 
   useEffect(() => {
     const fetchWorkflowData = async () => {
@@ -44,7 +46,7 @@ const EnrichmentStatusSection = ({ objectId }) => {
         });
 
         if (!response.ok) {
-          throw new Error('Network response was not ok');
+          throw new Error(`HTTP ${response.status}`);
         }
 
         const result = await response.json();
@@ -54,7 +56,7 @@ const EnrichmentStatusSection = ({ objectId }) => {
 
         setWorkflowData(result.data.workflows);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(reportFailure(err, "Couldn't load the enrichment status"));
       } finally {
         setLoading(false);
       }
@@ -180,7 +182,7 @@ const EnrichmentStatusSection = ({ objectId }) => {
           <CardTitle className="text-gray-900 dark:text-gray-100">Enrichment Status</CardTitle>
         </CardHeader>
         <CardContent className="p-4">
-          <p className="text-red-600 dark:text-red-400">Error loading enrichment data: {error}</p>
+          <ErrorNotice variant="banner" message={error.message} details={error.details} />
         </CardContent>
       </Card>
     );

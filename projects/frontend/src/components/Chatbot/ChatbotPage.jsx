@@ -1,10 +1,13 @@
-import { apiFetch } from '@/utils/api';
+import ErrorNotice from '@/components/shared/ErrorNotice';
+import { apiFetch, readError } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
 import { AlertCircle, Bot, Send, Settings as SettingsIcon, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import ExampleQueries from './ExampleQueries';
 import MessageBubble from './MessageBubble';
 
 /** @import { ChatMessage } from './MessageBubble' */
+/** @import { Failure } from '@/utils/failure' */
 
 const MESSAGES_STORAGE_KEY = 'chatbot_messages';
 const TOKEN_WARNING_THRESHOLD = 50000;
@@ -29,12 +32,12 @@ const ChatbotPage = () => {
   const [isStreaming, setIsStreaming] = useState(false);
   const [useHistory, setUseHistory] = useState(true);
   const [temperature, setTemperature] = useState(0.7);
-  const [error, setError] = useState(/** @type {string | null} */ (null));
+  const [error, setError] = useState(/** @type {Failure | null} */ (null));
   const [showSettings, setShowSettings] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState('');
   const [originalPrompt, setOriginalPrompt] = useState('');
   const [savingPrompt, setSavingPrompt] = useState(false);
-  const [promptError, setPromptError] = useState(/** @type {string | null} */ (null));
+  const [promptError, setPromptError] = useState(/** @type {Failure | null} */ (null));
   const [spendData, setSpendData] = useState(/** @type {{ spend: number | null, total_tokens: number | null } | null} */ (null));
   // The messages array the token warning was dismissed for; any new message re-arms the warning
   const [tokenWarningDismissedFor, setTokenWarningDismissedFor] = useState(/** @type {unknown[] | null} */ (null));
@@ -112,7 +115,7 @@ const ChatbotPage = () => {
         body: JSON.stringify(query)
       });
 
-      if (!response.ok) throw new Error('Network response error');
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const result = await response.json();
       if (result.errors) throw new Error(result.errors[0].message);
 
@@ -120,8 +123,7 @@ const ChatbotPage = () => {
       setSystemPrompt(prompt);
       setOriginalPrompt(prompt);
     } catch (err) {
-      console.error('Error fetching system prompt:', err);
-      setPromptError('Failed to load system prompt');
+      setPromptError(reportFailure(err, "Couldn't load the system prompt"));
     }
   };
 
@@ -184,15 +186,14 @@ const ChatbotPage = () => {
         body: JSON.stringify(mutation)
       });
 
-      if (!response.ok) throw new Error('Network response error');
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const result = await response.json();
       if (result.errors) throw new Error(result.errors[0].message);
 
       setOriginalPrompt(systemPrompt);
       alert('System prompt saved successfully!');
     } catch (err) {
-      console.error('Error saving system prompt:', err);
-      setPromptError('Failed to save system prompt');
+      setPromptError(reportFailure(err, "Couldn't save the system prompt"));
     } finally {
       setSavingPrompt(false);
     }
@@ -232,11 +233,13 @@ const ChatbotPage = () => {
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        // web-api's explanation, if it gave one, and its details
+        const { message, details } = await readError(response);
+        throw Object.assign(new Error(message), { status: response.status, details });
       }
 
       if (!response.body) {
-        throw new Error('Empty response from chatbot');
+        throw new Error('The response had no body');
       }
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -264,9 +267,8 @@ const ChatbotPage = () => {
       }
 
     } catch (err) {
-      if (!(err instanceof Error && err.name === 'AbortError')) {
-        console.error('Streaming error:', err);
-        setError((err instanceof Error && err.message) || 'Failed to get response from chatbot');
+      if ((/** @type {{ name?: unknown }} */ (err))?.name !== 'AbortError') {
+        setError(reportFailure(err, "Couldn't get an answer from the chatbot"));
 
         // Remove the empty assistant message if there was an error
         setMessages(prev => prev.filter(msg => msg.content !== ''));
@@ -415,11 +417,7 @@ const ChatbotPage = () => {
             <div className="pt-4 border-t border-gray-200 dark:border-gray-700">
               <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2">System Prompt</h4>
 
-              {promptError && (
-                <div className="mb-3 p-2 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded text-sm text-red-600 dark:text-red-400">
-                  {promptError}
-                </div>
-              )}
+              {promptError && <ErrorNotice className="mb-3" message={promptError.message} details={promptError.details} />}
 
               <textarea
                 value={systemPrompt}
@@ -452,14 +450,7 @@ const ChatbotPage = () => {
       {/* Scrollable Content Area */}
       <div className="flex-1 overflow-y-auto space-y-4 min-h-0">
         {/* Error Display */}
-        {error && (
-          <div className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg flex items-start space-x-2">
-            <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
-            <div className="flex-1">
-              <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
-            </div>
-          </div>
-        )}
+        {error && <ErrorNotice variant="banner" message={error.message} details={error.details} />}
 
         {/* Example Queries (show when no messages) */}
         {messages.length === 0 && (

@@ -1,10 +1,14 @@
 import { useFeatures } from '@/hooks/useFeatures';
-import { AlertTriangle, Bell } from 'lucide-react';
+import { Bell } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { Panel } from '@/components/Access/shared';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useAuth } from '@/contexts/AuthContext';
-import { apiFetch } from '@/utils/api';
+import { apiFetch, apiJson } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
+
+/** @typedef {import('@/utils/failure').Failure} Failure */
 
 // Which findings are sent as alerts (settings:Manage), and the channels they go to (system:Read)
 const AlertsSection = () => {
@@ -15,7 +19,7 @@ const AlertsSection = () => {
   // Alert information state
   // The alerting service's Slack channels (apprise-info); null until there is at least one
   const [alertInfo, setAlertInfo] = useState(/** @type {{ channels: Array<{ name: string, type: 'main', tag?: undefined } | { name: string, type: 'tagged', tag: string }> } | null} */ (null));
-  const [alertInfoError, setAlertInfoError] = useState(false);
+  const [alertInfoError, setAlertInfoError] = useState(/** @type {Failure | null} */ (null));
 
   // Alert settings state
   // minimum_severity holds the raw <input> string while editing; it is parsed to an int on save
@@ -32,22 +36,19 @@ const AlertsSection = () => {
   const [alertSettingsLoaded, setAlertSettingsLoaded] = useState(false);
   const [alertSettingsSaving, setAlertSettingsSaving] = useState(false);
   const [alertSettingsSaved, setAlertSettingsSaved] = useState(false);
-  const [alertSettingsError, setAlertSettingsError] = useState('');
+  const [alertSettingsError, setAlertSettingsError] = useState(/** @type {Failure | null} */ (null));
 
   // Fetch alert information on component mount
   useEffect(() => {
     if (!canReadSystem) return;
     const fetchAlertInfo = async () => {
       try {
-        const response = await apiFetch('/api/system/apprise-info');
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = await response.json();
+        const data = await apiJson('/api/system/apprise-info');
         if (data.channels && data.channels.length > 0) {
           setAlertInfo(data);
         }
       } catch (error) {
-        console.error('Failed to fetch alert info:', error);
-        setAlertInfoError(true);
+        setAlertInfoError(reportFailure(error, "Couldn't load the alert channels"));
       }
     };
 
@@ -99,8 +100,7 @@ const AlertsSection = () => {
           setAlertSettingsLoaded(true);
         }
       } catch (error) {
-        console.error('Failed to fetch alert settings:', error);
-        setAlertSettingsError('Failed to load alert settings');
+        setAlertSettingsError(reportFailure(error, "Couldn't load the alert settings"));
         // Still mark as loaded so user can save default values
         setAlertSettingsLoaded(true);
       }
@@ -146,7 +146,7 @@ const AlertsSection = () => {
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP error! Status: ${response.status}`);
+        throw new Error(`HTTP ${response.status}`);
       }
 
       const result = await response.json();
@@ -154,17 +154,16 @@ const AlertsSection = () => {
         throw new Error(result.errors[0].message);
       }
     } catch (error) {
-      console.error('Error saving alerting enabled setting:', error);
       // Revert local state on error
       setAlertSettings({ ...alertSettings, alerting_enabled: !newValue });
-      setAlertSettingsError('Failed to save alerting enabled setting');
+      setAlertSettingsError(reportFailure(error, `Couldn't ${newValue ? 'turn on' : 'turn off'} alerting`));
     }
   };
 
   // Handler for saving alert settings
   const handleAlertSettingsSave = async () => {
     setAlertSettingsSaving(true);
-    setAlertSettingsError('');
+    setAlertSettingsError(null);
 
     try {
       const response = await apiFetch('/hasura/v1/graphql', {
@@ -224,7 +223,7 @@ const AlertsSection = () => {
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP error! Status: ${response.status}`);
+        throw new Error(`HTTP ${response.status}`);
       }
 
       const result = await response.json();
@@ -235,8 +234,7 @@ const AlertsSection = () => {
       setAlertSettingsSaved(true);
       setTimeout(() => setAlertSettingsSaved(false), 3000);
     } catch (error) {
-      console.error('Error saving alert settings:', error);
-      setAlertSettingsError('Failed to save alert settings');
+      setAlertSettingsError(reportFailure(error, "Couldn't save the alert settings"));
     } finally {
       setAlertSettingsSaving(false);
     }
@@ -440,12 +438,7 @@ const AlertsSection = () => {
               </div>
 
               {/* Status Messages */}
-              {alertSettingsError && (
-                <div className="flex items-center gap-2 text-red-600 dark:text-red-400">
-                  <AlertTriangle className="w-4 h-4" />
-                  <span className="text-sm">{alertSettingsError}</span>
-                </div>
-              )}
+              {alertSettingsError && <ErrorNotice message={alertSettingsError.message} details={alertSettingsError.details} />}
 
               {alertSettingsSaved && (
                 <div className="text-sm text-green-600 dark:text-green-400">
@@ -468,9 +461,7 @@ const AlertsSection = () => {
         {/* Alert Information section - shown when alert channels are configured, or when they couldn't be read */}
         {alertInfoError && (
           <Panel icon={Bell} title="Alert Information">
-            <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
-              Alert channel information is unavailable (the request to the API failed).
-            </p>
+            <ErrorNotice variant="banner" message={alertInfoError.message} details={alertInfoError.details} />
           </Panel>
         )}
         {alertInfo && alertInfo.channels && alertInfo.channels.length > 0 && (

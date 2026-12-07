@@ -1,10 +1,11 @@
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { apiJson } from '@/utils/api';
 
-import { Button, cellClass, ErrorNote, formatDate, headClass, useAction, useConfirm, useRows } from './shared';
+import { Button, cellClass, formatDate, headClass, useAction, useConfirm, useRows } from './shared';
 
 /** The signed-in user's command-line sign-ins (`nemesis login`): list and revoke. */
 const CliLogins = () => {
-  const logins = useRows('/api/auth/cli/logins');
+  const logins = useRows('/api/auth/cli/logins', "Couldn't load your CLI sign-ins");
   const action = useAction();
   const confirm = useConfirm();
 
@@ -16,16 +17,18 @@ const CliLogins = () => {
       confirmLabel: 'Sign out',
     });
     if (!sure) return;
-    void action.run(async () => {
+    void action.run(`Couldn't sign out ${login.name}`, async () => {
       await apiJson(`/api/auth/cli/logins/${login.id}`, { method: 'DELETE' });
       await logins.reload();
     });
   };
 
+  const failure = action.error ?? logins.error;
+
   return (
     <div className="space-y-3">
       {confirm.dialog}
-      <ErrorNote>{action.error || logins.error}</ErrorNote>
+      {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
       <p className="text-xs text-gray-500 dark:text-gray-400">
         <code>nemesis login</code> signs the CLI in through this browser. It acts as you, with your current role and
         all of your projects, and renews itself while it is used: unused for 30 days, it signs out.

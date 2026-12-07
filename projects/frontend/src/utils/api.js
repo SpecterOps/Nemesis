@@ -102,6 +102,16 @@ export async function errorDetail(response) {
 }
 
 /**
+ * The Error for a non-OK web-api response: its explanation as the message, the HTTP status as `status` and the
+ * underlying error as `details`, so reportFailure (utils/failure.js) shows each where it belongs.
+ * @param {Response} response
+ */
+export async function httpError(response) {
+  const { message, details } = await readError(response);
+  return Object.assign(new Error(message), { status: response.status, details });
+}
+
+/**
  * Call the REST API with a JSON body and get the JSON answer; throws an Error with the server's explanation, the
  * HTTP status as its `status`, and the underlying error as its `details` when the server gave one.
  * @param {string} path e.g. '/api/users'
@@ -114,10 +124,7 @@ export async function apiJson(path, { method = 'GET', body, signal } = {}) {
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!response.ok) {
-    const { message, details } = await readError(response);
-    throw Object.assign(new Error(message), { status: response.status, details });
-  }
+  if (!response.ok) throw await httpError(response);
   return response.status === 204 ? null : response.json();
 }
 
@@ -129,7 +136,7 @@ export async function apiJson(path, { method = 'GET', body, signal } = {}) {
  */
 export async function fetchObjectUrl(url, { signal } = {}) {
   const response = await apiFetch(url, { signal });
-  if (!response.ok) throw new Error(await errorDetail(response));
+  if (!response.ok) throw await httpError(response);
   return URL.createObjectURL(await response.blob());
 }
 
@@ -158,7 +165,7 @@ export function suggestedFilename(response) {
  */
 export async function downloadFile(url, filename) {
   const response = await apiFetch(url);
-  if (!response.ok) throw new Error(await errorDetail(response));
+  if (!response.ok) throw await httpError(response);
   const objectUrl = URL.createObjectURL(await response.blob());
   const link = document.createElement('a');
   link.href = objectUrl;
@@ -183,7 +190,7 @@ export async function openTextInNewTab(url) {
   const tab = window.open('', '_blank');
   try {
     const response = await apiFetch(url);
-    if (!response.ok) throw new Error(await errorDetail(response));
+    if (!response.ok) throw await httpError(response);
     const objectUrl = URL.createObjectURL(new Blob([await response.blob()], { type: 'text/plain;charset=utf-8' }));
     if (tab) tab.location.href = objectUrl;
     else window.location.assign(objectUrl);

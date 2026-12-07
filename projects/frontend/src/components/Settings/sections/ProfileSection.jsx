@@ -1,7 +1,8 @@
 import { Lock, LogOut, User } from 'lucide-react';
 import { useState } from 'react';
 
-import { Button, ErrorNote, inputClass, labelClass, Panel, successClass, useAction } from '@/components/Access/shared';
+import { Button, inputClass, labelClass, Panel, successClass, useAction } from '@/components/Access/shared';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { ActiveProjectSelect } from '@/components/shared/ProjectSelect';
 import { useAuth, useCurrentUser } from '@/contexts/AuthContext';
 import { apiJson } from '@/utils/api';
@@ -18,7 +19,7 @@ const ChangePassword = () => {
   const submit = async (e) => {
     e.preventDefault();
     setDone(false);
-    const ok = await action.run(() =>
+    const ok = await action.run("Couldn't change your password", () =>
       apiJson('/api/auth/password', { method: 'PUT', body: { current_password: current, new_password: next } }),
     );
     if (ok) {
@@ -31,7 +32,7 @@ const ChangePassword = () => {
 
   return (
     <form onSubmit={(e) => void submit(e)} className="space-y-3 max-w-sm">
-      <ErrorNote>{action.error}</ErrorNote>
+      {action.error && <ErrorNotice variant="banner" message={action.error.message} details={action.error.details} />}
       {done && <p role="status" className={successClass}>Password changed. Your other sessions were signed out.</p>}
       <div>
         <label htmlFor="password-current" className={labelClass}>Current password</label>
@@ -44,7 +45,7 @@ const ChangePassword = () => {
       <div>
         <label htmlFor="password-repeat" className={labelClass}>New password again</label>
         <input id="password-repeat" type="password" autoComplete="new-password" value={repeat} onChange={(e) => setRepeat(e.target.value)} className={inputClass} required aria-invalid={mismatch} />
-        {mismatch && <p className="text-xs text-red-600 dark:text-red-400 mt-1">The passwords differ.</p>}
+        {mismatch && <ErrorNotice message="The passwords differ." className="mt-1" />}
       </div>
       <Button kind="primary" type="submit" disabled={action.busy || mismatch || !current || !next}>Change password</Button>
     </form>

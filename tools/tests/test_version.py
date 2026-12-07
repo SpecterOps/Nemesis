@@ -99,6 +99,8 @@ def test_parse_rejects_non_release_versions(version):
         ("### Added\n\n- A feature\n\n### Fixed\n\n- A bug", "minor"),
         ("### Changed\n\n- A change", "minor"),
         ("### Deprecated\n\n- An old flag", "minor"),
+        ("### Development\n\n- A lint rule", "patch"),
+        ("### Development\n\n- A lint rule\n\n### Added\n\n- A feature", "minor"),
         ("### Removed\n\n- A feature", "major"),
         ("### Changed\n\n- BREAKING: settings renamed", "major"),
         # A heading with nothing under it doesn't count

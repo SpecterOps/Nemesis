@@ -1,4 +1,6 @@
-import { apiFetch } from '@/utils/api';
+import { apiJson } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -227,19 +229,7 @@ const SEARCH_DEBOUNCE_MS = 300;
  * @param {AbortSignal} signal
  * @returns {Promise<any>} the endpoint's JSON, unchecked
  */
-const fetchJson = async (url, signal) => {
-  const response = await apiFetch(url, { signal });
-  if (!response.ok) {
-    let detail = '';
-    try {
-      detail = (await response.json()).detail || '';
-    } catch {
-      // ignore non-JSON error bodies
-    }
-    throw new Error(`Network response error: ${response.status}${detail ? ` - ${detail}` : ''}`);
-  }
-  return response.json();
-};
+const fetchJson = (url, signal) => apiJson(url, { signal });
 
 // Prev/next pager with a "showing X-Y of N" summary
 /**
@@ -293,7 +283,7 @@ const FileBrowser = () => {
   const [selectedSource, setSelectedSource] = useState(/** @type {string | null} */ (null));
   const [currentPath, setCurrentPath] = useState('');
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(/** @type {string | null} */ (null));
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const [searchTerm, setSearchTerm] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [showCollectionList, setShowCollectionList] = useState(false);
@@ -348,8 +338,7 @@ const FileBrowser = () => {
       setSources(data.map((/** @type {any} raw JSON row */ s) => ({ project: s.project, source: s.source, totalFiles: s.total_files, statusCounts: s.status_counts })));
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
-      console.error('Error fetching sources:', err);
-      setError(err instanceof Error ? err.message : String(err));
+      setError(reportFailure(err, "Couldn't load the sources"));
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
@@ -376,8 +365,7 @@ const FileBrowser = () => {
       setNextCursor(data.next_cursor);
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
-      console.error('Error fetching path contents:', err);
-      setError(err instanceof Error ? err.message : String(err));
+      setError(reportFailure(err, "Couldn't load this folder"));
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
@@ -397,8 +385,7 @@ const FileBrowser = () => {
       setCollectionTotal(data.total);
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
-      console.error('Error fetching collection paths:', err);
-      setError(err instanceof Error ? err.message : String(err));
+      setError(reportFailure(err, "Couldn't load the collection paths"));
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
@@ -477,13 +464,7 @@ const FileBrowser = () => {
   if (error) {
     return (
       <div className="space-y-6 p-6">
-        <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2">
-          <AlertTriangle className="w-5 h-5 text-red-500 dark:text-red-400" />
-          <div className="flex flex-col">
-            <span className="text-red-600 dark:text-red-400">Error loading file browser: {error}</span>
-            <span className="text-sm text-red-500 dark:text-red-400">Check browser console for details</span>
-          </div>
-        </div>
+        <ErrorNotice variant="banner" message={error.message} details={error.details} />
       </div>
     );
   }

@@ -6,6 +6,9 @@ import Dialog from '@/components/ui/dialog';
 
 import { apiJson } from '@/utils/api';
 import { copyText } from '@/utils/clipboard';
+import { reportFailure } from '@/utils/failure';
+
+/** @typedef {import('@/utils/failure').Failure} Failure */
 
 // The same look as the Settings and YARA pages: bordered cards with an icon and a title, solid buttons, boxed alerts
 export const inputClass =
@@ -57,15 +60,6 @@ export const CopyButton = ({ text, size = 'sm', label = 'Copy' }) => {
     </Button>
   );
 };
-
-/** @param {{ children?: import('react').ReactNode }} props nothing shown when empty */
-export const ErrorNote = ({ children }) =>
-  children ? (
-    <div role="alert" className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg flex items-start gap-2">
-      <AlertTriangle className="w-5 h-5 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />
-      <span className="text-sm text-red-800 dark:text-red-300">{children}</span>
-    </div>
-  ) : null;
 
 /** @param {{ title: string, icon?: import('react').ElementType, description?: import('react').ReactNode, actions?: import('react').ReactNode, children?: import('react').ReactNode }} props */
 export const Panel = ({ title, icon: Icon, description, actions, children }) => (
@@ -129,24 +123,25 @@ export const formatDate = (value) => (value ? new Date(value).toLocaleString() :
 /**
  * Load a list from the REST API, and reload it on demand.
  * @param {string} path
- * @returns {{ rows: any[], loading: boolean, error: string, reload: () => Promise<void> }}
+ * @param {string} context what failed, if it fails, in plain words ("Couldn't load the users")
+ * @returns {{ rows: any[], loading: boolean, error: Failure | null, reload: () => Promise<void> }}
  */
-export function useRows(path) {
+export function useRows(path, context) {
   // any: each caller's API returns its own row shape
   const [rows, setRows] = useState(/** @type {any[]} */ ([]));
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(/** @type {Failure | null} */ (null));
 
   const reload = useCallback(async () => {
     try {
       setRows(await apiJson(path));
-      setError('');
+      setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(reportFailure(e, context));
     } finally {
       setLoading(false);
     }
-  }, [path]);
+  }, [path, context]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- data fetch on mount
@@ -157,24 +152,26 @@ export function useRows(path) {
 }
 
 /**
- * Run an action against the API, keeping its failure for display.
- * @returns {{ error: string, busy: boolean, run: (action: () => Promise<unknown>) => Promise<boolean>, clear: () => void }}
+ * Run an action against the API, keeping its failure for display. run's CONTEXT says what failed, if it fails, in
+ * plain words ("Couldn't create the project").
+ * @returns {{ error: Failure | null, busy: boolean, run: (context: string, action: () => Promise<unknown>) => Promise<boolean>,
+ *   clear: () => void }}
  */
 export function useAction() {
-  const [error, setError] = useState('');
+  const [error, setError] = useState(/** @type {Failure | null} */ (null));
   const [busy, setBusy] = useState(false);
-  const run = useCallback(async (/** @type {() => Promise<unknown>} */ action) => {
+  const run = useCallback(async (/** @type {string} */ context, /** @type {() => Promise<unknown>} */ action) => {
     setBusy(true);
-    setError('');
+    setError(null);
     try {
       await action();
       return true;
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(reportFailure(e, context));
       return false;
     } finally {
       setBusy(false);
     }
   }, []);
-  return { error, busy, run, clear: () => setError('') };
+  return { error, busy, run, clear: () => setError(null) };
 }

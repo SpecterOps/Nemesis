@@ -1,9 +1,10 @@
 import { useState } from 'react';
 
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import ProjectMultiSelect from '@/components/shared/ProjectMultiSelect';
 import { apiJson } from '@/utils/api';
 
-import { Button, cellClass, CopyButton, ErrorNote, formatDate, headClass, inputClass, labelClass, useAction, useConfirm, useRows } from './shared';
+import { Button, cellClass, CopyButton, formatDate, headClass, inputClass, labelClass, useAction, useConfirm, useRows } from './shared';
 
 import { defaultExpiry } from './tokenExpiry.js';
 
@@ -14,7 +15,7 @@ import { defaultExpiry } from './tokenExpiry.js';
  * @param {{ path: string, projects?: { name: string, archived: boolean }[] | null }} props
  */
 const TokenList = ({ path, projects }) => {
-  const tokens = useRows(path);
+  const tokens = useRows(path, "Couldn't load the API tokens");
   const [name, setName] = useState('');
   const [limit, setLimit] = useState(/** @type {string[]} */ ([]));
   const [expires, setExpires] = useState(() => defaultExpiry());
@@ -25,7 +26,7 @@ const TokenList = ({ path, projects }) => {
   /** @param {import('react').FormEvent} e */
   const create = async (e) => {
     e.preventDefault();
-    const ok = await action.run(async () => {
+    const ok = await action.run("Couldn't create the token", async () => {
       /** @type {{ name: string, projects?: string[], expires_at?: string }} */
       const body = { name: name.trim() };
       if (limit.length) body.projects = limit;
@@ -49,16 +50,18 @@ const TokenList = ({ path, projects }) => {
       confirmLabel: 'Revoke token',
     });
     if (!sure) return;
-    void action.run(async () => {
+    void action.run(`Couldn't revoke ${token.name}`, async () => {
       await apiJson(`${path}/${token.id}`, { method: 'DELETE' });
       await tokens.reload();
     });
   };
 
+  const failure = action.error ?? tokens.error;
+
   return (
     <div className="space-y-3">
       {confirm.dialog}
-      <ErrorNote>{action.error || tokens.error}</ErrorNote>
+      {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
 
       {created && (
         <div className="rounded-md border border-green-300 dark:border-green-700 bg-green-50 dark:bg-green-900/20 p-3 space-y-2">

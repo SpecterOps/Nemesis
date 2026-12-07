@@ -1,7 +1,9 @@
 import '@/utils/monacoSetup';
 import { useTheme } from '@/components/ThemeProvider';
 import Editor from "@monaco-editor/react";
-import { AlertCircle, Database, Download, ExternalLink, FileWarning, Info, ListTree, Play, RefreshCw, Table } from 'lucide-react';
+import ErrorNotice from '@/components/shared/ErrorNotice';
+import { reportFailure } from '@/utils/failure';
+import { Database, Download, ExternalLink, FileWarning, Info, ListTree, Play, RefreshCw, Table } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import initSQLJS from 'sql.js';
 import sqlWasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
@@ -42,7 +44,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
     const [queryResult, setQueryResult] = useState(/** @type {QueryResult | null} */ (null));
     const [loading, setLoading] = useState(true);
     const [queryLoading, setQueryLoading] = useState(false);
-    const [error, setError] = useState(/** @type {string | null} */ (null));
+    const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
     const [activeTab, setActiveTab] = useState('tables');
     // The table view's sort/search/filters, run as SQL over the whole table
     const [tableQuery, setTableQuery] = useState(EMPTY_QUERY);
@@ -76,8 +78,9 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                 sqlJsRef.current = SQL;
                 setSqlJsInitialized(true);
             } catch (err) {
-                console.error('Failed to initialize SQL.js:', err);
-                setError(`Failed to initialize SQL.js: ${err instanceof Error ? err.message : String(err)}`);
+                setError(reportFailure(err, "Couldn't start the SQLite viewer"));
+                // Otherwise the spinner would stay up and the error never show
+                setLoading(false);
             }
         };
 
@@ -100,6 +103,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
         // sqlJsInitialized is set only after sqlJsRef is filled
         if (!sqlJsInitialized || !SQL || !fileBuffer) return;
 
+        let context = "Couldn't open the database";
         try {
             // Before passing to SQL.js, validate that the file looks like a SQLite file
             // SQLite files start with "SQLite format 3\0" (magic number)
@@ -110,41 +114,35 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                 header[3] === 0x69;   // 'i'
 
             if (!isSQLiteHeader) {
-                throw new Error(`File doesn't appear to be a valid SQLite database. File header: ${fileHeaderHex}`);
+                context = "Couldn't open the database: this file doesn't look like a SQLite database";
+                throw new Error(`File header: ${fileHeaderHex}`);
             }
 
-            // New approach - wrap this in a try/catch and convert any errors
-            try {
-                const sqlDb = new SQL.Database(new Uint8Array(fileBuffer));
-                setDb(sqlDb);
+            const sqlDb = new SQL.Database(new Uint8Array(fileBuffer));
+            setDb(sqlDb);
 
-                // Get table list
-                const tableResult = sqlDb.exec("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
-                if (tableResult && tableResult.length > 0) {
-                    const tableNames = tableResult[0].values.flat().map(String);
-                    setTables(tableNames);
+            // Get table list
+            const tableResult = sqlDb.exec("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
+            if (tableResult && tableResult.length > 0) {
+                const tableNames = tableResult[0].values.flat().map(String);
+                setTables(tableNames);
 
-                    // Select first table by default
-                    if (tableNames.length > 0) {
-                        selectTable(tableNames[0]);
-                    }
+                // Select first table by default
+                if (tableNames.length > 0) {
+                    selectTable(tableNames[0]);
                 }
-
-                // Get view list
-                const viewResult = sqlDb.exec("SELECT name FROM sqlite_master WHERE type='view' ORDER BY name");
-                if (viewResult && viewResult.length > 0) {
-                    const viewNames = viewResult[0].values.flat().map(String);
-                    setViews(viewNames);
-                }
-
-                setLoading(false);
-            } catch (dbError) {
-                console.error('Error creating database:', dbError);
-                throw new Error(`Failed to read SQLite database: ${dbError instanceof Error ? dbError.message : String(dbError)}`);
             }
+
+            // Get view list
+            const viewResult = sqlDb.exec("SELECT name FROM sqlite_master WHERE type='view' ORDER BY name");
+            if (viewResult && viewResult.length > 0) {
+                const viewNames = viewResult[0].values.flat().map(String);
+                setViews(viewNames);
+            }
+
+            setLoading(false);
         } catch (err) {
-            console.error('Error initializing SQLite database:', err);
-            setError(`${err instanceof Error ? err.message : String(err)}`);
+            setError(reportFailure(err, context));
             setLoading(false);
         }
     }, [sqlJsInitialized, fileBuffer, fileHeaderHex, selectTable]);
@@ -216,8 +214,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                 error: null,
             };
         } catch (err) {
-            console.error('Error loading table:', err);
-            return { columns: [], rowCount: 0, error: `Failed to load table: ${err instanceof Error ? err.message : String(err)}` };
+            return { columns: [], rowCount: 0, error: reportFailure(err, "Couldn't load the table") };
         }
     }, [db, selectedTable]);
     const tableColumns = useMemo(() => tableInfo?.columns ?? [], [tableInfo]);
@@ -233,11 +230,11 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
             const dataResult = db.exec(`SELECT * FROM ${table} ${where.sql} ${orderBy} LIMIT ${MAX_ROWS}`, where.params);
             return { values: dataResult[0]?.values ?? [], matching: Number(countResult[0]?.values[0][0] ?? 0), error: null };
         } catch (err) {
-            console.error('Error loading table data:', err);
-            return { values: [], matching: 0, error: `Failed to load table data: ${err instanceof Error ? err.message : String(err)}` };
+            return { values: [], matching: 0, error: reportFailure(err, "Couldn't load the table's rows") };
         }
     }, [db, selectedTable, tableColumns, tableQuery]);
     const matchingCount = tableRows?.matching ?? 0;
+    const tableError = tableInfo?.error || tableRows?.error;
 
 
     // Column summary over every row of the table that matches the search and filters
@@ -291,8 +288,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
             // Statements like INSERT, UPDATE, DELETE produce no result set
             setQueryResult(firstResult || { columns: [], values: [], truncated: false });
         } catch (err) {
-            console.error('Error executing SQL query:', err);
-            setError(`SQL error: ${err instanceof Error ? err.message : String(err)}`);
+            setError(reportFailure(err, 'The query failed'));
             setQueryResult(null);
         } finally {
             setQueryLoading(false);
@@ -317,10 +313,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
     if (error && !db) {
         return (
             <div className="flex flex-col space-y-4">
-                <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center">
-                    <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 mr-2" />
-                    <p className="text-red-600 dark:text-red-400">{error}</p>
-                </div>
+                <ErrorNotice variant="banner" message={error.message} details={error.details} />
 
                 {/* Show file analysis to help with debugging */}
                 {renderFileAnalysis()}
@@ -470,11 +463,8 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                             {selectedTable ? (
                                 <>
                                     {/* Collapsible Table Structure */}
-                                    {(tableInfo?.error || tableRows?.error) && (
-                                        <div className="m-4 p-3 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center">
-                                            <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 mr-2 flex-shrink-0" />
-                                            <p className="text-red-600 dark:text-red-400 text-sm">{tableInfo?.error || tableRows?.error}</p>
-                                        </div>
+                                    {tableError && (
+                                        <ErrorNotice variant="banner" className="m-4" message={tableError.message} details={tableError.details} />
                                     )}
 
                                     {/* Table data */}
@@ -534,10 +524,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                             </div>
 
                             {error && (
-                                <div className="m-4 p-3 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center">
-                                    <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 mr-2 flex-shrink-0" />
-                                    <p className="text-red-600 dark:text-red-400 text-sm">{error}</p>
-                                </div>
+                                <ErrorNotice variant="banner" className="m-4" message={error.message} details={error.details} />
                             )}
 
                             {/* Query results */}

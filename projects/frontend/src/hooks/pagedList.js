@@ -1,4 +1,4 @@
-import { apiFetch } from '../utils/api.js';
+import { apiFetch, httpError } from '../utils/api.js';
 // Shared helpers for the server-paginated Files / Findings lists: Hasura paging and keyboard
 // paging (PageUp / PageDown) math.
 
@@ -32,7 +32,7 @@ export const hasuraRequest = async (query, variables, signal) => {
     body: JSON.stringify({ query, variables }),
     signal,
   });
-  if (!response.ok) throw new Error(`Network response error: ${response.status}`);
+  if (!response.ok) throw await httpError(response);
   const result = await response.json();
   if (result.errors) throw new Error(result.errors[0].message);
   return result.data;

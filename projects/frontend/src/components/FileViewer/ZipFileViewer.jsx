@@ -1,7 +1,9 @@
 import JSZip from 'jszip';
-import { AlertCircle, ChevronDown, ChevronRight, FileText, Folder, Search, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, FileText, Folder, Search, X } from 'lucide-react';
 // NEW: Import useCallback for memoizing the resizing function
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import ErrorNotice from '@/components/shared/ErrorNotice';
+import { reportFailure } from '@/utils/failure';
 import MonacoContentViewer from './MonacoViewer';
 import { getMonacoLanguage } from './languageMap';
 import { entryText } from './zipEntryText.js';
@@ -52,6 +54,50 @@ const makeMatcher = (term) => {
     return test;
 };
 
+// The ZIP's entries as a folder tree
+/** @param {import('jszip')} zipContent @returns {ZipDir} */
+const buildZipStructure = (zipContent) => {
+    /** @type {ZipDir} */
+    const structure = { name: '/', type: 'directory', path: '/', children: {} };
+    Object.keys(zipContent.files).forEach(filePath => {
+        const file = zipContent.files[filePath];
+        if (file.dir) return;
+        const pathSegments = filePath.split('/');
+        // split() always returns at least one element
+        const fileName = /** @type {string} */ (pathSegments.pop());
+        let currentFolder = structure;
+        let currentPath = '/';
+        pathSegments.forEach(segment => {
+            if (!segment) return;
+            currentPath += segment + '/';
+            const key = `${segment}/`;
+            let folder = currentFolder.children[key];
+            if (folder?.type !== 'directory') {
+                folder = {
+                    name: segment,
+                    type: 'directory',
+                    path: currentPath,
+                    children: {}
+                };
+                currentFolder.children[key] = folder;
+            }
+            currentFolder = folder;
+        });
+        // JSZip keeps the entry's sizes in an undocumented field
+        const sizes = /** @type {{_data?: {uncompressedSize: number, compressedSize: number}}} */ (
+            /** @type {unknown} */ (file))._data;
+        currentFolder.children[fileName] = {
+            name: fileName,
+            type: 'file',
+            path: filePath,
+            size: sizes ? sizes.uncompressedSize : 0,
+            compressedSize: sizes ? sizes.compressedSize : 0,
+            zipObject: file
+        };
+    });
+    return structure;
+};
+
 /** @param {{fileBuffer: ArrayBuffer | null, fileName?: string}} props */
 const ZipFileViewer = ({ fileBuffer, fileName }) => {
     const [zipStructure, setZipStructure] = useState(/** @type {ZipDir | null} */ (null));
@@ -60,6 +106,8 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
     const [activeTab, setActiveTab] = useState(/** @type {string | null} */ (null));
     const [fileContents, setFileContents] = useState(/** @type {Record<string, string>} */ ({}));
     // Entries shown on their first 10 MB: path -> {canLoadFull}
+    // Entries that couldn't be extracted, by path
+    const [entryErrors, setEntryErrors] = useState(/** @type {Record<string, import('@/utils/failure').Failure>} */ ({}));
     const [truncatedFiles, setTruncatedFiles] = useState(/** @type {Record<string, {canLoadFull: boolean}>} */ ({}));
     const [loadingFull, setLoadingFull] = useState(/** @type {string | null} */ (null));
     const [loading, setLoading] = useState(true);
@@ -67,7 +115,7 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
     const [searchTerm, setSearchTerm] = useState('');
     const deferredSearchTerm = useDeferredValue(searchTerm);
     const [childLimits, setChildLimits] = useState(/** @type {Record<string, number>} */ ({}));
-    const [error, setError] = useState(/** @type {string | null} */ (null));
+    const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
 
     const fileExplorerRef = useRef(/** @type {HTMLDivElement | null} */ (null));
     const searchInputRef = useRef(/** @type {HTMLInputElement | null} */ (null));
@@ -168,8 +216,7 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
 
                 setLoading(false);
             } catch (err) {
-                console.error('Error processing ZIP file:', err);
-                setError(`Failed to process ZIP file: ${err instanceof Error ? err.message : String(err)}`);
+                setError(reportFailure(err, "Couldn't open the ZIP file"));
                 setLoading(false);
             }
         };
@@ -185,53 +232,6 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
         return () => clearTimeout(timer);
     }, [activeTab]);
 
-    // (The rest of your functions like buildZipStructure, toggleFolder, etc., remain unchanged)
-    // ...
-    // buildZipStructure, toggleFolder, openFile, closeTab, formatFileSize, isLikelyBinaryFile, handleSearchChange, filterTree, renderFileTree
-    // ... (All these helper functions are identical to your original code)
-    //
-    /** @param {import('jszip')} zipContent @returns {ZipDir} */
-    const buildZipStructure = (zipContent) => {
-        /** @type {ZipDir} */
-        const structure = { name: '/', type: 'directory', path: '/', children: {} };
-        Object.keys(zipContent.files).forEach(filePath => {
-            const file = zipContent.files[filePath];
-            if (file.dir) return;
-            const pathSegments = filePath.split('/');
-            // split() always returns at least one element
-            const fileName = /** @type {string} */ (pathSegments.pop());
-            let currentFolder = structure;
-            let currentPath = '/';
-            pathSegments.forEach(segment => {
-                if (!segment) return;
-                currentPath += segment + '/';
-                const key = `${segment}/`;
-                let folder = currentFolder.children[key];
-                if (folder?.type !== 'directory') {
-                    folder = {
-                        name: segment,
-                        type: 'directory',
-                        path: currentPath,
-                        children: {}
-                    };
-                    currentFolder.children[key] = folder;
-                }
-                currentFolder = folder;
-            });
-            // JSZip keeps the entry's sizes in an undocumented field
-            const sizes = /** @type {{_data?: {uncompressedSize: number, compressedSize: number}}} */ (
-                /** @type {unknown} */ (file))._data;
-            currentFolder.children[fileName] = {
-                name: fileName,
-                type: 'file',
-                path: filePath,
-                size: sizes ? sizes.uncompressedSize : 0,
-                compressedSize: sizes ? sizes.compressedSize : 0,
-                zipObject: file
-            };
-        });
-        return structure;
-    };
     /** @param {string} path */
     const toggleFolder = (path) => {
         setExpandedFolders(prev => ({ ...prev, [path]: !prev[path] }));
@@ -242,7 +242,7 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
             setOpenFiles([...openFiles, file]);
         }
         setActiveTab(file.path);
-        if (!(file.path in fileContents)) {
+        if (!(file.path in fileContents) && !(file.path in entryErrors)) {
             try {
                 setExtracting(true);
                 const zipObject = file.zipObject;
@@ -259,8 +259,8 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
                 }
                 setExtracting(false);
             } catch (err) {
-                console.error('Error extracting file:', err);
-                setFileContents(prev => ({ ...prev, [file.path]: `Error loading file: ${err instanceof Error ? err.message : String(err)}` }));
+                const failure = reportFailure(err, `Couldn't extract ${file.name} from the ZIP file`);
+                setEntryErrors(prev => ({ ...prev, [file.path]: failure }));
                 setExtracting(false);
             }
         }
@@ -387,10 +387,7 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
 
     if (error) {
         return (
-            <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center">
-                <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 mr-2" />
-                <p className="text-red-600 dark:text-red-400">{error}</p>
-            </div>
+            <ErrorNotice variant="banner" message={error.message} details={error.details} />
         );
     }
 
@@ -488,16 +485,25 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
                                                     display: activeTab === file.path ? 'block' : 'none'
                                                 }}
                                             >
-                                                <MonacoContentViewer
-                                                    content={fileContents[file.path] ?? 'Loading file content...'}
-                                                    language={getMonacoLanguage(file.name || '')}
-                                                    onLanguageChange={() => { }}
-                                                    showLanguageSelect={false}
-                                                    isTruncated={!!truncatedFiles[file.path]}
-                                                    onShowFullContent={truncatedFiles[file.path]?.canLoadFull ? () => void loadFullFile(file) : null}
-                                                    isLoadingFullContent={loadingFull === file.path}
-                                                    key={`${file.path}-${file.path in fileContents}`}
-                                                />
+                                                {entryErrors[file.path] ? (
+                                                    <ErrorNotice
+                                                        variant="banner"
+                                                        className="m-4"
+                                                        message={entryErrors[file.path].message}
+                                                        details={entryErrors[file.path].details}
+                                                    />
+                                                ) : (
+                                                    <MonacoContentViewer
+                                                        content={fileContents[file.path] ?? 'Loading file content...'}
+                                                        language={getMonacoLanguage(file.name || '')}
+                                                        onLanguageChange={() => { }}
+                                                        showLanguageSelect={false}
+                                                        isTruncated={!!truncatedFiles[file.path]}
+                                                        onShowFullContent={truncatedFiles[file.path]?.canLoadFull ? () => void loadFullFile(file) : null}
+                                                        isLoadingFullContent={loadingFull === file.path}
+                                                        key={`${file.path}-${file.path in fileContents}`}
+                                                    />
+                                                )}
                                             </div>
                                         ))}
                                     </div>

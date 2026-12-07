@@ -46,7 +46,7 @@ describe('the decompilers list', () => {
     assert.equal(details.closest('details')?.open, false);
     await user.click(within(alert).getByText('Details'));
     assert.equal(details.closest('details')?.open, true);
-    assert.ok(logged.mock.calls.some((call) => String(call[0]).includes('Listing the decompilers failed')));
+    assert.ok(logged.mock.calls.some((call) => String(call[0]).startsWith("Decompiling isn't available right now.")));
   });
 });
 
@@ -64,7 +64,7 @@ describe('starting a decompilation', () => {
     const alert = await within(screen.getByRole('dialog')).findByRole('alert');
     assert.match(alert.textContent ?? '', /The decompilation couldn't be queued\./);
     within(alert).getByText("RuntimeError('pubsub down')");
-    assert.ok(logged.mock.calls.some((call) => String(call[0]).includes('Starting a decompilation with kuna failed')));
+    assert.ok(logged.mock.calls.some((call) => String(call[0]).startsWith("The decompilation with kuna didn't start.")));
   });
 });
 

@@ -7,7 +7,8 @@ import { useBulkAction } from '@/hooks/useBulkAction';
 import { usePagedList } from '@/hooks/usePagedList';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import Alert from './Alert';
+import ErrorNotice from '@/components/shared/ErrorNotice';
+import { toFailure } from '@/utils/failure';
 import FindingModal from './FindingModal';
 import FindingsFilters from './FindingsFilters';
 import {
@@ -517,7 +518,8 @@ const FindingsList = () => {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error && rows.length === 0) {
-    return <Alert title="Error" variant="error">Failed to load findings: {error}</Alert>;
+    // usePagedList keeps the error (and logs it)
+    return <ErrorNotice variant="banner" {...toFailure(error, "Couldn't load the findings")} />;
   }
 
   return (
@@ -579,7 +581,7 @@ const FindingsList = () => {
           </div>
         )}
         {error && rows.length > 0 && (
-          <div className="px-4 py-1 text-sm text-red-600 dark:text-red-400">Failed to refresh findings: {error}</div>
+          <ErrorNotice className="px-4 py-1" {...toFailure(error, "Couldn't refresh the findings")} />
         )}
       </div>
 

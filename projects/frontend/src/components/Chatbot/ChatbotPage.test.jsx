@@ -58,6 +58,22 @@ describe('a reply still streaming', () => {
     await waitFor(() => assert.equal(screen.queryByText('Thinking'), null));
     assert.equal(screen.queryByText('Which hosts have SSH keys?'), null);
     // An abort is not an error to show
-    assert.equal(screen.queryByText(/Aborted/), null);
+    assert.ok(!screen.queryByText(/Aborted/), 'the abort is shown as an error');
+  });
+});
+
+describe('a reply that fails', () => {
+  it("shows web-api's explanation in plain words, with the details on request", async () => {
+    vi.mocked(apiFetch).mockImplementation(async (url) =>
+      url === '/api/chatbot/stream'
+        ? Response.json({ detail: 'The LLM service is not running', details: 'ConnectError: litellm:4000' }, { status: 503 })
+        : new Response('{}', { status: 404 }),
+    );
+    const user = userEvent.setup();
+    render(<ChatbotPage />);
+    await user.type(screen.getByPlaceholderText('Ask a question about your data...'), 'Which hosts have SSH keys?{Enter}');
+    const alert = await screen.findByRole('alert');
+    assert.match(alert.textContent ?? '', /Couldn't get an answer from the chatbot\. The LLM service is not running\./);
+    assert.match(alert.textContent ?? '', /ConnectError: litellm:4000/);
   });
 });

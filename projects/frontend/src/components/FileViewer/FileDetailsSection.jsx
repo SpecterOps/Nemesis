@@ -1,6 +1,8 @@
 import { apiFetch } from '@/utils/api';
 import '@/utils/monacoSetup';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import Tooltip from '@/components/shared/Tooltip';
+import { reportFailure } from '@/utils/failure';
 import { useTheme } from '@/components/ThemeProvider';
 import { Card, CardContent } from "@/components/ui/card";
 import { useUser } from '@/contexts/UserContext';
@@ -50,6 +52,8 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
 
   const [isFirstInteraction, setIsFirstInteraction] = useState(true);
   const [isLoading, setIsLoading] = useState(true);
+  // Saving the tags or the feedback failed: shown above the card's content
+  const [saveError, setSaveError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const [editorValue, setEditorValue] = useState('');
   const placeholderText = "Add any additional comments here...";
 
@@ -133,7 +137,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
         body: JSON.stringify(query)
       });
 
-      if (!response.ok) throw new Error('Network error');
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
       const result = await response.json();
       if (result.errors) throw new Error(result.errors[0].message);
@@ -178,7 +182,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
         body: JSON.stringify(query)
       });
 
-      if (!response.ok) throw new Error('Network error');
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
       const result = await response.json();
       if (result.errors) throw new Error(result.errors[0].message);
@@ -205,7 +209,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
         await createNewTag(tagName);
         setAvailableTags([...availableTags, tagName]);
       } catch (err) {
-        console.error('Failed to create new tag:', err);
+        setSaveError(reportFailure(err, `Couldn't create the tag "${tagName}"`));
       }
     }
 
@@ -245,7 +249,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
       body: JSON.stringify(mutation)
     });
 
-    if (!response.ok) throw new Error('Network error');
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
     const result = await response.json();
     if (result.errors) throw new Error(result.errors[0].message);
@@ -283,13 +287,11 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
         body: JSON.stringify(mutation)
       });
 
-      if (!response.ok) throw new Error('Network error');
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
       const result = await response.json();
-      if (result.errors) {
-        console.error('GraphQL errors:', result.errors);
-        throw new Error(result.errors[0].message);
-      }
+      if (result.errors) throw new Error(result.errors[0].message);
+      setSaveError(null);
 
       // Update parent state
       setFileData(prevData => (prevData ? {
@@ -297,7 +299,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
         file_tags: tags
       } : prevData));
     } catch (err) {
-      console.error('Failed to update file tags:', err);
+      setSaveError(reportFailure(err, "Couldn't save the file's tags"));
       // Revert to previous tags on error
       setFileTags(fileData.file_tags || []);
     }
@@ -374,10 +376,11 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
         body: JSON.stringify(mutation)
       });
 
-      if (!response.ok) throw new Error('Network error');
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
       const result = await response.json();
       if (result.errors) throw new Error(result.errors[0].message);
+      setSaveError(null);
 
       // Update local state
       setFileData(prevData => (prevData ? {
@@ -389,7 +392,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
         }
       } : prevData));
     } catch (err) {
-      console.error('Failed to record feedback:', err);
+      setSaveError(reportFailure(err, "Couldn't save your feedback"));
     }
   };
 
@@ -407,6 +410,11 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
         </div>
       </CardHeader> */}
       <CardContent className="p-0 pb-0">
+        {saveError && (
+          <ErrorNotice variant="banner" className="m-4 mb-0" message={saveError.message} details={saveError.details}>
+            <button onClick={() => setSaveError(null)} className="underline">Dismiss</button>
+          </ErrorNotice>
+        )}
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           <div className="p-4">
             <div className="flex justify-between items-center mb-2">

@@ -1,4 +1,5 @@
-import { apiFetch } from '../../utils/api.js';
+import { apiFetch, httpError } from '../../utils/api.js';
+import { reportFailure } from '../../utils/failure.js';
 import { useEffect, useRef, useState } from 'react';
 import { summarizeColumn } from '../FileViewer/tableModel.js';
 import {
@@ -32,7 +33,7 @@ export async function hasuraQuery(query, variables, signal) {
     signal,
   });
   if (!response.ok) {
-    throw new Error(`Network response error: ${response.status}`);
+    throw await httpError(response);
   }
   const result = await response.json();
   if (result.errors) {
@@ -44,11 +45,12 @@ export async function hasuraQuery(query, variables, signal) {
 /**
  * Fetch one page of `table` plus its total count in a single round-trip. The count is only re-queried when the
  * filter changes (not on page/sort changes). Rows of the previous page stay until the new ones arrive.
- * @param {{table: string, fields: string, where: object, orderBy: object[], currentPage: number, pageSize: number}} args
+ * @param {{table: string, label: string, fields: string, where: object, orderBy: object[], currentPage: number,
+ *   pageSize: number}} args label: what the rows are, in words (e.g. "chromium cookies"), for the failure message
  */
-export function useHasuraTable({ table, fields, where, orderBy, currentPage, pageSize }) {
+export function useHasuraTable({ table, label, fields, where, orderBy, currentPage, pageSize }) {
   const [state, setState] = useState(
-    /** @type {{records: HasuraRow[], totalCount: number, isLoading: boolean, error: string | null}} */
+    /** @type {{records: HasuraRow[], totalCount: number, isLoading: boolean, error: import('../../utils/failure.js').Failure | null}} */
     ({ records: [], totalCount: 0, isLoading: true, error: null }),
   );
   const countCache = useRef(/** @type {{key: string | null, count: number}} */ ({ key: null, count: 0 }));
@@ -85,10 +87,9 @@ export function useHasuraTable({ table, fields, where, orderBy, currentPage, pag
 
     run().catch((/** @type {unknown} */ err) => {
       if (cancelled || (err instanceof Error && err.name === 'AbortError')) return;
-      console.error(`Error fetching ${table}:`, err);
       // Force a recount next time in case the failure was in the count.
       countCache.current = { key: null, count: 0 };
-      setState((s) => ({ ...s, isLoading: false, error: err instanceof Error ? err.message : String(err) }));
+      setState((s) => ({ ...s, isLoading: false, error: reportFailure(err, `Couldn't load the ${label}`) }));
     });
 
     return () => {
@@ -97,7 +98,7 @@ export function useHasuraTable({ table, fields, where, orderBy, currentPage, pag
     };
     // where/orderBy are new objects every render; their JSON keys stand in for them
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [table, fields, whereKey, orderKey, currentPage, pageSize]);
+  }, [table, label, fields, whereKey, orderKey, currentPage, pageSize]);
 
   return state;
 }

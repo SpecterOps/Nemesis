@@ -1,13 +1,14 @@
 import { KeyRound, UserPlus, Users } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useAuth } from '@/contexts/AuthContext';
 import { useUser } from '@/contexts/UserContext';
 import { apiJson } from '@/utils/api';
 
 import { accountProjects } from './accountProjects.js';
 
-import { Button, cellClass, ErrorNote, formatDate, headClass, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
+import { Button, cellClass, formatDate, headClass, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
 import TokenList from './TokenList';
 
 /**
@@ -50,8 +51,8 @@ const EMPTY = { username: '', kind: 'user', display_name: '', email: '', role: '
 
 const UsersTab = () => {
   const { user: me } = useAuth();
-  const users = useRows('/api/users');
-  const roles = useRows('/api/roles');
+  const users = useRows('/api/users', "Couldn't load the accounts");
+  const roles = useRows('/api/roles', "Couldn't load the roles");
   const [form, setForm] = useState(EMPTY);
   const [tokensFor, setTokensFor] = useState(/** @type {string | null} */ (null));
   const tokenAccount = users.rows.find((u) => u.id === tokensFor);
@@ -64,7 +65,7 @@ const UsersTab = () => {
   /** @param {import('react').FormEvent} e */
   const create = async (e) => {
     e.preventDefault();
-    const ok = await action.run(async () => {
+    const ok = await action.run("Couldn't create the account", async () => {
       /** @type {{ username: string, kind: string, display_name: string, email?: string, role?: string, password?: string }} */
       const body = { username: form.username.trim(), kind: form.kind, display_name: form.display_name.trim() };
       if (form.email.trim()) body.email = form.email.trim();
@@ -77,19 +78,22 @@ const UsersTab = () => {
   };
 
   /**
-   * @param {string} id
+   * @param {{ id: string, username: string }} u
    * @param {{ role?: string | null, disabled?: boolean, password?: string }} body
    */
-  const update = (id, body) =>
-    action.run(async () => {
-      await apiJson(`/api/users/${id}`, { method: 'PATCH', body });
+  const update = (u, body) => {
+    const what =
+      body.password !== undefined ? 'set the password of' : body.disabled !== undefined ? (body.disabled ? 'disable' : 'enable') : 'change the role of';
+    return action.run(`Couldn't ${what} ${u.username}`, async () => {
+      await apiJson(`/api/users/${u.id}`, { method: 'PATCH', body });
       await users.reload();
     });
+  };
 
   /** @param {{ id: string, username: string }} u */
   const resetPassword = (u) => {
     const password = window.prompt(`New password for ${u.username} (at least 12 characters). Their sessions are ended.`);
-    if (password) void update(u.id, { password });
+    if (password) void update(u, { password });
   };
 
   /** @param {{ id: string, username: string }} u */
@@ -100,11 +104,13 @@ const UsersTab = () => {
       confirmLabel: 'Delete account',
     });
     if (!sure) return;
-    void action.run(async () => {
+    void action.run(`Couldn't delete ${u.username}`, async () => {
       await apiJson(`/api/users/${u.id}`, { method: 'DELETE' });
       await users.reload();
     });
   };
+
+  const failure = action.error ?? users.error ?? roles.error;
 
   return (
     <div className="space-y-6">
@@ -150,7 +156,7 @@ const UsersTab = () => {
       </Panel>
 
       <Panel title="Accounts" icon={Users}>
-        <ErrorNote>{action.error || users.error || roles.error}</ErrorNote>
+        {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
         <div className="overflow-x-auto">
           <table className="min-w-full">
             <thead>
@@ -179,7 +185,7 @@ const UsersTab = () => {
                         aria-label={`Role of ${u.username}`}
                         value={u.role ?? ''}
                         disabled={self || action.busy}
-                        onChange={(e) => void update(u.id, { role: e.target.value || null })}
+                        onChange={(e) => void update(u, { role: e.target.value || null })}
                         className={inputClass}
                       >
                         <option value="">No role</option>
@@ -197,7 +203,7 @@ const UsersTab = () => {
                       {u.kind === 'user' && !self && <Button size="sm" disabled={action.busy} onClick={() => resetPassword(u)}>Set password</Button>}
                       {!self && (
                         <>
-                          <Button size="sm" disabled={action.busy} onClick={() => void update(u.id, { disabled: !u.disabled })}>
+                          <Button size="sm" disabled={action.busy} onClick={() => void update(u, { disabled: !u.disabled })}>
                             {u.disabled ? 'Enable' : 'Disable'}
                           </Button>
                           <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void remove(u)}>Delete</Button>

@@ -1,4 +1,6 @@
-import { apiFetch } from '@/utils/api';
+import { apiFetch, apiJson, httpError } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import {
   Activity,
   AlertCircle,
@@ -173,11 +175,7 @@ const TIME_SERIES_POLL_INTERVAL = 60000;
 // File counts and findings-by-latest-triage-value counts, aggregated server-side by web_api in
 // single table scans (separate Hasura aggregates scanned millions of files four times, and the
 // triage breakdown used to download every finding's latest triage row).
-const fetchDashboardStats = async () => {
-  const response = await apiFetch('/api/reports/dashboard-stats');
-  if (!response.ok) throw new Error(`Network response error: ${response.status}`);
-  return response.json();
-};
+const fetchDashboardStats = () => apiJson('/api/reports/dashboard-stats');
 
 // Poll `fn` every `intervalMs` while the tab is visible, never overlapping requests
 // (a slow aggregate must not pile up concurrent copies of itself), and refresh
@@ -250,13 +248,13 @@ const StatsOverview = () => {
   const [isEnrichmentLoading, setIsEnrichmentLoading] = useState(true);
   const [isFailedWorkflowsLoading, setIsFailedWorkflowsLoading] = useState(true);
   const [isTimeSeriesLoading, setIsTimeSeriesLoading] = useState(true);
-  const [error, setError] = useState(/** @type {string | null} */ (null));
-  const [enrichmentError, setEnrichmentError] = useState(/** @type {string | null} */ (null));
-  const [failedWorkflowsError, setFailedWorkflowsError] = useState(/** @type {string | null} */ (null));
-  const [timeSeriesError, setTimeSeriesError] = useState(/** @type {string | null} */ (null));
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
+  const [enrichmentError, setEnrichmentError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
+  const [failedWorkflowsError, setFailedWorkflowsError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
+  const [timeSeriesError, setTimeSeriesError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const [queueStats, setQueueStats] = useState(/** @type {QueueStats | null} */ (null));
   const [isQueueLoading, setIsQueueLoading] = useState(true);
-  const [queueError, setQueueError] = useState(/** @type {string | null} */ (null));
+  const [queueError, setQueueError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const [lastUpdated, setLastUpdated] = useState(/** @type {Date | null} */ (null));
 
 
@@ -311,7 +309,7 @@ const StatsOverview = () => {
       });
 
       if (!response.ok) {
-        throw new Error(`Network response error: ${response.status}`);
+        throw await httpError(response);
       }
 
       const result = await response.json();
@@ -345,8 +343,7 @@ const StatsOverview = () => {
       setLastUpdated(new Date());
       setError(null);
     } catch (err) {
-      console.error('Error fetching stats:', err);
-      setError(err instanceof Error ? err.message : String(err));
+      setError(reportFailure(err, "Couldn't load the statistics"));
     } finally {
       setIsLoading(false);
     }
@@ -354,18 +351,11 @@ const StatsOverview = () => {
 
   const fetchEnrichmentStatus = useCallback(async () => {
     try {
-      const response = await apiFetch('/api/workflows/status');
-
-      if (!response.ok) {
-        throw new Error(`Network response error: ${response.status}`);
-      }
-
-      const data = await response.json();
+      const data = await apiJson('/api/workflows/status');
       setEnrichmentStats(data);
       setEnrichmentError(null);
     } catch (err) {
-      console.error('Error fetching enrichment status:', err);
-      setEnrichmentError(err instanceof Error ? err.message : String(err));
+      setEnrichmentError(reportFailure(err, 'Enrichment metrics unavailable'));
     } finally {
       setIsEnrichmentLoading(false);
     }
@@ -373,18 +363,11 @@ const StatsOverview = () => {
 
   const fetchFailedWorkflows = useCallback(async () => {
     try {
-      const response = await apiFetch('/api/workflows/failed');
-
-      if (!response.ok) {
-        throw new Error(`Network response error: ${response.status}`);
-      }
-
-      const data = await response.json();
+      const data = await apiJson('/api/workflows/failed');
       setFailedWorkflows(data);
       setFailedWorkflowsError(null);
     } catch (err) {
-      console.error('Error fetching failed workflows:', err);
-      setFailedWorkflowsError(err instanceof Error ? err.message : String(err));
+      setFailedWorkflowsError(reportFailure(err, 'Failed workflows information unavailable'));
     } finally {
       setIsFailedWorkflowsLoading(false);
     }
@@ -417,7 +400,7 @@ const StatsOverview = () => {
       });
 
       if (!firstFileResponse.ok) {
-        throw new Error(`Network response error: ${firstFileResponse.status}`);
+        throw await httpError(firstFileResponse);
       }
 
       const firstFileResult = await firstFileResponse.json();
@@ -558,7 +541,7 @@ const StatsOverview = () => {
       });
 
       if (!response.ok) {
-        throw new Error(`Network response error: ${response.status}`);
+        throw await httpError(response);
       }
 
       const result = await response.json();
@@ -596,8 +579,7 @@ const StatsOverview = () => {
       setFilesOverTime(filesData);
       setTimeSeriesError(null);
     } catch (err) {
-      console.error('Error fetching time series data:', err);
-      setTimeSeriesError(err instanceof Error ? err.message : String(err));
+      setTimeSeriesError(reportFailure(err, 'Time series data unavailable'));
     } finally {
       setIsTimeSeriesLoading(false);
     }
@@ -605,18 +587,11 @@ const StatsOverview = () => {
 
   const fetchQueueStats = useCallback(async () => {
     try {
-      const response = await apiFetch('/api/queues');
-
-      if (!response.ok) {
-        throw new Error(`Network response error: ${response.status}`);
-      }
-
-      const data = await response.json();
+      const data = await apiJson('/api/queues');
       setQueueStats(data);
       setQueueError(null);
     } catch (err) {
-      console.error('Error fetching queue stats:', err);
-      setQueueError(err instanceof Error ? err.message : String(err));
+      setQueueError(reportFailure(err, 'Queue metrics unavailable'));
     } finally {
       setIsQueueLoading(false);
     }
@@ -641,13 +616,7 @@ const StatsOverview = () => {
 
   if (error) {
     return (
-      <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2 transition-colors">
-        <AlertTriangle className="w-5 h-5 text-red-500 dark:text-red-400" />
-        <div className="flex flex-col">
-          <span className="text-red-600 dark:text-red-400">Error loading statistics: {error}</span>
-          <span className="text-sm text-red-500 dark:text-red-400">Check browser console for details</span>
-        </div>
-      </div>
+      <ErrorNotice variant="banner" message={error.message} details={error.details} />
     );
   }
 
@@ -988,49 +957,13 @@ const StatsOverview = () => {
         </div>
       </DashboardSection>
 
-      {enrichmentError && (
-        <div className="p-4 bg-yellow-50 dark:bg-yellow-900/20 rounded-lg flex items-center space-x-2 transition-colors">
-          <AlertTriangle className="w-5 h-5 text-yellow-500 dark:text-yellow-400" />
-          <div className="flex flex-col">
-            <span className="text-yellow-600 dark:text-yellow-400">
-              Warning: Enrichment metrics unavailable: {enrichmentError}
-            </span>
-          </div>
-        </div>
-      )}
+      {enrichmentError && <ErrorNotice variant="warning" message={enrichmentError.message} details={enrichmentError.details} />}
 
-      {failedWorkflowsError && (
-        <div className="p-4 bg-yellow-50 dark:bg-yellow-900/20 rounded-lg flex items-center space-x-2 transition-colors mt-4">
-          <AlertTriangle className="w-5 h-5 text-yellow-500 dark:text-yellow-400" />
-          <div className="flex flex-col">
-            <span className="text-yellow-600 dark:text-yellow-400">
-              Warning: Failed workflows information unavailable: {failedWorkflowsError}
-            </span>
-          </div>
-        </div>
-      )}
+      {failedWorkflowsError && <ErrorNotice variant="warning" className="mt-4" message={failedWorkflowsError.message} details={failedWorkflowsError.details} />}
 
-      {timeSeriesError && (
-        <div className="p-4 bg-yellow-50 dark:bg-yellow-900/20 rounded-lg flex items-center space-x-2 transition-colors mt-4">
-          <AlertTriangle className="w-5 h-5 text-yellow-500 dark:text-yellow-400" />
-          <div className="flex flex-col">
-            <span className="text-yellow-600 dark:text-yellow-400">
-              Warning: Time series data unavailable: {timeSeriesError}
-            </span>
-          </div>
-        </div>
-      )}
+      {timeSeriesError && <ErrorNotice variant="warning" className="mt-4" message={timeSeriesError.message} details={timeSeriesError.details} />}
 
-      {canReadQueues && queueError && (
-        <div className="p-4 bg-yellow-50 dark:bg-yellow-900/20 rounded-lg flex items-center space-x-2 transition-colors mt-4">
-          <AlertTriangle className="w-5 h-5 text-yellow-500 dark:text-yellow-400" />
-          <div className="flex flex-col">
-            <span className="text-yellow-600 dark:text-yellow-400">
-              Warning: Queue metrics unavailable: {queueError}
-            </span>
-          </div>
-        </div>
-      )}
+      {canReadQueues && queueError && <ErrorNotice variant="warning" className="mt-4" message={queueError.message} details={queueError.details} />}
     </div>
   );
 };
