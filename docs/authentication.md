@@ -127,7 +127,8 @@ See the [CLI documentation](cli.md) for passing a token to `submit`, `monitor` a
    and allows the CLI. That needs `tokens:Manage` and a browser session: an API token or a CLI sign-in can't allow
    another. `POST /api/auth/cli/authorize` returns a one-time code, valid for 5 minutes. The browser takes it to the
    loopback address (web-api refuses any other redirect URI, so no other site can receive a code), or the page shows
-   it to paste.
+   it to paste. Each request is allowed once: reloaded, or opened again, the page says so, and web-api refuses a
+   second code for the same challenge (it remembers challenges for 30 days).
 3. The CLI exchanges the code with its PKCE verifier at `POST /api/auth/cli/token` (public: the code and verifier are
    the credential) for an access token (`nmc_`, one hour) and a refresh token (`nmr_`). It renews the pair at the same
    endpoint before the access token runs out.

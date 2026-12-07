@@ -1,8 +1,8 @@
 import { Terminal } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 
-import { Button } from '@/components/Access/shared';
+import { Button, CopyButton } from '@/components/Access/shared';
 import { useAuth } from '@/contexts/AuthContext';
 import { apiJson } from '@/utils/api';
 
@@ -13,15 +13,32 @@ const panel = 'max-w-xl mx-auto m-2 rounded-lg border border-gray-200 dark:borde
 /**
  * `nemesis login` opens this page: the signed-in user allows the command-line tool to act as them. The one-time code
  * goes back to the CLI listening on this machine, or is shown to paste into the terminal (nemesis login
- * --no-browser, e.g. over SSH).
+ * --no-browser, e.g. over SSH). A request is allowed once: reloaded, or opened again, the page says so instead.
  */
 const CliLoginPage = () => {
   const { search } = useLocation();
   const { user, can } = useAuth();
   const request = parseCliRequest(search);
-  const [state, setState] = useState(/** @type {'ask' | 'busy' | 'sent' | 'denied'} */ ('ask'));
+  const [state, setState] = useState(
+    /** @type {'checking' | 'ask' | 'busy' | 'sent' | 'used' | 'denied'} */ ('checking'),
+  );
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
+  const challenge = 'challenge' in request ? request.challenge : null;
+  const mayAllow = can('tokens:Manage');
+
+  // Was this request allowed already (a reload, or the address opened again)? Unsure, offer it: web-api refuses a
+  // second code for the same challenge anyway.
+  useEffect(() => {
+    if (!challenge || !mayAllow) return undefined;
+    const controller = new AbortController();
+    apiJson(`/api/auth/cli/authorize?code_challenge=${encodeURIComponent(challenge)}`, { signal: controller.signal })
+      .then(({ allowed }) => setState((s) => (s === 'checking' ? (allowed ? 'used' : 'ask') : s)))
+      .catch(() => {
+        if (!controller.signal.aborted) setState((s) => (s === 'checking' ? 'ask' : s));
+      });
+    return () => controller.abort();
+  }, [challenge, mayAllow]);
 
   if ('error' in request) {
     return (
@@ -66,9 +83,15 @@ const CliLoginPage = () => {
         <h1 id="cli-login-title" className="font-semibold text-gray-900 dark:text-white">Sign in the Nemesis CLI</h1>
       </div>
 
-      {!can('tokens:Manage') ? (
+      {!mayAllow ? (
         <p role="alert" className="text-sm text-amber-800 dark:text-amber-200">
           Your role can&apos;t sign in the CLI (it needs tokens:Manage). Ask an administrator.
+        </p>
+      ) : state === 'checking' ? (
+        <p className="text-sm text-gray-600 dark:text-gray-400">Checking the sign-in request…</p>
+      ) : state === 'used' ? (
+        <p role="alert" className="text-sm text-amber-800 dark:text-amber-200">
+          This sign-in was already allowed or has run out. Run nemesis login again for a new one.
         </p>
       ) : state === 'denied' ? (
         <p className="text-sm text-gray-600 dark:text-gray-400">Not signed in. You can close this tab.</p>
@@ -76,8 +99,8 @@ const CliLoginPage = () => {
         <div className="space-y-2">
           <p className="text-sm text-gray-600 dark:text-gray-400">Paste this code into the terminal where nemesis login waits:</p>
           <div className="flex items-center gap-2">
-            <code className="flex-1 break-all rounded bg-gray-100 dark:bg-gray-800 p-2 text-sm">{code}</code>
-            <Button size="sm" onClick={() => navigator.clipboard?.writeText(code)}>Copy</Button>
+            <code className="flex-1 break-all rounded bg-gray-100 dark:bg-gray-800 p-2 font-mono text-sm text-gray-900 dark:text-gray-100 select-all">{code}</code>
+            <CopyButton text={code} />
           </div>
           <p className="text-xs text-gray-500 dark:text-gray-400">It works once, within 5 minutes.</p>
         </div>

@@ -1,10 +1,11 @@
 // Small pieces shared by the access-management pages (projects, users, roles, account).
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, Check, Copy, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 
 import Dialog from '@/components/ui/dialog';
 
 import { apiJson } from '@/utils/api';
+import { copyText } from '@/utils/clipboard';
 
 // The same look as the Settings and YARA pages: bordered cards with an icon and a title, solid buttons, boxed alerts
 export const inputClass =
@@ -33,6 +34,29 @@ export const Button = ({ kind = 'plain', size = 'md', icon: Icon, className = ''
     {children}
   </button>
 );
+
+/**
+ * A Button that copies TEXT, then says for a moment whether it worked ("Copied", or "Copy failed": select the text
+ * and copy it by hand). Screen readers hear the outcome too.
+ * @param {{ text: string, size?: 'md' | 'sm', label?: string }} props
+ */
+export const CopyButton = ({ text, size = 'sm', label = 'Copy' }) => {
+  const [outcome, setOutcome] = useState(/** @type {'copied' | 'failed' | null} */ (null));
+  useEffect(() => {
+    if (!outcome) return undefined;
+    const timer = setTimeout(() => setOutcome(null), 2000);
+    return () => clearTimeout(timer);
+  }, [outcome]);
+  const Icon = outcome === 'copied' ? Check : outcome === 'failed' ? X : Copy;
+  const tint =
+    outcome === 'copied' ? 'text-green-600 dark:text-green-400' : outcome === 'failed' ? 'text-red-600 dark:text-red-400' : '';
+  return (
+    <Button size={size} onClick={async () => setOutcome((await copyText(text)) ? 'copied' : 'failed')}>
+      <Icon className={`w-4 h-4 ${tint}`} aria-hidden="true" />
+      <span aria-live="polite">{outcome === 'copied' ? 'Copied' : outcome === 'failed' ? 'Copy failed' : label}</span>
+    </Button>
+  );
+};
 
 export const ErrorNote = ({ children }) =>
   children ? (

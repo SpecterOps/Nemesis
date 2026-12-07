@@ -3,7 +3,8 @@ native apps.
 
 1. The CLI opens /cli-login in the browser with a PKCE challenge, and a loopback redirect URI it listens on (or none:
    the web interface then shows the code to paste into the terminal).
-2. The signed-in user allows it there: authorize() gives a one-time code, valid for minutes.
+2. The signed-in user allows it there: authorize() gives a one-time code, valid for minutes. A challenge is allowed
+   once: reloading the page, or opening its address again, can't make a second code for it.
 3. The CLI exchanges the code with the challenge's verifier: exchange_code() starts a sign-in and hands out an access
    token (an hour) and a refresh token.
 4. refresh() swaps the refresh token for a new pair. A refresh token works once: one used again was copied, so the
@@ -32,6 +33,9 @@ from fastapi import HTTPException
 logger = get_logger(__name__)
 
 CODE_TTL = timedelta(minutes=5)
+# How long a challenge is remembered after its code ran out, so that it isn't allowed again: the CLI that holds its
+# verifier gave up long before
+CHALLENGE_MEMORY = timedelta(days=30)
 ACCESS_TTL = timedelta(hours=1)
 REFRESH_TTL = timedelta(days=30)
 
@@ -75,20 +79,39 @@ def loopback_redirect(uri: str) -> bool:
     )
 
 
-def authorize(conn: Any, principal: Principal, challenge: str, redirect_uri: str | None, name: str) -> str:
-    """A one-time code with which the CLI that holds CHALLENGE's verifier signs in as PRINCIPAL's user."""
+ALREADY_ALLOWED = "This sign-in was already allowed or has run out. Run nemesis login again for a new one."
+
+
+def _check_challenge(challenge: str) -> None:
     if not _CHALLENGE.match(challenge):
         raise HTTPException(status_code=422, detail="code_challenge must be a base64url SHA-256 digest (S256)")
+
+
+def challenge_allowed(conn: Any, challenge: str) -> bool:
+    """Whether CHALLENGE was allowed already (its code given out, whether used or not): the page then says so instead
+    of offering to allow it again."""
+    _check_challenge(challenge)
+    with conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM auth.cli_codes WHERE code_challenge = %s", (challenge,))
+        return cur.fetchone() is not None
+
+
+def authorize(conn: Any, principal: Principal, challenge: str, redirect_uri: str | None, name: str) -> str:
+    """A one-time code with which the CLI that holds CHALLENGE's verifier signs in as PRINCIPAL's user. 409 when the
+    challenge was allowed already."""
+    _check_challenge(challenge)
     if redirect_uri is not None and not loopback_redirect(redirect_uri):
         raise HTTPException(status_code=422, detail="redirect_uri must be http://127.0.0.1:PORT/callback")
     code = secrets.token_urlsafe(32)
     with conn.cursor() as cur:
-        cur.execute("DELETE FROM auth.cli_codes WHERE expires_at < now()")
+        cur.execute("DELETE FROM auth.cli_codes WHERE expires_at < %s", (datetime.now(UTC) - CHALLENGE_MEMORY,))
         cur.execute(
             "INSERT INTO auth.cli_codes (code_sha256, user_id, code_challenge, redirect_uri, name, expires_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s)",
+            "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (code_challenge) DO NOTHING RETURNING code_sha256",
             (token_hash(code), principal.user_id, challenge, redirect_uri, name, datetime.now(UTC) + CODE_TTL),
         )
+        if cur.fetchone() is None:
+            raise HTTPException(status_code=409, detail=ALREADY_ALLOWED)
     return code
 
 
@@ -107,10 +130,12 @@ def _new_access(cur: Any, login_id: UUID) -> str:
 
 
 def exchange_code(conn: Any, code: str, verifier: str, redirect_uri: str | None) -> TokenSet:
-    """Start a sign-in from an authorization code (used up whatever the outcome)."""
+    """Start a sign-in from an authorization code (used up whatever the outcome; its row stays, so that its challenge
+    isn't allowed again)."""
     with conn.cursor() as cur:
         cur.execute(
-            "DELETE FROM auth.cli_codes WHERE code_sha256 = %s AND expires_at > now() "
+            "UPDATE auth.cli_codes SET used_at = now() "
+            "WHERE code_sha256 = %s AND used_at IS NULL AND expires_at > now() "
             "RETURNING user_id, code_challenge, redirect_uri, name",
             (token_hash(code),),
         )

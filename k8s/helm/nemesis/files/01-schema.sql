@@ -1212,17 +1212,19 @@ CREATE INDEX IF NOT EXISTS idx_auth_delegated_tokens_expires ON auth.delegated_t
 -- The command-line tool's sign-ins (`nemesis login`, docs/authentication.md "The command-line tool"), OAuth's
 -- authorization code flow with PKCE:
 --   cli_codes:         a signed-in user allowed a CLI in the web interface; the CLI exchanges the code, with the
---                      verifier of `code_challenge`, once and within minutes
+--                      verifier of `code_challenge`, once and within minutes. Kept, used or not, for 30 days
+--                      after it runs out, so that a challenge is allowed once (a reloaded /cli-login page)
 --   cli_logins:        one CLI's sign-in, until revoked or unused for a while. Holds the current refresh token; the
 --                      one it replaced is kept to recognise a stolen copy being used (the sign-in is then revoked)
 --   cli_access_tokens: the short-lived bearer tokens a sign-in hands out; valid only while their sign-in is
 CREATE TABLE IF NOT EXISTS auth.cli_codes (
     code_sha256 CHAR(64) PRIMARY KEY,
     user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-    code_challenge VARCHAR(128) NOT NULL,
+    code_challenge VARCHAR(128) NOT NULL UNIQUE,
     redirect_uri TEXT,  -- NULL: the code was shown to be pasted into the terminal
     name VARCHAR(255) NOT NULL,
-    expires_at TIMESTAMP WITH TIME ZONE NOT NULL
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    used_at TIMESTAMP WITH TIME ZONE  -- when the CLI exchanged it
 );
 CREATE TABLE IF NOT EXISTS auth.cli_logins (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

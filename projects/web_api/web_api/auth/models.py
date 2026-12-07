@@ -193,6 +193,10 @@ class CliAuthorizeRequest(_Strict):
     )
 
 
+class CliChallengeStatus(BaseModel):
+    allowed: bool = Field(description="Whether this challenge was allowed already: it can't be again")
+
+
 class CliAuthorizeResponse(BaseModel):
     code: str = Field(description="One-time; exchanged at POST /auth/cli/token within minutes")
 

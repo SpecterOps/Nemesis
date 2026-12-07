@@ -3,7 +3,7 @@ import { useState } from 'react';
 import ProjectMultiSelect from '@/components/shared/ProjectMultiSelect';
 import { apiJson } from '@/utils/api';
 
-import { Button, cellClass, ErrorNote, formatDate, headClass, inputClass, labelClass, useAction, useConfirm, useRows } from './shared';
+import { Button, cellClass, CopyButton, ErrorNote, formatDate, headClass, inputClass, labelClass, useAction, useConfirm, useRows } from './shared';
 
 import { defaultExpiry } from './tokenExpiry.js';
 
@@ -64,7 +64,7 @@ const TokenList = ({ path, projects }) => {
           </p>
           <div className="flex gap-2">
             <input readOnly value={created.token} aria-label="The new API token" className={`${inputClass} font-mono`} onFocus={(e) => e.target.select()} />
-            <Button size="sm" onClick={() => navigator.clipboard?.writeText(created.token)}>Copy</Button>
+            <CopyButton text={created.token} />
             <Button size="sm" onClick={() => setCreated(null)}>Done</Button>
           </div>
         </div>

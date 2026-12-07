@@ -2,7 +2,7 @@
 
 import base64
 import hashlib
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 from uuid import UUID
 
@@ -53,10 +53,29 @@ def test_only_a_loopback_address_can_receive_a_code(uri, ok):
 
 
 def test_authorize_stores_the_challenge_and_returns_a_one_time_code():
-    conn, pool = conn_for([[], []])
+    conn, pool = conn_for([[], [("hash",)]])
     code = cli.authorize(conn, make_principal(), CHALLENGE, REDIRECT, "nemesis CLI on box")
     insert = pool.executed[1][1]
     assert insert[0] == token_hash(code) and insert[1:5] == (USER, CHALLENGE, REDIRECT, "nemesis CLI on box")
+    # Codes that ran out are kept a while, so that their challenge isn't allowed again
+    assert pool.executed[0][1][0] < datetime.now(UTC) - cli.CHALLENGE_MEMORY + timedelta(minutes=1)
+
+
+def test_a_challenge_is_allowed_once():
+    conn, pool = conn_for([[], []])  # the insert conflicts with the challenge's earlier code: no row
+    with pytest.raises(HTTPException) as e:
+        cli.authorize(conn, make_principal(), CHALLENGE, REDIRECT, "nemesis CLI on box")
+    assert e.value.status_code == 409 and "nemesis login again" in e.value.detail
+    assert "ON CONFLICT (code_challenge) DO NOTHING" in sql_of(pool)[1]
+
+
+def test_challenge_allowed_looks_for_an_earlier_code():
+    conn, pool = conn_for([[(1,)]])
+    assert cli.challenge_allowed(conn, CHALLENGE) is True and pool.executed[0][1] == (CHALLENGE,)
+    conn, _ = conn_for([[]])
+    assert cli.challenge_allowed(conn, CHALLENGE) is False
+    with pytest.raises(HTTPException):
+        cli.challenge_allowed(conn_for([])[0], "short")
 
 
 @pytest.mark.parametrize(
@@ -79,7 +98,10 @@ def test_exchange_code_starts_a_sign_in():
     assert tokens.access_token.startswith("nmc_") and tokens.refresh_token.startswith("nmr_")
     assert tokens.login_id == LOGIN and tokens.username == "alice" and tokens.expires_in == 3600
     statements = sql_of(pool)
-    assert statements[0].startswith("DELETE FROM auth.cli_codes")  # used up whatever the outcome
+    # Used up whatever the outcome; the row stays, so that its challenge isn't allowed again
+    assert statements[0].startswith(
+        "UPDATE auth.cli_codes SET used_at = now() WHERE code_sha256 = %s AND used_at IS NULL"
+    )
     assert pool.executed[2][1][2] == token_hash(tokens.refresh_token)
     assert pool.executed[4][1][:2] == (token_hash(tokens.access_token), LOGIN)
 
@@ -173,6 +195,16 @@ def test_authorize_needs_a_signed_in_user_who_may_make_tokens(test_client, svc):
     with signed_in_as(make_principal(Permission.TOKENS_MANAGE)):
         bad = {**AUTHORIZE, "code_challenge_method": "plain"}
         assert test_client.post("/auth/cli/authorize", json=bad).status_code == 422
+
+
+def test_the_page_asks_whether_its_challenge_was_allowed_already(test_client, svc):
+    svc.challenge_allowed.return_value = True
+    with signed_in_as(make_principal(Permission.TOKENS_MANAGE)):
+        response = test_client.get("/auth/cli/authorize", params={"code_challenge": CHALLENGE})
+    assert response.status_code == 200 and response.json() == {"allowed": True}
+    svc.challenge_allowed.assert_called_once_with(svc.challenge_allowed.call_args.args[0], CHALLENGE)
+    with signed_in_as(make_principal(Permission.FILES_READ)):
+        assert test_client.get("/auth/cli/authorize", params={"code_challenge": CHALLENGE}).status_code == 403
 
 
 def token_set():

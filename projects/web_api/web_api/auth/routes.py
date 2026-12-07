@@ -24,6 +24,7 @@ from web_api.auth.models import (
     ChangePasswordRequest,
     CliAuthorizeRequest,
     CliAuthorizeResponse,
+    CliChallengeStatus,
     CliLoginResponse,
     CliTokenRequest,
     CliTokenResponse,
@@ -373,6 +374,20 @@ def change_password(body: ChangePasswordRequest, principal: CurrentPrincipal) ->
 # --- command-line sign-ins ----------------------------------------------------------------------------------
 # `nemesis login`: OAuth's authorization code flow with PKCE (web_api.auth.cli). The tokens act as the user, like an
 # API token, so making one needs tokens:Manage too.
+
+
+@router.get(
+    "/auth/cli/authorize",
+    tags=["auth"],
+    summary="Whether a command-line sign-in was allowed already",
+    description="The /cli-login page asks before offering to allow: a challenge is allowed once, so a reloaded page "
+    "says so instead.",
+    response_model=CliChallengeStatus,
+    dependencies=_TOKENS,
+)
+def cli_challenge_status(code_challenge: str) -> dict:
+    with get_db_pool().connection() as conn:
+        return {"allowed": cli.challenge_allowed(conn, code_challenge)}
 
 
 @router.post(
