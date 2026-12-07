@@ -6,9 +6,20 @@ from common.logger import get_logger
 from gql import gql
 from httpx import AsyncClient, HTTPStatusError
 from pydantic_ai.retries import AsyncTenacityTransport, wait_retry_after
-from tenacity import retry_if_exception_type, stop_after_attempt, wait_exponential
+from tenacity import retry_if_exception, stop_after_attempt, wait_exponential
 
 logger = get_logger(__name__)
+
+
+# HTTP statuses worth retrying: timeouts, conflicts, rate limits and server errors
+_RETRYABLE_STATUSES = {408, 409, 425, 429}
+
+
+def _is_retryable(error: BaseException) -> bool:
+    if not isinstance(error, HTTPStatusError):
+        return False
+    status = error.response.status_code
+    return status in _RETRYABLE_STATUSES or status >= 500
 
 
 def create_rate_limit_client(headers: dict[str, str] | None = None):
@@ -35,7 +46,9 @@ def create_rate_limit_client(headers: dict[str, str] | None = None):
 
     transport = AsyncTenacityTransport(
         config={
-            "retry": retry_if_exception_type(HTTPStatusError),
+            # Only what waiting can fix: a refusal (bad key, no provider, bad request) fails at once instead of
+            # being retried for many minutes
+            "retry": retry_if_exception(_is_retryable),
             "wait": wait_retry_after(
                 fallback_strategy=wait_exponential(multiplier=1, max=60),
                 max_wait=300,  # Don't wait more than 5 minutes

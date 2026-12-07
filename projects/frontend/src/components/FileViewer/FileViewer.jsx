@@ -34,7 +34,7 @@ import SQLiteViewer from './SQLiteViewer';
 import ZipFileViewer from './ZipFileViewer';
 import { createEnrichmentTabs, enrichmentIdFromTab } from './enrichmentTabs';
 import { initialFileTab } from './initialFileTab';
-import { NO_RUNS, agentButtonLabel, offersAgentRun, startAgentRun } from './agentRuns';
+import { NO_RUNS, agentButtonLabel, agentRunStatus, offersAgentRun, startAgentRun } from './agentRuns';
 import { transformDisplayType } from './transformDisplay';
 import { EncodingSelect } from './StatusBar';
 import { searchReturnPath } from '@/utils/searchState';
@@ -246,6 +246,21 @@ const FileViewer = () => {
   useEffect(() => () => containerAbortRef.current?.abort(), []);
   // The LLM actions: a failed request offers its button again, to retry
   const [agentRuns, setAgentRuns] = useState(NO_RUNS);
+  // Re-read each minute, so a run left marked running (the AI service restarted mid-job) is offered again
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60 * 1000);
+    return () => clearInterval(timer);
+  }, []);
+  /** @param {import('./agentRuns').AgentName} agent */
+  const runOf = (agent) => agentRunStatus(agentRuns[agent], fileData?.transforms, agent, now);
+  // Each action as the page shows it: this page's request, or the agents service's record of the job's run
+  const runs = {
+    text_summarizer: runOf('text_summarizer'),
+    llm_credential_analysis: runOf('llm_credential_analysis'),
+    dotnet_analysis: runOf('dotnet_analysis'),
+    translate: runOf('translate'),
+  };
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
   const [showSuccessDialog, setShowSuccessDialog] = useState(false);
   const [showTranslateDialog, setShowTranslateDialog] = useState(false);
@@ -549,7 +564,7 @@ const FileViewer = () => {
   };
 
   const shouldShowSummarizationButton = () => {
-    if (!isLiteLLMAvailable || !offersAgentRun(agentRuns.text_summarizer)) return false;
+    if (!isLiteLLMAvailable || !offersAgentRun(runs.text_summarizer)) return false;
 
     // Check if a text_summary transform already exists
     const hasTextSummaryTransform = fileData?.transforms?.some(transform =>
@@ -567,7 +582,7 @@ const FileViewer = () => {
   };
 
   const shouldShowCredentialAnalysisButton = () => {
-    if (!isLiteLLMAvailable || !offersAgentRun(agentRuns.llm_credential_analysis)) return false;
+    if (!isLiteLLMAvailable || !offersAgentRun(runs.llm_credential_analysis)) return false;
 
     // Check if a llm_extracted_credentials transform already exists
     const hasExtractedCredentialTransform = fileData?.transforms?.some(transform =>
@@ -585,7 +600,7 @@ const FileViewer = () => {
   };
 
   const shouldShowDotNetAnalysisButton = () => {
-    if (!isLiteLLMAvailable || !offersAgentRun(agentRuns.dotnet_analysis)) return false;
+    if (!isLiteLLMAvailable || !offersAgentRun(runs.dotnet_analysis)) return false;
 
     // Check if a dotnet_analysis transform already exists
     const hasDotNetAnalysisTransform = fileData?.transforms?.some(transform =>
@@ -599,7 +614,7 @@ const FileViewer = () => {
   };
 
   const shouldShowTranslationButton = () => {
-    if (!isLiteLLMAvailable || !offersAgentRun(agentRuns.translate)) return false;
+    if (!isLiteLLMAvailable || !offersAgentRun(runs.translate)) return false;
 
     // Check if a text_translation transform already exists
     const hasTranslationTransform = fileData?.transforms?.some(transform =>
@@ -1556,66 +1571,66 @@ const FileViewer = () => {
                 <button
                   type="button"
                   onClick={() => void handleSummarization()}
-                  disabled={agentRuns.text_summarizer.state === 'running'}
-                  aria-busy={agentRuns.text_summarizer.state === 'running'}
+                  disabled={runs.text_summarizer.state === 'running'}
+                  aria-busy={runs.text_summarizer.state === 'running'}
                   className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
                 >
-                  {agentButtonLabel(agentRuns.text_summarizer, 'Summarize Document Text (via LLM)')}
+                  {agentButtonLabel(runs.text_summarizer, 'Summarize Document Text (via LLM)')}
                 </button>
               )}
               {shouldShowCredentialAnalysisButton() && (
                 <button
                   type="button"
                   onClick={() => void handleCredentialAnalysis()}
-                  disabled={agentRuns.llm_credential_analysis.state === 'running'}
-                  aria-busy={agentRuns.llm_credential_analysis.state === 'running'}
+                  disabled={runs.llm_credential_analysis.state === 'running'}
+                  aria-busy={runs.llm_credential_analysis.state === 'running'}
                   className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
                 >
-                  {agentButtonLabel(agentRuns.llm_credential_analysis, 'Extract Credentials (via LLM)')}
+                  {agentButtonLabel(runs.llm_credential_analysis, 'Extract Credentials (via LLM)')}
                 </button>
               )}
               {shouldShowDotNetAnalysisButton() && (
                 <button
                   type="button"
                   onClick={handleDotNetAnalysis}
-                  disabled={agentRuns.dotnet_analysis.state === 'running'}
-                  aria-busy={agentRuns.dotnet_analysis.state === 'running'}
+                  disabled={runs.dotnet_analysis.state === 'running'}
+                  aria-busy={runs.dotnet_analysis.state === 'running'}
                   className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
                 >
-                  {agentButtonLabel(agentRuns.dotnet_analysis, 'Analyze .NET Assembly (via LLM)')}
+                  {agentButtonLabel(runs.dotnet_analysis, 'Analyze .NET Assembly (via LLM)')}
                 </button>
               )}
               {shouldShowTranslationButton() && (
                 <button
                   type="button"
                   onClick={handleTranslation}
-                  disabled={agentRuns.translate.state === 'running'}
-                  aria-busy={agentRuns.translate.state === 'running'}
+                  disabled={runs.translate.state === 'running'}
+                  aria-busy={runs.translate.state === 'running'}
                   className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
                 >
-                  {agentButtonLabel(agentRuns.translate, 'Translate Document (via LLM)')}
+                  {agentButtonLabel(runs.translate, 'Translate Document (via LLM)')}
                 </button>
               )}
-              {agentRuns.text_summarizer.state === 'started' && (
+              {runs.text_summarizer.state === 'started' && (
                 <span role="status" className="text-sm text-green-700 dark:text-green-400">Summarization started: results appear here when done</span>
               )}
-              {agentRuns.text_summarizer.state === 'error' && (
-                <ErrorNotice className="basis-full" message={agentRuns.text_summarizer.message} details={agentRuns.text_summarizer.details} />
+              {runs.text_summarizer.state === 'error' && (
+                <ErrorNotice className="basis-full" message={runs.text_summarizer.message} details={runs.text_summarizer.details} />
               )}
-              {agentRuns.llm_credential_analysis.state === 'started' && (
+              {runs.llm_credential_analysis.state === 'started' && (
                 <span role="status" className="text-sm text-green-700 dark:text-green-400">Credential extraction started: results appear here when done</span>
               )}
-              {agentRuns.llm_credential_analysis.state === 'error' && (
-                <ErrorNotice className="basis-full" message={agentRuns.llm_credential_analysis.message} details={agentRuns.llm_credential_analysis.details} />
+              {runs.llm_credential_analysis.state === 'error' && (
+                <ErrorNotice className="basis-full" message={runs.llm_credential_analysis.message} details={runs.llm_credential_analysis.details} />
               )}
-              {agentRuns.dotnet_analysis.state === 'error' && (
-                <ErrorNotice className="basis-full" message={agentRuns.dotnet_analysis.message} details={agentRuns.dotnet_analysis.details} />
+              {runs.dotnet_analysis.state === 'error' && (
+                <ErrorNotice className="basis-full" message={runs.dotnet_analysis.message} details={runs.dotnet_analysis.details} />
               )}
-              {agentRuns.translate.state === 'started' && (
+              {runs.translate.state === 'started' && (
                 <span role="status" className="text-sm text-green-700 dark:text-green-400">Translation started: results appear here when done</span>
               )}
-              {agentRuns.translate.state === 'error' && (
-                <ErrorNotice className="basis-full" message={agentRuns.translate.message} details={agentRuns.translate.details} />
+              {runs.translate.state === 'error' && (
+                <ErrorNotice className="basis-full" message={runs.translate.message} details={runs.translate.details} />
               )}
             </div>
           </CardHeader>

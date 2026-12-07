@@ -8,6 +8,7 @@ import { beforeEach, describe, it, vi } from 'vitest';
 
 import { apiFetch, apiJson } from '@/utils/api';
 import { cachedFetch } from '@/utils/fileCache';
+import { getHasuraWsClient } from '@/utils/hasura';
 import FileViewer from './FileViewer';
 
 vi.mock('@/utils/api', async (importOriginal) => ({
@@ -16,7 +17,7 @@ vi.mock('@/utils/api', async (importOriginal) => ({
   apiJson: vi.fn(),
 }));
 vi.mock('@/utils/fileCache', () => ({ cachedFetch: vi.fn() }));
-vi.mock('@/utils/hasura', () => ({ getHasuraWsClient: () => ({ subscribe: () => () => {} }) }));
+vi.mock('@/utils/hasura', () => ({ getHasuraWsClient: vi.fn(() => ({ subscribe: () => () => {} })) }));
 vi.mock('@/hooks/useFeatures', () => ({ useFeatures: () => [{ llm: true }] }));
 vi.mock('@/contexts/UserContext', () => ({ useUser: () => ({ username: 'analyst' }) }));
 // Panels with their own data, or Monaco and sql.js, which jsdom can't run: the editor shows its text as is
@@ -125,6 +126,43 @@ describe('the LLM action buttons', () => {
     // The agents service's reason is the details, folded away, and in the console
     assert.equal(within(alert).getByText('file has no text').closest('details')?.open, false);
     assert.ok(vi.mocked(console.error).mock.calls.some((call) => call.includes('file has no text')));
+    screen.getByRole('button', { name: `Retry: ${SUMMARIZE}` });
+  });
+});
+
+describe('a job that fails after it started', () => {
+  it("shows the agents service's record of the failure, live, with a retry", async () => {
+    // The agents service records a failure as an agent_run transform; the page's subscription brings it in
+    /** @type {((payload: { data: unknown }) => void) | undefined} */
+    let push;
+    vi.mocked(getHasuraWsClient).mockReturnValue(/** @type {any} */ ({
+      subscribe: (/** @type {unknown} */ _query, /** @type {{ next: (p: { data: unknown }) => void }} */ sink) => {
+        push = sink.next;
+        return () => {};
+      },
+    }));
+    const file = fileRecord();
+    serve(file, new TextEncoder().encode('hello world'));
+    vi.mocked(apiJson).mockResolvedValueOnce({ success: true, run_id: 'run-1' });
+    const user = userEvent.setup();
+    renderFile();
+
+    await user.click(await screen.findByRole('button', { name: SUMMARIZE }));
+    await screen.findByText(/Summarization started/);
+    const failed = {
+      type: 'agent_run',
+      transform_object_id: '44444444-4444-4444-4444-444444444444',
+      metadata: {
+        agent: 'text_summarizer', run_id: 'run-1', status: 'failed', updated_at: new Date().toISOString(),
+        message: "The summarization failed: the LLM provider refused the request's credentials.",
+        details: 'ModelHTTPError: status_code: 401',
+      },
+    };
+    push?.({ data: { files_enriched: [{ object_id: OBJECT_ID, updated_at: 'later', transforms: [failed] }] } });
+
+    const alert = await screen.findByRole('alert');
+    assert.match(alert.textContent ?? '', /refused the request's credentials/);
+    within(alert).getByText('ModelHTTPError: status_code: 401');
     screen.getByRole('button', { name: `Retry: ${SUMMARIZE}` });
   });
 });

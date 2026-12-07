@@ -4,6 +4,7 @@ import asyncio
 
 import psycopg
 import structlog
+from agents.agent_runs import failure_result
 from agents.base_agent import BaseAgent
 from agents.logger import set_agent_metadata
 from agents.model_manager import ModelManager
@@ -208,7 +209,7 @@ Return your findings as a structured list. If no credentials are found, return a
 
         except Exception as e:
             logger.exception("Credential analysis failed", object_id=object_id, error=str(e))
-            return {"success": False, "error": str(e)}
+            return failure_result("llm_credential_analysis", e)
 
 
 async def analyze_credentials(ctx: WorkflowActivityContext, activity_input: dict) -> dict:

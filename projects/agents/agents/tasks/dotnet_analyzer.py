@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import structlog
+from agents.agent_runs import failure_result
 from agents.base_agent import BaseAgent
 from agents.logger import set_agent_metadata
 from agents.model_manager import ModelManager
@@ -547,7 +548,7 @@ Prioritize findings by exploitability and business impact.
                     )
                 except UsageLimitExceeded as e:
                     logger.exception(".NET analysis hit usage limit", error=str(e), object_id=object_id)
-                    return {"success": False, "error": f"Analysis hit usage limit: {str(e)}"}
+                    return failure_result("dotnet_analysis", e)
                 logger.debug(
                     ".NET analysis LLM analysis completed",
                     object_id=object_id,
@@ -578,7 +579,7 @@ Prioritize findings by exploitability and business impact.
 
         except Exception as e:
             logger.exception(".NET analysis failed", object_id=object_id, error=str(e))
-            return {"success": False, "error": str(e)}
+            return failure_result("dotnet_analysis", e)
 
 
 async def analyze_dotnet_assembly(ctx: WorkflowActivityContext, activity_input: dict) -> dict:

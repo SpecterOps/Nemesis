@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 import pytest
@@ -70,6 +70,8 @@ def spawned(monkeypatch):
         spawn(name)
 
     monkeypatch.setattr(agents_main, "_spawn_background", record)
+    # The run's record (agent_runs) is written as the job starts: not to a database here
+    monkeypatch.setattr(agents_main, "record_run", AsyncMock())
     return spawn
 
 

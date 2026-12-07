@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'vitest';
 
-import { NO_RUNS, agentButtonLabel, offersAgentRun, startAgentRun } from './agentRuns.js';
+import { NO_RUNS, agentButtonLabel, agentRunStatus, offersAgentRun, startAgentRun } from './agentRuns.js';
 
 describe('startAgentRun', () => {
   it('posts the body to the agent and reports the job started', async () => {
@@ -86,5 +86,50 @@ describe('agentButtonLabel', () => {
     assert.equal(agentButtonLabel({ state: 'idle' }, 'Translate'), 'Translate');
     assert.equal(agentButtonLabel({ state: 'running' }, 'Translate'), 'Starting…');
     assert.equal(agentButtonLabel({ state: 'error', message: 'x' }, 'Translate'), 'Retry: Translate');
+  });
+});
+
+describe('agentRunStatus', () => {
+  const NOW = Date.parse('2026-12-07T12:00:00Z');
+  /** @param {Record<string, unknown>} metadata */
+  const record = (metadata) => [
+    { type: 'text_summary', metadata: {} },
+    { type: 'agent_run', metadata: { agent: 'text_summarizer', updated_at: '2026-12-07T11:59:00Z', ...metadata } },
+  ];
+
+  it("shows a job that failed after it started, with the agents service's reason", () => {
+    const transforms = record({ run_id: 'r1', status: 'failed', message: 'The summarization failed: no key.', details: 'ModelHTTPError: 401' });
+    assert.deepEqual(agentRunStatus({ state: 'started', runId: 'r1' }, transforms, 'text_summarizer', NOW), {
+      state: 'error',
+      message: 'The summarization failed: no key.',
+      details: 'ModelHTTPError: 401',
+    });
+    // Also after a reload, when the page has no request of its own
+    assert.equal(agentRunStatus({ state: 'idle' }, transforms, 'text_summarizer', NOW).state, 'error');
+  });
+
+  it('ignores an earlier run that this page has since replaced', () => {
+    const transforms = record({ run_id: 'old', status: 'failed', message: 'x' });
+    assert.deepEqual(agentRunStatus({ state: 'started', runId: 'new' }, transforms, 'text_summarizer', NOW), {
+      state: 'started',
+      runId: 'new',
+    });
+  });
+
+  it('shows a run in progress as started, and one silent for an hour as stopped', () => {
+    assert.deepEqual(agentRunStatus({ state: 'idle' }, record({ run_id: 'r1', status: 'running' }), 'text_summarizer', NOW), {
+      state: 'started',
+      runId: 'r1',
+    });
+    const silent = record({ run_id: 'r1', status: 'running', updated_at: '2026-12-07T10:30:00Z' });
+    const stopped = agentRunStatus({ state: 'idle' }, silent, 'text_summarizer', NOW);
+    assert.equal(stopped.state, 'error');
+    assert.equal(offersAgentRun(stopped), true);
+  });
+
+  it("keeps this page's request while it is under way or was refused, and ignores other agents' records", () => {
+    const transforms = record({ run_id: 'r1', status: 'failed', message: 'x' });
+    assert.deepEqual(agentRunStatus({ state: 'running' }, transforms, 'text_summarizer', NOW), { state: 'running' });
+    assert.deepEqual(agentRunStatus({ state: 'idle' }, transforms, 'translate', NOW), { state: 'idle' });
   });
 });

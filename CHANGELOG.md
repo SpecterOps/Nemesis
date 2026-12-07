@@ -107,6 +107,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - File views: CSV transforms opened as an empty tab, and a file starting with a UTF-32 byte-order mark failed to load at all
 - Leaving the chatbot or clearing its history now stops a reply still streaming
 - A file's linked-files list showed an empty badge for a path linked more than once, and a text transform without a file name crashed the file page
+- An AI action on a file that failed after it started (no LLM provider configured, a provider error, a full token budget) showed as started forever; the file page now shows it failed, why, and a retry, as it happens. The agents service records each run as an `agent_run` transform of the file, and its LLM client no longer retries refusals (a missing or wrong API key) for minutes, only rate limits, timeouts and server errors
 - The LLM actions on a file (summarize, extract credentials, .NET analysis, translate) show when they fail to start and can be clicked again to retry; before, the button vanished as if the job had started
 - Web interface crashes on missing data: search results with no extension or text, YARA rules with no source, keyboard shortcuts while a file loads, ZIP archives holding a file and a folder of the same name, empty chatbot replies
 - The markdown views and chatbot no longer rebuild the whole message on every update (lost text selection while a reply streamed)
