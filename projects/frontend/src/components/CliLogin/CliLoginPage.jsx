@@ -67,11 +67,11 @@ const CliLoginPage = () => {
       }
     } catch (e) {
       // 409: allowed meanwhile, in another tab
-      if (e.status === 409) {
+      if (e instanceof Error && 'status' in e && e.status === 409) {
         setState('used');
         return;
       }
-      setError(e.message);
+      setError(e instanceof Error ? e.message : String(e));
       setState('ask');
     }
   };

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
+/** @param {{ children: React.ReactNode, content: React.ReactNode }} props */
 const Tooltip = ({ children, content }) => {
   const [isVisible, setIsVisible] = useState(false);
   const [position, setPosition] = useState('right');

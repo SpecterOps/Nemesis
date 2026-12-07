@@ -29,8 +29,10 @@ export async function hasuraQuery(query, variables = {}, { signal } = {}) {
   return result.data;
 }
 
+/** @type {import('graphql-ws').Client | null} */
 let sharedWsClient = null;
 // The active project the open (or last) socket was opened with; undefined before the first one
+/** @type {string | undefined} */
 let connectedWith;
 
 /**
@@ -43,7 +45,7 @@ let connectedWith;
  */
 export function getHasuraWsClient() {
   if (!sharedWsClient) {
-    sharedWsClient = createClient({
+    const client = createClient({
       url: `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/hasura/v1/graphql`,
       // Waits for the active project: a socket opened without it would show every project until it reopened
       connectionParams: async () => {
@@ -61,10 +63,11 @@ export function getHasuraWsClient() {
       // Signed out: don't keep knocking. A dropped connection while signed in is retried as before.
       shouldRetry: () => getToken() !== null,
     });
-    onSessionChange(() => sharedWsClient.terminate());
+    sharedWsClient = client;
+    onSessionChange(() => client.terminate());
     // The project is fixed for as long as the socket is open, like the identity: reopen it for another one
     onActiveProjectChange((project) => {
-      if (connectedWith !== undefined && project !== connectedWith) sharedWsClient.terminate();
+      if (connectedWith !== undefined && project !== connectedWith) client.terminate();
     });
   }
   return sharedWsClient;
@@ -91,9 +94,11 @@ export function getHasuraWsClient() {
  */
 export function subscribeToChangeSignal(queries, onChange, { debounceMs = 1000, variables = {}, onError } = {}) {
   const list = Array.isArray(queries) ? queries : [queries];
+  /** @type {(string | null)[]} */
   const latest = new Array(list.length).fill(null);
   let initialised = false;
-  let timer = null;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
 
   const unsubscribers = list.map((query, idx) =>
     getHasuraWsClient().subscribe(
@@ -105,7 +110,7 @@ export function subscribeToChangeSignal(queries, onChange, { debounceMs = 1000, 
           if (key === latest[idx]) return;
           latest[idx] = key;
           if (latest.some(v => v === null)) return;
-          const merged = Object.assign({}, ...latest.map(v => JSON.parse(v)));
+          const merged = Object.assign({}, ...latest.map(v => JSON.parse(/** @type {string} */ (v))));
           if (!initialised) {
             initialised = true;
             onChange(merged);

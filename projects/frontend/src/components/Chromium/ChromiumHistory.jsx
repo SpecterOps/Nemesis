@@ -14,6 +14,7 @@ const COLUMNS = [
 
 const CSV = {
   headers: ['Object ID', 'Source', 'Username', 'Browser', 'Title', 'URL', 'Visit Count', 'Last Visit Time'],
+  /** @param {import('./hasuraTableQuery').HasuraRow} record */
   toCsvRow: (record) => [
     csvEscape(record.originating_object_id),
     csvEscape(record.source),

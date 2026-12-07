@@ -81,7 +81,10 @@ const Logo = () => (
   </>
 );
 
+/** @typedef {{ id: string, label: string, icon: import('lucide-react').LucideIcon, path: string, count?: number, needs?: string }} NavEntry */
+
 // A sidebar link; ISCOLLAPSED shows only its icon, with the label as a tooltip
+/** @param {{ item: NavEntry, isCollapsed: boolean, onClose?: () => void }} props */
 const NavItem = ({ item, isCollapsed, onClose }) => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -89,12 +92,14 @@ const NavItem = ({ item, isCollapsed, onClose }) => {
   const itemPath = item.path.split('?')[0];
   const isActive = location.pathname === itemPath || (itemPath === '/settings' && location.pathname.startsWith('/settings/'));
   const isFindingsItem = item.id === 'findings';
+  const count = item.count ?? 0;
 
   const baseClasses = `w-full flex ${isCollapsed ? 'justify-center' : ''} items-center px-3 py-3 text-left transition-colors group relative`;
   const activeClasses = isActive
     ? 'bg-blue-100 dark:bg-blue-600/30 text-blue-600 dark:text-blue-300'
     : 'text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600';
 
+  /** @param {import('react').MouseEvent} e */
   const handleClick = (e) => {
     e.preventDefault();
     void navigate(item.path);
@@ -123,17 +128,17 @@ const NavItem = ({ item, isCollapsed, onClose }) => {
       {!isCollapsed && (
         <div className="flex items-center flex-1 ml-3">
           <span className="text-sm font-medium min-w-0 truncate">{labelContent}</span>
-          {item.count > 0 && (
+          {count > 0 && (
             <span className="ml-2 px-2 py-0.5 text-xs font-medium bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 rounded-full">
-              {item.count >= 1000 ? '999+' : item.count}
+              {count >= 1000 ? '999+' : count}
             </span>
           )}
         </div>
       )}
 
-      {isCollapsed && item.count > 0 && (
+      {isCollapsed && count > 0 && (
         <span className="absolute top-0.5 right-0.5 px-1.5 py-0.5 text-xs font-medium bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 rounded-full min-w-[1.25rem] text-center">
-          {item.count >= 1000 ? '999+' : item.count}
+          {count >= 1000 ? '999+' : count}
         </span>
       )}
     </button>
@@ -326,18 +331,21 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
 // Remount the viewer when navigating between files (e.g. via linked files): its fetch guards,
 // lazily loaded content and initial-tab selection are all per file and are never reset in place.
 // A redirect that keeps the URL's #fragment (connector sign-in outcomes arrive in it)
+/** @param {{ path: string }} props */
 const MovedTo = ({ path }) => {
   const location = useLocation();
   return <Navigate to={`${path}${location.hash}`} replace />;
 };
 
 // Pages that need the LLM services (--llm): the dashboard instead when the deployment has none
+/** @param {{ children: import('react').ReactNode }} props */
 const LlmOnly = ({ children }) => {
   const [features, loaded] = useFeatures();
   if (!loaded) return <LoadingState message="Loading..." />;
   return features.llm ? children : <Navigate to="/" replace />;
 };
 
+/** @param {{ children: import('react').ReactNode }} props */
 const Refusal = ({ children }) => (
   <div className="max-w-2xl mx-auto">
     <p role="alert" className="m-2 rounded-md bg-amber-50 dark:bg-amber-900/30 p-3 text-sm text-amber-800 dark:text-amber-200">
@@ -347,6 +355,7 @@ const Refusal = ({ children }) => (
 );
 
 // A page reached by its URL without the permission its menu entry needs: say so instead of failing to load
+/** @param {{ permission: string, what: string, children: import('react').ReactNode }} props */
 const Needs = ({ permission, what, children }) => {
   const { can } = useAuth();
   if (can(permission)) return children;
@@ -369,10 +378,12 @@ const FileViewerRoute = () => {
 // Pages that don't show project data: usable without an active project (a manager creates the first project in
 // Settings, and anyone can change their account)
 const PROJECT_FREE = ['/settings', '/help', '/operations', '/account', '/access', '/cli-login'];
+/** @param {string} path */
 const projectFree = (path) => PROJECT_FREE.some((p) => path === p || path.startsWith(`${p}/`));
 
 // The pages show the active project's data only: they wait until it is known, start afresh when it changes, and
 // ask for one while there is none
+/** @param {{ children: import('react').ReactNode }} props */
 const ProjectScope = ({ children }) => {
   const { project, projectsLoaded } = useUser();
   const user = useCurrentUser();
@@ -409,6 +420,7 @@ const Shell = () => {
     const buttons = () => Array.from(panel.querySelectorAll('button')).filter((button) => !button.disabled);
     buttons()[0]?.focus();
     background.inert = true;
+    /** @param {KeyboardEvent} e */
     const onKey = (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();

@@ -12,6 +12,7 @@ const LoginPage = () => {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
+  /** @param {import('react').FormEvent} e */
   const handleSubmit = async (e) => {
     e.preventDefault();
     setBusy(true);
@@ -19,7 +20,7 @@ const LoginPage = () => {
     try {
       await login(username.trim(), password);
     } catch (err) {
-      setError(err.message);
+      setError(err instanceof Error ? err.message : String(err));
       setBusy(false);
     }
   };

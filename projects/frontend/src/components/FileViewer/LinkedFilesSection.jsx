@@ -19,6 +19,10 @@ const VISIBLE_STEP = 200;
  * A file_linkings row.
  * @typedef {{linking_id: number, file_path_1: string, file_path_2: string, link_type: string | null,
  *   created_at: string}} Linking
+ * A linked path's file_listings row, keyed by the lowercased path.
+ * @typedef {{status: string, object_id: string | null, originalPath: string}} LinkStatus
+ * Linkings to one path (any case), merged.
+ * @typedef {{linkedPath: string, directions: Set<string>, linkTypes: Set<string>, linkingId: number}} LinkGroup
  */
 
 /** @param {Linking} linking @param {string} currentPath */
@@ -32,12 +36,13 @@ const getRelationshipDirection = (linking, currentPath) => {
 };
 
 // Links and listings belong to one project: the same source name in another project is a different host
+/** @param {{filePath?: string, source?: string, project?: string}} props */
 const LinkedFilesSection = ({ filePath, source, project }) => {
   const [linkedFiles, setLinkedFiles] = useState(/** @type {Linking[]} */ ([]));
   const [totalLinkings, setTotalLinkings] = useState(0);
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE);
-  const [fileStatusMap, setFileStatusMap] = useState(new Map());
-  const statusRequestedRef = useRef(new Set());
+  const [fileStatusMap, setFileStatusMap] = useState(/** @type {Map<string, LinkStatus>} */ (new Map()));
+  const statusRequestedRef = useRef(/** @type {Set<string>} */ (new Set()));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(/** @type {string | null} */ (null));
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
@@ -106,7 +111,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
         setTotalLinkings(result.data.file_linkings_aggregate?.aggregate?.count ?? linkedFilesResult.length);
         setLinkedFiles(linkedFilesResult);
       } catch (err) {
-        setError(err.message);
+        setError(err instanceof Error ? err.message : String(err));
         console.error('Error fetching linked files:', err);
       } finally {
         setLoading(false);
@@ -118,6 +123,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
 
   // Group linked files by path to merge entries with different directions (case-insensitive)
   const groupedFiles = useMemo(() => {
+    /** @type {Map<string, LinkGroup>} */
     const groups = new Map();
     if (!filePath) return [];
     linkedFiles.forEach((linking) => {
@@ -125,15 +131,16 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
       const direction = getRelationshipDirection(linking, filePath);
       const pathKey = linkedPath.toLowerCase();
 
-      if (groups.has(pathKey)) {
-        const existing = groups.get(pathKey);
+      const existing = groups.get(pathKey);
+      if (existing) {
         existing.directions.add(direction);
-        existing.linkTypes.add(linking.link_type);
+        // Skipped like the first linking's: a null type would show as an empty badge
+        if (linking.link_type) existing.linkTypes.add(linking.link_type);
       } else {
         groups.set(pathKey, {
           linkedPath,
           directions: new Set([direction]),
-          linkTypes: new Set([linking.link_type].filter(Boolean)),
+          linkTypes: new Set(linking.link_type ? [linking.link_type] : []),
           linkingId: linking.linking_id
         });
       }
@@ -185,6 +192,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
         if (cancelled) return;
         done = true;
         if (statusResult.errors) return;
+        /** @type {Array<{path: string, status: string, object_id: string | null}>} */
         const fileListingsResult = statusResult.data.file_listings || [];
         if (fileListingsResult.length === 0) return;
         setFileStatusMap(prev => {
@@ -210,6 +218,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
     };
   }, [visibleGroups, source, project]);
 
+  /** @param {string} targetPath @param {LinkStatus | undefined} linkInfo */
   const handleFileClick = async (targetPath, linkInfo) => {
     try {
       if (linkInfo?.status === 'collected' && linkInfo?.object_id) {
@@ -225,6 +234,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
     }
   };
 
+  /** @param {number} linkingId */
   const handleDeleteClick = (linkingId) => {
     setLinkingToDelete(linkingId);
     setShowDeleteDialog(true);
@@ -269,7 +279,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
       setLinkingToDelete(null);
     } catch (err) {
       console.error('Error deleting linking:', err);
-      setError(err.message);
+      setError(err instanceof Error ? err.message : String(err));
       setShowDeleteDialog(false);
       setLinkingToDelete(null);
     }

@@ -11,7 +11,7 @@ import RolesTab from '@/components/Access/RolesTab';
 import { inputClass, Panel } from '@/components/Access/shared';
 import TokenList from '@/components/Access/TokenList';
 import UsersTab from '@/components/Access/UsersTab';
-import { useAuth } from '@/contexts/AuthContext';
+import { useAuth, useCurrentUser } from '@/contexts/AuthContext';
 
 import AboutSection from './sections/AboutSection';
 import AgentsSection from './sections/AgentsSection';
@@ -55,8 +55,16 @@ const SymbolStoresSection = () => (
   </Panel>
 );
 
+/**
+ * @typedef {{ group: string, id: string, title: string, keywords: string,
+ *   show: (user: import('@/contexts/AuthContext').CurrentUser, can: (...names: string[]) => boolean,
+ *     features: import('@/utils/features').Features) => boolean,
+ *   Component: import('react').ComponentType }} Section
+ */
+
 // Every section, grouped as listed; `show` decides from the user, their permissions and the deployment's features
 // (the chatbot, its connectors and the agents need the LLM services: --llm), `keywords` help the search
+/** @type {Section[]} */
 export const SECTIONS = [
   { group: 'Account', id: 'profile', title: 'Profile', keywords: 'user username role sign out active project theme dark light upload expiration days date preferences', show: () => true, Component: ProfileAndPreferences },
   { group: 'Account', id: 'password', title: 'Password', keywords: 'change password', show: (user) => user.has_password, Component: PasswordSection },
@@ -73,6 +81,7 @@ export const SECTIONS = [
   { group: 'About', id: 'version', title: 'Version', keywords: 'build commit about', show: () => true, Component: AboutSection },
 ];
 
+/** @param {Section} section @param {string} query */
 export const matches = (section, query) => {
   const q = query.trim().toLowerCase();
   return !q || `${section.group} ${section.title} ${section.keywords}`.toLowerCase().includes(q);
@@ -82,7 +91,8 @@ export const matches = (section, query) => {
 const SettingsPage = () => {
   const { section: current } = useParams();
   const navigate = useNavigate();
-  const { user, can } = useAuth();
+  const { can } = useAuth();
+  const user = useCurrentUser();
   const [query, setQuery] = useState('');
 
   const [features, featuresLoaded] = useFeatures();
@@ -95,6 +105,7 @@ const SettingsPage = () => {
   if (!active) return <Navigate to={`/settings/${visible[0].id}`} replace />;
 
   const groups = [...new Set(listed.map((s) => s.group))];
+  /** @param {string} id */
   const go = (id) => navigate(`/settings/${id}`);
 
   return (

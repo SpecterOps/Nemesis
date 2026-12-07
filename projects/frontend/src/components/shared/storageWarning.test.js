@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import { formatAvailableBytes, getStorageWarningModel } from './storageWarning.js';
 
 test('healthy and disabled storage states hide the banner', () => {

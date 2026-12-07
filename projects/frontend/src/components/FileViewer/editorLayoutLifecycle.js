@@ -1,11 +1,29 @@
 /**
+ * ResizeObserver / MutationObserver as used here (swapped for fakes in tests)
+ * @template [O=never] observe()'s options
+ * @typedef {{observe(node: Element, options?: O): void, disconnect(): void}} LayoutObserver
+ */
+
+/**
+ * The parts of a Monaco editor used here
+ * @typedef {Pick<import('monaco-editor').editor.IStandaloneCodeEditor, 'getDomNode' | 'layout' | 'onDidDispose'>} LayoutEditor
+ * Where resize is listened for (the window)
+ * @typedef {{addEventListener(type: 'resize', listener: () => void): void,
+ *   removeEventListener(type: 'resize', listener: () => void): void}} ResizeTarget
+ */
+
+/**
  * Keeps a Monaco editor laid out: on window resize, when its container (or the container's parent, e.g. a tab
  * panel) changes size or attributes, and once shortly after mount; `schedule()` queues another coalesced delayed
  * layout (e.g. after new content). Nothing lays out a disposed, detached or stale (`isCurrent() === false`) editor,
  * and `dispose()` (also run when Monaco disposes the editor) releases the listener, observers and timer.
- * @param {any} editor Monaco editor instance
- * @param {{isCurrent?: () => boolean, target?: any, ResizeObserverClass?: any, MutationObserverClass?: any,
- *   setTimer?: (fn: () => void, ms: number) => any, clearTimer?: (id: any) => void, onDisposed?: () => void}} [options]
+ * @param {LayoutEditor} editor
+ * @param {{isCurrent?: () => boolean, target?: ResizeTarget,
+ *   ResizeObserverClass?: new (callback: () => void) => LayoutObserver,
+ *   MutationObserverClass?: new (callback: () => void) => LayoutObserver<{attributes: boolean}>,
+ *   setTimer?: (fn: () => void, ms: number) => unknown,
+ *   clearTimer?: (id: any) => void, onDisposed?: () => void}} [options] clearTimer takes `any`: clearTimeout's id
+ *   type differs between the DOM (number) and Node (Timeout) typings, and fakes use their own
  * @returns {{schedule: () => void, dispose: () => void}}
  */
 export function createEditorLayoutLifecycle(editor, {
@@ -18,9 +36,13 @@ export function createEditorLayoutLifecycle(editor, {
   onDisposed = () => {},
 } = {}) {
   let active = true;
+  /** @type {unknown} whatever setTimer returns, null when none is pending */
   let timer = null;
+  /** @type {LayoutObserver | undefined} */
   let resizeObserver;
+  /** @type {LayoutObserver<{attributes: boolean}> | undefined} */
   let mutationObserver;
+  /** @type {{dispose(): void} | undefined} */
   let editorDisposal;
   const layout = () => {
     if (!active || !isCurrent()) return;

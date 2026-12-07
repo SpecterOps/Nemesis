@@ -43,7 +43,7 @@ const ReportingPage = () => {
         setSystemStats(systemData);
       } catch (err) {
         console.error('Error fetching reporting data:', err);
-        setError(err.message);
+        setError(err instanceof Error ? err.message : String(err));
       } finally {
         setLoading(false);
       }

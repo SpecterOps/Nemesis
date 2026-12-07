@@ -35,6 +35,7 @@ export const todayFilename = (prefix) => () => `${prefix}_${new Date().toISOStri
  */
 export const columnsCsv = (columns, prefix) => ({
   headers: columns.map(c => csvEscape(c.label)),
+  /** @param {import('./hasuraTableQuery').HasuraRow} record */
   toCsvRow: (record) => columns.map(c => csvEscape(cellValue(c, record[c.field]))),
   filename: todayFilename(prefix),
 });

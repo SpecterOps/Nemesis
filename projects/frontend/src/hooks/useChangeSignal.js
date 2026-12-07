@@ -9,6 +9,9 @@ import { getHasuraWsClient } from '@/utils/hasura';
  * `minIntervalMs` apart. The first result of each subscription only sets the baseline.
  *
  * `queries` must be stable strings (one root field each: Hasura subscriptions allow only one).
+ * @param {string[]} queries
+ * @param {() => void} onChange
+ * @param {{ debounceMs?: number, minIntervalMs?: number, enabled?: boolean }} [options]
  */
 export const useChangeSignal = (queries, onChange, { debounceMs = 800, minIntervalMs = 2500, enabled = true } = {}) => {
   const onChangeRef = useRef(onChange);
@@ -18,7 +21,9 @@ export const useChangeSignal = (queries, onChange, { debounceMs = 800, minInterv
 
   useEffect(() => {
     if (!enabled) return undefined;
+    /** @type {Record<number, string>} */
     const last = {};
+    /** @type {ReturnType<typeof setTimeout> | null} */
     let timer = null;
     let lastFired = 0;
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { beforeEach, describe, it, mock } from 'node:test';
+import { beforeEach, describe, it, vi } from 'vitest';
 
 import { apiFetch, apiJson, errorDetail, sameOriginPath, suggestedFilename, withAuthorization } from './api.js';
 import { clearSession, getToken, onSessionChange, parseSession, setSession } from './session.js';
@@ -89,14 +89,14 @@ describe('apiFetch', () => {
 
   beforeEach(() => {
     clearSession();
-    fetchMock = mock.fn(async () => respond());
+    fetchMock = vi.fn(async () => respond());
     globalThis.fetch = fetchMock;
   });
 
   it('sends the session token', async () => {
     setSession({ token: 'nms_t', expires_at: FUTURE });
     await apiFetch('/api/files', { method: 'POST', headers: { 'X-Test': '1' } });
-    const [url, init] = fetchMock.mock.calls[0].arguments;
+    const [url, init] = fetchMock.mock.calls[0];
     assert.equal(url, '/api/files');
     assert.equal(init.method, 'POST');
     assert.equal(init.headers.get('Authorization'), 'Bearer nms_t');
@@ -105,9 +105,10 @@ describe('apiFetch', () => {
 
   it('ends the session when the server refuses the token', async () => {
     setSession({ token: 'nms_t', expires_at: FUTURE });
+    /** @type {(import('./session.js').Session | null)[]} */
     const seen = [];
     const stop = onSessionChange((session) => seen.push(session));
-    fetchMock.mock.mockImplementation(async () => respond(401, { detail: 'Authentication required' }));
+    fetchMock.mockImplementation(async () => respond(401, { detail: 'Authentication required' }));
     const response = await apiFetch('/api/files');
     stop();
     assert.equal(response.status, 401);
@@ -117,19 +118,19 @@ describe('apiFetch', () => {
 
   it('keeps the session on a refused sign-in and on other errors', async () => {
     setSession({ token: 'nms_t', expires_at: FUTURE });
-    fetchMock.mock.mockImplementation(async () => respond(401));
+    fetchMock.mockImplementation(async () => respond(401));
     await apiFetch('/api/auth/login', { method: 'POST' });
     await apiFetch('/api/auth/sso/token', { method: 'POST' });
-    fetchMock.mock.mockImplementation(async () => respond(403, { detail: 'Missing permission: files:Read' }));
+    fetchMock.mockImplementation(async () => respond(403, { detail: 'Missing permission: files:Read' }));
     await apiFetch('/api/files');
-    fetchMock.mock.mockImplementation(async () => respond(500));
+    fetchMock.mockImplementation(async () => respond(500));
     await apiFetch('/api/files');
     assert.equal(getToken(), 'nms_t');
   });
 
   it('does not end a session that began while the refused request was under way', async () => {
     setSession({ token: 'nms_old', expires_at: FUTURE });
-    fetchMock.mock.mockImplementation(async () => {
+    fetchMock.mockImplementation(async () => {
       setSession({ token: 'nms_new', expires_at: FUTURE });
       return respond(401);
     });
@@ -140,7 +141,7 @@ describe('apiFetch', () => {
   it('does not treat an expired stored session as signed in', async () => {
     setSession({ token: 'nms_t', expires_at: new Date(Date.now() - 1000).toISOString() });
     await apiFetch('/api/files');
-    assert.equal(fetchMock.mock.calls[0].arguments[1].headers.has('Authorization'), false);
+    assert.equal(fetchMock.mock.calls[0][1].headers.has('Authorization'), false);
   });
 });
 
@@ -151,21 +152,21 @@ describe('apiJson', () => {
 
   it('sends JSON and returns the JSON answer', async () => {
     /** @type {any} */
-    const fetchMock = mock.fn(async () => respond(201, { id: 'u1' }));
+    const fetchMock = vi.fn(async () => respond(201, { id: 'u1' }));
     globalThis.fetch = fetchMock;
     assert.deepEqual(await apiJson('/api/users', { method: 'POST', body: { username: 'bob' } }), { id: 'u1' });
-    const init = fetchMock.mock.calls[0].arguments[1];
+    const init = fetchMock.mock.calls[0][1];
     assert.equal(init.body, '{"username":"bob"}');
     assert.equal(init.headers.get('Content-Type'), 'application/json');
   });
 
   it('returns null for an empty answer', async () => {
-    globalThis.fetch = mock.fn(async () => respond(204));
+    globalThis.fetch = vi.fn(async () => respond(204));
     assert.equal(await apiJson('/api/users/u1', { method: 'DELETE' }), null);
   });
 
   it('throws the reason the server gave', async () => {
-    globalThis.fetch = mock.fn(async () => respond(409, { detail: 'A user with that name already exists' }));
+    globalThis.fetch = vi.fn(async () => respond(409, { detail: 'A user with that name already exists' }));
     await assert.rejects(apiJson('/api/users', { method: 'POST', body: {} }), { message: /already exists/, status: 409 });
   });
 });
@@ -182,7 +183,7 @@ describe('errorDetail', () => {
 });
 
 describe('suggestedFilename', () => {
-  const withDisposition = (value) => new Response('', { headers: { 'Content-Disposition': value } });
+  const withDisposition = (/** @type {string} */ value) => new Response('', { headers: { 'Content-Disposition': value } });
 
   it('reads the plain and the encoded form', () => {
     assert.equal(suggestedFilename(withDisposition('attachment; filename="report.pdf"')), 'report.pdf');

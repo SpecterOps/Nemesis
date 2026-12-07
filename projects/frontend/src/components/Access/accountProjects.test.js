@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { describe, it } from 'vitest';
 
 import { accountProjects } from './accountProjects.js';
 
 const projects = [{ name: 'alpha' }, { name: 'beta' }, { name: 'gamma' }];
+/** @type {Record<string, { id: string }[]>} */
 const members = { alpha: [{ id: 'sa' }, { id: 'u1' }], beta: [{ id: 'u1' }], gamma: [{ id: 'sa' }] };
 
 describe('accountProjects', () => {

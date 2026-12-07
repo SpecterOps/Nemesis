@@ -25,6 +25,7 @@ const ServiceAccountTokens = ({ account }) => {
   useEffect(() => {
     if (!projectsLoaded) return undefined;
     let cancelled = false;
+    /** @param {string} name */
     const listMembers = (name) => apiJson(`/api/projects/${encodeURIComponent(name)}/members`);
     void (async () => {
       let found = projects;
@@ -57,11 +58,14 @@ const UsersTab = () => {
   const action = useAction();
   const confirm = useConfirm();
 
-  const set = (field) => (e) => setForm((f) => ({ ...f, [field]: e.target.value }));
+  /** @param {keyof typeof EMPTY} field */
+  const set = (field) => (/** @type {import('react').ChangeEvent<HTMLInputElement | HTMLSelectElement>} */ e) => setForm((f) => ({ ...f, [field]: e.target.value }));
 
+  /** @param {import('react').FormEvent} e */
   const create = async (e) => {
     e.preventDefault();
     const ok = await action.run(async () => {
+      /** @type {{ username: string, kind: string, display_name: string, email?: string, role?: string, password?: string }} */
       const body = { username: form.username.trim(), kind: form.kind, display_name: form.display_name.trim() };
       if (form.email.trim()) body.email = form.email.trim();
       if (form.role) body.role = form.role;
@@ -72,17 +76,23 @@ const UsersTab = () => {
     if (ok) setForm(EMPTY);
   };
 
+  /**
+   * @param {string} id
+   * @param {{ role?: string | null, disabled?: boolean, password?: string }} body
+   */
   const update = (id, body) =>
     action.run(async () => {
       await apiJson(`/api/users/${id}`, { method: 'PATCH', body });
       await users.reload();
     });
 
+  /** @param {{ id: string, username: string }} u */
   const resetPassword = (u) => {
     const password = window.prompt(`New password for ${u.username} (at least 12 characters). Their sessions are ended.`);
     if (password) void update(u.id, { password });
   };
 
+  /** @param {{ id: string, username: string }} u */
   const remove = async (u) => {
     const sure = await confirm.ask({
       title: `Delete ${u.username}?`,

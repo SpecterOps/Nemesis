@@ -399,7 +399,7 @@ export const usePagedList = ({
   const [keyboardNav, setKeyboardNav] = useState(false);
   const keyboardNavRef = useRef(false);
   useEffect(() => {
-    const set = (v) => {
+    const set = (/** @type {boolean} */ v) => {
       if (keyboardNavRef.current === v) return;
       keyboardNavRef.current = v;
       setKeyboardNav(v);
@@ -408,11 +408,12 @@ export const usePagedList = ({
       set(false);
       return undefined;
     }
+    /** @type {{ x: number, y: number } | null} */
     let last = null;
-    const onKeyDown = (e) => {
+    const onKeyDown = (/** @type {KeyboardEvent} */ e) => {
       if (!e.repeat || !keyboardNavRef.current) set(true);
     };
-    const onMouseMove = (e) => {
+    const onMouseMove = (/** @type {MouseEvent} */ e) => {
       const moved = last !== null && (e.clientX !== last.x || e.clientY !== last.y);
       last = { x: e.clientX, y: e.clientY };
       if (moved) set(false);

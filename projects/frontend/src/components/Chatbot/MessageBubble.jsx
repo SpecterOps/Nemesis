@@ -1,6 +1,10 @@
 import { Bot, User } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 
+/** @import { Components } from 'react-markdown' */
+
+/** One chat turn, as stored in localStorage and sent back as history. @typedef {{ role: 'user' | 'assistant', content: string }} ChatMessage */
+
 const TypingIndicator = () => (
   <div className="flex space-x-1">
     <div className="w-2 h-2 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></div>
@@ -11,13 +15,16 @@ const TypingIndicator = () => (
 
 // Renderers live at module level: an object built in render would give react-markdown new component types each
 // time, remounting the message on every streamed chunk
+/** @type {Components} */
 const markdownComponents = {
   // Customize code blocks
   // react-markdown v10 dropped the `inline` prop, so infer it: fenced blocks carry a
   // language className or span multiple lines
   code({ className, children, ...props }) {
     delete props.node;
-    const inline = !className && !String(children).includes('\n');
+    // With no rehype plugins a code element's only child is its text
+    const text = /** @type {string} */ (children);
+    const inline = !className && !String(text).includes('\n');
     return inline ? (
       <code
         className="px-1 py-0.5 bg-gray-200 dark:bg-gray-700 rounded text-xs"
@@ -49,6 +56,7 @@ const markdownComponents = {
   },
 };
 
+/** @param {{ message: ChatMessage, isStreaming: boolean }} props */
 const MessageBubble = ({ message, isStreaming }) => {
   const isUser = message.role === 'user';
 

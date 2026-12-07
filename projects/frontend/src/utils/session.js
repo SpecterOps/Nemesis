@@ -9,6 +9,7 @@ const STORAGE_KEY = 'nemesis.session';
 /** @type {Session | null} */
 let current = null;
 let loaded = false;
+/** @type {Set<(session: Session | null) => void>} */
 const listeners = new Set();
 
 function storage() {
@@ -19,7 +20,12 @@ function storage() {
   }
 }
 
-/** A stored value is used only if it has the right shape and has not expired. */
+/**
+ * A stored value is used only if it has the right shape and has not expired.
+ * @param {string | null | undefined} raw
+ * @param {number} [now]
+ * @returns {Session | null}
+ */
 export function parseSession(raw, now = Date.now()) {
   if (!raw) return null;
   try {
@@ -90,6 +96,7 @@ export function clearSession() {
  */
 export function onSessionChange(listener) {
   listeners.add(listener);
+  /** @param {StorageEvent} event */
   const onStorage = (event) => {
     if (event.key !== STORAGE_KEY) return;
     current = parseSession(event.newValue);

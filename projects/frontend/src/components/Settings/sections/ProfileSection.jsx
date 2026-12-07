@@ -14,6 +14,7 @@ const ChangePassword = () => {
   const action = useAction();
   const mismatch = repeat !== '' && next !== repeat;
 
+  /** @param {import('react').FormEvent} e */
   const submit = async (e) => {
     e.preventDefault();
     setDone(false);

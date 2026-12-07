@@ -12,6 +12,13 @@ const takeOutcome = () => {
   return outcome;
 };
 
+/**
+ * A connector as GET /api/connectors lists it, with the caller's own connection to it
+ * @typedef {{ id: string, name: string, kind: string, url: string, description?: string | null, enabled: boolean,
+ *   connected?: boolean, connected_at?: string | null }} Connector
+ */
+
+/** @type {Record<string, string>} */
 const kindNote = {
   mcp_oauth: 'You approve access at the server.',
   static_bearer: 'You paste a token of yours for the server.',
@@ -25,6 +32,7 @@ const Connections = () => {
   const [token, setToken] = useState('');
   const action = useAction();
 
+  /** @param {Connector} connector */
   const connect = (connector) =>
     action.run(async () => {
       if (connector.kind === 'static_bearer') {
@@ -39,13 +47,14 @@ const Connections = () => {
       window.location.assign(started.authorization_url);
     });
 
+  /** @param {Connector} connector */
   const disconnect = (connector) =>
     action.run(async () => {
       await apiJson(`/api/connectors/${connector.id}/connection`, { method: 'DELETE' });
       await connectors.reload();
     });
 
-  const usable = connectors.rows.filter((c) => c.enabled);
+  const usable = /** @type {Connector[]} */ (connectors.rows).filter((c) => c.enabled);
 
   return (
     <div className="space-y-3">

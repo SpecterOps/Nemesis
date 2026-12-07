@@ -1,6 +1,5 @@
 // The LLM actions on a file (summarize, extract credentials, analyze .NET, translate): each asks the agents service
 // to start a background job. The request answers once the job is queued; the results arrive later as transforms.
-// No imports, so node:test can run it: the caller passes the API call (apiJson).
 
 /**
  * Where one action stands on the page: not asked yet, being asked, accepted (its results will arrive), or refused,

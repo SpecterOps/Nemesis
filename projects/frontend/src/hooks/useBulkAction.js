@@ -58,7 +58,7 @@ export const useBulkAction = () => {
       setBulk({ phase: 'done', message: b.doneMessage(n) });
     } catch (err) {
       console.error('Bulk action failed:', err);
-      setBulk({ phase: 'error', message: `Failed: ${err.message}` });
+      setBulk({ phase: 'error', message: `Failed: ${err instanceof Error ? err.message : String(err)}` });
     } finally {
       b.onFinish?.();
     }

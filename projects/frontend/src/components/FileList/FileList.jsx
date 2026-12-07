@@ -12,9 +12,15 @@ import BulkActionBar from './BulkActionBar';
 import PaginationControls from './PaginationControls';
 import { keyboardFocusedElement } from '@/utils/inputModality';
 
+/** @typedef {import('@/hooks/usePagedList').PageRequest} PageRequest */
+
 const ROW_HEIGHT = LIST_ROW_HEIGHT;
 const PAGE_SIZE = FILES_PAGE_SIZE;
 
+/**
+ * @param {number} bytes
+ * @param {number} [decimals]
+ */
 export const formatFileSize = (bytes, decimals = 2) => {
   if (bytes === 0) return '0 Bytes';
 
@@ -26,7 +32,7 @@ export const formatFileSize = (bytes, decimals = 2) => {
 };
 
 // Prevent tooltip clicks from triggering row navigation
-const stopPropagation = (e) => e.stopPropagation();
+const stopPropagation = (/** @type {React.SyntheticEvent} */ e) => e.stopPropagation();
 
 // One file row. Per-row props + stable callbacks so React.memo skips rows whose selection
 // state didn't change (keyboard navigation re-renders only two rows).
@@ -87,7 +93,7 @@ const FileRow = ({ file, index, isTriageMode, isSelected, isChecked, onRowClick,
         </span>
       </div>
       <div className="px-6 flex-grow text-sm text-gray-500 dark:text-gray-400 truncate text-left relative">
-        {!file.files_view_histories?.some(h => h.username === username) && (
+        {!file.files_view_histories?.some((/** @type {{username: string}} */ h) => h.username === username) && (
           <div className="absolute left top-1/2 transform -translate-y-1/2 w-1.5 h-1.5 bg-blue-400 opacity-60 rounded-full" title="Unviewed by you"></div>
         )}
         <Tooltip
@@ -132,6 +138,7 @@ const FILE_TYPES = ['all', 'plaintext', 'binary', 'source', 'office', 'config'];
 const VIEW_STATES = ['unviewed', 'unviewed_by_me', 'all'];
 
 // Filters, sort and page all live in the URL
+/** @param {URLSearchParams} searchParams */
 const readUrlState = (searchParams) => {
   const type = searchParams.get('type');
   const viewState = searchParams.get('view_state');
@@ -139,21 +146,25 @@ const readUrlState = (searchParams) => {
   const page = parseInt(searchParams.get('page') || '1', 10);
   return {
     filters: {
-      fileType: FILE_TYPES.includes(type) ? type : 'all',
+      fileType: type !== null && FILE_TYPES.includes(type) ? type : 'all',
       source: searchParams.get('source') || '',
       path: searchParams.get('path') || '',
       objectId: searchParams.get('object_id') || '',
       tag: searchParams.get('tag') || '',
-      viewState: VIEW_STATES.includes(viewState) ? viewState : 'all',
+      viewState: viewState !== null && VIEW_STATES.includes(viewState) ? viewState : 'all',
       onlyWithFindings: searchParams.get('findings') === 'true',
     },
-    sortColumn: FILE_SORT_COLUMNS.includes(sortColumn) ? sortColumn : 'timestamp',
+    sortColumn: sortColumn !== null && FILE_SORT_COLUMNS.includes(sortColumn) ? sortColumn : 'timestamp',
     sortDirection: searchParams.get('sort_direction') === 'asc' ? 'asc' : 'desc',
     page: Number.isFinite(page) && page > 0 ? page : 1,
   };
 };
 
 // Text filter box that updates its (server-side) filter after a short pause in typing
+/**
+ * @param {{ value: string, onChange: (value: string) => void }
+ *   & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'>} props
+ */
 const DebouncedInput = ({ value, onChange, ...props }) => {
   const [text, setText] = useState(value);
   const timer = useRef(/** @type {ReturnType<typeof setTimeout> | undefined} */ (undefined));
@@ -190,13 +201,16 @@ const FileList = () => {
   // eslint-disable-next-line react-hooks/refs -- latest-value ref read by stable callbacks
   filtersRef.current = filters;
 
-  const [availableTags, setAvailableTags] = useState([]);
+  const [availableTags, setAvailableTags] = useState(/** @type {string[]} */ ([]));
   const [isTagDropdownOpen, setIsTagDropdownOpen] = useState(false);
   const tagDropdownRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   const [tagMenuPos, setTagMenuPos] = useState({ top: 0, left: 0 });
 
   // Update URL params from the latest location (not a possibly stale render), replacing by default
-  const updateParams = useCallback((mutate, options = { replace: true }) => {
+  const updateParams = useCallback((
+    /** @type {(params: URLSearchParams) => void} */ mutate,
+    /** @type {import('react-router-dom').NavigateOptions} */ options = { replace: true },
+  ) => {
     const params = new URLSearchParams(window.location.search);
     mutate(params);
     if (params.toString() !== new URLSearchParams(window.location.search).toString()) {
@@ -213,14 +227,14 @@ const FileList = () => {
     });
   }, [location.pathname]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const setPage = useCallback((p) => {
+  const setPage = useCallback((/** @type {number} */ p) => {
     updateParams((params) => {
       if (p > 1) params.set('page', String(p));
       else params.delete('page');
     });
   }, [updateParams]);
 
-  const setFilter = useCallback((key, value) => {
+  const setFilter = useCallback((/** @type {string} */ key, /** @type {string} */ value) => {
     updateParams((p) => {
       if (value) p.set(key, value);
       else p.delete(key);
@@ -229,14 +243,14 @@ const FileList = () => {
   }, [updateParams]);
 
   // Optimistic "viewed" marks: object_id -> { doneAt } until a fetch started after the write lands
-  const pendingViews = useRef(new Map());
-  const dropsWhenViewed = (viewState) => viewState === 'unviewed' || viewState === 'unviewed_by_me';
-  const withView = (file) => ({
+  const pendingViews = useRef(/** @type {Map<string, {doneAt: number | null}>} */ (new Map()));
+  const dropsWhenViewed = (/** @type {string} */ viewState) => viewState === 'unviewed' || viewState === 'unviewed_by_me';
+  const withView = (/** @type {Record<string, unknown>} */ file) => ({
     ...file,
     files_view_histories: [{ username, timestamp: new Date().toISOString() }],
   });
 
-  const transformRows = useCallback((rows, fetchStartedAt) => {
+  const transformRows = useCallback((/** @type {any[]} rows as fetchPage returns them */ rows, /** @type {number} */ fetchStartedAt) => {
     const pending = pendingViews.current;
     if (pending.size === 0) return { rows, dropped: 0 };
     const drop = dropsWhenViewed(filtersRef.current.viewState);
@@ -257,12 +271,12 @@ const FileList = () => {
     return { rows: out, dropped };
   }, [username]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const fetcher = useCallback(({ offset, limit, knownTotal, withCount, signal }) => fetchPage({
+  const fetcher = useCallback((/** @type {PageRequest} */ { offset, limit, knownTotal, withCount, signal }) => fetchPage({
     table: 'files_enriched',
     fields: FILE_FIELDS,
     where: buildFilesWhere({ ...filters, username }),
     orderBy: buildFilesOrderBy(sortColumn, sortDirection),
-    offset, limit, knownTotal, withCount, signal,
+    offset, limit, knownTotal: knownTotal ?? undefined, withCount, signal,
     varDefs: ', $username: String!',
     vars: { username: username || '' },
   }), [queryKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -288,7 +302,7 @@ const FileList = () => {
     allSelected,
   } = list;
 
-  const handleSort = (column, direction) => {
+  const handleSort = (/** @type {string} */ column, /** @type {string} */ direction) => {
     updateParams((p) => {
       p.set('sort_column', column);
       p.set('sort_direction', direction);
@@ -296,7 +310,7 @@ const FileList = () => {
     });
   };
 
-  const openFile = useCallback((file) => {
+  const openFile = useCallback((/** @type {{object_id: string}} */ file) => {
     // Keep the filters/sort/page in the URL so returning from the file viewer restores them
     const currentSearch = window.location.search;
     void navigate(`/files/${file.object_id}${currentSearch}`);
@@ -305,7 +319,7 @@ const FileList = () => {
   // Serialize writes so repeated presses land in order
   const writeQueue = useRef(Promise.resolve());
 
-  const recordFileViews = useCallback((objectIds) => {
+  const recordFileViews = useCallback((/** @type {string[]} */ objectIds) => {
     const ids = [...new Set(objectIds)];
     if (ids.length === 0) return;
     ids.forEach((id) => pendingViews.current.set(id, { doneAt: null }));
@@ -368,7 +382,7 @@ const FileList = () => {
     });
   }, [username]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleRowClick = useCallback((e, file, index) => {
+  const handleRowClick = useCallback((/** @type {React.MouseEvent} */ e, /** @type {{object_id: string}} */ file, /** @type {number} */ index) => {
     const n = nav.current;
     if (n.triage) {
       if (e.shiftKey && n.index >= 0 && n.rowsPage === n.page) {
@@ -386,7 +400,7 @@ const FileList = () => {
         setChecked(new Set([file.object_id]));
       }
       select(index);
-    } else if (!e.target.closest('button')) {
+    } else if (!(e.target instanceof Element && e.target.closest('button'))) {
       openFile(file);
     }
   }, [nav, openFile, select, setChecked]);
@@ -395,7 +409,7 @@ const FileList = () => {
     const fetchAvailableTags = async () => {
       try {
         const data = await hasuraRequest('query GetAllTags { file_tags { tag_name } }');
-        setAvailableTags(data.file_tags.map((tag) => tag.tag_name));
+        setAvailableTags(data.file_tags.map((/** @type {{tag_name: string}} */ tag) => tag.tag_name));
       } catch (err) {
         console.error('Failed to fetch available tags:', err);
       }
@@ -405,8 +419,8 @@ const FileList = () => {
 
   useEffect(() => {
     if (!isTagDropdownOpen) return undefined;
-    const handleClickOutside = (event) => {
-      if (tagDropdownRef.current && !tagDropdownRef.current.contains(event.target)) {
+    const handleClickOutside = (/** @type {MouseEvent} */ event) => {
+      if (tagDropdownRef.current && !tagDropdownRef.current.contains(/** @type {Node | null} */ (event.target))) {
         setIsTagDropdownOpen(false);
       }
     };
@@ -420,7 +434,7 @@ const FileList = () => {
   keyState.current = { openFile, recordFileViews, bulkAction, viewAllResults };
 
   useEffect(() => {
-    const handleKeyDown = (e) => {
+    const handleKeyDown = (/** @type {KeyboardEvent} */ e) => {
       if (e.defaultPrevented || e.isComposing) return;
       if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
       if (keyState.current.bulkAction.handleKey(e)) return;
@@ -495,7 +509,7 @@ const FileList = () => {
             if (n.allSelected) {
               keyState.current.viewAllResults();
             } else if (n.checked.size > 0) {
-              keyState.current.recordFileViews([...n.checked]);
+              keyState.current.recordFileViews(/** @type {string[]} checked holds object_ids */ ([...n.checked]));
               setChecked(new Set());
             } else if (row) {
               keyState.current.recordFileViews([row.object_id]);
@@ -570,7 +584,7 @@ const FileList = () => {
               placeholder="Filter by source"
               className="border dark:border-gray-700 dark:bg-dark-secondary dark:text-gray-300 rounded p-2"
               value={filters.source}
-              onChange={(v) => setFilter('source', v)}
+              onChange={(/** @type {string} */ v) => setFilter('source', v)}
             />
           </div>
 
@@ -581,7 +595,7 @@ const FileList = () => {
               placeholder="Filter by path (e.g. *.txt)"
               className="border dark:border-gray-700 dark:bg-dark-secondary dark:text-gray-300 rounded p-2"
               value={filters.path}
-              onChange={(v) => setFilter('path', v)}
+              onChange={(/** @type {string} */ v) => setFilter('path', v)}
             />
           </div>
 

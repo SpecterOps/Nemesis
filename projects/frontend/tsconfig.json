@@ -8,8 +8,7 @@
     "allowJs": true,
     "checkJs": true,
     "noEmit": true,
-    "strict": false,
-    "strictNullChecks": true,
+    "strict": true,
     "noImplicitReturns": true,
     "noUnusedLocals": true,
     "skipLibCheck": true,
@@ -17,7 +16,7 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "allowImportingTsExtensions": true,
-    "types": ["vite/client", "node"],
+    "types": ["vite/client", "node", "react-syntax-highlighter"],
     "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"]

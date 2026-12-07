@@ -15,6 +15,11 @@ const MAX_LISTED_LINE_NUMBERS = 20;
  *   agent_id: string | null, source: string | null, matched_lines: number[], total_matches: number,
  *   timestamp: string}} SearchResult
  */
+/**
+ * One search_documents row (a matched chunk) as Hasura returns it.
+ * @typedef {{object_id: string, chunk_number: number, content: string | null, file_name: string, path: string,
+ *   extension: string | null, agent_id: string | null, source: string | null, timestamp: string}} SearchDocumentRow
+ */
 
 const DocumentSearch = () => {
   const navigate = useNavigate();
@@ -59,14 +64,15 @@ const DocumentSearch = () => {
     setDebouncedFilters(nextFilters);
   }, [searchParams]);
 
-  const convertWildcardToLike = (pattern) => {
+  const convertWildcardToLike = (/** @type {string} */ pattern) => {
     if (!pattern) return '%';
 
     return wildcardToLike(pattern);
   };
 
 
-  const getSearchTerms = (query) => {
+  const getSearchTerms = (/** @type {string} */ query) => {
+    /** @type {string[]} */
     const terms = [];
     let currentTerm = '';
     let inQuotes = false;
@@ -97,12 +103,13 @@ const DocumentSearch = () => {
     return terms.filter(term => term.length > 0);
   };
 
-  const formatSearchQuery = (query) => {
+  const formatSearchQuery = (/** @type {string} */ query) => {
     return query.trim().replace(/\s+/g, ' ');
   };
 
-  const getContextSnippet = (content, searchTerms) => {
+  const getContextSnippet = (/** @type {string} */ content, /** @type {string[]} */ searchTerms) => {
     const lines = content.split('\n');
+    /** @type {Set<number>} */
     const matchedLines = new Set();
     const contextLines = 2;
     const maxTotalLines = 10;
@@ -125,7 +132,9 @@ const DocumentSearch = () => {
     let sortedLines = Array.from(matchedLines).sort((a, b) => a - b);
     let totalMatchGroups = Math.ceil(maxTotalLines / (2 * contextLines + 1));
     if (sortedLines.length > maxTotalLines) {
+      /** @type {number[][]} */
       let groups = [];
+      /** @type {number[]} */
       let currentGroup = [];
 
       for (let i = 0; i < sortedLines.length; i++) {
@@ -147,7 +156,7 @@ const DocumentSearch = () => {
     sortedLines = sortedLines.slice(0, maxTotalLines);
 
     // Very long lines (minified files, binary-ish text) are clipped around the first match
-    const clipLine = (line) => {
+    const clipLine = (/** @type {string} */ line) => {
       if (line.length <= MAX_SNIPPET_LINE_CHARS) return line;
       const lower = line.toLowerCase();
       const hit = searchTerms
@@ -268,7 +277,7 @@ const DocumentSearch = () => {
         }
 
         const searchTerms = getSearchTerms(debouncedQuery);
-        const processedResults = data.data.search_documents.map(result => {
+        const processedResults = data.data.search_documents.map((/** @type {SearchDocumentRow} */ result) => {
           const { snippet, matchedLineNumbers, totalMatches } = getContextSnippet(result.content ?? '', searchTerms);
 
           return {
@@ -287,7 +296,7 @@ const DocumentSearch = () => {
 
         setSearchResults(processedResults);
       } catch (err) {
-        setError(err.message);
+        setError(err instanceof Error ? err.message : String(err));
         console.error('Search error:', err);
       } finally {
         setLoading(false);
@@ -297,10 +306,11 @@ const DocumentSearch = () => {
     void performSearch();
   }, [debouncedQuery, debouncedFilters]);
 
-  const highlightMatchedText = (text, query) => {
+  const highlightMatchedText = (/** @type {string} */ text, /** @type {string} */ query) => {
     if (!query.trim()) return text;
 
     const searchTerms = getSearchTerms(query);
+    /** @type {import('react').ReactNode[]} */
     const parts = [];
 
     const patterns = searchTerms.map(term => {

@@ -182,6 +182,7 @@ const fetchDashboardStats = async () => {
 // Poll `fn` every `intervalMs` while the tab is visible, never overlapping requests
 // (a slow aggregate must not pile up concurrent copies of itself), and refresh
 // immediately when the tab becomes visible again.
+/** @param {() => Promise<void>} fn @param {number} intervalMs @param {boolean} [enabled] */
 const usePolling = (fn, intervalMs, enabled = true) => {
   useEffect(() => {
     if (!enabled) return undefined;
@@ -345,7 +346,7 @@ const StatsOverview = () => {
       setError(null);
     } catch (err) {
       console.error('Error fetching stats:', err);
-      setError(err.message);
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setIsLoading(false);
     }
@@ -364,7 +365,7 @@ const StatsOverview = () => {
       setEnrichmentError(null);
     } catch (err) {
       console.error('Error fetching enrichment status:', err);
-      setEnrichmentError(err.message);
+      setEnrichmentError(err instanceof Error ? err.message : String(err));
     } finally {
       setIsEnrichmentLoading(false);
     }
@@ -383,7 +384,7 @@ const StatsOverview = () => {
       setFailedWorkflowsError(null);
     } catch (err) {
       console.error('Error fetching failed workflows:', err);
-      setFailedWorkflowsError(err.message);
+      setFailedWorkflowsError(err instanceof Error ? err.message : String(err));
     } finally {
       setIsFailedWorkflowsLoading(false);
     }
@@ -596,7 +597,7 @@ const StatsOverview = () => {
       setTimeSeriesError(null);
     } catch (err) {
       console.error('Error fetching time series data:', err);
-      setTimeSeriesError(err.message);
+      setTimeSeriesError(err instanceof Error ? err.message : String(err));
     } finally {
       setIsTimeSeriesLoading(false);
     }
@@ -615,7 +616,7 @@ const StatsOverview = () => {
       setQueueError(null);
     } catch (err) {
       console.error('Error fetching queue stats:', err);
-      setQueueError(err.message);
+      setQueueError(err instanceof Error ? err.message : String(err));
     } finally {
       setIsQueueLoading(false);
     }

@@ -1,6 +1,6 @@
-// Unit tests for the Chromium/DPAPI table query builders. Run with: node --test (no browser, no network)
+// Unit tests for the Chromium/DPAPI table query builders. Run with: npm test (no browser, no network)
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from 'vitest';
 import {
   andWhere, buildHasuraOrderBy, buildHasuraWhere, cellValue, columnCondition, displayedValues, emptyCondition,
   formatBytea, formatTimestamp, hexPrefixRange, NO_MATCH, paramsFromQuery, queryFromParams, timestampPrefixRange,
@@ -111,7 +111,7 @@ test('buildHasuraWhere: search ORs the columns it can match, filters AND togethe
     ],
   });
   // A number also matches the int column, a year the timestamp, hex the uuid and bytea prefixes
-  const w = buildHasuraWhere(COLS, { globalFilter: '2024', columnFilters: [] });
+  const w = /** @type {{ _or: object[] }} */ (buildHasuraWhere(COLS, { globalFilter: '2024', columnFilters: [] }));
   assert.deepEqual(w._or.map(c => Object.keys(c)[0]), [
     'originating_object_id', 'source', 'times_used', 'last_access_utc', 'plaintext_key_sha1', 'domain_controller',
   ]);

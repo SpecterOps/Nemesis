@@ -10,6 +10,7 @@ import { createContext, useCallback, useContext, useMemo, useState } from 'react
 
 const TriageModeContext = createContext(/** @type {TriageModeContextValue | null} */ (null));
 
+/** @param {{ children: import('react').ReactNode }} props */
 export const TriageModeProvider = ({ children }) => {
   const [isTriageMode, setIsTriageMode] = useState(false);
   // Selected row index per list (e.g. 'files', 'findings') so switching pages doesn't carry

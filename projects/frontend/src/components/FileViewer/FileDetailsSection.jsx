@@ -10,10 +10,15 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 // Times and ownership the file had on its original system (absent when the producer didn't report them)
+/** @typedef {import('./FileViewer.jsx').FileRecord} FileRecord */
+
+/** @param {string | null | undefined} value */
 const formatOriginalTime = (value) => (value ? new Date(value).toLocaleString() : null);
 
-const formatMode = (mode) => (Number.isInteger(mode) ? `0${(mode & 0o7777).toString(8).padStart(3, '0')}` : null);
+/** @param {unknown} mode */
+const formatMode = (mode) => (typeof mode === 'number' && Number.isInteger(mode) ? `0${(mode & 0o7777).toString(8).padStart(3, '0')}` : null);
 
+/** @param {FileRecord | null} fileData */
 const originalSystemRows = (fileData) => {
   const security = fileData?.security_info || {};
   const owner = [security.owner, security.group].filter(Boolean).join(' : ');
@@ -27,6 +32,10 @@ const originalSystemRows = (fileData) => {
   ].filter(([, value]) => value);
 };
 
+/**
+ * @param {{fileData: FileRecord,
+ *   setFileData: import('react').Dispatch<import('react').SetStateAction<FileRecord | null>>}} props
+ */
 const FileDetailsSection = ({ fileData, setFileData }) => {
   const navigate = useNavigate();
   const { isDark } = useTheme();
@@ -174,13 +183,14 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
       const result = await response.json();
       if (result.errors) throw new Error(result.errors[0].message);
 
-      const tags = result.data.file_tags.map(tag => tag.tag_name);
+      const tags = result.data.file_tags.map((/** @type {{tag_name: string}} */ tag) => tag.tag_name);
       setAvailableTags(tags);
     } catch (err) {
       console.error('Failed to fetch available tags:', err);
     }
   };
 
+  /** @param {string} tagName */
   const handleAddTag = async (tagName) => {
     if (!tagName.trim() || fileTags.includes(tagName)) return;
 
@@ -205,12 +215,14 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
     setIsTagDropdownOpen(false);
   };
 
+  /** @param {string} tagToRemove */
   const handleRemoveTag = async (tagToRemove) => {
     const newTags = fileTags.filter(tag => tag !== tagToRemove);
     setFileTags(newTags);
     await updateFileTags(newTags);
   };
 
+  /** @param {string} tagName */
   const createNewTag = async (tagName) => {
     const mutation = {
       query: `
@@ -241,6 +253,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
     return result.data.insert_file_tags_one;
   };
 
+  /** @param {string[]} tags */
   const updateFileTags = async (tags) => {
     // In Hasura, array types often need specific handling
     const mutation = {
@@ -279,10 +292,10 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
       }
 
       // Update parent state
-      setFileData(prevData => ({
+      setFileData(prevData => (prevData ? {
         ...prevData,
         file_tags: tags
-      }));
+      } : prevData));
     } catch (err) {
       console.error('Failed to update file tags:', err);
       // Revert to previous tags on error
@@ -290,6 +303,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
     }
   };
 
+  /** @param {import('monaco-editor').editor.IStandaloneCodeEditor} editor */
   const handleEditorDidMount = (editor) => {
     editorRef.current = editor;
 
@@ -366,14 +380,14 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
       if (result.errors) throw new Error(result.errors[0].message);
 
       // Update local state
-      setFileData(prevData => ({
+      setFileData(prevData => (prevData ? {
         ...prevData,
         files_feedback: {
           ...feedback,
           username,
           timestamp: new Date().toISOString()
         }
-      }));
+      } : prevData));
     } catch (err) {
       console.error('Failed to record feedback:', err);
     }

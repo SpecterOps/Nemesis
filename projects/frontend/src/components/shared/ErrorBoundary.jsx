@@ -15,6 +15,10 @@ class ErrorBoundary extends React.Component {
     return { hasError: true, error };
   }
 
+  /**
+   * @param {Error} error
+   * @param {React.ErrorInfo} errorInfo
+   */
   componentDidCatch(error, errorInfo) {
     console.error('Error caught by boundary:', error, errorInfo);
   }
@@ -43,6 +47,7 @@ class ErrorBoundary extends React.Component {
 }
 
 // Error message component for showing API/data fetch errors
+/** @param {{ error: { message?: string }, onRetry?: () => void }} props */
 export const ErrorMessage = ({ error, onRetry }) => {
   return (
     <div className="bg-red-50 border border-red-200 rounded-lg p-4">

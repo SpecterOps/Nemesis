@@ -128,7 +128,7 @@ const SourceReportPage = () => {
         if (!cancelled) setReport(data);
       } catch (err) {
         console.error('Error fetching report:', err);
-        if (!cancelled) setError(err.message);
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -162,7 +162,7 @@ const SourceReportPage = () => {
       setLlmReport(data);
     } catch (err) {
       console.error('Error generating AI report:', err);
-      setLlmError(err.message);
+      setLlmError(err instanceof Error ? err.message : String(err));
     } finally {
       setLlmLoading(false);
     }
@@ -212,7 +212,7 @@ const SourceReportPage = () => {
       document.body.removeChild(a);
     } catch (err) {
       console.error('Error downloading PDF:', err);
-      alert(`Failed to download PDF: ${err.message}`);
+      alert(`Failed to download PDF: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 

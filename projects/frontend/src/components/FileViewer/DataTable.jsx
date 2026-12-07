@@ -165,6 +165,7 @@ const usePopoverClose = (open, close) => {
  *   onFilter: (value: string) => void, onClose: () => void}} props
  */
 const SummaryPanel = ({ column, summary, error, scope, onFilter, onClose }) => {
+  /** @param {number} n */
   const fmt = (n) => (Number.isInteger(n) ? n.toLocaleString() : n.toLocaleString(undefined, { maximumFractionDigits: 4 }));
   const topBase = summary?.topBase ?? summary?.rows;
   return (
@@ -236,6 +237,7 @@ const Pager = ({ page, pageSize, totalRows, onPageChange, pageSizes, onPageSizeC
   const pages = Math.max(1, Math.ceil(totalRows / pageSize));
   const current = Math.min(Math.max(1, page), pages);
   const [draft, setDraft] = useState(/** @type {string | null} */ (null));
+  /** @param {number} p */
   const go = (p) => onPageChange(Math.min(Math.max(1, p), pages));
   const first = (current - 1) * pageSize + 1;
   const last = Math.min(current * pageSize, totalRows);
@@ -345,7 +347,7 @@ const CellTooltip = ({ tip }) => {
  * - `pagination` (manual mode): page controls below the table over `manual.totalRows`; the owner loads the page.
  * @param {{columns: string[], rows: unknown[][], emptyMessage?: string, stickyHeader?: boolean,
  *   uppercaseHeaders?: boolean, label?: string, toolbar?: boolean, note?: string, className?: string,
- *   toolbarExtra?: any, defaultHidden?: number[], rowClassName?: (rowId: string) => string,
+ *   toolbarExtra?: import('react').ReactNode, defaultHidden?: number[], rowClassName?: (rowId: string) => string,
  *   onRowClick?: (rowId: string) => void,
  *   manual?: {totalRows: number, loading?: boolean,
  *     onQueryChange: (q: TableQuery) => void,
@@ -415,8 +417,9 @@ const DataTable = ({
     minSize: MIN_COLUMN_WIDTH,
     maxSize: MAX_COLUMN_WIDTH,
     sortUndefined: /** @type {'last'} */ ('last'),
-    sortFn: (a, b, id) => compareCells(a.getValue(id), b.getValue(id)),
-    filterFn: (row, id, value) => matchesFilter(row.original[Number(id)], parseFilter(value)),
+    sortFn: (/** @type {{getValue(id: string): unknown}} */ a, /** @type {{getValue(id: string): unknown}} */ b, /** @type {string} */ id) =>
+      compareCells(a.getValue(id), b.getValue(id)),
+    filterFn: (/** @type {{original: unknown[]}} */ row, /** @type {string} */ id, /** @type {string} */ value) => matchesFilter(row.original[Number(id)], parseFilter(value)),
   })), [columns, autoWidths, initialWidths]);
 
   const table = useTable({
@@ -496,12 +499,13 @@ const DataTable = ({
     return () => clearTimeout(t);
   }, [copied]);
 
-  const select = useCallback((rowId, c) => { setActive({ rowId, c }); setCopied(false); }, []);
+  const select = useCallback((/** @type {string} */ rowId, /** @type {number} */ c) => { setActive({ rowId, c }); setCopied(false); }, []);
   // copyText reports failure as false, never rejects
-  const copy = useCallback((value) => {
+  const copy = useCallback((/** @type {unknown} */ value) => {
     void copyText(cellCopyText(value)).then((ok) => { if (ok) setCopied(true); });
   }, []);
 
+  /** @param {number} colIndex @param {string} value */
   const setColumnFilter = (colIndex, value) => {
     const id = String(colIndex);
     setColumnFilters(prev => {
@@ -510,6 +514,7 @@ const DataTable = ({
     });
     setVisibleCount(ROWS_PER_PAGE);
   };
+  /** @param {number} colIndex */
   const filterValue = (colIndex) => columnFilters.find(f => f.id === String(colIndex))?.value ?? '';
   const activeFilterCount = columnFilters.filter(f => f.value).length;
 
@@ -520,8 +525,10 @@ const DataTable = ({
     setTip(null);
   }, []);
   useEffect(() => () => clearTimeout(tipTimer.current), []);
+  /** @param {import('react').MouseEvent<HTMLTableSectionElement>} e */
   const onBodyMouseOver = (e) => {
-    const td = /** @type {HTMLElement | null} */ (e.target.closest?.('td[data-col]'));
+    // Events on text nodes don't reach here: the target is an element
+    const td = /** @type {HTMLElement | null} */ (/** @type {Element} */ (e.target).closest?.('td[data-col]'));
     if (td === tipCell.current) return;
     hideTip();
     if (!td) return;
@@ -536,6 +543,7 @@ const DataTable = ({
     }, TOOLTIP_DELAY_MS);
   };
 
+  /** @param {import('react').KeyboardEvent} e */
   const onKeyDown = (e) => {
     if (e.key === 'Escape' && active) {
       setActive(null);

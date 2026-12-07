@@ -7,6 +7,6 @@ export const defaultExpiry = (now = new Date()) => {
   const month = now.getMonth() + 3;
   const lastDay = new Date(now.getFullYear(), month + 1, 0).getDate();
   const d = new Date(now.getFullYear(), month, Math.min(now.getDate(), lastDay));
-  const pad = (n) => String(n).padStart(2, '0');
+  const pad = (/** @type {number} */ n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };

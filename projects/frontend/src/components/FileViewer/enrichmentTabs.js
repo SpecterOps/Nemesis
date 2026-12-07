@@ -26,6 +26,7 @@ export const createEnrichmentTabs = (enrichments) => {
 };
 
 /** The enrichment_id in an enrichment tab id, or null for any other tab. */
+/** @param {unknown} tabId */
 export const enrichmentIdFromTab = (tabId) => {
   if (typeof tabId !== 'string' || !tabId.startsWith('enrichment-')) return null;
   const id = tabId.slice('enrichment-'.length);

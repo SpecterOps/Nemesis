@@ -2,6 +2,10 @@ import { useState } from 'react';
 import Dialog from '../ui/dialog';
 import { DECOMPILER_OPTIONS_KEY, PREFERRED_DECOMPILER_KEY, initialOptions } from './decompilation.js';
 
+/**
+ * @param {string} key
+ * @returns {unknown}
+ */
 const readJson = (key) => {
   try {
     return JSON.parse(window.localStorage.getItem(key) || 'null');
@@ -10,6 +14,10 @@ const readJson = (key) => {
   }
 };
 
+/**
+ * @param {string} key
+ * @param {unknown} value
+ */
 const store = (key, value) => {
   try {
     window.localStorage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value));
@@ -18,7 +26,12 @@ const store = (key, value) => {
   }
 };
 
-const rememberedOptions = (name) => readJson(`${DECOMPILER_OPTIONS_KEY}.${name}`);
+/**
+ * Written by store() above as {option: value}; a hand-edited value that isn't an object just matches no option
+ * @param {string} name
+ */
+const rememberedOptions = (name) =>
+  /** @type {Record<string, string> | null} */ (readJson(`${DECOMPILER_OPTIONS_KEY}.${name}`));
 
 const selectClass =
   'w-full text-sm py-1.5 px-2 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary text-gray-900 dark:text-gray-100';
@@ -43,12 +56,14 @@ const DecompileDialog = ({ open, onClose, fileName, format, decompilers, initial
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(/** @type {string | null} */ (null));
 
+  /** @param {string} name */
   const choose = (name) => {
     setSelected(name);
     setOptions(initialOptions(decompilers.find((d) => d.name === name), rememberedOptions(name)));
     setError(null);
   };
 
+  /** @param {import('react').FormEvent<HTMLFormElement>} event */
   const submit = async (event) => {
     event.preventDefault();
     if (!info?.available || submitting) return;
@@ -63,7 +78,7 @@ const DecompileDialog = ({ open, onClose, fileName, format, decompilers, initial
   };
 
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!next && !submitting) onClose(); }}>
+    <Dialog open={open} onOpenChange={(/** @type {boolean} */ next) => { if (!next && !submitting) onClose(); }}>
       <form onSubmit={(event) => void submit(event)} aria-labelledby="decompile-dialog-title" className="space-y-4 text-gray-900 dark:text-gray-100">
         <div>
           <h2 id="decompile-dialog-title" className="text-lg font-semibold">Decompile</h2>

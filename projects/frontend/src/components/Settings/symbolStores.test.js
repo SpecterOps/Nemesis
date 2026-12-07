@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import { LIST_STORES, checkUrl, insertObject, storeHost, validateStore } from './symbolStores.js';
 
 test('checkUrl accepts http(s) store URLs and drops a trailing slash', () => {

@@ -10,6 +10,7 @@ import Tooltip from '@/components/shared/Tooltip';
  *   status: string | null, runtime_seconds: number | null, start_time: string | null}} WorkflowRow
  */
 
+/** @param {{objectId: string}} props */
 const EnrichmentStatusSection = ({ objectId }) => {
   const [workflowData, setWorkflowData] = useState(/** @type {WorkflowRow[] | null} */ (null));
   const [loading, setLoading] = useState(true);
@@ -53,7 +54,7 @@ const EnrichmentStatusSection = ({ objectId }) => {
 
         setWorkflowData(result.data.workflows);
       } catch (err) {
-        setError(err.message);
+        setError(err instanceof Error ? err.message : String(err));
       } finally {
         setLoading(false);
       }
@@ -65,6 +66,7 @@ const EnrichmentStatusSection = ({ objectId }) => {
   }, [objectId]);
 
   // Format the enrichment name to be more readable
+  /** @param {string} name */
   const formatEnrichmentName = (name) => {
     return name
       .replace(/_/g, ' ')
@@ -75,9 +77,11 @@ const EnrichmentStatusSection = ({ objectId }) => {
 
   // Workflow statuses are stored uppercase in the DB (SCHEDULED, RUNNING, COMPLETED, FAILED, TIMEOUT);
   // normalize so comparisons don't depend on casing.
+  /** @param {unknown} status */
   const normalizeStatus = (status) => (typeof status === 'string' ? status.toLowerCase() : '');
 
   // Human-readable status label, e.g. "COMPLETED" -> "Completed"
+  /** @param {string | null} status */
   const formatStatusLabel = (status) => {
     const normalized = normalizeStatus(status);
     if (!normalized) return 'Unknown';
@@ -85,6 +89,7 @@ const EnrichmentStatusSection = ({ objectId }) => {
   };
 
   // Get status color based on workflow status
+  /** @param {string | null} status */
   const getStatusColor = (status) => {
     switch (normalizeStatus(status)) {
       case 'completed':
@@ -101,6 +106,7 @@ const EnrichmentStatusSection = ({ objectId }) => {
   };
 
   // Get status icon based on workflow status
+  /** @param {string | null} status */
   const getStatusIcon = (status) => {
     switch (normalizeStatus(status)) {
       case 'completed':
@@ -117,6 +123,7 @@ const EnrichmentStatusSection = ({ objectId }) => {
   };
 
   // Format runtime duration
+  /** @param {number | null} seconds */
   const formatRuntime = (seconds) => {
     if (!seconds && seconds !== 0) return 'N/A';
 
@@ -130,12 +137,14 @@ const EnrichmentStatusSection = ({ objectId }) => {
   };
 
   // Format date
+  /** @param {string | null} dateString */
   const formatDate = (dateString) => {
     if (!dateString) return 'N/A';
     return new Date(dateString).toLocaleString();
   };
 
   // Extract error details for tooltips with improved formatting
+  /** @param {string} errorString */
   const parseErrorMessage = (errorString) => {
     // Split on the first colon only; the error message itself may contain colons.
     // (String.split's limit truncates the result rather than splitting once.)

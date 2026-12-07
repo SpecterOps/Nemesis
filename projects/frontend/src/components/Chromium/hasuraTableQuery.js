@@ -18,6 +18,7 @@ import { parseFilter } from '../FileViewer/tableModel.js';
  * @typedef {{field: string, label: string, type?: ColumnType, urlParam?: string}} QueryColumn
  * Column of a server-paged table; `urlParam` names its filter in the page URL (default: the field).
  */
+/** A row of a Hasura table, keyed by field. @typedef {Record<string, HasuraScalar>} HasuraRow */
 /** @typedef {import('../FileViewer/tableModel').SortRule} SortRule */
 /** @typedef {import('../FileViewer/tableModel').ColumnFilter} ColumnFilter */
 /** @typedef {{sorting: SortRule[], globalFilter: string, columnFilters: ColumnFilter[]}} TableQuery */
@@ -29,6 +30,7 @@ const HEX_RE = /^[0-9a-f]*$/i;
 const INT_RE = /^-?\d+$/;
 const TIMESTAMP_PREFIX_RE = /^(\d{4})(?:-(\d{2})(?:-(\d{2})(?:[ T](\d{2})(?::(\d{2})(?::(\d{2}))?)?)?)?)?$/;
 
+/** @param {number} n */
 const pad2 = (n) => String(n).padStart(2, '0');
 
 /**
@@ -151,6 +153,7 @@ export const columnCondition = (column, filter) => {
     }
     case 'bool': {
       const t = text.trim().toLowerCase();
+      /** @param {string[]} words */
       const matches = (words) => (f.exact ? words[0] === t : t !== '' && words.some(w => w.startsWith(t)));
       const isTrue = matches(BOOL_WORDS.true);
       const isFalse = matches(BOOL_WORDS.false);
@@ -183,6 +186,7 @@ export const columnCondition = (column, filter) => {
   }
 };
 
+/** @type {Partial<Record<ColumnType, string>>} */
 const TYPE_HINTS = {
   int: 'a whole number',
   bool: 'Yes or No',
@@ -201,7 +205,7 @@ const TYPE_HINTS = {
 export const unmatchableFilters = (columns, columnFilters) => (columnFilters ?? [])
   .map(({ id, value }) => ({ column: columns[Number(id)], value }))
   .filter(({ column, value }) => column && columnCondition(column, value) === NO_MATCH)
-  .map(({ column }) => `${column.label} needs ${TYPE_HINTS[column.type] ?? 'a different value'}`);
+  .map(({ column }) => `${column.label} needs ${(column.type && TYPE_HINTS[column.type]) ?? 'a different value'}`);
 
 /**
  * Hasura `where` for a table query: the search (any column matches) AND every column filter.
@@ -212,9 +216,11 @@ export const unmatchableFilters = (columns, columnFilters) => (columnFilters ?? 
  */
 export const buildHasuraWhere = (columns, { globalFilter, columnFilters }, keyField = 'id') => {
   const none = { [keyField]: { _is_null: true } };
+  /** @type {object[]} */
   const conditions = [];
   if (parseFilter(globalFilter)) {
-    const any = columns.map(c => columnCondition(c, globalFilter)).filter(c => c && c !== NO_MATCH);
+    const any = columns.map(c => columnCondition(c, globalFilter))
+      .filter(/** @returns {c is object} */ (c) => c !== null && c !== NO_MATCH);
     if (!any.length) return none;
     conditions.push(any.length === 1 ? any[0] : { _or: any });
   }
@@ -250,6 +256,7 @@ export const buildHasuraOrderBy = (columns, sorting, defaultSort, keyField = 'id
 // ---- URL parameters ----
 
 /** Old links used * as a wildcard; a leading/trailing one means "contains", which is now the default. */
+/** @param {string} value */
 const fromLegacyPattern = (value) => value.replace(/^\*+|\*+$/g, '');
 
 /**
@@ -262,6 +269,7 @@ const fromLegacyPattern = (value) => value.replace(/^\*+|\*+$/g, '');
  * @returns {TableQuery}
  */
 export const queryFromParams = (params, columns, defaultSort) => {
+  /** @type {ColumnFilter[]} */
   const columnFilters = [];
   columns.forEach((c, i) => {
     const v = params.get(c.urlParam ?? c.field);
@@ -269,6 +277,7 @@ export const queryFromParams = (params, columns, defaultSort) => {
   });
   const fields = (params.get('sort_column') ?? '').split(',').filter(Boolean);
   const dirs = (params.get('sort_direction') ?? '').split(',');
+  /** @type {SortRule[]} */
   const sorting = [];
   fields.forEach((field, n) => {
     const i = columns.findIndex(c => c.field === field);
@@ -339,6 +348,7 @@ export const andWhere = (where, extra) => {
  * @returns {string[]} distinct displayed values
  */
 export const displayedValues = (column, rawValues) => {
+  /** @type {Set<string>} */
   const out = new Set();
   for (const raw of rawValues) {
     const v = cellValue(column, raw);

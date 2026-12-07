@@ -10,9 +10,14 @@ import { clearSession, getToken } from './session.js';
 /** Paths that answer 401 for a wrong password or code, not for an expired session. */
 const SIGN_IN_PATHS = ['/api/auth/login', '/api/auth/sso/token', '/api/auth/config'];
 
-/** The path of a request to this origin, or null for another origin (which never gets the token). */
+/**
+ * The path of a request to this origin, or null for another origin (which never gets the token).
+ * @param {RequestInfo | URL} input
+ * @param {string | undefined} [origin]
+ * @returns {string | null}
+ */
 export function sameOriginPath(input, origin = globalThis.location?.origin) {
-  const url = typeof input === 'string' ? input : input?.url ?? String(input);
+  const url = typeof input === 'string' ? input : 'url' in input ? input.url : String(input);
   if (url.startsWith('/') && !url.startsWith('//')) return url.split(/[?#]/)[0];
   if (!origin) return null;
   try {
@@ -23,7 +28,14 @@ export function sameOriginPath(input, origin = globalThis.location?.origin) {
   }
 }
 
-/** The headers of a request with the session token and the active project added (same-origin requests only). */
+/**
+ * The headers of a request with the session token and the active project added (same-origin requests only).
+ * @param {RequestInfo | URL} input
+ * @param {HeadersInit | undefined} headers
+ * @param {string | null} token
+ * @param {string | undefined} origin
+ * @param {string} [project]
+ */
 export function withAuthorization(input, headers, token, origin, project = '') {
   const inherited = typeof input === 'object' && input !== null && 'headers' in input ? input.headers : undefined;
   const result = new Headers(headers ?? inherited ?? undefined);
@@ -57,13 +69,17 @@ export async function apiFetch(input, init = {}) {
   return response;
 }
 
-/** The detail of a web-api error response (FastAPI's `detail`), or a fallback naming the status. */
+/**
+ * The detail of a web-api error response (FastAPI's `detail`), or a fallback naming the status.
+ * @param {Response} response
+ * @returns {Promise<string>}
+ */
 export async function errorDetail(response) {
   try {
     const body = await response.clone().json();
     if (typeof body?.detail === 'string') return body.detail;
     if (Array.isArray(body?.detail) && body.detail.length) {
-      return body.detail.map((d) => `${(d.loc ?? []).slice(1).join('.')}: ${d.msg}`).join('; ');
+      return body.detail.map((/** @type {{ loc?: unknown[], msg?: string }} */ d) => `${(d.loc ?? []).slice(1).join('.')}: ${d.msg}`).join('; ');
     }
   } catch {
     // Not JSON
@@ -100,7 +116,10 @@ export async function fetchObjectUrl(url, { signal } = {}) {
   return URL.createObjectURL(await response.blob());
 }
 
-/** The file name a response suggests (Content-Disposition), or null. */
+/**
+ * The file name a response suggests (Content-Disposition), or null.
+ * @param {Response} response
+ */
 export function suggestedFilename(response) {
   const header = response.headers.get('Content-Disposition') || '';
   const encoded = /filename\*=(?:UTF-8'')?([^;]+)/i.exec(header);

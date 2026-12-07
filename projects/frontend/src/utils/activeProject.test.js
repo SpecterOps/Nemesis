@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { describe, it } from 'vitest';
 
 import { currentProject, getActiveProject, onActiveProjectChange, projectPrompt, setActiveProject, whenActiveProjectKnown } from './activeProject.js';
 import { clearSession, setSession } from './session.js';
 
-const open = (name) => ({ name, archived: false });
-const archived = (name) => ({ name, archived: true });
+const open = (/** @type {string} */ name) => ({ name, archived: false });
+const archived = (/** @type {string} */ name) => ({ name, archived: true });
 
 describe('currentProject', () => {
   it('is none while the projects load, or when there are none', () => {
@@ -41,6 +41,7 @@ describe('projectPrompt', () => {
 
 describe('setActiveProject', () => {
   it('tells listeners about a change, once', () => {
+    /** @type {string[]} */
     const seen = [];
     const stop = onActiveProjectChange((p) => seen.push(p));
     setActiveProject('alpha');
@@ -59,6 +60,7 @@ describe('sign-out', () => {
     setActiveProject('alpha');
     assert.equal(await whenActiveProjectKnown(), 'alpha');
 
+    /** @type {string[]} */
     const seen = [];
     const stop = onActiveProjectChange((p) => seen.push(p));
     clearSession();

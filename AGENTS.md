@@ -84,6 +84,10 @@ TOML files are formatted and linted with [tombi](https://github.com/tombi-toml/t
 
 Warnings fail like errors: ESLint runs with `--max-warnings=0` and each project's ty config sets `error-on-warning`, so fix them rather than commit or push past them. `uvx prek run --all-files` runs the pre-commit hooks over the repo, as CI does (`.github/workflows/prek.yml`, which also runs ty and leaves ESLint and tsc to `frontend-lint.yml`); add `--hook-stage pre-push` for the type checks. Keep its ruff and tombi revs in step with `tools/lint.sh`.
 
+### Frontend Tests & Types
+
+`projects/frontend` tests run with Vitest: `npm test`. Put a test next to its module as `*.test.js`; a component test is a `*.test.jsx` whose first line is `// @vitest-environment jsdom`, renders with Testing Library and stubs the API with `vi.mock('@/utils/api', …)` (see `FileViewer/FileViewer.test.jsx`). `npm run typecheck` runs tsc in full `strict` mode over `src`: give functions and props JSDoc types (`unknown` and narrowing for unchecked data, `any` only with a comment saying why), and for a library without its own types install its `@types/` package rather than declaring it by hand.
+
 ### Versioning & Releases
 
 Nemesis has one SemVer version, in the repo-root `VERSION` file; `tools/version.py` writes it into every manifest (never edit those versions by hand). **Read [.agents/versioning.md](./.agents/versioning.md) before recording a change in `CHANGELOG.md`**: it says what is a major, minor or patch change (API, GraphQL and schema, CLI, settings, deployment) and how the changelog headings choose the release bump.

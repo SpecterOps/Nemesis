@@ -14,11 +14,13 @@ const StorageWarningBanner = () => {
   const [dismissed, setDismissed] = useState(isStorageWarningDismissed);
   const [snoozedUntil, setSnoozedUntil] = useState(getStorageWarningSnoozeUntil);
 
+  /** @param {boolean} permanent */
   const dismiss = (permanent) => {
     saveStorageWarningDismissal(permanent);
     setDismissed(true);
   };
 
+  /** @param {number} durationMs */
   const snooze = (durationMs) => {
     setModel(null);
     setSnoozedUntil(snoozeStorageWarning(durationMs));
@@ -34,6 +36,7 @@ const StorageWarningBanner = () => {
   }, [snoozedUntil]);
 
   useEffect(() => {
+    /** @param {StorageEvent} event */
     const syncPreferences = (event) => {
       if (event.key !== null && !event.key?.startsWith('nemesis.storageWarning.')) return;
       const nextDismissed = isStorageWarningDismissed();
@@ -49,7 +52,9 @@ const StorageWarningBanner = () => {
   useEffect(() => {
     if (dismissed || snoozedUntil > Date.now()) return undefined;
     let mounted = true;
+    /** @type {number | undefined} */
     let timeoutId;
+    /** @type {AbortController | undefined} */
     let activeController;
 
     const poll = async () => {

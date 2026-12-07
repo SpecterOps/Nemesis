@@ -1,5 +1,6 @@
 import { AlertTriangle } from 'lucide-react';
 
+/** @param {{ title: import('react').ReactNode, children?: import('react').ReactNode, variant?: 'error' | 'info' }} props */
 const Alert = ({ title, children, variant = "error" }) => (
   <div className={`p-4 rounded-lg flex items-center space-x-2 ${variant === "error"
     ? "bg-red-50 dark:bg-red-900/20"

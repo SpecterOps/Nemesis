@@ -22,9 +22,11 @@ const TokenList = ({ path, projects }) => {
   const action = useAction();
   const confirm = useConfirm();
 
+  /** @param {import('react').FormEvent} e */
   const create = async (e) => {
     e.preventDefault();
     const ok = await action.run(async () => {
+      /** @type {{ name: string, projects?: string[], expires_at?: string }} */
       const body = { name: name.trim() };
       if (limit.length) body.projects = limit;
       // The end of the chosen day, in this browser's time zone
@@ -39,6 +41,7 @@ const TokenList = ({ path, projects }) => {
     }
   };
 
+  /** @param {{ id: string | number, name: string }} token */
   const revoke = async (token) => {
     const sure = await confirm.ask({
       title: `Revoke ${token.name}?`,

@@ -36,6 +36,7 @@ const readStored = (key) => {
 };
 
 // Rendered only for a signed-in user (see App.jsx)
+/** @param {{ children: import('react').ReactNode }} props */
 export const UserProvider = ({ children }) => {
   const { user } = useAuth();
   const username = user?.username ?? '';

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import { buildQueueRows } from './queueRows.js';
 
+/** @param {Record<string, unknown>} extra */
 const q = (extra) => ({ total_messages: 0, ready_messages: 0, processing_messages: 0, consumers: 1, queue_exists: true, state: 'running', ...extra });
 
 test('every reported topic is listed, known ones first in a fixed order', () => {

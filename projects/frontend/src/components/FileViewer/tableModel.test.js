@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import test from 'node:test';
+import { test } from 'vitest';
 import initSqlJs from 'sql.js';
 import {
   compareCells, matchesFilter, parseFilter, quoteIdent, sqlOrderBy, sqlSummaryQueries, sqlWhere, summarizeColumn,
@@ -65,6 +65,11 @@ const loadDb = async () => {
   return { db, rows, columns: ['host', 'n', 'blob', 'we"ird'] };
 };
 
+/**
+ * @param {import('sql.js').Database} db
+ * @param {string} sql
+ * @param {string[]} [params]
+ */
 const query = (db, sql, params) => {
   const res = db.exec(sql, params);
   return res[0]?.values ?? [];

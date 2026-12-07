@@ -28,6 +28,7 @@ import { ssoOutcome } from '@/utils/ssoOutcome';
 
 const AuthContext = createContext(/** @type {AuthContextValue | null} */ (null));
 
+/** @param {{ children: import('react').ReactNode }} props */
 export const AuthProvider = ({ children }) => {
   // 'loading' until the first answer from the server; then 'signedIn' or 'signedOut'
   const [status, setStatus] = useState(/** @type {AuthStatus} */ ('loading'));
@@ -82,7 +83,7 @@ export const AuthProvider = ({ children }) => {
           try {
             setSession(await apiJson('/api/auth/sso/token', { method: 'POST' }));
           } catch (e) {
-            if (!cancelled) setError(e.message);
+            if (!cancelled) setError(e instanceof Error ? e.message : String(e));
           }
         }
       }

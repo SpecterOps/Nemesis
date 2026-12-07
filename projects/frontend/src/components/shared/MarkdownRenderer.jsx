@@ -5,7 +5,10 @@ import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism-async-lig
 import oneLight from 'react-syntax-highlighter/dist/esm/styles/prism/one-light';
 import remarkGfm from 'remark-gfm';
 
+/** @import { Components } from 'react-markdown' */
+
 // Custom light theme with darker background
+/** @type {Record<string, React.CSSProperties>} */
 const customLightTheme = {
   ...oneLight,
   'code[class*="language-"]': {
@@ -22,6 +25,7 @@ const customLightTheme = {
   },
 };
 
+/** @type {Record<string, React.CSSProperties>} */
 const customDarkTheme = {
   'code[class*="language-"]': {
     color: '#c5c8c6',
@@ -115,6 +119,11 @@ const customDarkTheme = {
 };
 
 // react-markdown passes the hast `node` to every custom renderer; keep it off DOM elements
+/**
+ * @template {{ node?: unknown }} P
+ * @param {P} props
+ * @returns {Omit<P, 'node'>}
+ */
 const omitNode = (props) => {
   const rest = { ...props };
   delete rest.node;
@@ -123,6 +132,7 @@ const omitNode = (props) => {
 
 // Renderers live at module level: an object built in render would give react-markdown new component types each
 // time, remounting the whole rendered document
+/** @type {Components} */
 const markdownComponents = {
   // Headings
   h1: (props) => (
@@ -198,6 +208,8 @@ const markdownComponents = {
     const isDarkMode = document.documentElement.classList.contains('dark');
     const match = /language-(\w+)/.exec(className || '');
     const language = match ? match[1] : 'text';
+    // With no rehype plugins a code element's only child is its text
+    const text = /** @type {string} */ (children);
 
     // react-markdown v10 has no `inline` prop: fenced blocks with a language get a className
     return className ? (
@@ -211,9 +223,11 @@ const markdownComponents = {
           background: isDarkMode ? 'rgb(55, 65, 81)' // equivalent to dark:bg-gray-700
             : 'rgb(249, 250, 251)' // equivalent to bg-gray-50
         }}
-        {...omitNode(props)}
+        // Markdown code blocks carry no inline style, so the spread never replaces the theme; widen it so its
+        // HTML `style` type doesn't clash with the highlighter's theme-map `style`
+        {.../** @type {Record<string, unknown>} */ (omitNode(props))}
       >
-        {String(children).replace(/\n$/, '')}
+        {String(text).replace(/\n$/, '')}
       </SyntaxHighlighter>
     ) : (
       <span className="inline-flex items-center">
@@ -235,6 +249,7 @@ const markdownComponents = {
   ),
 };
 
+/** @param {{ content: string | null | undefined }} props */
 const MarkdownRenderer = ({ content }) => (
   <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
     {content}

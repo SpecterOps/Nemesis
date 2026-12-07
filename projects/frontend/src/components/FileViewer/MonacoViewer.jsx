@@ -20,7 +20,7 @@ const LoadingComponent = () => (
  * truncated content, "load full file" on the right.
  * @param {{content: string, language: string, onLanguageChange: (lang: string) => void, showLanguageSelect?: boolean,
  *   isTruncated?: boolean, onShowFullContent?: (() => void) | null, isLoadingFullContent?: boolean,
- *   statusItems?: any}} props
+ *   statusItems?: import('react').ReactNode}} props
  */
 const MonacoContentViewer = ({
   content, language, onLanguageChange, showLanguageSelect = true, isTruncated = false, onShowFullContent = null,

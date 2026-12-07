@@ -21,7 +21,7 @@ export function fileViewerKeyAction(event, {
   if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || dialogOpen) {
     return null;
   }
-  const target = /** @type {any} */ (event.target);
+  const target = /** @type {import('../../hooks/pagedList.js').TargetLike | null} */ (event.target);
   if (isEditableTarget(target) || isEditableTarget(activeElement)) return null;
 
   if (event.key === 'ArrowLeft') {
@@ -50,7 +50,7 @@ export function fileViewerKeyAction(event, {
 export function clickedTabBack(event, { activeElement = null, keyboardFocused = null, dialogOpen = false } = {}) {
   if (event.key !== 'ArrowLeft' || event.defaultPrevented || event.isComposing || dialogOpen) return false;
   if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
-  const el = /** @type {any} */ (activeElement);
+  const el = activeElement;
   return !!(el && typeof el.closest === 'function' && el.closest('[role="tab"]') && el !== keyboardFocused);
 }
 

@@ -9,6 +9,8 @@ const KINDS = [
   { value: 'mcp_oauth', label: 'Users approve access at the server (OAuth)' },
   { value: 'static_bearer', label: 'Users paste a token of theirs' },
 ];
+/** @typedef {import('./Connections').Connector} Connector */
+
 const EMPTY = { name: '', kind: 'mcp_oauth', url: '', description: '', client_id: '', client_secret: '', issuer: '' };
 
 // Connectors: MCP servers the chatbot can use as the user who is asking (each user connects in Settings > Connections)
@@ -17,11 +19,14 @@ const ConnectorsTab = () => {
   const [form, setForm] = useState(EMPTY);
   const action = useAction();
   const confirm = useConfirm();
-  const set = (field) => (e) => setForm((f) => ({ ...f, [field]: e.target.value }));
+  /** @param {keyof typeof EMPTY} field */
+  const set = (field) => (/** @type {import('react').ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>} */ e) => setForm((f) => ({ ...f, [field]: e.target.value }));
   const oauth = form.kind === 'mcp_oauth';
 
+  /** @param {import('react').FormEvent} e */
   const create = async (e) => {
     e.preventDefault();
+    /** @type {{ name: string, kind: string, url: string, description: string, client_id?: string, issuer?: string, client_secret?: string }} */
     const body = { name: form.name, kind: form.kind, url: form.url.trim(), description: form.description };
     if (oauth && form.client_id) {
       body.client_id = form.client_id;
@@ -35,12 +40,18 @@ const ConnectorsTab = () => {
     }
   };
 
+  /**
+   * @param {Connector} connector
+   * @param {'PATCH' | 'DELETE'} method
+   * @param {object} [body]
+   */
   const change = (connector, method, body) =>
     action.run(async () => {
       await apiJson(`/api/connectors/${connector.id}`, { method, body });
       await connectors.reload();
     });
 
+  /** @param {Connector} connector */
   const remove = async (connector) => {
     const sure = await confirm.ask({
       title: `Delete ${connector.name}?`,

@@ -20,6 +20,7 @@ const Chromium = () => {
   const ActiveComponent = tabs.find(tab => tab.id === activeTab)?.component;
 
   // Clear actions when switching away from tabs that provide them
+  /** @param {string} tabId */
   const handleTabChange = (tabId) => {
     if (tabId !== activeTab && ['history', 'downloads', 'logins', 'cookies', 'stateKeys'].includes(activeTab)) {
       setTabActions(null);

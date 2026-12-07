@@ -7,8 +7,10 @@ import { apiJson } from '@/utils/api';
 
 import { Button, ErrorNote, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
 
+/** @param {string} name */
 const projectPath = (name) => `/api/projects/${encodeURIComponent(name)}`;
 
+/** @param {{ project: string, onChange: () => Promise<void> }} props */
 const Members = ({ project, onChange }) => {
   const members = useRows(`${projectPath(project)}/members`);
   const people = useRows('/api/people');
@@ -20,12 +22,13 @@ const Members = ({ project, onChange }) => {
   const candidates = people.rows.filter((p) => !memberIds.has(p.id) && !p.all_projects && !p.disabled);
   const everywhere = people.rows.filter((p) => p.all_projects && !p.disabled);
 
+  /** @param {'PUT' | 'DELETE'} method @param {string} userId */
   const change = (method, userId) =>
     action.run(async () => {
       await apiJson(`${projectPath(project)}/members/${userId}`, { method });
       setAdding('');
       await members.reload();
-      onChange();
+      void onChange();
     });
 
   return (
@@ -82,6 +85,7 @@ const ProjectsTab = () => {
     await Promise.all([projects.reload(), reloadProjects()]);
   };
 
+  /** @param {import('react').FormEvent} e */
   const create = async (e) => {
     e.preventDefault();
     const ok = await action.run(async () => {
@@ -94,12 +98,14 @@ const ProjectsTab = () => {
     }
   };
 
+  /** @param {string} project @param {{ archived: boolean }} body */
   const update = (project, body) =>
     action.run(async () => {
       await apiJson(projectPath(project), { method: 'PATCH', body });
       await reload();
     });
 
+  /** @param {string} project */
   const remove = async (project) => {
     const sure = await confirm.ask({
       title: `Delete ${project}?`,

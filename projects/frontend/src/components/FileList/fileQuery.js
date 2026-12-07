@@ -10,8 +10,15 @@ export const FILE_SORT_COLUMNS = ['agent_id', 'source', 'size', 'timestamp', 'ma
 // paths), % and _ are escaped so they match literally.
 export const wildcardToIlike = wildcardToLike;
 
+/** @typedef {import('../../hooks/pagedList.js').BoolExp} BoolExp */
+
+/**
+ * @param {{ fileType?: string, source?: string, path?: string, objectId?: string, tag?: string, viewState?: string,
+ *   onlyWithFindings?: boolean, username?: string | null }} filters
+ * @returns {BoolExp}
+ */
 export const buildFilesWhere = ({ fileType, source, path, objectId, tag, viewState, onlyWithFindings, username }) => {
-  /** @type {object[]} Hasura bool_exp conditions, ANDed together */
+  /** @type {BoolExp[]} Hasura bool_exp conditions, ANDed together */
   const and = [
     // Top-level files, plus extracted children that have a nesting level
     {
@@ -54,7 +61,11 @@ export const buildFilesWhere = ({ fileType, source, path, objectId, tag, viewSta
   return and.length === 1 ? and[0] : { _and: and };
 };
 
-// Order-by list for a sort column; always ends with object_id so paging is stable
+/**
+ * Order-by list for a sort column; always ends with object_id so paging is stable
+ * @param {string | null | undefined} column
+ * @param {string | null | undefined} direction
+ */
 export const buildFilesOrderBy = (column, direction) => {
   const dir = direction === 'asc' ? 'asc' : 'desc';
   const tie = { object_id: dir };

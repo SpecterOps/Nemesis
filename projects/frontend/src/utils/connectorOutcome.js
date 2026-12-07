@@ -1,6 +1,7 @@
 // How connecting to a connector reports back: web-api sends the browser to /settings/connections with the outcome in the URL
 // fragment, either `#connector=<name>` or `#connector_error=<reason>`.
 
+/** @type {Record<string, string>} */
 const MESSAGES = {
   expired: 'Connecting took too long or was started in another browser. Try again.',
   denied: 'The server did not approve the connection.',

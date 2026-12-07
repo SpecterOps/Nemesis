@@ -5,12 +5,19 @@ import { onSessionChange } from './session.js';
  * Works with authenticated requests and self-signed certificates
  */
 
+/**
+ * @typedef {{ blob: Blob, status: number, statusText: string, headers: Headers }} Snapshot
+ * @typedef {Snapshot & { timestamp: number, size: number }} CacheEntry
+ */
+
 const isDev = import.meta.env.DEV;
-const log = (...args) => isDev && console.log(...args);
+const log = (/** @type {unknown[]} */ ...args) => isDev && console.log(...args);
 
 class FileCache {
   constructor() {
+    /** @type {Map<string, CacheEntry>} */
     this.cache = new Map();
+    /** @type {Map<string, Promise<Snapshot>>} */
     this.pendingRequests = new Map(); // Track in-flight requests
     this.maxSize = 50; // Maximum number of files to cache
     this.maxFileSize = 50 * 1024 * 1024; // 50MB - don't cache files larger than this
@@ -19,6 +26,7 @@ class FileCache {
 
   /**
    * Generate cache key from URL
+   * @param {string} url
    */
   getCacheKey(url) {
     const urlObj = new URL(url, window.location.origin);
@@ -27,6 +35,7 @@ class FileCache {
 
   /**
    * Check if a cache entry is still valid
+   * @param {CacheEntry} entry
    */
   isValid(entry) {
     const age = Date.now() - entry.timestamp;
@@ -35,6 +44,7 @@ class FileCache {
 
   /**
    * Get item from cache
+   * @param {string} url
    */
   async get(url) {
     const key = this.getCacheKey(url);
@@ -65,6 +75,8 @@ class FileCache {
 
   /**
    * Add item to cache
+   * @param {string} url
+   * @param {Response} response
    */
   async set(url, response) {
     const key = this.getCacheKey(url);
@@ -108,7 +120,7 @@ class FileCache {
     if (this.cache.size > this.maxSize) {
       // Get first (oldest) entry
       const firstKey = this.cache.keys().next().value;
-      this.cache.delete(firstKey);
+      if (firstKey !== undefined) this.cache.delete(firstKey);
       log('[FileCache] Pruned oldest entry:', firstKey);
     }
   }
@@ -155,6 +167,9 @@ onSessionChange(() => {
 /**
  * Enhanced fetch that uses the file cache with request deduplication
  * Drop-in replacement for apiFetch() for /api/files/* endpoints
+ * @param {string} url
+ * @param {RequestInit} [options]
+ * @returns {Promise<Response>}
  */
 export async function cachedFetch(url, options = {}) {
   // Parse URL
@@ -179,10 +194,11 @@ export async function cachedFetch(url, options = {}) {
   }
 
   // Check if there's already a pending request for this URL
-  if (fileCache.pendingRequests.has(cacheKey)) {
+  const pending = fileCache.pendingRequests.get(cacheKey);
+  if (pending) {
     log('[FileCache] Deduplicating request:', cacheKey);
     // Wait for the pending request to complete
-    const { blob, status, statusText, headers } = await fileCache.pendingRequests.get(cacheKey);
+    const { blob, status, statusText, headers } = await pending;
     return new Response(blob, { status, statusText, headers: new Headers(headers) });
   }
 

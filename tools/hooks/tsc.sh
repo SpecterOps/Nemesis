@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# prek pre-push hook: the frontend's type check, as CI's `npm run typecheck` (tsc checks the whole project)
+# prek pre-push hook: the frontend's type check, as CI's `npm run typecheck` (tsc checks the whole project, `strict`)
 set -euo pipefail
 
 FRONTEND="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../projects/frontend" && pwd)"

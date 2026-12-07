@@ -1,0 +1,158 @@
+// @vitest-environment jsdom
+// The file page against a stubbed API: the LLM action buttons, transform tabs and text decoding.
+import assert from 'node:assert/strict';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { beforeEach, describe, it, vi } from 'vitest';
+
+import { apiFetch, apiJson } from '@/utils/api';
+import { cachedFetch } from '@/utils/fileCache';
+import FileViewer from './FileViewer';
+
+vi.mock('@/utils/api', async (importOriginal) => ({
+  ...(await importOriginal()),
+  apiFetch: vi.fn(),
+  apiJson: vi.fn(),
+}));
+vi.mock('@/utils/fileCache', () => ({ cachedFetch: vi.fn() }));
+vi.mock('@/utils/hasura', () => ({ getHasuraWsClient: () => ({ subscribe: () => () => {} }) }));
+vi.mock('@/hooks/useFeatures', () => ({ useFeatures: () => [{ llm: true }] }));
+vi.mock('@/contexts/UserContext', () => ({ useUser: () => ({ username: 'analyst' }) }));
+// Panels with their own data, or Monaco and sql.js, which jsdom can't run: the editor shows its text as is
+vi.mock('./MonacoViewer', () => ({
+  default: (/** @type {{content: string}} */ { content }) => <pre data-testid="editor">{content}</pre>,
+}));
+vi.mock('./FileDetailsSection', () => ({ default: () => null }));
+vi.mock('./EnrichmentStatusSection', () => ({ default: () => null }));
+vi.mock('./LinkedFilesSection', () => ({ default: () => null }));
+vi.mock('./DecompilePanel', () => ({ default: () => null }));
+vi.mock('./SQLiteViewer', () => ({ default: () => null }));
+vi.mock('./ZipFileViewer', () => ({ default: () => null }));
+
+const OBJECT_ID = '11111111-1111-1111-1111-111111111111';
+
+/** @param {Record<string, unknown>} overrides */
+function fileRecord(overrides = {}) {
+  return {
+    object_id: OBJECT_ID,
+    file_name: 'notes.txt',
+    path: '/C:/Users/alice/notes.txt',
+    mime_type: 'text/plain',
+    magic_type: 'ASCII text',
+    size: 11,
+    is_plaintext: true,
+    is_container: false,
+    updated_at: '2026-12-01T00:00:00Z',
+    enrichments: [],
+    transforms: [],
+    findingsByObjectId_aggregate: { aggregate: { count: 0 } },
+    ...overrides,
+  };
+}
+
+/** @param {unknown} body */
+const json = (body) => new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+
+/**
+ * Serve FILE from Hasura and its bytes (and those of any transform, from TRANSFORM_BYTES) from the files API.
+ * @param {ReturnType<typeof fileRecord>} file
+ * @param {Uint8Array<ArrayBuffer>} bytes
+ * @param {Record<string, Uint8Array<ArrayBuffer>>} [transformBytes]
+ */
+function serve(file, bytes, transformBytes = {}) {
+  vi.mocked(apiFetch).mockImplementation(async (url) => {
+    if (url === '/hasura/v1/graphql') return json({ data: { files_enriched: [file], derived_transforms: [] } });
+    return new Response(null, { status: 404 });
+  });
+  vi.mocked(cachedFetch).mockImplementation(async (url) => {
+    const id = String(url).match(/^\/api\/files\/([^?]+)/)?.[1];
+    const body = id === OBJECT_ID ? bytes : id ? transformBytes[id] : undefined;
+    return body ? new Response(body) : new Response(null, { status: 404 });
+  });
+}
+
+function renderFile() {
+  return render(
+    <MemoryRouter initialEntries={[`/files/${OBJECT_ID}`]}>
+      <Routes>
+        <Route path="/files/:objectId" element={<FileViewer />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+const SUMMARIZE = 'Summarize Document Text (via LLM)';
+
+beforeEach(() => {
+  vi.mocked(apiJson).mockReset();
+  // The page logs the failures these tests cause on purpose
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+describe('the LLM action buttons', () => {
+  it('offers a retry when the job fails to start, then hides once it starts', async () => {
+    serve(fileRecord(), new TextEncoder().encode('hello world'));
+    vi.mocked(apiJson)
+      .mockRejectedValueOnce(Object.assign(new Error('Agent service unavailable'), { status: 503 }))
+      .mockResolvedValueOnce({ success: true });
+    const user = userEvent.setup();
+    renderFile();
+
+    await user.click(await screen.findByRole('button', { name: SUMMARIZE }));
+    const alert = await screen.findByRole('alert');
+    assert.match(alert.textContent ?? '', /Agent service unavailable/);
+
+    await user.click(screen.getByRole('button', { name: `Retry: ${SUMMARIZE}` }));
+    await screen.findByText(/Summarization started/);
+    assert.equal(screen.queryByRole('button', { name: new RegExp(SUMMARIZE.replace(/[()]/g, '\\$&')) }), null);
+    assert.equal(screen.queryByRole('alert'), null);
+    assert.deepEqual(vi.mocked(apiJson).mock.calls.map(([path]) => path), [
+      '/api/agents/text_summarizer',
+      '/api/agents/text_summarizer',
+    ]);
+  });
+
+  it("treats the agents service's success: false as a failure", async () => {
+    serve(fileRecord(), new TextEncoder().encode('hello world'));
+    vi.mocked(apiJson).mockResolvedValueOnce({ success: false, error: 'file has no text' });
+    const user = userEvent.setup();
+    renderFile();
+
+    await user.click(await screen.findByRole('button', { name: SUMMARIZE }));
+    assert.match((await screen.findByRole('alert')).textContent ?? '', /file has no text/);
+    screen.getByRole('button', { name: `Retry: ${SUMMARIZE}` });
+  });
+});
+
+describe('transform tabs', () => {
+  it('shows a CSV transform without a declared display type as a table', async () => {
+    const csvId = '22222222-2222-2222-2222-222222222222';
+    const csv = { type: 'csv', transform_object_id: csvId, metadata: { file_name: 'rows.csv', display_title: 'Rows' } };
+    serve(fileRecord({ transforms: [csv] }), new TextEncoder().encode('hello world'), {
+      [csvId]: new TextEncoder().encode('user,host\nalice,ws01\n'),
+    });
+    const user = userEvent.setup();
+    renderFile();
+
+    await user.click(await screen.findByRole('tab', { name: /Rows/ }));
+    await screen.findByText('alice');
+    screen.getByText('ws01');
+  });
+});
+
+describe('text decoding', () => {
+  it('opens a file with a UTF-32 byte-order mark instead of failing the page', async () => {
+    // UTF-32 BE mark, then "hi": browsers can't decode UTF-32 (new TextDecoder('utf-32be') throws)
+    const bytes = new Uint8Array([0x00, 0x00, 0xfe, 0xff, 0x00, 0x00, 0x00, 0x68, 0x00, 0x00, 0x00, 0x69]);
+    serve(fileRecord({ size: bytes.length }), bytes);
+    renderFile();
+
+    // Decoded as UTF-8: FE FF aren't valid UTF-8, so each becomes U+FFFD
+    await waitFor(() => {
+      const texts = screen.getAllByTestId('editor').map((editor) => editor.textContent);
+      assert.ok(texts.includes('\0\0\uFFFD\uFFFD\0\0\0h\0\0\0i'), JSON.stringify(texts));
+    });
+    assert.equal(screen.queryByText(/error/i), null);
+  });
+});

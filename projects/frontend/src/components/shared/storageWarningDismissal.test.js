@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import {
   getStorageWarningSnoozeUntil, isStorageWarningDismissed, saveStorageWarningDismissal,
   snoozeStorageWarning,
 } from './storageWarningDismissal.js';
 
 const storage = () => {
+  /** @type {Map<string, string>} */
   const entries = new Map();
-  return { getItem: (key) => entries.get(key) ?? null, setItem: (key, value) => entries.set(key, value) };
+  return {
+    getItem: (/** @type {string} */ key) => entries.get(key) ?? null,
+    setItem: (/** @type {string} */ key, /** @type {string} */ value) => entries.set(key, value),
+  };
 };
 const browser = () => ({ localStorage: storage(), sessionStorage: storage() });
 

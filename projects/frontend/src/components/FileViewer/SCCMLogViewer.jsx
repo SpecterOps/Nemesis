@@ -31,6 +31,7 @@ const CopyMessageButton = ({ text }) => {
  * One parsed log entry.
  * @typedef {{message: string, time: string, date: string, component: string, context: string, type: number,
  *   thread: string, file: string, raw: string, index: number}} LogEntry
+ * @typedef {{error: boolean, warning: boolean, info: boolean}} SeverityFilters
  */
 
 /**
@@ -67,6 +68,11 @@ const parseLogContent = (content) => {
 };
 
 // Apply the severity and component filters (search, sorting and column filters are the table's)
+/**
+ * @param {LogEntry[]} allLogs
+ * @param {SeverityFilters} severityFilters
+ * @param {string[]} components
+ */
 const filterLogs = (allLogs, severityFilters, components) => {
   if (!allLogs) return [];
   const componentSet = new Set(components);
@@ -78,12 +84,14 @@ const filterLogs = (allLogs, severityFilters, components) => {
   });
 };
 
+/** @type {Record<number, string>} */
 const SEVERITY = { 3: 'Error', 2: 'Warning', 1: 'Information' };
 const COLUMNS = ['Time', 'Severity', 'Component', 'Message', 'Thread', 'Source file', 'Context'];
 // Thread, source file and context start hidden (Columns menu); they're also in the details panel
 const DEFAULT_HIDDEN = [4, 5, 6];
 
 // Format the log's date/time for display (MM-DD-YYYY and HH:MM:SS.mmm±TZ in the file)
+/** @param {string} date @param {string} time */
 const formatDateTime = (date, time) => {
   if (!date || !time) return '';
   const [month, day, year] = date.split('-');
@@ -103,17 +111,18 @@ const parseLogFile = (fileContent) => {
     return { logs: parsedLogs, components, error: null };
   } catch (err) {
     console.error('Error parsing log file:', err);
-    return { logs: [], components: [], error: `Failed to parse log file: ${err.message}` };
+    return { logs: [], components: [], error: `Failed to parse log file: ${err instanceof Error ? err.message : String(err)}` };
   }
 };
 
+/** @param {{fileContent: string | null, fileName?: string}} props */
 const SCCMLogViewer = ({ fileContent, fileName }) => {
   const { logs, components: availableComponents, error } = useMemo(() => parseLogFile(fileContent), [fileContent]);
-  const [selectedSeverityFilters, setSelectedSeverityFilters] = useState({
+  const [selectedSeverityFilters, setSelectedSeverityFilters] = useState(/** @type {SeverityFilters} */ ({
     error: true,
     warning: true,
     info: true
-  });
+  }));
 
   // Default to showing all components (reset whenever a new file is parsed)
   const [selectedComponents, setSelectedComponents] = useState(availableComponents);
@@ -136,6 +145,7 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
   ]), [filteredLogs]);
 
   // Toggle a severity filter
+  /** @param {keyof SeverityFilters} severity */
   const toggleSeverityFilter = (severity) => {
     setSelectedSeverityFilters(prev => ({
       ...prev,
@@ -144,6 +154,7 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
   };
 
   // Toggle a component filter
+  /** @param {string} component */
   const toggleComponent = (component) => {
     setSelectedComponents(prev => {
       if (prev.includes(component)) {
@@ -165,6 +176,7 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
   };
 
   // Get CSS class for severity level
+  /** @param {number} type */
   const getSeverityClass = (type) => {
     switch (type) {
       case 3: return 'text-red-600 dark:text-red-400';
@@ -174,6 +186,7 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
   };
 
   // Severity tint per row; the entry shown in the details panel is highlighted
+  /** @param {string} rowId */
   const rowClassName = (rowId) => {
     const log = filteredLogs[Number(rowId)];
     if (!log) return '';
@@ -199,7 +212,7 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
         <div className="flex items-center space-x-2">
           <button
             onClick={() => {
-              downloadBlob(new Blob([fileContent], { type: 'text/plain' }), fileName);
+              downloadBlob(new Blob([fileContent ?? ''], { type: 'text/plain' }), fileName ?? '');
             }}
             className="p-1 rounded-md bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-300 dark:hover:bg-gray-600"
             title="Download log file"

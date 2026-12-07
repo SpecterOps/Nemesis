@@ -23,6 +23,7 @@ const EMPTY = { name: '', url: '', priority: '100', auth_type: 'none', secret: '
  *   last_status: string | null, last_error: string | null, last_checked_at: string | null }} SymbolStore
  */
 
+/** @type {Record<string, string>} */
 const statusStyle = {
   found: 'text-green-700 dark:text-green-400',
   missing: 'text-gray-600 dark:text-gray-400',
@@ -30,10 +31,12 @@ const statusStyle = {
   blocked: 'text-amber-700 dark:text-amber-400',
 };
 
+/** @param {{ text?: string }} props */
 const FieldError = ({ text }) =>
   text ? <p className="mt-1 text-xs text-red-600 dark:text-red-400">{text}</p> : null;
 
 // One store: edit its URL, priority and authentication, enable/disable it, set or clear its secret, delete it
+/** @param {{ store: SymbolStore, onSaved: (saved: SymbolStore) => void, onDeleted: (name: string) => void }} props */
 const StoreRow = ({ store, onSaved, onDeleted }) => {
   const [draft, setDraft] = useState({
     url: store.url,
@@ -49,18 +52,20 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
   const changed =
     draft.url !== store.url || Number(draft.priority) !== store.priority || draft.auth_type !== store.auth_type || draft.secret;
 
+  /** @param {() => Promise<void>} operation */
   const run = async (operation) => {
     setBusy(true);
     setMessage(null);
     try {
       await operation();
     } catch (error) {
-      setMessage(`Could not save: ${error.message}`);
+      setMessage(`Could not save: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       setBusy(false);
     }
   };
 
+  /** @param {{ enabled?: boolean, url?: string, priority?: number, auth_type?: string, auth_secret?: string | null }} changes */
   const save = (changes) =>
     run(async () => {
       const data = await hasura(UPDATE_STORE, { name: store.name, changes });
@@ -72,6 +77,7 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
     const found = validateStore({ url: draft.url, priority: draft.priority, auth_type: draft.auth_type });
     setErrors(found);
     if (Object.keys(found).length) return;
+    /** @type {{ url: string, priority: number, auth_type: string, auth_secret?: string | null }} */
     const changes = { url: draft.url.trim().replace(/\/+$/, ''), priority: Number(draft.priority), auth_type: draft.auth_type };
     if (draft.auth_type === 'none') changes.auth_secret = null;
     else if (draft.secret) changes.auth_secret = draft.secret;
@@ -99,7 +105,7 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
             {store.name}
           </label>
           {store.last_status && (
-            <span className={`text-xs ${statusStyle[store.last_status] || ''}`} title={store.last_checked_at || ''}>
+            <span className={`text-xs ${statusStyle[store.last_status ?? ''] || ''}`} title={store.last_checked_at || ''}>
               last lookup: {store.last_status}
             </span>
           )}
@@ -126,7 +132,7 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
         )}
       </div>
       {store.last_error && (
-        <p className={`text-xs break-words ${statusStyle[store.last_status] || ''}`}>{store.last_error}</p>
+        <p className={`text-xs break-words ${statusStyle[store.last_status ?? ''] || ''}`}>{store.last_error}</p>
       )}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
         <div className="md:col-span-6">
@@ -196,8 +202,8 @@ const SymbolStoresEditor = () => {
       .then((data) => {
         if (!cancelled) setStores(data.symbol_stores);
       })
-      .catch((error) => {
-        if (!cancelled) setLoadError(error.message);
+      .catch((/** @type {unknown} */ error) => {
+        if (!cancelled) setLoadError(error instanceof Error ? error.message : String(error));
       });
     return () => {
       cancelled = true;
@@ -218,7 +224,7 @@ const SymbolStoresEditor = () => {
       setStores((list) => sortStores([...(list || []), data.insert_symbol_stores_one]));
       setDraft(EMPTY);
     } catch (error) {
-      setAddError(error.message);
+      setAddError(error instanceof Error ? error.message : String(error));
     } finally {
       setAdding(false);
     }

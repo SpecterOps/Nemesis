@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import { mergeTransformMetadata } from './transformUpdates.js';
 
+/** @param {string} id @param {Record<string, unknown>} metadata @param {string} [type] */
 const t = (id, metadata, type = 'decompilation') => ({ transform_object_id: id, type, metadata });
 
 test('metadata changed in place is merged', () => {

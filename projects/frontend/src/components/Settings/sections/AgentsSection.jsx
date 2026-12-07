@@ -15,6 +15,7 @@ import { apiFetch } from '@/utils/api';
  */
 
 // Status badge component for agents
+/** @param {{ enabled: boolean, hasPrompt: boolean }} props */
 const StatusBadge = ({ enabled, hasPrompt }) => {
   if (!enabled) {
     return (
@@ -40,6 +41,11 @@ const StatusBadge = ({ enabled, hasPrompt }) => {
 
 
 // Agent card component
+/**
+ * @param {{ agent: Agent, editable: boolean, onEditClick: (agent: Agent) => Promise<void>, isEditing: boolean,
+ *   editedPrompt: string, onPromptChange: (prompt: string) => void, onSaveClick: () => Promise<void>,
+ *   onCancelClick: () => void, saving: boolean }} props
+ */
 const AgentCard = ({ agent, editable, onEditClick, isEditing, editedPrompt, onPromptChange, onSaveClick, onCancelClick, saving }) => {
   return (
     <div className="bg-white dark:bg-gray-800 rounded-lg shadow-md border border-gray-200 dark:border-gray-700 p-4">
@@ -60,7 +66,7 @@ const AgentCard = ({ agent, editable, onEditClick, isEditing, editedPrompt, onPr
           <StatusBadge enabled={agent.enabled} hasPrompt={agent.has_prompt} />
           {editable && agent.has_prompt && (
             <button
-              onClick={() => onEditClick(agent)}
+              onClick={() => void onEditClick(agent)}
               disabled={isEditing || saving}
               className="flex items-center gap-1 px-2 py-1 text-xs bg-blue-600 text-white hover:bg-blue-700 disabled:bg-gray-400 rounded transition-colors"
             >
@@ -103,7 +109,7 @@ const AgentCard = ({ agent, editable, onEditClick, isEditing, editedPrompt, onPr
               Cancel
             </button>
             <button
-              onClick={onSaveClick}
+              onClick={() => void onSaveClick()}
               disabled={saving || !editedPrompt.trim()}
               className="flex items-center gap-1 px-3 py-1 text-xs bg-green-600 text-white hover:bg-green-700 disabled:bg-gray-400 rounded transition-colors"
             >
@@ -156,7 +162,7 @@ const AgentsSection = () => {
 
       } catch (err) {
         console.error('Error fetching agents:', err);
-        setAgentsError(err.message);
+        setAgentsError(err instanceof Error ? err.message : String(err));
       } finally {
         setAgentsLoading(false);
       }
@@ -292,7 +298,7 @@ const AgentsSection = () => {
       setEditedPrompt(currentPrompt);
       setEditingAgent(agent.name);
     } catch (err) {
-      setAgentsError(`Failed to load current prompt: ${err.message}`);
+      setAgentsError(`Failed to load current prompt: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setAgentsLoading(false);
     }
@@ -309,7 +315,7 @@ const AgentsSection = () => {
       setEditedPrompt('');
       setAgentsError(null);
     } catch (err) {
-      setAgentsError(`Failed to save prompt: ${err.message}`);
+      setAgentsError(`Failed to save prompt: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setAgentSaving(false);
     }

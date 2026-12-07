@@ -108,6 +108,7 @@ const DpapiSubmitCredential = () => {
   const requiresBrowser = selectedType?.requiresBrowser || false;
   const supportsUsername = selectedType?.supportsUsername || false;
 
+  /** @param {import('react').FormEvent} e */
   const handleSubmit = async (e) => {
     e.preventDefault();
     // credentialType only ever holds a value from credentialTypes (the type select's options)
@@ -267,7 +268,7 @@ const DpapiSubmitCredential = () => {
     } catch (error) {
       setMessage({
         type: 'error',
-        text: `Network error: ${error.message}`
+        text: `Network error: ${error instanceof Error ? error.message : String(error)}`
       });
     } finally {
       setIsSubmitting(false);

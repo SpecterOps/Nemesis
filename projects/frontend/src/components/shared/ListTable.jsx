@@ -44,6 +44,7 @@ export const SortableHeader = ({ children, column, currentSort, currentDirection
 export const CheckHeaderCell = () => <div className="flex-shrink-0 w-8" />;
 
 /** Triage-mode ✓ cell: marks selected rows (the active row is shown by its outline). */
+/** @param {{ checked: boolean }} props */
 export const CheckCell = ({ checked }) => (
   <div className="flex-shrink-0 w-8 text-sm font-medium text-gray-500 dark:text-gray-400 text-center">
     {checked ? '✓' : ''}

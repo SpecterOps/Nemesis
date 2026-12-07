@@ -6,6 +6,8 @@ const MAX_VIEW_SIZE = 10 * 1024 * 1024; // 10MB preview limit
 /**
  * Custom hook for lazy file content fetching.
  * Manages preview content (1MB for hex/text) and full file content (for zip/sqlite/image).
+ * @param {string | null | undefined} objectId
+ * @param {{size: number} | null | undefined} fileData
  */
 export function useLazyFileContent(objectId, fileData) {
   const [previewContent, setPreviewContent] = useState(/** @type {ArrayBuffer | null} */ (null));
@@ -36,7 +38,7 @@ export function useLazyFileContent(objectId, fileData) {
         fullFileFetchedRef.current = true;
       }
     } catch (err) {
-      setPreviewError(err.message);
+      setPreviewError(err instanceof Error ? err.message : String(err));
       previewFetchedRef.current = false; // Allow retry on error
     } finally {
       setIsPreviewLoading(false);
@@ -61,7 +63,7 @@ export function useLazyFileContent(objectId, fileData) {
         previewFetchedRef.current = true;
       }
     } catch (err) {
-      setFullFileError(err.message);
+      setFullFileError(err instanceof Error ? err.message : String(err));
       fullFileFetchedRef.current = false; // Allow retry on error
     } finally {
       setIsFullFileLoading(false);

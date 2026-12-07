@@ -52,6 +52,7 @@ const makeMatcher = (term) => {
     return test;
 };
 
+/** @param {{fileBuffer: ArrayBuffer | null, fileName?: string}} props */
 const ZipFileViewer = ({ fileBuffer, fileName }) => {
     const [zipStructure, setZipStructure] = useState(/** @type {ZipDir | null} */ (null));
     const [expandedFolders, setExpandedFolders] = useState(/** @type {Record<string, boolean>} */ ({}));
@@ -112,6 +113,7 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
     }, []);
 
     // Keyboard resizing for the sidebar handle
+    /** @param {import('react').KeyboardEvent} e */
     const handleResizerKeyDown = (e) => {
         const step = e.shiftKey ? 50 : 10;
         if (e.key === 'ArrowLeft') {
@@ -167,7 +169,7 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
                 setLoading(false);
             } catch (err) {
                 console.error('Error processing ZIP file:', err);
-                setError(`Failed to process ZIP file: ${err.message}`);
+                setError(`Failed to process ZIP file: ${err instanceof Error ? err.message : String(err)}`);
                 setLoading(false);
             }
         };
@@ -258,7 +260,7 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
                 setExtracting(false);
             } catch (err) {
                 console.error('Error extracting file:', err);
-                setFileContents(prev => ({ ...prev, [file.path]: `Error loading file: ${err.message}` }));
+                setFileContents(prev => ({ ...prev, [file.path]: `Error loading file: ${err instanceof Error ? err.message : String(err)}` }));
                 setExtracting(false);
             }
         }
@@ -302,10 +304,12 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
         const ext = '.' + (fileName.split('.').pop() ?? '').toLowerCase();
         return binaryExtensions.includes(ext);
     };
+    /** @param {import('react').ChangeEvent<HTMLInputElement>} e */
     const handleSearchChange = (e) => {
         setSearchTerm(e.target.value);
     };
     useEffect(() => {
+        /** @param {KeyboardEvent} e */
         const handleKeyDown = (e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
                 e.preventDefault();

@@ -80,7 +80,7 @@ const SystemReportPage = () => {
         setReport(data);
       } catch (err) {
         console.error('Error fetching report:', err);
-        setError(err.message);
+        setError(err instanceof Error ? err.message : String(err));
       } finally {
         setLoading(false);
       }
@@ -111,7 +111,7 @@ const SystemReportPage = () => {
       setLlmReport(data);
     } catch (err) {
       console.error('Error generating AI report:', err);
-      setLlmError(err.message);
+      setLlmError(err instanceof Error ? err.message : String(err));
     } finally {
       setLlmLoading(false);
     }
@@ -147,7 +147,7 @@ const SystemReportPage = () => {
       document.body.removeChild(a);
     } catch (err) {
       console.error('Error downloading PDF:', err);
-      alert(`Failed to download PDF: ${err.message}`);
+      alert(`Failed to download PDF: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 

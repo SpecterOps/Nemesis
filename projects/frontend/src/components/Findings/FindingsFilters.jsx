@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { useFeatures } from '@/hooks/useFeatures';
 import { ALL_CATEGORIES, ALL_SEVERITIES, DEFAULT_TRIAGE_STATE } from './findingsQuery';
 
+/** @type {Record<string, string>} */
 const CATEGORY_LABELS = {
     credential: 'Credentials',
     extracted_hash: 'Extracted Hashes',
@@ -15,8 +16,18 @@ const CATEGORY_LABELS = {
     informational: 'Informational'
 };
 
+/**
+ * Findings filter values as they live in the URL
+ * @typedef {{ categories: string[], severities: string[], search: string, triageState: string,
+ *   triageSource: string, objectId: string }} FindingsFilterValues
+ */
+
 // Filter bar for the Findings list. Controlled: the filter values live in the URL (owned by
 // FindingsList) and are applied server-side; this component only renders and reports changes.
+/**
+ * @param {{ filters: FindingsFilterValues, onChange: (changes: Partial<FindingsFilterValues>) => void,
+ *   totalCount: number | null }} props
+ */
 const FindingsFilters = ({
     filters,
     onChange,
@@ -72,7 +83,7 @@ const FindingsFilters = ({
 
     // Filter change handlers
 
-    const handleSeverityToggle = (severity) => {
+    const handleSeverityToggle = (/** @type {string} */ severity) => {
         const prev = severityFilter;
         let next;
         if (prev.includes(severity)) {
@@ -107,6 +118,7 @@ const FindingsFilters = ({
     const getSeverityButtonText = () => {
         if (severityFilter.length === ALL_SEVERITIES.length) return 'All Severities';
         if (severityFilter.length === 0) return 'No Severities';
+        /** @type {Record<string, string>} */
         const labels = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', informational: 'Info' };
         return severityFilter.map(s => labels[s]).join(', ');
     };
@@ -151,7 +163,7 @@ const FindingsFilters = ({
         return categoryFilter.map(c => CATEGORY_LABELS[c]).join(', ');
     };
 
-    const handleCategoryToggle = (category) => {
+    const handleCategoryToggle = (/** @type {string} */ category) => {
         const prev = categoryFilter;
         let next;
         if (prev.includes(category)) {
@@ -163,18 +175,18 @@ const FindingsFilters = ({
         onChange({ categories: next });
     };
 
-    const handleSearchChange = (e) => {
+    const handleSearchChange = (/** @type {React.ChangeEvent<HTMLInputElement>} */ e) => {
         const value = e.target.value;
         setSearchFilter(value);
         clearTimeout(searchTimer.current);
         searchTimer.current = setTimeout(() => onChange({ search: value }), 300);
     };
 
-    const handleTriageStateChange = (e) => {
+    const handleTriageStateChange = (/** @type {React.ChangeEvent<HTMLSelectElement>} */ e) => {
         onChange({ triageState: e.target.value });
     };
 
-    const handleTriageSourceChange = (e) => {
+    const handleTriageSourceChange = (/** @type {React.ChangeEvent<HTMLSelectElement>} */ e) => {
         onChange({ triageSource: e.target.value });
     };
 

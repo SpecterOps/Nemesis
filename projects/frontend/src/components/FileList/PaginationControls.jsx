@@ -4,6 +4,10 @@ const pageButton = 'relative inline-flex items-center px-4 py-2 text-sm font-med
 const idleButton = 'bg-white dark:bg-dark-secondary border dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700';
 
 // Page navigation bar shared by the Files and Findings lists
+/**
+ * @param {{ currentPage: number, totalPages: number, totalCount: number, pageSize: number,
+ *   onPageChange: (page: number) => void, itemLabel?: string }} props
+ */
 const PaginationControls = ({ currentPage, totalPages, totalCount, pageSize, onPageChange, itemLabel = 'results' }) => {
   if (totalPages <= 0) return null;
   const maxVisiblePages = 7;

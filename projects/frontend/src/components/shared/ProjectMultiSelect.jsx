@@ -17,9 +17,11 @@ const ProjectMultiSelect = ({ id, value, onChange, emptyLabel = 'All projects', 
 
   useEffect(() => {
     if (!open) return undefined;
+    /** @param {MouseEvent} e */
     const onPointer = (e) => {
-      if (!root.current?.contains(e.target)) setOpen(false);
+      if (!root.current?.contains(/** @type {Node | null} */ (e.target))) setOpen(false);
     };
+    /** @param {KeyboardEvent} e */
     const onKey = (e) => {
       if (e.key === 'Escape') setOpen(false);
     };
@@ -31,6 +33,7 @@ const ProjectMultiSelect = ({ id, value, onChange, emptyLabel = 'All projects', 
     };
   }, [open]);
 
+  /** @param {string} name */
   const toggle = (name) => onChange(value.includes(name) ? value.filter((v) => v !== name) : [...value, name]);
   const summary = value.length === 0 ? emptyLabel : value.join(', ');
 

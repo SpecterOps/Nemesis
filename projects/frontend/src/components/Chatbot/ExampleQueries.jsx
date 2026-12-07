@@ -1,5 +1,6 @@
 import { Lightbulb } from 'lucide-react';
 
+/** @param {{ onExampleClick: (query: string) => void }} props */
 const ExampleQueries = ({ onExampleClick }) => {
   const examples = [
     {

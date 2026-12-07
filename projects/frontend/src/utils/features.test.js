@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { describe, it } from 'vitest';
 
 import { featureLoader, hasToolFor, NO_FEATURES } from './features.js';
 
-const ok = (body) => ({ ok: true, json: async () => body });
+const ok = (/** @type {unknown} */ body) => ({ ok: true, json: async () => body });
 
 describe('featureLoader', () => {
   it('reads the features once', async () => {
     let calls = 0;
-    const load = featureLoader(async (url) => {
+    const load = featureLoader(async (/** @type {string} */ url) => {
       calls += 1;
       assert.equal(url, '/api/system/features');
       return ok({ monitoring: true, llm: false });
@@ -24,8 +24,8 @@ describe('featureLoader', () => {
   });
 
   it('asks again after a failure', async () => {
-    const answers = [{ ok: false, status: 401 }, ok({ monitoring: false, llm: true })];
-    const load = featureLoader(async () => answers.shift());
+    const answers = [{ ok: false, status: 401, json: async () => ({}) }, ok({ monitoring: false, llm: true })];
+    const load = featureLoader(async () => answers.shift() ?? assert.fail('asked too often'));
     await assert.rejects(load(), /401/);
     assert.deepEqual(await load(), { monitoring: false, llm: true });
   });

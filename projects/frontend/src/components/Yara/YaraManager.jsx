@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+/** @param {{ children: import('react').ReactNode, content: import('react').ReactNode, position?: 'top' | 'bottom' }} props */
 const Tooltip = ({ children, content, position = 'top' }) => {
   const [isVisible, setIsVisible] = useState(false);
   return (
@@ -37,6 +38,7 @@ const Tooltip = ({ children, content, position = 'top' }) => {
 
 // Editor modal: closes on Escape, the X button or a click outside it. With unsaved edits those ask
 // first (an inline "discard?" bar), so a stray click or keypress can't throw work away.
+/** @param {{ isOpen: boolean, onClose: () => void, isDirty?: boolean, children: import('react').ReactNode }} props */
 const Modal = ({ isOpen, onClose, isDirty = false, children }) => {
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const keepEditingRef = useRef(/** @type {HTMLButtonElement | null} */ (null));
@@ -53,7 +55,7 @@ const Modal = ({ isOpen, onClose, isDirty = false, children }) => {
 
   useEffect(() => {
     if (!isOpen) return undefined;
-    const handleEsc = (e) => {
+    const handleEsc = (/** @type {KeyboardEvent} */ e) => {
       if (e.key !== 'Escape') return;
       // Let Monaco close its own popups (suggestions, find widget) first
       if (e.target instanceof Element && e.target.closest('.monaco-editor')
@@ -185,7 +187,7 @@ const YaraRulesManager = () => {
         setRules(result.data.yara_rules);
       } catch (err) {
         console.error('Error fetching rules:', err);
-        setError(err.message);
+        setError(err instanceof Error ? err.message : String(err));
       } finally {
         setLoading(false);
       }
@@ -244,7 +246,7 @@ const YaraRulesManager = () => {
       setIsEditorOpen(true);
       setIsNewRule(false);
     } catch (err) {
-      setOperationError(`Failed to load rule: ${err.message}`);
+      setOperationError(`Failed to load rule: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -290,7 +292,7 @@ const YaraRulesManager = () => {
       setShowReloadAlert(true);
       setIsEditorOpen(false);
     } catch (err) {
-      setOperationError(`Failed to update rule: ${err.message}`);
+      setOperationError(`Failed to update rule: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -360,7 +362,7 @@ const YaraRulesManager = () => {
       setNewRuleSource('');
       setEditedContent('');
     } catch (err) {
-      setOperationError(`Failed to create rule: ${err.message}`);
+      setOperationError(`Failed to create rule: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -405,7 +407,7 @@ const YaraRulesManager = () => {
       setNeedsReload(true);
       setShowReloadAlert(true);
     } catch (err) {
-      setOperationError(`Failed to toggle rule: ${err.message}`);
+      setOperationError(`Failed to toggle rule: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -422,7 +424,7 @@ const YaraRulesManager = () => {
         setIsReloading(false);
       }, 20000);
     } catch (err) {
-      setOperationError(`Failed to reload Yara engine: ${err.message}`);
+      setOperationError(`Failed to reload Yara engine: ${err instanceof Error ? err.message : String(err)}`);
       setIsReloading(false);
     }
   };

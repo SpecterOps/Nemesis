@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import {
   cellCopyText, cellDisplay, clampColumnWidth, fitColumnWidth, initialColumnWidths, MAX_AUTO_COLUMN_WIDTH,
   MAX_COLUMN_WIDTH, MAX_DISPLAY_BYTES, MAX_DISPLAY_CHARS, MIN_COLUMN_WIDTH, toHex,

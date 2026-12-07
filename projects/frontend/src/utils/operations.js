@@ -6,6 +6,7 @@
 /** The tools' paths at the proxy; keep in step with PATHS in projects/web_api/web_api/auth/operations.py. */
 export const OPERATIONS_PATHS = ['/grafana', '/hasura', '/llm', '/phoenix', '/rabbitmq'];
 
+/** @type {Record<string, string>} */
 const TOOL_NAMES = { '/grafana': 'Grafana', '/hasura': 'Hasura', '/llm': 'LiteLLM', '/phoenix': 'Phoenix', '/rabbitmq': 'RabbitMQ' };
 
 /**
@@ -32,7 +33,10 @@ export function toolPath(next) {
   return OPERATIONS_PATHS.some((p) => path === p || path.startsWith(`${p}/`)) ? next : null;
 }
 
-/** The link that opens TOOL (a path under one of the tools) through the /operations page. */
+/**
+ * The link that opens TOOL (a path under one of the tools) through the /operations page.
+ * @param {string} tool
+ */
 export function operationsLink(tool) {
   return `/operations?next=${encodeURIComponent(tool)}`;
 }

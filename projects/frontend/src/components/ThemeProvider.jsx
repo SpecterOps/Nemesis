@@ -14,6 +14,7 @@ export const useTheme = () => {
   return context;
 };
 
+/** @param {{ children: import('react').ReactNode }} props */
 export const ThemeProvider = ({ children }) => {
   const [isDark, setIsDark] = useState(() => {
     // Check local storage on initial load

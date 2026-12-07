@@ -24,11 +24,13 @@ const PreferencesSection = () => {
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [saved, setSaved] = useState('');
 
+  /** @param {string} what */
   const flash = (what) => {
     setSaved(what);
     setTimeout(() => setSaved(''), 3000);
   };
 
+  /** @param {import('react').FormEvent} e */
   const saveDays = (e) => {
     e.preventDefault();
     if (days) {
@@ -37,6 +39,7 @@ const PreferencesSection = () => {
     }
   };
 
+  /** @param {string} date */
   const pickDate = (date) => {
     updateDataExpiration(undefined, date);
     setDays('');

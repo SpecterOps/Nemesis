@@ -48,7 +48,7 @@ const DataSection = () => {
       setTimeout(() => setDeleteStatus(''), 5000);
     } catch (error) {
       console.error('Error deleting data:', error);
-      setDeleteError(error.message);
+      setDeleteError(error instanceof Error ? error.message : String(error));
       setDeleteStatus('error');
     } finally {
       setIsDeleting(false);

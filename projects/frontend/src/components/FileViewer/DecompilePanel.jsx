@@ -32,6 +32,7 @@ const readRemembered = () => {
 // resolve its PDB from the symbol stores); the run is then followed through the file's transforms: queued, running
 // with its progress (seen by everyone with the file open, and after a reload), then its outcome (the zip, opened by
 // its View button).
+/** @param {{fileData: import('./FileViewer.jsx').FileRecord}} props */
 const DecompilePanel = ({ fileData }) => {
   const format = binaryFormat(fileData?.magic_type);
   const [decompilers, setDecompilers] = useState(/** @type {Decompiler[] | null} */ (null));
@@ -79,6 +80,7 @@ const DecompilePanel = ({ fileData }) => {
   const anyAvailable = decompilers.some((d) => d.available);
 
   // POST /decompile; resolves to an error message for the dialog, or null once the run is queued
+  /** @param {{decompiler: string, options: Record<string, string>, resolveSymbols: boolean}} request */
   const startDecompilation = async ({ decompiler, options, resolveSymbols }) => {
     const before = runKey(transforms, decompiler);
     try {

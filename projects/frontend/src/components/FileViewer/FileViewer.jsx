@@ -332,6 +332,7 @@ const FileViewer = () => {
       variables: { objectId }
     };
 
+    /** @type {(() => void) | undefined} */
     let unsubscribe;
 
     try {
@@ -720,7 +721,7 @@ const FileViewer = () => {
     } catch (err) {
       console.error('Error fetching enrichment result:', err);
       enrichmentFetchedRef.current[enrichmentId] = false;
-      setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { error: err.message } }));
+      setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { error: err instanceof Error ? err.message : String(err) } }));
     }
   }, [objectId]);
 
@@ -952,7 +953,7 @@ const FileViewer = () => {
           setTransformData(newTransformData);
         }
       } catch (err) {
-        setError(err.message);
+        setError(err instanceof Error ? err.message : String(err));
       } finally {
         setLoading(false);
       }
@@ -1007,7 +1008,7 @@ const FileViewer = () => {
       return (
         <MonacoContentViewer
           content={content}
-          language={getMonacoLanguage(transform.fileName)}
+          language={getMonacoLanguage(transform.fileName || '')}
           onLanguageChange={setCurrentLanguage}
           isTruncated={isTruncated}
           onShowFullContent={() => void fetchFullTransformContent(tabId)}
@@ -1307,6 +1308,7 @@ const FileViewer = () => {
 
   // ← on a clicked viewer tab goes back to the list; it has to run before Radix's own ← handling (capture phase)
   useEffect(() => {
+    /** @param {KeyboardEvent} e */
     const onKeyDownCapture = (e) => {
       if (!clickedTabBack(e, { activeElement: document.activeElement, keyboardFocused: keyboardFocusedElement(), dialogOpen: isDialogOpen() })) return;
       e.preventDefault();
@@ -1334,7 +1336,7 @@ const FileViewer = () => {
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (e) {
-      setDownloadError(e.message);
+      setDownloadError(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -1364,7 +1366,7 @@ const FileViewer = () => {
     } catch (error) {
       if (controller.signal.aborted) return;
       console.error('Error triggering container analysis:', error);
-      setContainerAnalysis({ state: 'error', message: error.message || 'Request failed' });
+      setContainerAnalysis({ state: 'error', message: (error instanceof Error && error.message) || 'Request failed' });
     }
   };
 

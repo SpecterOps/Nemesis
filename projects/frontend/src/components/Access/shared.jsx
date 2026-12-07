@@ -58,6 +58,7 @@ export const CopyButton = ({ text, size = 'sm', label = 'Copy' }) => {
   );
 };
 
+/** @param {{ children?: import('react').ReactNode }} props nothing shown when empty */
 export const ErrorNote = ({ children }) =>
   children ? (
     <div role="alert" className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg flex items-start gap-2">
@@ -89,8 +90,15 @@ export const Panel = ({ title, icon: Icon, description, actions, children }) => 
  * @returns {{ ask: (question: { title: string, message: string, confirmLabel: string }) => Promise<boolean>, dialog: import('react').ReactNode }}
  */
 export function useConfirm() {
-  const [question, setQuestion] = useState(/** @type {any} */ (null));
-  const ask = useCallback((asked) => new Promise((resolve) => setQuestion({ ...asked, resolve })), []);
+  const [question, setQuestion] = useState(
+    /** @type {{ title: string, message: string, confirmLabel: string, resolve: (confirmed: boolean) => void } | null} */ (null),
+  );
+  const ask = useCallback(
+    /** @param {{ title: string, message: string, confirmLabel: string }} asked @returns {Promise<boolean>} */
+    (asked) => new Promise((resolve) => setQuestion({ ...asked, resolve })),
+    [],
+  );
+  /** @param {boolean} confirmed */
   const answer = (confirmed) => {
     question?.resolve(confirmed);
     setQuestion(null);
@@ -115,6 +123,7 @@ export function useConfirm() {
   return { ask, dialog };
 }
 
+/** @param {string | null | undefined} value */
 export const formatDate = (value) => (value ? new Date(value).toLocaleString() : 'Never');
 
 /**
@@ -123,7 +132,8 @@ export const formatDate = (value) => (value ? new Date(value).toLocaleString() :
  * @returns {{ rows: any[], loading: boolean, error: string, reload: () => Promise<void> }}
  */
 export function useRows(path) {
-  const [rows, setRows] = useState([]);
+  // any: each caller's API returns its own row shape
+  const [rows, setRows] = useState(/** @type {any[]} */ ([]));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -132,7 +142,7 @@ export function useRows(path) {
       setRows(await apiJson(path));
       setError('');
     } catch (e) {
-      setError(e.message);
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
     }
@@ -148,19 +158,19 @@ export function useRows(path) {
 
 /**
  * Run an action against the API, keeping its failure for display.
- * @returns {{ error: string, busy: boolean, run: (action: () => Promise<any>) => Promise<boolean>, clear: () => void }}
+ * @returns {{ error: string, busy: boolean, run: (action: () => Promise<unknown>) => Promise<boolean>, clear: () => void }}
  */
 export function useAction() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const run = useCallback(async (action) => {
+  const run = useCallback(async (/** @type {() => Promise<unknown>} */ action) => {
     setBusy(true);
     setError('');
     try {
       await action();
       return true;
     } catch (e) {
-      setError(e.message);
+      setError(e instanceof Error ? e.message : String(e));
       return false;
     } finally {
       setBusy(false);

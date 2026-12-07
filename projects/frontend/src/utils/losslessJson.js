@@ -22,7 +22,10 @@ const NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
 const MAY_CHANGE = /\d[\d.]{15,}|[eE][+-]?\d|\.\d*0(?!\d)|-0(?![.\d])/;
 const STRING = /"(?:[^"\\]|\\.)*"/g;
 
-/** Whether the text has a number JSON.parse would change (string contents are ignored). */
+/**
+ * Whether the text has a number JSON.parse would change (string contents are ignored).
+ * @param {string} text
+ */
 function mayChange(text) {
   return MAY_CHANGE.test(text.replace(STRING, '""'));
 }
@@ -52,6 +55,7 @@ export function parseLossless(text) {
     pos = WHITESPACE.lastIndex;
   };
 
+  /** @returns {string} */
   const parseString = () => {
     let end = pos + 1;
     let escaped = false;
@@ -81,12 +85,17 @@ export function parseLossless(text) {
     return JSON.stringify(value) === token ? value : new LosslessNumber(token);
   };
 
+  /**
+   * @param {number} depth
+   * @returns {unknown}
+   */
   const parseValue = (depth) => {
     if (depth > MAX_DEPTH) fail('Nesting too deep');
     skipWhitespace();
     const c = text[pos];
     if (c === '{') {
       pos += 1;
+      /** @type {Record<string, unknown>} */
       const obj = {};
       skipWhitespace();
       if (text[pos] === '}') {
@@ -117,6 +126,7 @@ export function parseLossless(text) {
     }
     if (c === '[') {
       pos += 1;
+      /** @type {unknown[]} */
       const arr = [];
       skipWhitespace();
       if (text[pos] === ']') {
@@ -163,22 +173,28 @@ export function parseLossless(text) {
  */
 export function stringifyLossless(value, indent = 2) {
   const pad = ' '.repeat(indent);
+  /**
+   * @param {unknown} v
+   * @param {number} depth
+   * @returns {string}
+   */
   const write = (v, depth) => {
     if (v instanceof LosslessNumber) return v.text;
     if (v === null || typeof v !== 'object') {
       const s = JSON.stringify(v);
       return s === undefined ? 'null' : s;
     }
-    if (typeof v.toJSON === 'function') return write(v.toJSON(), depth);
+    if ('toJSON' in v && typeof v.toJSON === 'function') return write(v.toJSON(), depth);
     const inner = pad.repeat(depth + 1);
     const outer = pad.repeat(depth);
     if (Array.isArray(v)) {
       if (v.length === 0) return '[]';
       return `[\n${v.map((item) => inner + write(item, depth + 1)).join(',\n')}\n${outer}]`;
     }
-    const entries = Object.keys(v)
-      .filter((k) => v[k] !== undefined && typeof v[k] !== 'function')
-      .map((k) => `${inner}${JSON.stringify(k)}: ${write(v[k], depth + 1)}`);
+    const obj = /** @type {Record<string, unknown>} */ (v);
+    const entries = Object.keys(obj)
+      .filter((k) => obj[k] !== undefined && typeof obj[k] !== 'function')
+      .map((k) => `${inner}${JSON.stringify(k)}: ${write(obj[k], depth + 1)}`);
     if (entries.length === 0) return '{}';
     return `{\n${entries.join(',\n')}\n${outer}}`;
   };

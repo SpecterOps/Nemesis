@@ -8,6 +8,7 @@ const CliLogins = () => {
   const action = useAction();
   const confirm = useConfirm();
 
+  /** @param {{ id: string | number, name: string }} login */
   const revoke = async (login) => {
     const sure = await confirm.ask({
       title: `Sign out ${login.name}?`,

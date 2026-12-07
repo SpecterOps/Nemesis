@@ -1,4 +1,4 @@
-// How a transform shows in its own tab. No imports, so node:test can run it.
+// How a transform shows in its own tab.
 
 /** The display types the file view can render in a transform's tab. */
 const DISPLAY_TYPES = new Set(['monaco', 'pdf', 'markdown', 'image', 'csv']);

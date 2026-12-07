@@ -1,4 +1,5 @@
 // Language mappings remain the same as in original
+/** @type {Record<string, string>} */
 const languageMap = {
   "abap": "abap",
   "ascx": "xml",
@@ -191,6 +192,11 @@ const languageMap = {
 
 
 // Helper function to get Monaco language from filename and mime type
+/**
+ * @param {string} fileName
+ * @param {string | null | undefined} [mimeType]
+ * @returns {string}
+ */
 export const getMonacoLanguage = (fileName, mimeType) => {
   const ext = fileName.split('.').pop()?.toLowerCase();
 

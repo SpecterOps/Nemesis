@@ -40,7 +40,8 @@ const YesNoBadge = ({ value }) => (
  * parent's tab bar through `renderActions` when given, else into the table toolbar.
  * @param {{table: string, columns: PageColumn[], defaultSort: {field: string, desc: boolean}, keyField?: string,
  *   label: string, emptyMessage: string,
- *   csv?: {headers: string[], toCsvRow: (record: any) => (string | number)[], filename: () => string,
+ *   csv?: {headers: string[], toCsvRow: (record: import('./hasuraTableQuery').HasuraRow) => (string | number | boolean)[],
+ *     filename: () => string,
  *     extraFields?: string[]},
  *   renderActions?: (node: any) => void}} props
  */
@@ -75,7 +76,9 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
   const initialWidths = useMemo(() => columns.map(c => c.width), [columns]);
   const defaultHidden = useMemo(() => columns.flatMap((c, i) => (c.hidden ? [i] : [])), [columns]);
 
-  const renderCell = useCallback((value, colIndex) => {
+  const renderCell = useCallback((/** @type {unknown} */ cell, /** @type {number} */ colIndex) => {
+    // Cells are the cellValue()s built into `rows` above
+    const value = /** @type {import('./hasuraTableQuery').HasuraScalar} */ (cell);
     const c = columns[colIndex];
     if (c.type === 'bool') return <YesNoBadge value={value} />;
     const empty = value === null || value === undefined || value === '';
@@ -90,9 +93,9 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
     return c.mono ? <span className="font-mono text-xs">{String(value)}</span> : undefined;
   }, [columns]);
 
-  const onQueryChange = useCallback((q) => { setQuery(q); setPage(1); }, []);
+  const onQueryChange = useCallback((/** @type {TableQuery} */ q) => { setQuery(q); setPage(1); }, []);
   const summarize = useCallback(
-    (colIndex, q) => summarizeHasuraColumn({ table, columns, colIndex, query: q, keyField, pageRows: rowsRef.current }),
+    (/** @type {number} */ colIndex, /** @type {TableQuery} */ q) => summarizeHasuraColumn({ table, columns, colIndex, query: q, keyField, pageRows: rowsRef.current }),
     [table, columns, keyField],
   );
   const manual = useMemo(() => ({ totalRows: totalCount, loading: isLoading, onQueryChange, summarize }), [totalCount, isLoading, onQueryChange, summarize]);
@@ -101,7 +104,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
     pageSize,
     onPageChange: setPage,
     pageSizes: PAGE_SIZES,
-    onPageSizeChange: (n) => { setPageSize(n); setPage(1); },
+    onPageSizeChange: (/** @type {number} */ n) => { setPageSize(n); setPage(1); },
   }), [page, pageSize]);
 
   const handleExportCSV = async () => {
@@ -122,7 +125,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
       }
     } catch (err) {
       console.error('Error exporting CSV:', err);
-      alert(`Error exporting CSV: ${err.message}`);
+      alert(`Error exporting CSV: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setIsExporting(false);
     }

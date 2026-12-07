@@ -1,6 +1,7 @@
 // How single sign-on reports back: web-api sends the browser to /login with the outcome in the URL fragment,
 // either `#sso=done` (the one-time code to exchange for a session token is in a cookie) or `#sso_error=<reason>`.
 
+/** @type {Record<string, string>} */
 const MESSAGES = {
   not_allowed: 'Your account is not allowed to sign in to Nemesis. Ask an administrator for access.',
   expired: 'The sign-in took too long or was started in another browser. Try again.',

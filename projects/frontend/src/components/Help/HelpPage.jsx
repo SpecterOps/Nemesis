@@ -8,7 +8,11 @@ import LoadingSpinner from '../shared/LoadingSpinner';
 // The operations tools (operations: true) open through the /operations page, which signs the browser in to them
 // (utils/operations.js); only users whose role holds system:Operate see them. They show every project's data.
 
-/** A link to Grafana's Explore with one query on one data source (uids from Grafana's provisioning). */
+/**
+ * A link to Grafana's Explore with one query on one data source (uids from Grafana's provisioning).
+ * @param {string} pane
+ * @param {{ datasource: { type: string, uid: string } } & Record<string, unknown>} query
+ */
 const exploreLink = (pane, query) => '/grafana/explore?schemaVersion=1&panes=' + encodeURIComponent(JSON.stringify({
   [pane]: { datasource: query.datasource.uid, queries: [{ refId: 'A', ...query }], range: { from: 'now-1h', to: 'now' } }
 }));
@@ -140,6 +144,7 @@ const allServices = [
  * Where a link goes: an operations tool through the /operations page, which signs the browser in to it first. The
  * links send the referrer (rel="noopener" only): the page opens the tool without a click only when it came from here.
  */
+/** @param {{ operations?: boolean }} service @param {string} link */
 const href = (service, link) => (service.operations ? operationsLink(link) : link);
 
 const HelpPage = () => {

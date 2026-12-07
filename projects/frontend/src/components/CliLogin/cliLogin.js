@@ -1,6 +1,9 @@
 // The /cli-login page's request, as `nemesis login` puts it in the address (web_api/auth/cli.py checks it again)
 
-/** Where a CLI on this machine listens: http on the loopback interface, a port, path /callback. */
+/**
+ * Where a CLI on this machine listens: http on the loopback interface, a port, path /callback.
+ * @param {string} uri
+ */
 export function isLoopbackRedirect(uri) {
   let url;
   try {
@@ -40,7 +43,12 @@ export function parseCliRequest(search) {
   return { challenge, redirect, state, name: name.slice(0, 255) || 'nemesis CLI' };
 }
 
-/** The address the browser goes to with the outcome, for a CLI listening at `redirect`. */
+/**
+ * The address the browser goes to with the outcome, for a CLI listening at `redirect`.
+ * @param {string} redirect
+ * @param {Record<string, string>} outcome
+ * @param {string} [state]
+ */
 export function callbackUrl(redirect, outcome, state) {
   const url = new URL(redirect);
   for (const [key, value] of Object.entries(outcome)) url.searchParams.set(key, value);

@@ -41,6 +41,7 @@ const PreviewImage = ({ objectId, alt, className = '' }) => {
 
   useEffect(() => {
     const controller = new AbortController();
+    /** @type {string | null} */
     let created = null;
     void (async () => {
       try {

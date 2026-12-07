@@ -3,7 +3,11 @@
 
 const KEY = 'nemesis.returnPath';
 
-/** A path on this site: one leading slash (not //host or /\host, which browsers read as another site). */
+/**
+ * A path on this site: one leading slash (not //host or /\host, which browsers read as another site).
+ * @param {unknown} path
+ * @returns {path is string}
+ */
 export const isLocalPath = (path) => typeof path === 'string' && /^\/(?![/\\])/.test(path);
 
 export function rememberReturnPath() {

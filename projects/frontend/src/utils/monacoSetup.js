@@ -9,7 +9,11 @@ import CssWorker from 'monaco-editor/esm/vs/language/css/css.worker?worker';
 import HtmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker';
 import TypeScriptWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker';
 
-/** @type {any} */ (self).MonacoEnvironment = {
+self.MonacoEnvironment = {
+  /**
+   * @param {string} _moduleId
+   * @param {string} label
+   */
   getWorker(_moduleId, label) {
     switch (label) {
       case 'json':

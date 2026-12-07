@@ -7,6 +7,7 @@ import { onSessionChange } from './session.js';
 export const ACTIVE_PROJECT_HEADER = 'X-Nemesis-Project';
 
 let active = '';
+/** @type {Set<(project: string) => void>} */
 const listeners = new Set();
 // Settled once the signed-in user's projects have loaded and the active project is known (it may be '': none)
 /** @type {() => void} */
@@ -68,7 +69,10 @@ export function onActiveProjectChange(listener) {
   return () => listeners.delete(listener);
 }
 
-/** The header value: URL-encoded, since a project name may hold any character and a header only ASCII. */
+/**
+ * The header value: URL-encoded, since a project name may hold any character and a header only ASCII.
+ * @param {string} project
+ */
 export const projectHeaderValue = (project) => encodeURIComponent(project);
 
 /**

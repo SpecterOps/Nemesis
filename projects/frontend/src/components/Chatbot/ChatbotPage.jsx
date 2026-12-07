@@ -4,16 +4,19 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import ExampleQueries from './ExampleQueries';
 import MessageBubble from './MessageBubble';
 
+/** @import { ChatMessage } from './MessageBubble' */
+
 const MESSAGES_STORAGE_KEY = 'chatbot_messages';
 const TOKEN_WARNING_THRESHOLD = 50000;
 
 // Rough token estimation: ~4 characters per token
+/** @param {string} text */
 const estimateTokens = (text) => {
   return Math.ceil(text.length / 4);
 };
 
 const ChatbotPage = () => {
-  const [messages, setMessages] = useState(() => {
+  const [messages, setMessages] = useState(/** @returns {ChatMessage[]} */ () => {
     // Load messages from localStorage on mount
     try {
       const saved = localStorage.getItem(MESSAGES_STORAGE_KEY);
@@ -200,9 +203,11 @@ const ChatbotPage = () => {
     setPromptError(null);
   };
 
+  /** @param {string} messageText */
   const sendMessage = async (messageText) => {
     if (!messageText.trim() || isStreaming) return;
 
+    /** @type {ChatMessage} */
     const userMessage = { role: 'user', content: messageText.trim() };
     setMessages(prev => [...prev, userMessage]);
     setCurrentMessage('');
@@ -259,9 +264,9 @@ const ChatbotPage = () => {
       }
 
     } catch (err) {
-      if (err.name !== 'AbortError') {
+      if (!(err instanceof Error && err.name === 'AbortError')) {
         console.error('Streaming error:', err);
-        setError(err.message || 'Failed to get response from chatbot');
+        setError((err instanceof Error && err.message) || 'Failed to get response from chatbot');
 
         // Remove the empty assistant message if there was an error
         setMessages(prev => prev.filter(msg => msg.content !== ''));
@@ -274,11 +279,13 @@ const ChatbotPage = () => {
     }
   };
 
+  /** @param {{ preventDefault: () => void }} e a form submit, or Enter in the prompt box */
   const handleSubmit = (e) => {
     e.preventDefault();
     void sendMessage(currentMessage);
   };
 
+  /** @param {string} example */
   const handleExampleClick = (example) => {
     setCurrentMessage(example);
   };
@@ -298,6 +305,7 @@ const ChatbotPage = () => {
     }
   };
 
+  /** @param {React.KeyboardEvent<HTMLTextAreaElement>} e */
   const handleKeyPress = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();

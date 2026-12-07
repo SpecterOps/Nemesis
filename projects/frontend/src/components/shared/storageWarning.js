@@ -31,7 +31,9 @@ export const getStorageWarningModel = (data) => {
   if (data.status !== 'low' || !Number.isFinite(data.threshold_percent)) return UNAVAILABLE_MODEL;
 
   if (!Array.isArray(data.disks) || data.disks.length === 0) return UNAVAILABLE_MODEL;
-  const validDisks = data.disks.filter((disk) => (
+  /** @type {any[]} unchecked JSON, validated field by field below */
+  const rawDisks = data.disks;
+  const validDisks = rawDisks.filter((disk) => (
     disk &&
     typeof disk.path === 'string' &&
     disk.path.length > 0 &&
