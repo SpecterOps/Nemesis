@@ -308,7 +308,7 @@ Usage: {{ include "nemesis.waitForPostgres" . | nindent 8 }}
 */}}
 {{- define "nemesis.waitForPostgres" -}}
 - name: wait-for-postgres
-  image: busybox:1.38.0
+  image: busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
   command: ['sh', '-c', 'until nc -z postgres 5432; do echo "Waiting for PostgreSQL..."; sleep 2; done']
 {{- end }}
 
@@ -318,7 +318,7 @@ Usage: {{ include "nemesis.waitForRabbitmq" . | nindent 8 }}
 */}}
 {{- define "nemesis.waitForRabbitmq" -}}
 - name: wait-for-rabbitmq
-  image: busybox:1.38.0
+  image: busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
   command: ['sh', '-c', 'until nc -z rabbitmq 5672; do echo "Waiting for RabbitMQ..."; sleep 2; done']
 {{- end }}
 
@@ -328,7 +328,7 @@ Usage: {{ include "nemesis.waitForPgbouncer" . | nindent 8 }}
 */}}
 {{- define "nemesis.waitForPgbouncer" -}}
 - name: wait-for-pgbouncer
-  image: busybox:1.38.0
+  image: busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
   command: ['sh', '-c', 'until nc -z pgbouncer 5432; do echo "Waiting for PgBouncer..."; sleep 2; done']
 {{- end }}
 

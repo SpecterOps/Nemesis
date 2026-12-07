@@ -243,7 +243,7 @@ check("egress-proxy runs as non-root with a read-only root filesystem and no cap
       and proxy_ctr["securityContext"]["readOnlyRootFilesystem"] and proxy_ctr["securityContext"]["capabilities"]["drop"] == ["ALL"]
       and proxy_ctr["securityContext"]["allowPrivilegeEscalation"] is False)
 check("egress-proxy has a small memory limit", proxy_ctr["resources"]["limits"]["memory"] == "128Mi")
-check("egress-proxy image is pinned", proxy_ctr["image"] == "ghcr.io/vey-oss/vey-proxy:1.15.2-debian")
+check("egress-proxy image is pinned", proxy_ctr["image"].startswith("ghcr.io/vey-oss/vey-proxy:1.15.2-debian@sha256:"))
 
 
 def env_of(name, container=0):

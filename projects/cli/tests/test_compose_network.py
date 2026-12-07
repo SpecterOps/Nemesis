@@ -198,7 +198,7 @@ def test_agents_use_the_proxy_only_for_connectors():
 
 def test_gotenberg_is_hardened():
     svc = _services()["gotenberg"]
-    assert svc["image"] == "gotenberg/gotenberg:9.10.3"
+    assert svc["image"].startswith("gotenberg/gotenberg:9.10.3@sha256:")
     assert svc["user"] == "1001:1001"  # the image's gotenberg user, without its root supplementary group
     assert svc["read_only"] is True
     assert svc["cap_drop"] == ["ALL"]
@@ -351,7 +351,7 @@ def test_dapr_resolves_app_ids_through_docker_dns():
 
 def test_egress_proxy_is_hardened():
     svc = _services()["egress-proxy"]
-    assert svc["image"] == "ghcr.io/vey-oss/vey-proxy:1.15.2-debian"
+    assert svc["image"].startswith("ghcr.io/vey-oss/vey-proxy:1.15.2-debian@sha256:")
     assert svc["read_only"] is True
     assert svc["cap_drop"] == ["ALL"]
     assert "no-new-privileges:true" in svc["security_opt"]

@@ -100,7 +100,7 @@ check("its Service maps port 53 to the resolver's port",
       sorted((p["protocol"], p["port"], p["targetPort"]) for p in svc["spec"]["ports"]) == [("TCP", 53, "dns-tcp"), ("UDP", 53, "dns")])
 dep = find(objs, "Deployment", "nemesis-dns")["spec"]["template"]["spec"]
 ctr = dep["containers"][0]
-check("the resolver image is pinned", ctr["image"] == "coredns/coredns:1.13.1")
+check("the resolver image is pinned", ctr["image"].startswith("coredns/coredns:1.13.1@sha256:"))
 check("the resolver runs as non-root with RuntimeDefault seccomp",
       dep["securityContext"]["runAsNonRoot"] and dep["securityContext"]["runAsUser"] == 65532
       and dep["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"})

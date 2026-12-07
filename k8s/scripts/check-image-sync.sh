@@ -19,9 +19,9 @@ NC='\033[0m'
 
 DRIFT=0
 
-# Extract tag after the last colon from compose image line
+# Extract the tag (with its @sha256: digest) after the image name's colon from a compose image line
 compose_tag() {
-    grep -m1 "image:.*${1}" "$COMPOSE" | sed 's/.*:\([^"]*\).*/\1/' | tr -d ' '
+    grep -m1 "image:.*${1}" "$COMPOSE" | sed -E 's/.*image: *"?[^:"]+:([^" ]*).*/\1/'
 }
 
 # Extract a tag value from values.yaml by grepping for a key
@@ -37,7 +37,7 @@ values_tag_after() {
         echo ""
         return
     fi
-    tail -n +"$section_line" "$VALUES" | grep -m1 "$key" | sed 's/.*: *//' | tr -d '"'"' "
+    tail -n +"$section_line" "$VALUES" | grep -m1 "$key" | sed 's/^[^:]*: *//' | tr -d '"'"' "
 }
 
 # check <label> <compose_image_pattern> <values_section_pattern> [values_key]
@@ -72,7 +72,7 @@ check() {
 check_dapr() {
     local ctag vtag
     ctag=$(compose_tag "daprio/daprd:")
-    vtag=$(grep 'sidecarImage:' "$VALUES" | sed 's/.*://' | tr -d '"'" ")
+    vtag=$(grep 'sidecarImage:' "$VALUES" | sed -E 's/^[^:]*: *"?[^:"]+:([^" ]*).*/\1/')
 
     if [[ "$ctag" == "$vtag" ]]; then
         echo -e "${GREEN}[=]${NC} Dapr sidecar: ${ctag}"

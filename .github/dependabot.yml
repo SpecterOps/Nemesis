@@ -1,5 +1,6 @@
 # Keeps the images Nemesis builds from and runs pinned (tag@sha256:digest) and current: one grouped pull request a
-# week per ecosystem. Python and npm packages are updated by hand (the managing-packages skill).
+# week per ecosystem. Python and npm packages are updated by hand (the managing-packages skill). Helm's values.yaml
+# follows compose.yaml by hand: k8s/scripts/check-image-sync.sh compares them.
 version: 2
 updates:
   - package-ecosystem: docker
@@ -24,7 +25,9 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: docker-compose
-    directory: /
+    directories:
+      - /
+      - /infra/keycloak
     schedule:
       interval: weekly
     groups:

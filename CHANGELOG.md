@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Prod containers run as a non-root user; base images are pinned by digest (Dependabot keeps them current)
 - The Python base images build with the services (`docker buildx bake`, compose): no separate base-image step; published images use zstd layers
 - The bundled SeaweedFS creates its bucket itself: no aws-cli init container and no admin S3 identity
+- RabbitMQ runs on Alpine; third-party images are pinned by digest in compose and Helm
 - Dev images: dependency layers survive code edits; the venv lives at `/venv`, so a rebuild's new dependencies are never hidden
 - `tools/nemesis-ctl.sh` is deprecated
 - Every setting is required and listed in `env.example`; no hidden defaults
