@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from nemesis_cli.ctl import daprpki, deploy, envfile, health, registry, sizing, tlscert
+from nemesis_cli.ctl import daprpki, deploy, devwatch, envfile, health, registry, sizing, tlscert
 from nemesis_cli.ctl.config import PROFILES
 from nemesis_cli.version import cli_version
 
@@ -159,6 +159,7 @@ class Controller:
         capturer: Capturer = subprocess_capturer,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
+        spawner: devwatch.Spawner | None = None,
     ):
         self.project_dir = project_dir
         self.env_file = project_dir / ".env"
@@ -169,6 +170,7 @@ class Controller:
         self.capturer = capturer
         self.clock = clock
         self.sleep = sleep
+        self.spawner = spawner or devwatch.subprocess_spawner
         # nemesis.toml's settings: passed to compose, but left out of the commands shown (`nemesis config show`)
         self.settings_names: set[str] = set()
         # A deployment made by `nemesis init`: prod from prebuilt images only (there is no source to build)
@@ -399,6 +401,8 @@ class Controller:
         else:
             self.echo("Starting services...")
         self._execute("start", d)
+        if d.environment == "dev":
+            self.start_dev_watch(d)
         if d.wait:
             self.wait_until_ready(d)
             self._done("\nAll services are up and healthy.")
@@ -428,8 +432,22 @@ class Controller:
 
     def _execute(self, action: str, d: Deployment) -> None:
         env, argv = compose_command(action, d)
+        # Every start, stop and clean ends the watcher an earlier dev start left
+        if not self.dry_run:
+            devwatch.stop(self.project_dir, self.environ)
         self.echo("\nRunning command:")
         self._check(argv, env)
+
+    def start_dev_watch(self, d: Deployment) -> None:
+        """`docker compose watch` in the background: compose.override.yaml's develop.watch rules rebuild a service when
+        its dependencies or Dockerfile change."""
+        env, base = compose_base_args(d, for_build=False)
+        argv = [*base, "watch", "--no-up"]
+        if self.dry_run:
+            print(format_command(env, argv) + " &", file=sys.stderr, flush=True)
+            return
+        log = devwatch.start(argv, {**self.environ, **env}, self.project_dir, self.spawner)
+        self.echo(f"Watching for dependency changes in the background (log: {log}); stop or clean ends it.")
 
     def wait_until_ready(self, d: Deployment) -> None:
         """Poll `docker compose ps` until every container is ready; raise CtlError on a failure or timeout."""

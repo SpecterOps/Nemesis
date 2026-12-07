@@ -557,3 +557,26 @@ def test_regex_destinations_are_kept_as_written(tmp_path):
     # Host names are lowercased; a regex isn't (its classes and escapes would change)
     assert cfg.egress_allow["symbols"] == ["sym.corp.example", r"~^cdn[0-9]+\.Corp\.example$"]
     assert egress_environment(cfg, {})["EGRESS_PROXY_SYMBOLS_ALLOW"] == r"sym.corp.example,~^cdn[0-9]+\.Corp\.example$"
+
+
+def test_dev_start_watches_for_dependency_changes(checkout, calls, spawned):
+    """After `up`, `docker compose watch --no-up` in the background with the same profiles; prod has none."""
+    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
+    (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
+    result = invoke("start", "dev", "--llm", "--project-dir", str(checkout))
+    assert result.exit_code == 0, result.output
+    [(argv, env)] = spawned
+    assert argv == ["docker", "compose", "--profile", "llm", "--profile", "seaweedfs", "watch", "--no-up"]
+    assert env["NEMESIS_LLM"] == "enabled" and env["NEMESIS_VERSION_JSON"] == "{}"
+    assert "Watching for dependency changes in the background" in result.output
+    spawned.clear()
+    assert invoke("start", "prod", "--project-dir", str(checkout)).exit_code == 0
+    assert spawned == []
+
+
+def test_dry_run_shows_the_watcher_without_starting_it(checkout, calls, spawned):
+    (checkout / ".env").write_text('HASURA_ADMIN_SECRET=""\n')
+    result = invoke("start", "dev", "--dry-run", "--project-dir", str(checkout))
+    assert result.exit_code == 0, result.output
+    assert spawned == []
+    assert "docker compose --profile seaweedfs watch --no-up &" in result.output

@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - End-to-end tracing of file deliveries
 - Original file times and ownership are kept
 - Warnings for old or misspelled Nemesis env vars
+- `start dev` rebuilds a service when its dependencies or Dockerfile change (`docker compose watch` in the background); alerting reloads code in dev like the other Python services
 - Parsers: .NET, PE signatures/TLS/exports, more certificate formats and private keys, KeePass 1.x, `unattend.xml`, more GPP files, EVTX scheduled-task events, encrypted archive members
 - DPAPI masterkeys are verified; conflicting keys become findings
 - UI: server-side paging for Files, Findings, Chromium and DPAPI; shared data table; low-storage warning; queue health on the dashboard

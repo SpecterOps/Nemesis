@@ -2,6 +2,8 @@
 # - It REPLACES 'image' directives with 'build' directives for local development.
 # - It mounts local source code for live-reloading.
 # - It adjusts commands and environment for a better dev experience.
+# - Its `develop.watch` rules rebuild a service when its dependencies or Dockerfile change: `nemesis-ctl.sh start dev`
+#   and `nemesis start dev` run `docker compose watch` in the background for that (code changes reload from the mounts).
 
 networks:
   # Development only: Docker publishes ports only from a non-internal network, so the services that publish a port to
@@ -50,6 +52,12 @@ services:
       - /src/libs/nemesis_dpapi/.venv
     environment:
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
+    develop:
+      watch:
+        - { path: ./projects/web_api/pyproject.toml, action: rebuild }
+        - { path: ./projects/web_api/uv.lock, action: rebuild }
+        - { path: ./projects/web_api/Dockerfile, action: rebuild }
+        - { path: ./infra/docker/python_base/dev.Dockerfile, action: rebuild }
 
   titus-scanner:
     image: !reset null
@@ -59,6 +67,10 @@ services:
       target: dev
     environment:
       - LOG_LEVEL=debug
+    # Not bind-mounted: any change to its source rebuilds it
+    develop:
+      watch:
+        - { path: ./projects/titus_scanner, action: rebuild }
 
   decompiler-service:
     image: !reset null
@@ -73,6 +85,12 @@ services:
       - /src/libs/common/.venv
     environment:
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
+    develop:
+      watch:
+        - { path: ./projects/decompiler_service/pyproject.toml, action: rebuild }
+        - { path: ./projects/decompiler_service/uv.lock, action: rebuild }
+        - { path: ./projects/decompiler_service/Dockerfile, action: rebuild }
+        - { path: ./infra/docker/python_base/dev.Dockerfile, action: rebuild }
 
   dotnet-service:
     image: !reset null
@@ -82,6 +100,10 @@ services:
       target: dev
     environment:
       - ASPNETCORE_ENVIRONMENT=Development
+    # Not bind-mounted: any change to its source rebuilds it
+    develop:
+      watch:
+        - { path: ./projects/dotnet_service, action: rebuild, ignore: [bin/, obj/, tests/] }
 
   file-enrichment:
     image: !reset null
@@ -102,6 +124,12 @@ services:
       - /src/libs/file_enrichment_modules/.venv
       - /src/libs/file_linking/.venv
       - /src/libs/nemesis_dpapi/.venv
+    develop:
+      watch:
+        - { path: ./projects/file_enrichment/pyproject.toml, action: rebuild }
+        - { path: ./projects/file_enrichment/uv.lock, action: rebuild }
+        - { path: ./projects/file_enrichment/Dockerfile, action: rebuild }
+        - { path: ./infra/docker/python_base/dev.Dockerfile, action: rebuild }
 
   frontend:
     image: !reset null
@@ -119,6 +147,11 @@ services:
       - ./projects/frontend/src:/app/src:ro
       - ./projects/frontend/vite.config.js:/app/vite.config.js:ro
       - ./version.json:/version.json:ro
+    develop:
+      watch:
+        - { path: ./projects/frontend/package.json, action: rebuild }
+        - { path: ./projects/frontend/package-lock.json, action: rebuild }
+        - { path: ./projects/frontend/Dockerfile, action: rebuild }
 
   alerting:
     image: !reset null
@@ -129,6 +162,21 @@ services:
       additional_contexts: *python-base-contexts
     environment:
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
+    volumes:
+      - ./libs/:/src/libs/
+      - ./projects/alerting/alerting:/src/projects/alerting/alerting
+      # Shadow libs .venv directories to prevent file watcher from scanning them
+      - /src/libs/chromium/.venv
+      - /src/libs/common/.venv
+      - /src/libs/file_enrichment_modules/.venv
+      - /src/libs/file_linking/.venv
+      - /src/libs/nemesis_dpapi/.venv
+    develop:
+      watch:
+        - { path: ./projects/alerting/pyproject.toml, action: rebuild }
+        - { path: ./projects/alerting/uv.lock, action: rebuild }
+        - { path: ./projects/alerting/Dockerfile, action: rebuild }
+        - { path: ./infra/docker/python_base/dev.Dockerfile, action: rebuild }
 
   agents:
     image: !reset null
@@ -148,6 +196,12 @@ services:
       - /src/libs/file_enrichment_modules/.venv
       - /src/libs/file_linking/.venv
       - /src/libs/nemesis_dpapi/.venv
+    develop:
+      watch:
+        - { path: ./projects/agents/pyproject.toml, action: rebuild }
+        - { path: ./projects/agents/uv.lock, action: rebuild }
+        - { path: ./projects/agents/Dockerfile, action: rebuild }
+        - { path: ./infra/docker/python_base/dev.Dockerfile, action: rebuild }
 
   housekeeping:
     image: !reset null
@@ -168,6 +222,12 @@ services:
     environment:
       - CLEANUP_SCHEDULE=*/3 * * * * # Test every 3 minutes
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
+    develop:
+      watch:
+        - { path: ./projects/housekeeping/pyproject.toml, action: rebuild }
+        - { path: ./projects/housekeeping/uv.lock, action: rebuild }
+        - { path: ./projects/housekeeping/Dockerfile, action: rebuild }
+        - { path: ./infra/docker/python_base/dev.Dockerfile, action: rebuild }
 
   document-conversion:
     image: !reset null
@@ -187,6 +247,12 @@ services:
       - /src/libs/nemesis_dpapi/.venv
     environment:
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
+    develop:
+      watch:
+        - { path: ./projects/document_conversion/pyproject.toml, action: rebuild }
+        - { path: ./projects/document_conversion/uv.lock, action: rebuild }
+        - { path: ./projects/document_conversion/Dockerfile, action: rebuild }
+        - { path: ./infra/docker/python_base/dev.Dockerfile, action: rebuild }
 
   postgres:
     # expose the port locally

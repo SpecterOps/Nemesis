@@ -86,6 +86,8 @@ The easiest method to build + run dev images is to just use the `dev` target ins
 ./tools/nemesis-ctl.sh start dev [--monitoring] [--llm]
 ```
 
+In dev, code changes take effect without a rebuild: the Python services reload from bind-mounted source and the frontend runs Vite's dev server. The start also runs `docker compose watch` in the background (its log path is printed; `stop` and `clean` end it), which rebuilds a service when its `pyproject.toml`, `uv.lock`, `package.json`, `package-lock.json` or Dockerfile changes, and titus-scanner or dotnet-service when any of their source does (`develop.watch` in `compose.override.yaml`). Running compose by hand, `docker compose watch --no-up` does the same.
+
 ### Step 1 - Configure environment variables
 ```bash
 cp env.example .env
@@ -97,6 +99,8 @@ Every setting in `.env` is required (compose refuses to start without one, namin
 **Example 6: Build and start dev images without monitoring (implicitly merges compose.yaml and compose.override.yaml)**
 ```bash
 docker compose up -d
+# Optional: rebuild services when their dependencies change (Ctrl-C stops watching, not the services)
+docker compose watch --no-up
 ```
 
 **Example 7: Build and start dev images with monitoring**

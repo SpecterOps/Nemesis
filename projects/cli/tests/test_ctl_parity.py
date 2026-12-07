@@ -7,12 +7,14 @@ gives the script a .env line and the CLI the same value in nemesis.toml.
 """
 
 import base64
+import hashlib
 import json
 import os
 import re
 import shutil
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -157,6 +159,27 @@ def without_settings(calls: str) -> str:
     return "\n".join(line for line in calls.splitlines() if line.strip().split("=", 1)[0] not in SETTING_VARS)
 
 
+def synchronous_spawner(argv, env, cwd, log):
+    """The CLI's dev watcher, run to completion against the stub docker (the script's runs in the background)."""
+    with log.open("wb") as out:
+        subprocess.run(list(argv), env=dict(env), cwd=cwd, stdout=out, stderr=subprocess.STDOUT, check=False)
+    return 2**22 + 1
+
+
+def wait_for_watcher(log: Path) -> None:
+    """The script starts the dev watcher in the background: wait until the stub has recorded its call."""
+    deadline = time.monotonic() + 10
+    while " watch --no-up" not in log.read_text() and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
+@pytest.fixture(autouse=True)
+def cli_watcher_runs_the_stub(monkeypatch):
+    from nemesis_cli.ctl import devwatch
+
+    monkeypatch.setattr(devwatch, "subprocess_spawner", synchronous_spawner)
+
+
 def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, toml=None):
     """Run the script and the CLI; `toml` is the CLI checkout's nemesis.toml (the same settings as env_content)."""
     results = {}
@@ -185,6 +208,8 @@ def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, toml=Non
                 check=False,
             )
             rc = proc.returncode
+            if rc == 0 and args[:2] == ["start", "dev"]:
+                wait_for_watcher(log)
         else:
             saved = os.environ.copy()
             os.environ.clear()
@@ -559,3 +584,67 @@ def test_both_run_the_ocr_languages_service_only_for_ocr_beyond_english(tmp_path
     # stop and clean always take its container down
     bash, py = run_both(tmp_path / "stop", stub_path, ["stop", "prod"], env_content=env_template("x"))
     assert bash["rc"] == 0 and py == bash and "--profile ocr" in bash["calls"]
+
+
+def test_both_watch_for_dependency_changes_after_a_dev_start_only(tmp_path, stub_path):
+    """Dev: `docker compose watch --no-up` with the start's profiles, after `up`; its pid where both tools look."""
+    bash, py = run_both(tmp_path / "dev", stub_path, ["start", "dev", "--llm"], env_content=env_template("x"))
+    assert bash["rc"] == 0 and py == bash
+    calls = [line for line in bash["calls"].splitlines() if line.startswith("docker ")]
+    assert calls[-2].endswith("up --build -d --remove-orphans")
+    assert calls[-1] == "docker compose --profile llm --profile seaweedfs watch --no-up"
+    for impl in ("bash", "python"):
+        checkout = (tmp_path / "dev" / impl).resolve()
+        key = hashlib.sha256(str(checkout).encode()).hexdigest()[:12]
+        state = tmp_path / "dev" / "state" / "nemesis" / "deployments" / key
+        assert (state / "dev-watch.pid").read_text().strip().isdigit(), impl
+        assert (state / "dev-watch.log").is_file(), impl
+    bash, py = run_both(tmp_path / "prod", stub_path, ["start", "prod"], env_content=env_template("x"))
+    assert bash["rc"] == 0 and py == bash and " watch " not in bash["calls"]
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "clean"])
+@pytest.mark.parametrize("impl", ["bash", "python"])
+def test_both_end_the_watcher_an_earlier_dev_start_left(tmp_path, stub_path, impl, action):
+    """Only that watcher: a pid that has since gone to another process is left alone."""
+    watcher = subprocess.Popen(["bash", "-c", 'exec -a "docker compose watch" sleep 60'])
+    other = subprocess.Popen(["sleep", "60"])
+    try:
+        for proc, name in ((watcher, "watcher"), (other, "other")):
+            checkout = make_checkout(tmp_path / name / impl, env_template("x"))
+            key = hashlib.sha256(str(checkout.resolve()).encode()).hexdigest()[:12]
+            state = tmp_path / name / "state" / "nemesis" / "deployments" / key
+            state.mkdir(parents=True)
+            (state / "dev-watch.pid").write_text(f"{proc.pid}\n")
+            env = {
+                "PATH": f"{stub_path}:/usr/bin:/bin",
+                "HOME": str(tmp_path),
+                "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
+                "XDG_STATE_HOME": str(tmp_path / name / "state"),
+                "STUB_LOG": str(tmp_path / f"{name}-{impl}.log"),
+                "NEMESIS_ENRICHMENT_REPLICAS": "1",
+            }
+            if impl == "bash":
+                rc = subprocess.run(
+                    [str(checkout / "tools" / "nemesis-ctl.sh"), action, "prod"],
+                    env=env,
+                    capture_output=True,
+                    check=False,
+                ).returncode
+            else:
+                saved = os.environ.copy()
+                os.environ.clear()
+                os.environ.update(env)
+                try:
+                    rc = CliRunner().invoke(cli, [action, "prod", "--project-dir", str(checkout)]).exit_code
+                finally:
+                    os.environ.clear()
+                    os.environ.update(saved)
+            assert rc == 0
+            assert not (state / "dev-watch.pid").exists()
+        assert watcher.wait(timeout=10) is not None
+        assert other.poll() is None
+    finally:
+        for proc in (watcher, other):
+            proc.kill()
+            proc.wait()

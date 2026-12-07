@@ -31,7 +31,8 @@ Helper script to manage development and production services.
 Usage: $0 <action> <environment> [options]
 
 Actions:
-  start           Build (optional) and start services in the background.
+  start           Build (optional) and start services in the background. Dev also runs \`docker compose watch\` in
+                  the background, which rebuilds a service when its dependencies or Dockerfile change.
   stop            Stop and remove services (containers and networks).
   clean           Stop and remove services AND delete associated data volumes.
 
@@ -232,6 +233,9 @@ else
   BUILD=true
 fi
 
+# The compose command without its action: the dev watcher runs with the same profiles
+declare -a COMPOSE_BASE_CMD=("${DOCKER_CMD[@]}")
+
 # 3. Handle Action
 if [ "$ACTION" = "start" ]; then
   echo "--- Preparing to Start Services for '$ENVIRONMENT' environment ---"
@@ -267,6 +271,42 @@ elif [ "$ACTION" = "clean" ]; then
   DOCKER_CMD+=("down" "--volumes" "--remove-orphans")
 fi
 
+# --- The dev watcher ---
+# `docker compose watch` (compose.override.yaml's develop.watch rules) in the background after a dev start; every
+# start, stop and clean ends the one an earlier dev start left. Its pid and log are kept per checkout where the nemesis
+# CLI keeps its state, so either tool ends the other's watcher.
+if command -v sha256sum >/dev/null 2>&1; then
+  checkout_key=$(pwd -P | tr -d '\n' | sha256sum | cut -c1-12)
+else
+  checkout_key=$(pwd -P | tr -d '\n' | shasum -a 256 | cut -c1-12)
+fi
+WATCH_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/nemesis/deployments/${checkout_key}"
+WATCH_PID_FILE="${WATCH_STATE_DIR}/dev-watch.pid"
+WATCH_LOG_FILE="${WATCH_STATE_DIR}/dev-watch.log"
+
+stop_dev_watch() {
+  local pid
+  pid=$(cat "$WATCH_PID_FILE" 2>/dev/null) || return 0
+  rm -f "$WATCH_PID_FILE"
+  # 0 and 1 are never the watcher (kill 0 would signal this script's own group)
+  [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] || return 0
+  # Only the watcher a dev start ran: the pid may belong to another process by now
+  case "$(ps -o command= -p "$pid" 2>/dev/null)" in
+    *compose*watch*) kill "$pid" 2>/dev/null || true ;;
+  esac
+}
+
+start_dev_watch() {
+  mkdir -p "$WATCH_STATE_DIR"
+  local -a watch_cmd=("${COMPOSE_BASE_CMD[@]}" "watch" "--no-up")
+  [ ${#ENV_VARS[@]} -eq 0 ] || watch_cmd=("env" "${ENV_VARS[@]}" "${watch_cmd[@]}")
+  nohup "${watch_cmd[@]}" >"$WATCH_LOG_FILE" 2>&1 </dev/null &
+  echo $! >"$WATCH_PID_FILE"
+  echo "Watching for dependency changes in the background (log: ${WATCH_LOG_FILE}); stop or clean ends it."
+}
+
+stop_dev_watch
+
 # --- Execute Command ---
 echo
 echo "Running command:"
@@ -284,6 +324,9 @@ fi
 )
 
 echo
+if [ "$ACTION" = "start" ] && [ "$ENVIRONMENT" = "dev" ]; then
+  start_dev_watch
+fi
 if [ "$ACTION" = "start" ]; then
   echo "Services are up and running."
 elif [ "$ACTION" = "clean" ]; then
