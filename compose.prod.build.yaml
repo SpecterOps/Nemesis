@@ -104,3 +104,9 @@ services:
       target: prod
       additional_contexts: *python-base-contexts
 
+  pii-model:
+    image: !reset null
+    build:
+      context: ./infra/docker/pii_model
+      target: prod
+

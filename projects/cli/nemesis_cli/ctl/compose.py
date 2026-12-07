@@ -57,6 +57,9 @@ class Deployment:
     # The bundled SeaweedFS (its compose profile): start runs it only for STORAGE_BACKEND=seaweedfs; stop, clean and
     # the other commands always include it, so its containers and volume go whichever backend was used
     seaweedfs: bool = True
+    # PII detection's model service (its compose profile): start runs it only for ENABLE_PII_DETECTION=true; stop,
+    # clean and the other commands always include it
+    pii_model: bool = True
 
     @property
     def builds(self) -> bool:
@@ -101,6 +104,8 @@ def compose_base_args(d: Deployment, *, for_build: bool) -> tuple[dict[str, str]
         argv += ["--profile", "llm"]
     if d.seaweedfs:
         argv += ["--profile", "seaweedfs"]
+    if d.pii_model:
+        argv += ["--profile", "pii"]
     if d.environment == "prod":
         argv += ["-f", "compose.yaml"]
         # The production build file is only needed for a build+start
@@ -248,7 +253,8 @@ class Controller:
         return self.project_dir / "compose.yaml"
 
     def prepare_storage(self, d: Deployment) -> Deployment:
-        """The object store: compose's storage settings, and whether the bundled SeaweedFS runs (start only)."""
+        """The object store: compose's storage settings, and whether the bundled SeaweedFS runs (start only); also
+        whether PII detection's model service runs."""
         try:
             backend, env = envfile.storage_environment(self.env_file, self.environ)
         except envfile.EnvFileError as e:
@@ -256,7 +262,15 @@ class Controller:
         self.environ.update(env)
         # Derived from nemesis.toml's settings (an empty storage allowlist: the endpoint's host), so they replace them
         settings = {name: env.get(name, value) for name, value in d.settings_env.items()}
-        return replace(d, seaweedfs=backend == "seaweedfs", settings_env=settings)
+        pii_detection = self.environ.get("ENABLE_PII_DETECTION") or envfile.env_file_value(
+            self.env_file, "ENABLE_PII_DETECTION"
+        )
+        return replace(
+            d,
+            seaweedfs=backend == "seaweedfs",
+            pii_model=(pii_detection or "").lower() == "true",
+            settings_env=settings,
+        )
 
     def prepare_start_secrets(self) -> None:
         """Replace .env's <N_CHAR_RANDOM_STRING> placeholders with random secrets, check that every required setting

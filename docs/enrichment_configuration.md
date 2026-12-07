@@ -18,6 +18,8 @@ enable_pii_detection = true
 ENABLE_PII_DETECTION=true
 ```
 
+The spaCy model (about 450 MB) is not part of the `file-enrichment` image. With PII detection on, Nemesis also pulls the `pii-model` image, which copies the model into the `pii_model` volume when Nemesis starts (in Kubernetes, an initContainer into the pod). Deployments with PII detection off never download it.
+
 The model takes into account context around a match, and emits a confidence score of 0.0-1.0. The default threshold is 0.7. To change it, set `pii_detection_threshold` in `nemesis.toml`'s `[processing]` table, or `PII_DETECTION_THRESHOLD` in your `.env`:
 
 ```bash

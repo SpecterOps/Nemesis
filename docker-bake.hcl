@@ -13,7 +13,7 @@ variable "VERSION_JSON" {
 
 group "default" {
   targets = ["agents", "alerting", "cli", "decompiler-service", "document-conversion", "dotnet-service",
-  "file-enrichment", "frontend", "housekeeping", "titus-scanner", "web-api"]
+  "file-enrichment", "frontend", "housekeeping", "pii-model", "titus-scanner", "web-api"]
 }
 
 # CI's docker/metadata-action fills this in with the tags and labels (its bake file); empty locally
@@ -98,4 +98,10 @@ target "frontend" {
   context    = "projects/frontend"
   dockerfile = "Dockerfile"
   args       = { VERSION_JSON = VERSION_JSON }
+}
+
+# PII detection's spaCy model, copied into file-enrichment's volume when PII detection is on
+target "pii-model" {
+  inherits = ["_prod"]
+  context  = "infra/docker/pii_model"
 }

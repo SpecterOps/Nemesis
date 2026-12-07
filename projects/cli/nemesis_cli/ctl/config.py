@@ -590,7 +590,8 @@ default_expiration_days = 100               # days before uploaded files expire 
 # A host folder whose containers (disk images, archives) are processed as they appear (docs/containers.md); the
 # default is an empty Docker volume.
 mounted_container_path = "empty-mounted-containers"
-# PII detection in extracted text, and the confidence (0-1) a match needs
+# PII detection in extracted text, and the confidence (0-1) a match needs (turning it on pulls the ~450 MB
+# pii-model image)
 enable_pii_detection = false
 pii_detection_threshold = 0.7
 # OCR text extraction from images/documents (significantly increases CPU use), and its languages

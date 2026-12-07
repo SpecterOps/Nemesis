@@ -28,6 +28,16 @@ spec:
       automountServiceAccountToken: false
       initContainers:
         {{- include "nemesis.waitForInfra" . | nindent 8 }}
+        {{- if eq (toString .Values.fileEnrichment.env.enablePiiDetection) "true" }}
+        # PII detection's spaCy model (infra/docker/pii_model): copied into the pii-model volume, which
+        # file-enrichment reads it from. Without PII detection, neither the image nor the volume is needed.
+        - name: pii-model
+          image: {{ include "nemesis.image" (dict "image" .Values.fileEnrichment.piiModel.image "context" .) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          volumeMounts:
+            - name: pii-model
+              mountPath: /models
+        {{- end }}
       containers:
         - name: file-enrichment
           image: {{ include "nemesis.image" (dict "image" .Values.fileEnrichment.image "context" .) }}
@@ -101,8 +111,19 @@ spec:
             periodSeconds: 15
           resources:
             {{- toYaml .Values.fileEnrichment.resources | nindent 12 }}
+          {{- if eq (toString .Values.fileEnrichment.env.enablePiiDetection) "true" }}
+          volumeMounts:
+            - name: pii-model
+              mountPath: /models
+              readOnly: true
+          {{- end }}
       volumes:
         {{- include "nemesis.daprSecretsVolume" . | nindent 8 }}
+        {{- if eq (toString .Values.fileEnrichment.env.enablePiiDetection) "true" }}
+        - name: pii-model
+          emptyDir:
+            sizeLimit: 1Gi
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

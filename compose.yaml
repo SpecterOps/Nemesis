@@ -38,6 +38,8 @@ x-required-settings:
 
 volumes:
   decompiler_pdb_cache:
+  # PII detection's spaCy model, copied in by pii-model
+  pii_model:
   grafana_data:
   loki_data:
   alloy_data:
@@ -508,7 +510,9 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
-    volumes: []
+    volumes:
+      # PII detection's spaCy model (pii-model copies it in when ENABLE_PII_DETECTION=true)
+      - pii_model:/models:ro
       # Uncomment the following line to use custom YARA rules (*.yar/*.yara files)
       # - ./libs/file_enrichment_modules/yara_rules/prod/:/yara_rules/:ro
     environment: &file-enrichment-environment
@@ -546,6 +550,8 @@ services:
       postgres: { condition: service_started }
       scheduler: { condition: service_started }
       rabbitmq: { condition: service_healthy }
+      # Only with PII detection on (the pii profile)
+      pii-model: { condition: service_completed_successfully, required: false }
   file-enrichment-dapr: &file-enrichment-dapr-template
     logging: *logging-config
     image: "daprio/daprd:1.19.3"
@@ -1312,6 +1318,17 @@ services:
     volumes:
       - ./infra/traefik/certs:/certs:ro
       - ./infra/traefik/config:/config:ro
+
+  # PII detection's spaCy model (~430 MB), outside the file-enrichment image: the start scripts enable the pii profile
+  # for ENABLE_PII_DETECTION=true, and this copies the model into the pii_model volume (once per model version)
+  pii-model:
+    logging: *logging-config
+    profiles: ["pii"]
+    image: ghcr.io/specterops/nemesis/pii-model:${NEMESIS_IMAGE_TAG:?NEMESIS_IMAGE_TAG must be set}
+    network_mode: none
+    volumes:
+      - pii_model:/models
+    restart: "no"
 
   scheduler-init:
     logging: *logging-config

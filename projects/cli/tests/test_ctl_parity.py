@@ -514,3 +514,23 @@ def test_both_remove_orphans_on_down(tmp_path, stub_path, action, tail):
     assert bash["rc"] == py["rc"] == 0
     for result in (bash, py):
         assert tail in result["calls"]
+
+
+def test_both_run_the_pii_model_service_only_with_pii_detection(tmp_path, stub_path):
+    # env.example leaves PII detection off: no pii profile on start
+    bash, py = run_both(tmp_path / "off", stub_path, ["start", "prod"], env_content=env_template("x"))
+    assert bash["rc"] == 0 and py == bash and "--profile pii" not in bash["calls"]
+    on = re.sub(r"^ENABLE_PII_DETECTION=.*$", "ENABLE_PII_DETECTION=true", env_template("x"), flags=re.M)
+    bash, py = run_both(
+        tmp_path / "on",
+        stub_path,
+        ["start", "prod"],
+        env_content=on,
+        toml="[processing]\nenable_pii_detection = true\n",
+    )
+    assert bash["rc"] == 0 and py == bash and "--profile pii" in bash["calls"]
+    # stop and clean always take its container down
+    bash, py = run_both(tmp_path / "stop", stub_path, ["stop", "prod"], env_content=env_template("x"))
+    assert bash["rc"] == 0 and py == bash and "--profile pii" in bash["calls"]
+
+

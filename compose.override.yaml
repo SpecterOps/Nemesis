@@ -195,3 +195,9 @@ services:
     networks: [internal, dev-host]
     ports:
       - "127.0.0.1:5432:5432"
+
+  pii-model:
+    image: !reset null
+    build:
+      context: ./infra/docker/pii_model
+      target: prod

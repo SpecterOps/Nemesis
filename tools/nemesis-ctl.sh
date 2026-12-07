@@ -141,6 +141,9 @@ EGRESS_PROXY_PASSWORDS=(EGRESS_PROXY_LLM_PASSWORD EGRESS_PROXY_ALERTING_PASSWORD
 # The bundled SeaweedFS's compose profile: start runs it only for STORAGE_BACKEND=seaweedfs (export_storage_environment);
 # stop and clean always include it, so its containers and volume go whichever backend was used
 STORAGE_SEAWEEDFS=true
+# PII detection's model service (compose's pii profile): start runs it only for ENABLE_PII_DETECTION=true; stop and
+# clean always include it
+PII_MODEL=true
 if [ "$ACTION" = "start" ]; then
   # env.example's secrets are <N_CHAR_RANDOM_STRING> placeholders: replace them with random values, saved in .env
   fill_random_placeholders .env || exit 1
@@ -154,6 +157,8 @@ if [ "$ACTION" = "start" ]; then
   fi
   # The object store: the bundled SeaweedFS, or an external store through the egress proxy's storage listener
   export_storage_environment .env || exit 1
+  pii_detection="${ENABLE_PII_DETECTION:-$(env_file_value .env ENABLE_PII_DETECTION)}"
+  [ "$(printf '%s' "$pii_detection" | tr '[:upper:]' '[:lower:]')" = "true" ] || PII_MODEL=false
   warn_if_env_file_shared .env
   export_url_encoded_credentials .env POSTGRES_USER POSTGRES_PASSWORD RABBITMQ_USER RABBITMQ_PASSWORD \
     "${EGRESS_PROXY_PASSWORDS[@]}" || exit 1
@@ -196,6 +201,10 @@ fi
 
 if [ "$STORAGE_SEAWEEDFS" = "true" ]; then
   DOCKER_CMD+=("--profile" "seaweedfs")
+fi
+
+if [ "$PII_MODEL" = "true" ]; then
+  DOCKER_CMD+=("--profile" "pii")
 fi
 
 # 2. Handle Environment-specific files

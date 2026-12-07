@@ -1,6 +1,7 @@
 # enrichment_modules/pii/analyzer.py
 import tempfile
 import threading
+from pathlib import Path
 from uuid import UUID
 
 from common.logger import get_logger
@@ -11,6 +12,7 @@ from common.storage import StorageMinio
 from file_enrichment_modules.module_loader import EnrichmentModule
 from file_enrichment_modules.settings import PiiSettings
 from presidio_analyzer import AnalyzerEngine
+from presidio_analyzer.nlp_engine import NlpEngineProvider
 
 logger = get_logger(__name__)
 
@@ -63,6 +65,22 @@ def iter_chunks(content: str, chunk_chars: int = PII_CHUNK_CHARS, overlap: int =
 # Enable/disable PII detection (must be explicitly enabled)
 ENABLE_PII_DETECTION = _settings.enable_pii_detection
 
+# spaCy's en_core_web_lg, not in the image: when PII detection is on, the pii-model service (compose's pii profile;
+# Helm's initContainer) copies it into the volume mounted here (infra/docker/pii_model)
+PII_MODEL_PATH = Path("/models/en_core_web_lg")
+
+
+def _new_analyzer_engine() -> AnalyzerEngine:
+    if not (PII_MODEL_PATH / "config.cfg").is_file():
+        raise RuntimeError(
+            f"PII detection is on, but its spaCy model isn't at {PII_MODEL_PATH}: start Nemesis with "
+            "ENABLE_PII_DETECTION=true (the start scripts then run the pii-model service, which copies it there)"
+        )
+    # Presidio's default NLP configuration (its entity mapping included), with the model loaded from the volume
+    provider = NlpEngineProvider()
+    provider.nlp_configuration["models"] = [{"lang_code": "en", "model_name": str(PII_MODEL_PATH)}]
+    return AnalyzerEngine(nlp_engine=provider.create_engine())
+
 
 class PIIAnalyzer(EnrichmentModule):
     name: str = "pii_analyzer"
@@ -80,7 +98,7 @@ class PIIAnalyzer(EnrichmentModule):
     def _get_analyzer(self) -> AnalyzerEngine:
         """Get or create thread-local AnalyzerEngine instance."""
         if not hasattr(self._thread_local, "analyzer"):
-            self._thread_local.analyzer = AnalyzerEngine()
+            self._thread_local.analyzer = _new_analyzer_engine()
         return self._thread_local.analyzer
 
     def _clear_analyzer(self):

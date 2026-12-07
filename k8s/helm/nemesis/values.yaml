@@ -546,6 +546,12 @@ fileEnrichment:
     registry: ""
     repository: file-enrichment
     tag: latest
+  # PII detection's spaCy model, copied in by an initContainer when env.enablePiiDetection is "true"
+  piiModel:
+    image:
+      registry: ""
+      repository: pii-model
+      tag: latest
   replicas: 1
   port: 8001
   dapr:

@@ -24,15 +24,13 @@ FROM base AS dev
 # Third-party packages first: only a pyproject.toml/uv.lock change reinstalls them
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-install-project --no-install-local
-# Presidio's spaCy model (~400 MB), at the version spaCy pins for itself
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --python /venv/bin/python "$(python -m spacy info en_core_web_lg --url)"
 COPY libs /src/libs
 COPY projects/file_enrichment ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --inexact
+    uv sync --frozen
 
-# compose.override.yaml mounts the dev rules here
+# compose.override.yaml mounts the dev rules here. PII detection's spaCy model is in the pii_model volume, at /models
+# (infra/docker/pii_model).
 ENV YARA_RULES_FOLDER_PATH=/yara_rules/ \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -53,13 +51,10 @@ ENTRYPOINT ["uvicorn", "file_enrichment.controller:app", "--reload", \
 FROM base AS bundle
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable --no-install-project --no-install-local
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --python /venv/bin/python "$(python -m spacy info en_core_web_lg --url)"
 COPY libs /src/libs
 COPY projects/file_enrichment ./
-# --inexact keeps the spaCy model, which isn't in the lock
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-editable --inexact
+    uv sync --frozen --no-dev --no-editable
 
 ########################
 # Production

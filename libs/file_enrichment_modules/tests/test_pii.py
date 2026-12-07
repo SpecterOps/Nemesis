@@ -109,3 +109,10 @@ def test_owned_ranges_tile_content(length):
         assert content[offset : offset + len(text)] == text
         assert len(text) <= 1000
         position = own_end
+
+
+def test_a_missing_model_names_how_to_get_it(monkeypatch, tmp_path):
+    # PII detection on without the pii-model volume: a clear error, not spaCy's download attempt
+    monkeypatch.setattr(pii_module, "PII_MODEL_PATH", tmp_path / "en_core_web_lg")
+    with pytest.raises(RuntimeError, match="ENABLE_PII_DETECTION=true"):
+        pii_module._new_analyzer_engine()

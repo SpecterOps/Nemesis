@@ -140,6 +140,8 @@ def test_override_is_valid_compose(tmp_path):
             "compose",
             "--profile",
             "seaweedfs",
+            "--profile",
+            "pii",
             "-f",
             "compose.yaml",
             "-f",
@@ -313,7 +315,17 @@ def test_stop_and_clean_remove_replicas_whose_override_is_gone(checkout, calls):
     override_for(checkout).unlink()
     for action, tail in (("stop", ["down", "--remove-orphans"]), ("clean", ["down", "--volumes", "--remove-orphans"])):
         assert invoke(checkout, action, "prod").exit_code == 0
-        assert calls[-1] == ["docker", "compose", "--profile", "seaweedfs", "-f", "compose.yaml", *tail]
+        assert calls[-1] == [
+            "docker",
+            "compose",
+            "--profile",
+            "seaweedfs",
+            "--profile",
+            "pii",
+            "-f",
+            "compose.yaml",
+            *tail,
+        ]
 
 
 def test_replica_count_precedence(checkout, calls, monkeypatch):
@@ -378,7 +390,18 @@ def test_stop_and_clean_include_the_replicas_then_forget_them(checkout, calls, a
     assert invoke(checkout, "start", "prod", "--enrichment-replicas", "2").exit_code == 0
     path = override_for(checkout)
     assert invoke(checkout, action, "prod").exit_code == 0
-    assert calls[-1][:8] == ["docker", "compose", "--profile", "seaweedfs", "-f", "compose.yaml", "-f", str(path)]
+    assert calls[-1][:10] == [
+        "docker",
+        "compose",
+        "--profile",
+        "seaweedfs",
+        "--profile",
+        "pii",
+        "-f",
+        "compose.yaml",
+        "-f",
+        str(path),
+    ]
     assert not path.exists()
 
 
@@ -393,13 +416,27 @@ def test_status_and_logs_include_the_replicas(checkout, calls):
     assert invoke(checkout, "start", "prod", "--enrichment-replicas", "2").exit_code == 0
     path = str(override_for(checkout))
     invoke(checkout, "status", "prod")
-    assert calls[-1] == ["docker", "compose", "--profile", "seaweedfs", "-f", "compose.yaml", "-f", path, "ps"]
+    assert calls[-1] == [
+        "docker",
+        "compose",
+        "--profile",
+        "seaweedfs",
+        "--profile",
+        "pii",
+        "-f",
+        "compose.yaml",
+        "-f",
+        path,
+        "ps",
+    ]
     CliRunner().invoke(cli, ["logs", "-e", "prod", "file-enrichment-2", "--project-dir", str(checkout)])
     assert calls[-1] == [
         "docker",
         "compose",
         "--profile",
         "seaweedfs",
+        "--profile",
+        "pii",
         "-f",
         "compose.yaml",
         "-f",
@@ -408,7 +445,7 @@ def test_status_and_logs_include_the_replicas(checkout, calls):
         "file-enrichment-2",
     ]
     invoke(checkout, "status", "dev")
-    assert calls[-1] == ["docker", "compose", "--profile", "seaweedfs", "ps"]
+    assert calls[-1] == ["docker", "compose", "--profile", "seaweedfs", "--profile", "pii", "ps"]
 
 
 def test_config_key(tmp_path, checkout):

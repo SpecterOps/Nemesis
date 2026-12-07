@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Smaller service images (up to 350 MB less): locked `uv sync` installs, no pip, pytest or Rust; stripped genai-toolbox, .NET runtime only
+- PII detection's spaCy model is a separate `pii-model` image, pulled only with PII detection on (file-enrichment is ~350 MB smaller)
 - Prod containers run as a non-root user; base images are pinned by digest (Dependabot keeps them current)
 - The Python base images build with the services (`docker buildx bake`, compose): no separate base-image step; published images use zstd layers
 - Dev images: dependency layers survive code edits; the venv lives at `/venv`, so a rebuild's new dependencies are never hidden
