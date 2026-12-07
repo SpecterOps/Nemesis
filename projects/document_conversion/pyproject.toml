@@ -1,6 +1,6 @@
 [project]
 name = "document_conversion"
-version = "0.1.0"
+version = "2.2.3"
 description = "Document conversion service service that runs Tika, calls Gotenberg, and extracts strings"
 readme = "README.md"
 requires-python = ">=3.13,<3.14"

@@ -1,0 +1,104 @@
+# Git hooks run by prek (https://prek.j178.dev): `uvx prek install` once per clone, then they run on each commit.
+# `uvx prek run --all-files` checks the whole repo (CI does, in .github/workflows/prek.yml). The ruff and tombi
+# versions match tools/lint.sh.
+
+# Kept byte for byte: test fixtures, patches applied to upstream sources, vendored YARA rules and license texts
+exclude = '''(?x)^(
+    .*/tests/fixtures/.*
+    | .*\.patch
+    | libs/file_enrichment_modules/yara_rules/.*
+    | .*/THIRD_PARTY_LICENSES\.txt
+)$'''
+
+[[repos]]
+repo = "builtin"
+
+[[repos.hooks]]
+id = "check-merge-conflict"
+
+[[repos.hooks]]
+id = "check-added-large-files"
+args = ["--maxkb=1024"]
+
+[[repos.hooks]]
+id = "check-case-conflict"
+
+[[repos.hooks]]
+id = "check-illegal-windows-names"
+
+[[repos.hooks]]
+id = "check-symlinks"
+
+[[repos.hooks]]
+id = "check-executables-have-shebangs"
+
+[[repos.hooks]]
+id = "check-json"
+# VS Code settings and Tika's configuration are JSON with comments
+exclude = '^(.*\.vscode/.*|.*/tika-config(-tesseract)?\.json)$'
+
+[[repos.hooks]]
+id = "check-toml"
+
+[[repos.hooks]]
+id = "check-yaml"
+args = ["--allow-multiple-documents"]
+# Go templates (Helm, Traefik's file provider) are YAML only once rendered
+exclude = '^(k8s/helm/nemesis/templates/.*|infra/traefik/config/routes\.yml)$'
+
+[[repos.hooks]]
+id = "detect-private-key"
+# Nemesis parses private keys: the certificate module matches their PEM headers and tests build them
+exclude = "^((.*/)?tests/.*|libs/file_enrichment_modules/file_enrichment_modules/certificate/.*)$"
+
+[[repos.hooks]]
+id = "end-of-file-fixer"
+
+[[repos.hooks]]
+id = "trailing-whitespace"
+args = ["--markdown-linebreak-ext=md"]
+
+[[repos.hooks]]
+id = "mixed-line-ending"
+
+[[repos]]
+repo = "https://github.com/astral-sh/ruff-pre-commit"
+rev = "v0.17.6"
+
+[[repos.hooks]]
+id = "ruff-check"
+args = ["--fix"]
+
+[[repos.hooks]]
+id = "ruff-format"
+
+[[repos]]
+repo = "https://github.com/tombi-toml/tombi-pre-commit"
+rev = "v1.11.4"
+
+[[repos.hooks]]
+id = "tombi-format"
+# Linted only: formatting would undo its hand-aligned comments (tools/lint.sh)
+exclude = '^nemesis\.toml\.example$'
+
+[[repos.hooks]]
+id = "tombi-lint"
+
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "versions"
+name = "versions match VERSION"
+entry = "python3 tools/version.py check"
+language = "system"
+pass_filenames = false
+files = '^(VERSION|CHANGELOG\.md|.*pyproject\.toml|.*uv\.lock|projects/frontend/package(-lock)?\.json|k8s/helm/nemesis/Chart\.yaml|tools/version\.py)$'
+
+[[repos.hooks]]
+id = "version-tool-tests"
+name = "tools/version.py tests"
+entry = "uvx pytest -q -p no:cacheprovider tools/tests"
+language = "system"
+pass_filenames = false
+files = '^tools/(version\.py|tests/.*)$'

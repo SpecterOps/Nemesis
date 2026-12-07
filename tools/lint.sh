@@ -13,8 +13,8 @@ if [ -n "$VIRTUAL_ENV" ]; then
     unset VIRTUAL_ENV
 fi
 
-# Pinned so this script, CI and every developer get the same results; bump both here and in AGENTS.md (the ruff
-# floor in pyproject.toml's [tool.ruff] required-version, and the projects' dev groups, should follow)
+# Pinned so this script, CI and every developer get the same results; bump them here, in prek.toml and in AGENTS.md
+# (the ruff floor in pyproject.toml's [tool.ruff] required-version, and the projects' dev groups, should follow)
 RUFF_VERSION=0.17.6
 TOMBI_VERSION=1.11.4
 

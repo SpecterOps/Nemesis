@@ -1,5 +1,6 @@
 import asyncio
 import fcntl
+import importlib.metadata
 import json
 import ntpath
 import os
@@ -111,8 +112,8 @@ from web_api.workflow_stats import get_workflow_metrics
 
 logger = get_logger(__name__)
 
-# TODO: is this needed really?
-VERSION = "0.1.0"
+# Nemesis's release version (the repo's VERSION file, written into pyproject.toml by tools/version.py)
+VERSION = importlib.metadata.version("web_api")
 MOUNTED_CONTAINER_PATH = get_settings().mounted_container_path
 DAPR_PORT = get_settings().dapr_http_port
 

@@ -1,6 +1,6 @@
 [project]
 name = "file_linking"
-version = "0.1.0"
+version = "2.2.3"
 description = "Modules Nemesis uses to handle file links and listings"
 readme = "README.md"
 requires-python = ">=3.13,<3.14"

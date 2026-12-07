@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [Scripting](docs/scripting.md) docs: the REST and GraphQL APIs from your own code with an API token
 - Grafana searches traces (Explore, Tempo data source); **Help > Grafana Dashboard > Traces**
 - Docker Compose: the Dapr sidecars and Scheduler use mTLS, each sidecar with a certificate for its own app ID only (Sentry, per-deployment CA and tokens in `infra/dapr/pki`); no app may operate on another app's workflows (Compose and Helm); each app may be invoked only by its callers; web-api's sidecar token is its own secret, `DAPR_APP_API_TOKEN` ([docs](docs/network.md#dapr-sidecar-identities))
+- Git hooks with [prek](https://prek.j178.dev) (`prek.toml`: ruff, tombi, file hygiene, version check), also run in CI
+- A **Release** workflow: the next SemVer version follows the changelog's Unreleased headings, then the release is tagged, published and its images built
 - Each service has its own S3 identity in the bundled SeaweedFS, allowed only what it does on the bucket; SeaweedFS serves only S3 and metrics on the network ([docs](docs/network.md#object-store-identities))
 
 ### Changed
@@ -52,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The bundled SeaweedFS creates its bucket itself: no aws-cli init container and no admin S3 identity
 - RabbitMQ runs on Alpine; third-party images are pinned by digest in compose and Helm
 - Dev images: dependency layers survive code edits; the venv lives at `/venv`, so a rebuild's new dependencies are never hidden
+- One SemVer version for all of Nemesis in `VERSION`, written by `tools/version.py` into every package, the frontend and the Helm chart (`version` and `appVersion`); the web API reports it
 - `tools/nemesis-ctl.sh` is deprecated
 - Every setting is required and listed in `env.example`; no hidden defaults
 - Microsoft's symbol store is an explicit `SYMBOL_STORES` entry

@@ -1,6 +1,6 @@
 [project]
 name = "file_enrichment"
-version = "0.1.0"
+version = "2.2.3"
 description = "The file enrichment workflow pipeline"
 readme = "README.md"
 requires-python = ">=3.13,<3.14"

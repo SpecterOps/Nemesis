@@ -1,7 +1,7 @@
 {
   "name": "file-enrichment-frontend",
   "private": true,
-  "version": "0.1.0",
+  "version": "2.2.3",
   "type": "module",
   "scripts": {
     "dev": "vite",

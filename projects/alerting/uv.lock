@@ -69,7 +69,7 @@ wheels = [
 
 [[package]]
 name = "alerting"
-version = "0.1.0"
+version = "2.2.3"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
@@ -349,7 +349,7 @@ wheels = [
 
 [[package]]
 name = "common"
-version = "0.1.0"
+version = "2.2.3"
 source = { editable = "../../libs/common" }
 dependencies = [
     { name = "async-lru" },
