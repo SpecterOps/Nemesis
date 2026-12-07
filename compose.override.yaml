@@ -32,7 +32,6 @@ services:
     volumes:
       - ./libs/:/src/libs/
       - ./projects/web_api/web_api:/src/projects/web_api/web_api
-      - /src/projects/web_api/.venv
       # Shadow libs .venv directories to prevent file watcher from scanning them
       - /src/libs/chromium/.venv
       - /src/libs/common/.venv
@@ -60,7 +59,6 @@ services:
     volumes:
       - ./libs/:/src/libs/
       - ./projects/decompiler_service/decompiler_service:/src/projects/decompiler_service/decompiler_service
-      - /src/projects/decompiler_service/.venv
       - /src/libs/common/.venv
     environment:
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
@@ -85,7 +83,6 @@ services:
     volumes:
       - ./libs/:/src/libs/
       - ./projects/file_enrichment/file_enrichment:/src/projects/file_enrichment/file_enrichment
-      - /src/projects/file_enrichment/.venv
       - ./libs/file_enrichment_modules/yara_rules/dev/:/yara_rules/:ro
       # Shadow libs .venv directories to prevent file watcher from scanning them
       - /src/libs/chromium/.venv
@@ -131,7 +128,6 @@ services:
     volumes:
       - ./libs/:/src/libs/
       - ./projects/agents/agents:/src/projects/agents/agents
-      - /src/projects/agents/.venv
       # Shadow libs .venv directories to prevent file watcher from scanning them
       - /src/libs/chromium/.venv
       - /src/libs/common/.venv
@@ -148,7 +144,6 @@ services:
     volumes:
       - ./libs/:/src/libs/
       - ./projects/housekeeping/housekeeping:/src/projects/housekeeping/housekeeping
-      - /src/projects/housekeeping/.venv
       # Shadow libs .venv directories to prevent file watcher from scanning them
       - /src/libs/chromium/.venv
       - /src/libs/common/.venv
@@ -170,7 +165,6 @@ services:
     volumes:
       - ./libs/:/src/libs/
       - ./projects/document_conversion/document_conversion:/src/projects/document_conversion/document_conversion
-      - /src/projects/document_conversion/.venv
       # Shadow libs .venv directories to prevent file watcher from scanning them
       - /src/libs/chromium/.venv
       - /src/libs/common/.venv

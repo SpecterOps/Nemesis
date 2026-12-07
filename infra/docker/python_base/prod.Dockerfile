@@ -1,30 +1,19 @@
-# This is the production image used as a base for **all** python projects
-# It is a slim image with only python installed
-# Only make modifications if you are sure it is needed for **all** python projects
-FROM python:3.13.18-slim
+# The production image every python project runs on: python and wget (health checks), nothing else.
+# Only change it for something **all** python projects need.
+FROM python:3.13.18-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
-# Set environment variables for production use
-
-# Don't buffer output so container orchestrators can get logs in real-time
+# PYTHONUNBUFFERED: logs reach the container runtime at once
 ENV PYTHONUNBUFFERED=1 \
-    # Keeps pip from caching downloaded packages
-    PIP_NO_CACHE_DIR=1 \
-    # Prevents pip from checking for newer versions online
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    # Logging level for the application
-    LOG_LEVEL=INFO
+    PYTHONDONTWRITEBYTECODE=1 \
+    LOG_LEVEL=INFO \
+    PATH=/venv/bin:$PATH
 
-
-
-# Make sure this stays as one command so the layer doesn't explode
-# Also, ensure the clean + delete happens to remove unnecessary files
-# from the prod image (saves many MBs of space)
 RUN apt-get update && \
-    # Install wget for health checks
     apt-get install -y --no-install-recommends wget && \
-    apt-get clean && \
     rm -rf /var/lib/apt/lists/* && \
-    # Create a non-root user
-    adduser --disabled-password --gecos '' nemesis
+    # The services run as nemesis (USER in each Dockerfile), UID/GID 1000: a host folder mounted into a service
+    # (web-api's MOUNTED_CONTAINER_PATH) must be writable by it
+    addgroup --gid 1000 nemesis && \
+    adduser --uid 1000 --gid 1000 --disabled-password --gecos '' nemesis
 
 WORKDIR /src

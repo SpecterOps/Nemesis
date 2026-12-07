@@ -1,152 +1,110 @@
-# FROM nemesis-python-base-dev AS base
 ARG PYTHON_BASE_DEV_IMAGE=nemesis-python-base-dev
 ARG PYTHON_BASE_PROD_IMAGE=nemesis-python-base-prod
 # Minimum openjdk-21-jre-headless version allowed in the image. Builds fail below this.
 # 21.0.13.1+2-1~deb13u1 fixes Java4Shell (CVE-2026-114938) on Debian 13.
 ARG MIN_OPENJDK_VERSION="21.0.13.1+2-1~deb13u1"
-FROM ${PYTHON_BASE_DEV_IMAGE} AS base
-
+# Tesseract language packs (tesseract-ocr-<lang>), each one adds to the image
 ARG TIKA_OCR_LANGUAGES="eng"
-# Tika 4 ships tika-app as a zip (thin launcher jar + lib/). The checksum is the release's .sha512,
-# whose signature was checked against https://downloads.apache.org/tika/KEYS when it was pinned.
+# What the service runs with, in dev and prod: the JRE for Tika (in-process through JPype), Tesseract and ImageMagick
+# for OCR (infra/tika/tika-config-tesseract.json), binutils for strings, libpq5 for psycopg
+ARG RUNTIME_PACKAGES="openjdk-21-jre-headless tesseract-ocr imagemagick binutils libpq5"
+
+########################
+# Tika 4 ships tika-app as a zip (thin launcher jar + lib/). The checksum is the release's .sha512, whose signature
+# was checked against https://downloads.apache.org/tika/KEYS when it was pinned. The CDN only carries current
+# releases and archive.apache.org is often slow or unreachable, so try the CDN first and fall back to the archive.
+########################
+FROM ${PYTHON_BASE_DEV_IMAGE} AS tika
 ARG TIKA_VERSION="4.2.0"
 ARG TIKA_SHA512="a9966e238fc0178a4ba3e7dd870c7b59894a16ec7759fc5582d62d0ecf9006b84e8ec97270ec2c3c0171acd57ef6ed351d55fa6884a4e52f2635fd148652bf0f"
-ARG MIN_OPENJDK_VERSION
-
-# Install dependencies including multiple Tesseract language packs
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends \
-        openjdk-21-jre-headless \
-        wget \
-        tesseract-ocr \
-        libpq-dev \
-        postgresql-client \
-        binutils \
-        imagemagick \
-        # Install fonts for better CJK support
-        fonts-noto-cjk \
-        fonts-noto-color-emoji && \
-    # Install Tesseract language packs dynamically
-    for lang in ${TIKA_OCR_LANGUAGES}; do \
-        apt-get install -y --no-install-recommends tesseract-ocr-${lang} || echo "Warning: Failed to install tesseract-ocr-${lang}"; \
-    done && \
-    # Refuse to build with a JRE older than the patched floor (CVE-2026-114938)
-    JDK_VERSION="$(dpkg-query -W -f='${Version}' openjdk-21-jre-headless)" && \
-    { dpkg --compare-versions "${JDK_VERSION}" ge "${MIN_OPENJDK_VERSION}" || \
-        { echo "ERROR: openjdk-21-jre-headless ${JDK_VERSION} < ${MIN_OPENJDK_VERSION} (CVE-2026-114938)"; exit 1; }; } && \
-    # Download and verify Tika (used in-process through JPype; classpath /opt/tika/lib/*)
-    # The CDN carries current releases only, and archive.apache.org is often slow or unreachable: try the CDN first
-    (wget -q https://dlcdn.apache.org/tika/${TIKA_VERSION}/tika-app-${TIKA_VERSION}.zip -O /tmp/tika.zip || \
+RUN (wget -q https://dlcdn.apache.org/tika/${TIKA_VERSION}/tika-app-${TIKA_VERSION}.zip -O /tmp/tika.zip || \
      wget -q https://archive.apache.org/dist/tika/${TIKA_VERSION}/tika-app-${TIKA_VERSION}.zip -O /tmp/tika.zip) && \
     echo "${TIKA_SHA512}  /tmp/tika.zip" | sha512sum -c - && \
     python3 -m zipfile -e /tmp/tika.zip /opt/tika && \
-    rm /tmp/tika.zip && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
-
-# Set JAVA_HOME for JRE
-ENV JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
-ENV PATH="$JAVA_HOME/bin:$PATH"
-
-# Copy only what's needed for dependency installation first (leveraging Docker cache)
-COPY ./projects/document_conversion/uv.lock ./projects/document_conversion/pyproject.toml /src/projects/document_conversion/
-WORKDIR /src/projects/document_conversion
-
-# Copy remaining files
-COPY ./libs /src/libs
-COPY ./projects/document_conversion /src/projects/document_conversion/
+    rm /tmp/tika.zip
 
 ########################
-# Development
+# Locked dependency manifest (shared by dev and bundle)
+########################
+FROM ${PYTHON_BASE_DEV_IMAGE} AS base
+WORKDIR /src/projects/document_conversion
+COPY projects/document_conversion/pyproject.toml projects/document_conversion/uv.lock ./
+
+########################
+# Development: editable installs, the code is bind-mounted and reloaded
 ########################
 FROM base AS dev
-
-# Set environment variables together in one layer
-ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
-    LOG_LEVEL=DEBUG \
-    UVICORN_HOST="0.0.0.0" \
-    UVICORN_PORT=8000
-
-RUN uv sync --frozen
-
-ENTRYPOINT ["/bin/sh", "-c", " \
-    uv run python -m uvicorn document_conversion.main:app \
-    --host ${UVICORN_HOST} \
-    --port ${UVICORN_PORT} \
-    --reload \
-    --reload-dir /src/projects/document_conversion/document_conversion \
-    --reload-dir /src/libs \
-    --reload-include '*.py' \
-"]
-
-########################
-# Runtime - Bundle the app
-########################
-FROM base AS bundle
-
-RUN uv export --frozen --no-dev --no-hashes -o requirements.txt && \
-    uv venv /venv --python /usr/local/bin/python3 --seed && \
-    /venv/bin/pip install --no-cache-dir -r requirements.txt && \
-    /venv/bin/pip install --no-cache-dir /src/libs/common /src/projects/document_conversion
-
-########################
-# Make the final image
-########################
-# FROM nemesis-python-base-prod AS prod
-FROM ${PYTHON_BASE_PROD_IMAGE} AS prod
-
-ARG TIKA_OCR_LANGUAGES="eng"
+ARG RUNTIME_PACKAGES
+ARG TIKA_OCR_LANGUAGES
 ARG MIN_OPENJDK_VERSION
-
-# Install dependencies in a single RUN command to reduce layers
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends \
-        openjdk-21-jre-headless \
-        wget \
-        tesseract-ocr \
-        libpq-dev \
-        postgresql-client \
-        binutils \
-        imagemagick \
-        # Install fonts for better CJK support
-        fonts-noto-cjk \
-        fonts-noto-color-emoji && \
-    # Install Tesseract language packs dynamically
-    for lang in ${TIKA_OCR_LANGUAGES}; do \
-        apt-get install -y --no-install-recommends tesseract-ocr-${lang} || echo "Warning: Failed to install tesseract-ocr-${lang}"; \
-    done && \
-    # Refuse to build with a JRE older than the patched floor (CVE-2026-114938)
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && \
+    apt-get install -y --no-install-recommends ${RUNTIME_PACKAGES} \
+        $(for lang in ${TIKA_OCR_LANGUAGES}; do printf 'tesseract-ocr-%s ' "$lang"; done) && \
     JDK_VERSION="$(dpkg-query -W -f='${Version}' openjdk-21-jre-headless)" && \
     { dpkg --compare-versions "${JDK_VERSION}" ge "${MIN_OPENJDK_VERSION}" || \
         { echo "ERROR: openjdk-21-jre-headless ${JDK_VERSION} < ${MIN_OPENJDK_VERSION} (CVE-2026-114938)"; exit 1; }; } && \
-    apt-get clean && \
+    # One JAVA_HOME for every architecture (the JRE's directory is named after it)
+    ln -s "java-21-openjdk-$(dpkg --print-architecture)" /usr/lib/jvm/java-21
+COPY --from=tika /opt/tika/lib /opt/tika/lib
+# Third-party packages first: only a pyproject.toml/uv.lock change reinstalls them
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-install-project --no-install-local
+COPY libs /src/libs
+COPY projects/document_conversion ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen
+
+ENV JAVA_HOME=/usr/lib/jvm/java-21 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    LOG_LEVEL=DEBUG \
+    UVICORN_HOST=0.0.0.0 \
+    UVICORN_PORT=8000
+
+ENTRYPOINT ["uvicorn", "document_conversion.main:app", "--reload", \
+    "--reload-dir", "/src/projects/document_conversion/document_conversion", "--reload-dir", "/src/libs", \
+    "--reload-include", "*.py"]
+
+########################
+# Bundle: the locked runtime set, installed non-editable into /venv
+########################
+FROM base AS bundle
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --no-editable --no-install-project --no-install-local
+COPY libs /src/libs
+COPY projects/document_conversion ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --no-editable
+
+########################
+# Production
+########################
+FROM ${PYTHON_BASE_PROD_IMAGE} AS prod
+ARG RUNTIME_PACKAGES
+ARG TIKA_OCR_LANGUAGES
+ARG MIN_OPENJDK_VERSION
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ${RUNTIME_PACKAGES} \
+        $(for lang in ${TIKA_OCR_LANGUAGES}; do printf 'tesseract-ocr-%s ' "$lang"; done) && \
+    JDK_VERSION="$(dpkg-query -W -f='${Version}' openjdk-21-jre-headless)" && \
+    { dpkg --compare-versions "${JDK_VERSION}" ge "${MIN_OPENJDK_VERSION}" || \
+        { echo "ERROR: openjdk-21-jre-headless ${JDK_VERSION} < ${MIN_OPENJDK_VERSION} (CVE-2026-114938)"; exit 1; }; } && \
+    ln -s "java-21-openjdk-$(dpkg --print-architecture)" /usr/lib/jvm/java-21 && \
     rm -rf /var/lib/apt/lists/*
+COPY --from=tika /opt/tika/lib /opt/tika/lib
+COPY --from=bundle /venv /venv
 
-
-ENV JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
-ENV PATH="$JAVA_HOME/bin:$PATH" \
-    LOG_LEVEL=INFO \
+# uvicorn reads its settings from UVICORN_* (override any of them at run time)
+ENV JAVA_HOME=/usr/lib/jvm/java-21 \
     UVICORN_HOST=0.0.0.0 \
     UVICORN_PORT=8000 \
-    UVICORN_PROXY_HEADERS=1 \
     UVICORN_WORKERS=1 \
+    UVICORN_PROXY_HEADERS=true \
     UVICORN_ACCESS_LOG=false \
     UVICORN_LOG_LEVEL=info
 
-# Copy only the virtual environment from the bundle stage
-COPY --from=bundle /venv /venv
-# Copy Tika from base so we don't download again
-COPY --from=base /opt/tika/lib /opt/tika/lib
+USER nemesis
 
-# TODO: Re-enable when we're ready for release
-# USER nemesis
-
-ENTRYPOINT ["/bin/sh", "-c", "\
-    /venv/bin/uvicorn \"document_conversion.main:app\" \
-    --host ${UVICORN_HOST} \
-    --port ${UVICORN_PORT} \
-    --workers ${UVICORN_WORKERS} \
-    --proxy-headers \
-    --no-access-log \
-"]
+ENTRYPOINT ["uvicorn", "document_conversion.main:app"]

@@ -1,108 +1,70 @@
-# FROM nemesis-python-base-dev AS base
 ARG PYTHON_BASE_DEV_IMAGE=nemesis-python-base-dev
 ARG PYTHON_BASE_PROD_IMAGE=nemesis-python-base-prod
-FROM ${PYTHON_BASE_DEV_IMAGE} AS base
-
-# Install dependencies in a single RUN command to reduce layers
-# Added build-essential and other build dependencies for pytsk3
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends \
-        curl \
-        libpq-dev \
-        libtsk-dev \
-        postgresql-client \
-        build-essential \
-        gcc \
-        g++ \
-        make \
-        autoconf \
-        automake \
-        libtool \
-        pkg-config \
-        python3-dev && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
-
-# If dependencies change, re-copy all the dependencies
-# In the future we can be more efficient with this an only copy the lib folders
-# that this project uses
-COPY ./projects/web_api/uv.lock ./projects/web_api/pyproject.toml /src/projects/web_api/
-
-COPY ./libs /src/libs
-COPY ./projects/web_api /src/projects/web_api/
-
-WORKDIR /src/projects/web_api
 
 ########################
-# Development
+# Build tools and the locked dependency manifest (shared by dev and bundle)
+########################
+FROM ${PYTHON_BASE_DEV_IMAGE} AS base
+# pytsk3 ships only as an sdist and builds its bundled Sleuth Kit with autotools
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && \
+    apt-get install -y --no-install-recommends \
+        libpq5 build-essential autoconf automake libtool pkg-config
+WORKDIR /src/projects/web_api
+COPY projects/web_api/pyproject.toml projects/web_api/uv.lock ./
+
+########################
+# Development: editable installs, the code is bind-mounted and reloaded
 ########################
 FROM base AS dev
-COPY --from=base /src /src
+# Third-party packages first: only a pyproject.toml/uv.lock change reinstalls them
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-install-project --no-install-local
+COPY libs /src/libs
+COPY projects/web_api ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen
 
-WORKDIR /src/projects/web_api
-RUN uv sync --frozen
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    LOG_LEVEL=DEBUG \
+    UVICORN_HOST=0.0.0.0 \
+    UVICORN_PORT=8000
 
-# Immediate output (no buffering)
-ENV PYTHONUNBUFFERED=1
-# No .pyc/pycache files
-ENV PYTHONDONTWRITEBYTECODE=1
+ENTRYPOINT ["uvicorn", "web_api.main:app", "--reload", \
+    "--reload-dir", "/src/projects/web_api/web_api", "--reload-dir", "/src/libs", "--reload-include", "*.py"]
 
-ENV LOG_LEVEL=DEBUG
-
-ENV UVICORN_HOST="0.0.0.0"
-ENV UVICORN_PORT=8000
-ENV UVICORN_WORKERS=1
-
-ENTRYPOINT ["/bin/sh", "-c", " \
-    uv run python -m uvicorn web_api.main:app \
-    --host ${UVICORN_HOST} \
-    --port ${UVICORN_PORT} \
-    --workers ${UVICORN_WORKERS} \
-    --reload \
-    --reload-dir /src/projects/web_api/web_api \
-    --reload-dir /src/libs \
-    --reload-include '*.py' \
-    "]
+########################
+# Bundle: the locked runtime set, installed non-editable into /venv
+########################
+FROM base AS bundle
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --no-editable --no-install-project --no-install-local
+COPY libs /src/libs
+COPY projects/web_api ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --no-editable
 
 ########################
 # Production
 ########################
-FROM base AS bundle
-COPY --from=base /src /src
-
-WORKDIR /src/projects/web_api
-RUN uv export --frozen --no-dev --no-hashes -o requirements.txt && \
-    uv venv /venv --python /usr/local/bin/python3 --seed && \
-    /venv/bin/pip install --no-cache-dir -r requirements.txt && \
-    /venv/bin/pip install --no-cache-dir /src/libs/common /src/libs/nemesis_dpapi /src/projects/web_api
-
 FROM ${PYTHON_BASE_PROD_IMAGE} AS prod
-
+# /mounted-containers: the default MOUNTED_CONTAINER_PATH is a named volume, which takes this directory's owner
 RUN apt-get update && \
-    apt-get install -y \
-       libpq5 \
-         && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
-
+    apt-get install -y --no-install-recommends libpq5 && \
+    rm -rf /var/lib/apt/lists/* && \
+    install -d -o nemesis -g nemesis /mounted-containers
 COPY --from=bundle /venv /venv
 
-# Uvicorn production settings
+# uvicorn reads its settings from UVICORN_* (override any of them at run time)
 ENV UVICORN_HOST=0.0.0.0 \
     UVICORN_PORT=8000 \
-    UVICORN_PROXY_HEADERS=1 \
     UVICORN_WORKERS=4 \
+    UVICORN_PROXY_HEADERS=true \
     UVICORN_ACCESS_LOG=false \
     UVICORN_LOG_LEVEL=info
 
-# TODO: Re-enable when we're ready for release
-# USER nemesis
+USER nemesis
 
-ENTRYPOINT ["/bin/sh", "-c", "\
-    /venv/bin/uvicorn \"web_api.main:app\" \
-    --host ${UVICORN_HOST} \
-    --port ${UVICORN_PORT} \
-    --workers ${UVICORN_WORKERS} \
-    --proxy-headers \
-    --no-access-log \
-    "]
+ENTRYPOINT ["uvicorn", "web_api.main:app"]

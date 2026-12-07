@@ -670,7 +670,8 @@ services:
     networks: [internal]
     depends_on: [postgres, hasura]
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000"]
+      # 127.0.0.1: busybox wget tries only ::1 for localhost, and nginx listens on IPv4
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:3000"]
       interval: 10s
       timeout: 10s
       retries: 3

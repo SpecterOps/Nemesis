@@ -1,50 +1,45 @@
 ARG PYTHON_BASE_DEV_IMAGE=nemesis-python-base-dev
 ARG PYTHON_BASE_PROD_IMAGE=nemesis-python-base-prod
+
+########################
+# Locked dependency manifest (shared by dev and bundle)
+########################
 FROM ${PYTHON_BASE_DEV_IMAGE} AS base
-
-# The CLI is self-contained: it needs nothing from libs/ (nemesis_cli/shared/ holds the copies it uses)
-COPY ./projects/cli /src/projects/cli/
-
 WORKDIR /src/projects/cli
+COPY projects/cli/pyproject.toml projects/cli/uv.lock ./
 
 ########################
 # Development
 ########################
 FROM base AS dev
-COPY --from=base /src /src
+# Third-party packages first: only a pyproject.toml/uv.lock change reinstalls them.
+# The CLI is self-contained: it needs nothing from libs/ (nemesis_cli/shared/ holds the copies it uses).
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-install-project
+COPY projects/cli ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen
 
-WORKDIR /src/projects/cli
-RUN uv sync --frozen
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    LOG_LEVEL=DEBUG
 
-# Immediate output (no buffering)
-ENV PYTHONUNBUFFERED=1
-# No .pyc/pycache files
-ENV PYTHONDONTWRITEBYTECODE=1
+ENTRYPOINT ["python", "-m", "nemesis_cli"]
 
-ENV LOG_LEVEL=DEBUG
-
-ENTRYPOINT ["uv", "run", "python", "-m", "nemesis_cli"]
+########################
+# Bundle: the locked runtime set, installed non-editable into /venv
+########################
+FROM base AS bundle
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --no-editable --no-install-project
+COPY projects/cli ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --no-editable
 
 ########################
 # Production
 ########################
-FROM base AS bundle
-COPY --from=base /src /src
-
-WORKDIR /src/projects/cli
-# Install the exact locked set with --no-deps: pip ignores uv override-dependencies
-# (graphql-core is overridden past gql 3.5.x's cap), so it must not re-resolve.
-RUN uv export --frozen --no-dev --no-hashes -o requirements.txt && \
-    uv venv /venv --python /usr/local/bin/python3 --seed && \
-    /venv/bin/pip install --no-cache-dir --no-deps -r requirements.txt && \
-    /venv/bin/pip install --no-cache-dir --no-deps /src/projects/cli
-
 FROM ${PYTHON_BASE_PROD_IMAGE} AS prod
-
 COPY --from=bundle /venv /venv
 
-ENV PYTHONUNBUFFERED=1
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV LOG_LEVEL=INFO
-
-ENTRYPOINT ["/venv/bin/python", "-m", "nemesis_cli"]
+ENTRYPOINT ["python", "-m", "nemesis_cli"]

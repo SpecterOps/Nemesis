@@ -44,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Smaller service images (up to 350 MB less): locked `uv sync` installs, no pip, pytest or Rust; stripped genai-toolbox, .NET runtime only
+- Prod containers run as a non-root user; base images are pinned by digest (Dependabot keeps them current)
+- Dev images: dependency layers survive code edits; the venv lives at `/venv`, so a rebuild's new dependencies are never hidden
 - `tools/nemesis-ctl.sh` is deprecated
 - Every setting is required and listed in `env.example`; no hidden defaults
 - Microsoft's symbol store is an explicit `SYMBOL_STORES` entry
@@ -83,6 +86,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Document conversion on arm64 (`JAVA_HOME` named the amd64 JRE); prod Python images now install exactly the locked packages
 - Many parser fixes (Chromium, DPAPI, EVTX, PDF, Office, keytab, KeePass, PuTTY, SAM/LSA, certificates, .NET and more; see the linked issues in the history)
 - Findings are stored and alerted once on redelivery
 - Titus and .NET no longer retry hopeless files forever
