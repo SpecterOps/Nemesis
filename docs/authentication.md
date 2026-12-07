@@ -166,7 +166,7 @@ The AI agents act with the access of the user who started them.
 - The chatbot is for users with `chatbot:Use`, which requires `projects:AccessAll`.
 - **Automatic finding triage** has no user. It runs as the service account `triage-agent`, which nobody can sign in as, reads findings of every project, and is named as the author of its triage decisions.
 
-The external MCP endpoint (`/mcp`) is not available in this version. The chatbot's own database tools still run inside the agents service.
+External AI clients can use the [MCP server](mcp.md) at `/api/mcp`. It authenticates with the same tokens and applies the same roles and projects, and it is read-only for now. The chatbot does not use it yet: its own database tools still run inside the agents service.
 
 ## Connectors
 

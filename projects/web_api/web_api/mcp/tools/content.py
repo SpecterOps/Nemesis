@@ -32,6 +32,8 @@ from web_api.mcp.filters import (
     StartTime,
     Where,
     apply_filters,
+    choose,
+    refuse_cursor_with_group_by,
 )
 from web_api.mcp.formatting import output_budget, render, render_groups, render_rows
 from web_api.mcp.server import NemesisMcp
@@ -115,6 +117,7 @@ async def search_content(
     )
     where = apply_filters(Where(), f, CONTENT)
     where.add(MATCH, query)
+    refuse_cursor_with_group_by(choose(group_by, GROUP_COLUMNS, "group_by", max_count=3), cursor)
     page_size = clamp_limit(limit)
 
     def work() -> str:

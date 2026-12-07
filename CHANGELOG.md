@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - API tokens (optionally limited to projects) and service accounts for the CLI, C2 connectors and scripts
 - Optional acceptance of access tokens issued by the identity provider (`OIDC_ACCEPT_ACCESS_TOKENS`)
 - Connectors: the chatbot can use outside MCP servers as the asking user (OAuth or a pasted token)
+- MCP server at `/api/mcp` for outside AI clients: read tools over files, content, findings and extracted browser data, plus a read-only SQL tool (`mcp:RunSql`); same tokens, roles and projects as the API ([docs](docs/mcp.md))
 
 ### Changed
 
@@ -66,7 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Default `n:n` login, shipped TLS key and default passwords
 - `tools/tests` scripts, `/llm_enrichments` route, `file_enriched` topic, unused env vars, unrouted Agents and Titus pages
-- External `/mcp` endpoint and `tools/mcp_bridge.py` (not available for now)
+- The old external `/mcp` endpoint and `tools/mcp_bridge.py` (replaced by the MCP server at `/api/mcp`)
 - Self-declared username and free-text project prompt in the UI
 
 ### Fixed

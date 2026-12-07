@@ -37,6 +37,7 @@ from web_api.mcp.filters import (
     apply_filters,
     choose,
     contains_pattern,
+    refuse_cursor_with_group_by,
 )
 from web_api.mcp.formatting import Section, cell, render_groups, render_rows, render_sections
 from web_api.mcp.server import NemesisMcp
@@ -201,8 +202,7 @@ async def search_findings(
         # findings.data is JSONB and no index serves a substring match on its text form: this scans (see docs)
         where.add("f.data::text ILIKE {} ESCAPE '\\'", contains_pattern(needle))
     groups = choose(group_by, GROUP_COLUMNS, "group_by", max_count=3)
-    if groups and cursor:
-        raise ToolError("cursor does not apply with group_by; omit it.")
+    refuse_cursor_with_group_by(groups, cursor)
     scope = {
         "tool": "search_findings",
         **filters.given(),

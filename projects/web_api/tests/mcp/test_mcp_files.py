@@ -634,3 +634,8 @@ def test_the_findings_section_has_the_search_findings_columns_by_construction(ru
     searched_body = re.search(r"<(untrusted-data-\w+)>\n(.*?)\n</\1>", searched, re.S).group(2)
     assert json.loads(data) == json.loads(searched_body)
     assert findings_tool.FILE_FINDINGS_SQL.startswith(findings_tool.SELECT)
+
+
+def test_search_files_group_by_with_a_cursor_is_refused_before_any_query(run):
+    with pytest.raises(ToolError, match=r"cursor does not apply with group_by; omit it\."):
+        run(files.search_files, [], group_by=["source"], cursor="x")

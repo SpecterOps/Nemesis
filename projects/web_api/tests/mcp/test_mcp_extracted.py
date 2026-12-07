@@ -374,3 +374,11 @@ def test_the_reference_describes_the_cookie_filters():
     assert any(f.startswith("name:") and "contains" in f for f in cookies)
     assert any(f.startswith("decrypted_only:") for f in cookies)
     assert not any("equals" in f for f in cookies)
+
+
+@pytest.mark.asyncio
+async def test_group_by_with_a_cursor_is_refused_before_any_query(db):
+    db.script()
+    with pytest.raises(ToolError, match=r"cursor does not apply with group_by; omit it\."):
+        await run(kind="browser_logins", group_by=["browser"], cursor="x")
+    assert db.opened == 0

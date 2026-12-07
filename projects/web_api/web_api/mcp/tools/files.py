@@ -38,6 +38,7 @@ from web_api.mcp.filters import (
     choose,
     choose_one,
     contains_pattern,
+    refuse_cursor_with_group_by,
 )
 from web_api.mcp.formatting import Section, cell, output_budget, render, render_groups, render_rows, render_sections
 from web_api.mcp.server import NemesisMcp
@@ -144,6 +145,7 @@ async def search_files(
     if enrichment_contains and not enrichment_module:
         raise ToolError("enrichment_contains needs enrichment_module (the module whose result to search).")
     names = choose(group_by, GROUP_COLUMNS, "group_by", max_count=3)
+    refuse_cursor_with_group_by(names, cursor)
     page_size = clamp_limit(limit)
 
     def build_where(joined_enrichment: bool) -> Where:

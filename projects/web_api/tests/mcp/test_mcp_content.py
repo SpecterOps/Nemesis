@@ -463,3 +463,11 @@ def test_the_object_store_is_built_in_a_worker_thread_once_for_concurrent_first_
     assert built[0] != threading.get_ident()  # not built on the event loop's thread
     assert len(ticks) == 10  # the loop kept running while it was built
     assert content._STORAGE is not None
+
+
+@pytest.mark.asyncio
+async def test_search_group_by_with_a_cursor_is_refused_before_any_query(db):
+    cur = db.script()
+    with pytest.raises(ToolError, match=r"cursor does not apply with group_by; omit it\."):
+        await content.search_content("pw", group_by=["source"], cursor="x")
+    assert cur.executed == [] and db.opened == 0

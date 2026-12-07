@@ -35,6 +35,7 @@ from web_api.mcp.filters import (
     apply_filters,
     choose,
     contains_pattern,
+    refuse_cursor_with_group_by,
 )
 from web_api.mcp.formatting import render_groups, render_rows
 from web_api.mcp.reference import EXTRACTED_DATA_KINDS
@@ -260,6 +261,7 @@ async def search_extracted_data(
     where = apply_filters(Where(), filters, handler.filter_columns)
     handler.add_conditions(where, params)
     chosen_groups = choose(group_by, handler.groups, "group_by", max_count=3)
+    refuse_cursor_with_group_by(chosen_groups, cursor)
     limit = clamp_limit(limit)
 
     order = Order(handler.sorts, next(iter(handler.sorts)), SortKey(f"{handler.alias}.id", "int"))

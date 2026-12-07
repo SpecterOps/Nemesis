@@ -85,6 +85,12 @@ def choose(
     return chosen
 
 
+def refuse_cursor_with_group_by(group_by: Sequence[str] | None, cursor: str | None) -> None:
+    """Grouped counts are one answer, not pages: a cursor together with group_by is a ToolError (every search tool)."""
+    if group_by and cursor:
+        raise ToolError("cursor does not apply with group_by; omit it.")
+
+
 def choose_one(value: str | None, allowed: Collection[str], what: str, default: str) -> str:
     """One name (None or empty: DEFAULT) checked against ALLOWED, as `choose` does."""
     if value is None or value == "":
