@@ -199,8 +199,9 @@ class NemesisMcp:
 
 
 def create_mcp(nemesis_url: str, resolve: Callable[[Request], Principal]) -> NemesisMcp:
-    """A new server with every tool registered."""
-    from web_api.mcp.tools import content, extracted, files, findings, orient
+    """A new server with every tool registered (run_readonly_sql only while MCP_ENABLE_SQL_TOOL is on)."""
+    from web_api.mcp.tools import content, extracted, files, findings, orient, sql
+    from web_api.settings import get_settings
 
     server = NemesisMcp(nemesis_url=nemesis_url, resolve=resolve)
     orient.register(server)
@@ -208,4 +209,6 @@ def create_mcp(nemesis_url: str, resolve: Callable[[Request], Principal]) -> Nem
     findings.register(server)
     extracted.register(server)
     files.register(server)
+    if get_settings().mcp_enable_sql_tool:
+        sql.register(server)
     return server

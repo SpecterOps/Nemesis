@@ -43,6 +43,8 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("NEMESIS_USER", "access", "user", TEXT),
     Setting("NEMESIS_LOCAL_LOGIN", "access", "local_login", BOOL),
     Setting("NEMESIS_SESSION_TTL_HOURS", "access", "session_ttl_hours", INT, minimum=1),
+    Setting("MCP_ENABLE_SQL_TOOL", "access", "mcp_sql_tool", BOOL),
+    Setting("MCP_SQL_TIMEOUT_MS", "access", "mcp_sql_timeout_ms", INT, minimum=100, maximum=55000),
     Setting("BASIC_AUTH_USERS", "access", "basic_auth_users", LIST, empty_ok=True),
     Setting("EXTERNAL_HOST", "access", "grafana_host", TEXT),
     # [sso]
@@ -151,6 +153,7 @@ SECRETS: tuple[str, ...] = (
     "POSTGRES_PASSWORD",
     "CHATBOT_DB_PASSWORD",
     "NEMESIS_API_DB_PASSWORD",
+    "MCP_DB_PASSWORD",
     "NEMESIS_SECRETS_KEY",
     "HASURA_ADMIN_SECRET",
     "DAPR_API_TOKEN",

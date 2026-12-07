@@ -41,6 +41,7 @@ PHASE_1_TOOLS = {
     "search_findings",
     "get_finding",
     "search_extracted_data",
+    "run_readonly_sql",
 }
 READER = make_principal(Permission.FILES_READ, username="reader")
 NOBODY = make_principal(username="nobody")  # signed in, no permissions

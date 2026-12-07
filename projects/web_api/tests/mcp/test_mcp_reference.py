@@ -8,18 +8,18 @@ from common.auth.permissions import Permission
 from fastapi.testclient import TestClient
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_helpers import Tokens, build_app, call, headers, text_of, tool_names
-from web_api.mcp import formatting, reference
+from web_api.mcp import formatting, policy, reference
 from web_api.mcp.reference import EXTRACTED_DATA_KINDS, GUIDE_SECTIONS, TOPICS, ReferenceContext
 
 READER = make_principal(Permission.FILES_READ)
 CREDS = make_principal(Permission.FILES_READ, Permission.CREDENTIALS_READ)
 SQL_USER = make_principal(
+    Permission.MCP_RUN_SQL,
     Permission.FILES_READ,
     Permission.FINDINGS_READ,
     Permission.CREDENTIALS_READ,
     Permission.PROJECTS_ACCESS_ALL,
 )
-SQL_USER = type(SQL_USER)(**{**SQL_USER.__dict__, "permissions": SQL_USER.permissions | {"mcp:RunSql"}})
 
 COLUMNS = [
     ("public", "findings", "finding_id", "bigint", None),
@@ -188,6 +188,29 @@ def test_schema_is_only_for_callers_who_may_run_sql():
     assert "schema" in reference.topic_names(SQL_USER)
     assert "schema" not in reference.topic_names(READER)
     assert set(reference.topic_names()) == set(TOPICS)
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        Permission.MCP_RUN_SQL,
+        Permission.FILES_READ,
+        Permission.FINDINGS_READ,
+        Permission.CREDENTIALS_READ,
+        Permission.PROJECTS_ACCESS_ALL,
+    ],
+)
+def test_schema_follows_the_sql_tools_own_test(missing):
+    without = make_principal(*({p for p in Permission if p in policy.RUN_SQL.permissions} - {missing}))
+    assert not policy.may_run_sql(without)
+    assert "schema" not in reference.topic_names(without)
+
+
+def test_schema_is_unavailable_while_the_sql_tool_is_off(monkeypatch):
+    monkeypatch.setattr(reference, "get_settings", lambda: type("S", (), {"mcp_enable_sql_tool": False})())
+    assert "schema" not in reference.topic_names(SQL_USER)
+    with pytest.raises(ToolError, match="not available to you"):
+        render(SQL_USER, "schema")
 
 
 def test_schema_with_no_readable_tables_is_a_clean_error():

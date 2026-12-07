@@ -30,10 +30,12 @@ class Permission(StrEnum):
     ROLES_MANAGE = "roles:Manage"
     TOKENS_MANAGE = "tokens:Manage"  # the caller's own API tokens
     CONNECTORS_MANAGE = "connectors:Manage"
+    MCP_RUN_SQL = "mcp:RunSql"  # the MCP server's read-only SQL tool (docs/mcp.md)
 
 
 # Permissions that read data without a project filter: a role may only hold them together with PROJECTS_ACCESS_ALL.
-REQUIRES_ALL_PROJECTS = frozenset({Permission.CHATBOT_USE})
+# mcp:RunSql: the SQL tool reads every project until it can be confined to the caller's (docs/mcp.md).
+REQUIRES_ALL_PROJECTS = frozenset({Permission.CHATBOT_USE, Permission.MCP_RUN_SQL})
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,7 @@ _MANAGER = _OPERATOR | {
     Permission.CHATBOT_USE,
     Permission.YARA_MANAGE,
     Permission.SYSTEM_READ,
+    Permission.MCP_RUN_SQL,
 }
 
 OPERATOR = "Operator"

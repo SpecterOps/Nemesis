@@ -14,3 +14,5 @@ data:
 {{ .Files.Get "files/03-chatbot-password.sh" | indent 4 }}
   04-api-password.sh: |-
 {{ .Files.Get "files/04-api-password.sh" | indent 4 }}
+  05-mcp-password.sh: |-
+{{ .Files.Get "files/05-mcp-password.sh" | indent 4 }}

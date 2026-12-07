@@ -142,7 +142,7 @@ An approved action runs as the caller who asked for it, with that caller's permi
 
 ## The SQL tool
 
-`run_readonly_sql` runs one SELECT statement as a dedicated read-only database role that can read the main data tables and nothing else (no DPAPI tables, no accounts). `get_reference(topic="schema")` lists the tables and columns it can read. Statements time out after 15 seconds by default and return at most 1,000 rows.
+`run_readonly_sql` runs one read-only statement (`SELECT`, `WITH`, `EXPLAIN`, `SHOW`) as a dedicated database role, `mcp_readonly`, that can read the main data tables and nothing else (no DPAPI tables, no accounts, no settings). `get_reference(topic="schema")` lists the tables and columns it can read. Each call runs in its own read-only transaction, which is always rolled back. Statements time out after 15 seconds by default (`MCP_SQL_TIMEOUT_MS`) and return 100 rows by default, at most 1,000 (`limit`); the result is also cut to the output size cap. Every statement is logged with the caller's username.
 
 It is offered only to callers who hold `mcp:RunSql`, `files:Read`, `findings:Read` and `credentials:Read`.
 
@@ -169,7 +169,8 @@ Set these like any other Nemesis setting (see [configuration.md](./configuration
 | `MCP_ENABLE_WRITE_TOOLS` | `false` | Master switch for write tools. When off, no write tool exists for anyone and MCP is read-only, whatever a caller's permissions |
 | `MCP_EXTERNAL_WRITE_POLICY` | `default` | What happens to writes from outside clients. `default`: per tool, as in the table above. `approve`: every write waits for approval. `auto`: every write runs at once |
 | `MCP_ENABLE_SQL_TOOL` | `true` | Whether `run_readonly_sql` exists |
-| `MCP_SQL_TIMEOUT_MS` | `15000` | Statement timeout for the SQL tool |
+| `MCP_SQL_TIMEOUT_MS` | `15000` | Statement timeout for the SQL tool, 100 to 55000 |
+| `MCP_DB_PASSWORD` | generated | Password of `mcp_readonly`, the SQL tool's database role (a secret; set when the database is first created) |
 | `MCP_OUTPUT_CHAR_BUDGET` | `20000` | Size cap for one tool response, in characters |
 | `MCP_ACTION_TTL_HOURS` | `72` | How long an action waits for approval before it expires |
 | `MCP_MAX_PENDING_ACTIONS` | `200` | Undecided actions one caller may hold |

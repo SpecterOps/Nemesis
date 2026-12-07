@@ -32,6 +32,26 @@ def test_phase_1_read_tools_need_the_permission_of_their_rest_counterpart(tool, 
     assert policy.TOOLS[tool] == ToolPolicy(ToolKind.READ, frozenset(permissions))
 
 
+def test_run_readonly_sql_needs_its_permission_every_table_it_reads_and_all_projects():
+    entry = policy.TOOLS["run_readonly_sql"]
+    assert entry.kind is ToolKind.READ
+    assert entry.permissions == {
+        Permission.MCP_RUN_SQL,
+        Permission.FILES_READ,
+        Permission.FINDINGS_READ,
+        Permission.CREDENTIALS_READ,
+        Permission.PROJECTS_ACCESS_ALL,
+    }
+    assert entry.condition is not None
+
+
+def test_a_policy_condition_is_required_on_top_of_the_permissions():
+    entry = ToolPolicy(ToolKind.READ, frozenset({Permission.FILES_READ}), lambda p: p.username == "alice")
+    assert entry.allows(make_principal(Permission.FILES_READ, username="alice"))
+    assert not entry.allows(make_principal(Permission.FILES_READ, username="bob"))
+    assert not entry.allows(make_principal(username="alice"))
+
+
 def test_no_write_tools_yet():
     assert {entry.kind for entry in policy.TOOLS.values()} == {ToolKind.READ}
 
@@ -61,6 +81,7 @@ PHASE_1_TOOLS = {
     "search_findings",
     "get_finding",
     "search_extracted_data",
+    "run_readonly_sql",
 }
 
 
@@ -69,7 +90,7 @@ def test_the_server_registers_exactly_the_phase_1_tools_from_the_table():
     _app, server = build_app()
     assert set(server.tools) == PHASE_1_TOOLS == set(policy.TOOLS)
     assert server.tools == {name: policy.TOOLS[name] for name in PHASE_1_TOOLS}
-    assert len(server.tools) == 11
+    assert len(server.tools) == 12
 
 
 # --- the registration helper --------------------------------------------------------------------------------

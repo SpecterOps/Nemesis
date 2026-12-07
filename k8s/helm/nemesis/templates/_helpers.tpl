@@ -518,6 +518,11 @@ every template gets the same value.
 {{- include "nemesis.generatedSecret" (dict "context" . "name" "NEMESIS_API_DB_PASSWORD" "value" .Values.credentials.apiDbPassword "path" "credentials.apiDbPassword") -}}
 {{- end }}
 
+{{/* Password of mcp_readonly, the read-only Postgres role of the MCP server's SQL tool (credentials.mcpDbPassword) */}}
+{{- define "nemesis.mcpDbPassword" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "name" "MCP_DB_PASSWORD" "value" .Values.credentials.mcpDbPassword "path" "credentials.mcpDbPassword") -}}
+{{- end }}
+
 {{/* Key web-api encrypts the connectors' stored credentials with (credentials.secretsKey; generated when empty) */}}
 {{- define "nemesis.secretsKey" -}}
 {{- include "nemesis.generatedSecret" (dict "context" . "name" "NEMESIS_SECRETS_KEY" "value" .Values.credentials.secretsKey "path" "credentials.secretsKey") -}}

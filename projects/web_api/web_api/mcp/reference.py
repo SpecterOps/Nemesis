@@ -18,11 +18,12 @@ from dataclasses import dataclass
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
 from web_api.mcp.formatting import output_budget, truncate
+from web_api.mcp.policy import may_run_sql
+from web_api.settings import get_settings
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-SCHEMA_ROLE = "mcp_readonly"
-_RUN_SQL = "mcp:RunSql"  # not yet in the Permission enum: it arrives with run_readonly_sql
+SCHEMA_ROLE = "mcp_readonly"  # the role run_readonly_sql runs as (db.SQL_ROLE)
 
 
 @dataclass(frozen=True)
@@ -211,15 +212,9 @@ async def _enrichment_modules(ctx: ReferenceContext, name: str | None) -> str:
 
 
 def _may_read_schema(principal: Principal) -> bool:
-    """The callers who may run run_readonly_sql in Phase 1 (docs/mcp.md): the topic describes what that tool reads."""
-    needed = {
-        Permission.FILES_READ.value,
-        Permission.FINDINGS_READ.value,
-        Permission.CREDENTIALS_READ.value,
-        Permission.PROJECTS_ACCESS_ALL.value,
-        _RUN_SQL,
-    }
-    return needed <= principal.permissions and principal.token_projects is None
+    """The callers who have run_readonly_sql (the tool is on and policy.may_run_sql): the topic describes what that
+    tool reads."""
+    return get_settings().mcp_enable_sql_tool and may_run_sql(principal)
 
 
 async def _schema(ctx: ReferenceContext, name: str | None) -> str:
@@ -259,7 +254,8 @@ TOPICS: dict[str, Topic] = {
             "tables and columns run_readonly_sql can read",
             _schema,
             available=_may_read_schema,
-            needs="mcp:RunSql and read access to all data",
+            needs="run_readonly_sql (mcp:RunSql, files:Read, findings:Read, credentials:Read and projects:AccessAll, "
+            "with a token not limited to projects)",
             names="one table",
         ),
         Topic(
@@ -330,6 +326,8 @@ JOIN pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
 WHERE c.relkind IN ('r', 'p', 'v', 'm')
   AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                  WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
   AND CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = %(role)s)
            THEN has_table_privilege(%(role)s, c.oid, 'SELECT') ELSE false END
 ORDER BY n.nspname, c.relname, a.attnum
@@ -337,7 +335,8 @@ ORDER BY n.nspname, c.relname, a.attnum
 
 
 def _fetch_schema_columns() -> list[tuple[str, str, str, str, str | None]]:
-    """Every column the read-only SQL role can SELECT, from the catalog at call time (so it can't drift)."""
+    """Every column the read-only SQL role can SELECT, from the catalog at call time (so it can't drift). Objects of
+    extensions (pg_stat_statements, which every role may read) are left out: they aren't Nemesis data."""
     from web_api.mcp.db import read_connection  # noqa: PLC0415
 
     with read_connection() as conn, conn.cursor() as cur:

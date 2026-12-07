@@ -45,6 +45,8 @@ credentials:
   # Password of nemesis_api, the Postgres role web-api runs each request's queries as (it sees only the rows of the
   # projects the signed-in user can access)
   apiDbPassword: ""
+  # Password of mcp_readonly, the read-only Postgres role the MCP server's SQL tool (run_readonly_sql) runs as
+  mcpDbPassword: ""
   # Key web-api encrypts the connectors' stored credentials with (tokens, client secrets). Leave empty to generate
   # one on install (kept across upgrades). Never change it once connectors are set up: their credentials become
   # unreadable and each one has to be connected again
@@ -558,6 +560,10 @@ webApi:
     diskSpaceAlertThresholdPercent: "5"
     # The bundled SeaweedFS's Prometheus endpoint the banner reads (disabled for an external store)
     seaweedfsMetricsUrl: http://seaweedfs:9324/metrics
+    # The MCP server's read-only SQL tool (run_readonly_sql): on or off, and how long one statement may run in
+    # milliseconds (100 to 55000)
+    mcpEnableSqlTool: "true"
+    mcpSqlTimeoutMs: "15000"
   resources:
     requests:
       cpu: 100m

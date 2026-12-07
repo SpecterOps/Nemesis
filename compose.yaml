@@ -91,6 +91,11 @@ services:
       - OIDC_PROXY_URL=http://sso:${EGRESS_PROXY_SSO_PASSWORD_URLENC:-${EGRESS_PROXY_SSO_PASSWORD:?EGRESS_PROXY_SSO_PASSWORD must be set}}@egress-proxy:3128
       # Password of nemesis_api, the database role a request's queries run as (it sees only the caller's projects)
       - NEMESIS_API_DB_PASSWORD=${NEMESIS_API_DB_PASSWORD:?NEMESIS_API_DB_PASSWORD must be set}
+      # The MCP server's read-only SQL tool: on or off, its statement time limit, and the password of mcp_readonly,
+      # the database role it runs as
+      - MCP_ENABLE_SQL_TOOL=${MCP_ENABLE_SQL_TOOL:?MCP_ENABLE_SQL_TOOL must be set}
+      - MCP_SQL_TIMEOUT_MS=${MCP_SQL_TIMEOUT_MS:?MCP_SQL_TIMEOUT_MS must be set}
+      - MCP_DB_PASSWORD=${MCP_DB_PASSWORD:?MCP_DB_PASSWORD must be set}
       # Connectors (docs/network.md): the key their stored credentials are encrypted with, and the proxy user their
       # OAuth requests leave through (role connectors, EGRESS_PROXY_CONNECTORS_ALLOW)
       - NEMESIS_SECRETS_KEY=${NEMESIS_SECRETS_KEY:?NEMESIS_SECRETS_KEY must be set}
@@ -1118,6 +1123,8 @@ services:
       CHATBOT_DB_PASSWORD: ${CHATBOT_DB_PASSWORD:?CHATBOT_DB_PASSWORD must be set}
       # 04-api-password.sh sets the password of nemesis_api (web-api's project-limited role) from it
       NEMESIS_API_DB_PASSWORD: ${NEMESIS_API_DB_PASSWORD:?NEMESIS_API_DB_PASSWORD must be set}
+      # 05-mcp-password.sh sets the password of mcp_readonly (the MCP server's read-only SQL role) from it
+      MCP_DB_PASSWORD: ${MCP_DB_PASSWORD:?MCP_DB_PASSWORD must be set}
     volumes:
       - ./infra/postgres:/docker-entrypoint-initdb.d:ro
       - postgres_data:/var/lib/postgresql

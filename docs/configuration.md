@@ -67,6 +67,8 @@ The container variable is what the service reads; the `nemesis.toml` key sets th
 | web-api | `NEMESIS_USER` | `NEMESIS_USER` | `credentials.admin.user` | `nemesis` | `access.user` |
 | web-api | `NEMESIS_LOCAL_LOGIN` | `NEMESIS_LOCAL_LOGIN` | `auth.localLogin` | `true` | `access.local_login` |
 | web-api | `NEMESIS_SESSION_TTL_HOURS` | `NEMESIS_SESSION_TTL_HOURS` | `auth.sessionTtlHours` | `8` | `access.session_ttl_hours` |
+| web-api | `MCP_ENABLE_SQL_TOOL` | `MCP_ENABLE_SQL_TOOL` | `webApi.env.mcpEnableSqlTool` | `true` | `access.mcp_sql_tool` |
+| web-api | `MCP_SQL_TIMEOUT_MS` | `MCP_SQL_TIMEOUT_MS` | `webApi.env.mcpSqlTimeoutMs` | `15000` | `access.mcp_sql_timeout_ms` |
 | web-api | `OIDC_ISSUER_URL` | `OIDC_ISSUER_URL` | `auth.oidc.issuerUrl` | (none: single sign-on off) | `sso.issuer_url` |
 | web-api | `OIDC_CLIENT_ID` | `OIDC_CLIENT_ID` | `auth.oidc.clientId` | (none) | `sso.client_id` |
 | web-api | `OIDC_DISPLAY_NAME` | `OIDC_DISPLAY_NAME` | `auth.oidc.displayName` | `single sign-on` | `sso.display_name` |

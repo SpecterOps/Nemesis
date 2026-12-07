@@ -3,6 +3,7 @@ the variable); TEMP_CONTAINER_PATH and the disk-space alert settings are read pe
 for mistyped names."""
 
 import json
+from typing import Annotated
 
 from common.settings import (
     DaprSettings,
@@ -14,7 +15,7 @@ from common.settings import (
     TracingSettings,
     cached_settings,
 )
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 
 DEFAULT_METRICS_URL = "http://seaweedfs:9324/metrics"
 
@@ -115,6 +116,16 @@ class ConnectorSettings(ServiceSettings):
     connectors_proxy_url: str = ""
 
 
+class McpSettings(ServiceSettings):
+    """The MCP server (/api/mcp; docs/mcp.md)."""
+
+    # run_readonly_sql: whether it exists, how long one statement may run (under the 60 s request timeout), and the
+    # password of mcp_readonly, the database role it runs as. Without the password the tool answers with an error.
+    mcp_enable_sql_tool: bool = True
+    mcp_sql_timeout_ms: Annotated[int, Field(ge=100, le=55_000)] = 15_000
+    mcp_db_password: str = ""
+
+
 class Settings(
     LoggingSettings,
     TracingSettings,
@@ -125,6 +136,7 @@ class Settings(
     UploadSettings,
     AuthSettings,
     ConnectorSettings,
+    McpSettings,
 ):
     default_expiration_days: PositiveInt = 100  # housekeeping deletes files this long after submission
     mounted_container_path: str = "/mounted-containers"  # large containers dropped here are processed

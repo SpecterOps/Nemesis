@@ -54,13 +54,14 @@ A user has one role. A role is a named set of permissions.
 | `roles:Manage` | Create, change and delete roles |
 | `tokens:Manage` | Create and revoke your own API tokens |
 | `connectors:Manage` | Add, switch off and delete connectors |
+| `mcp:RunSql` | Run read-only SQL through the [MCP server](mcp.md#the-sql-tool) |
 
 Three roles are built in. They are written to the database at every start and can't be edited.
 
 | Role | Permissions |
 |---|---|
 | **Operator** | `files:Read`, `files:Upload`, `files:Annotate`, `findings:Read`, `findings:Triage`, `credentials:Read`, `credentials:Submit`, `enrichments:Run`, `agents:Run`, `tokens:Manage`. Only in the projects they are assigned to. |
-| **Manager** | Everything an Operator has, plus `projects:AccessAll`, `projects:Manage`, `reports:Read`, `chatbot:Use`, `yara:Manage`, `system:Read`. |
+| **Manager** | Everything an Operator has, plus `projects:AccessAll`, `projects:Manage`, `reports:Read`, `chatbot:Use`, `yara:Manage`, `system:Read`, `mcp:RunSql`. |
 | **Admin** | Every permission. |
 
 **Custom roles.** Holders of `roles:Manage` create further roles under **Settings > Roles** from the permissions above.
@@ -69,7 +70,7 @@ Three rules limit what a role can be and who can hand it out:
 
 - A user can only hand out permissions they hold themselves, whether by assigning a role or by creating or editing one.
 - A user can only change an account whose role is within their own permissions.
-- `chatbot:Use` can only be in a role that also has `projects:AccessAll`, because the chatbot's database tools are not limited by project.
+- `chatbot:Use` can only be in a role that also has `projects:AccessAll`, because the chatbot's database tools are not limited by project. The same holds for `mcp:RunSql`, because the SQL tool reads every project.
 
 A user without a role can sign in and do nothing.
 
