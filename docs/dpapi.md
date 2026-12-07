@@ -139,4 +139,3 @@ curl -k -H "Authorization: Bearer $NEMESIS_API_TOKEN" -H 'Content-Type: applicat
 ```
 
 A request without `project` (or with a blank one) is rejected with HTTP 422.
-

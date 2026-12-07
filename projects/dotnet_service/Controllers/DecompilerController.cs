@@ -41,7 +41,7 @@ namespace ILSpyDecompilerService.Controllers
             _storageService = storageService;
             _decompilerEngine = decompilerEngine;
             _assemblyAnalysisService = assemblyAnalysisService;
-            
+
             // Get max concurrent processing from environment variable, default to 5
             var maxConcurrentProcessing = configuration.GetValue<int>("MAX_CONCURRENT_PROCESSING", 5);
             _processingSemaphore = new SemaphoreSlim(maxConcurrentProcessing, maxConcurrentProcessing);
@@ -57,7 +57,7 @@ namespace ILSpyDecompilerService.Controllers
 
             // Wait for semaphore to limit concurrent processing
             await _processingSemaphore.WaitAsync();
-            
+
             string? downloadedFilePath = null;
             string? outputDirectory = null;
             string? zipFilePath = null;
@@ -135,7 +135,7 @@ namespace ILSpyDecompilerService.Controllers
             {
                 // Cleanup temporary files
                 _decompilerEngine.CleanupTemporaryFiles(downloadedFilePath, outputDirectory, zipFilePath);
-                
+
                 // Release semaphore
                 _processingSemaphore.Release();
             }

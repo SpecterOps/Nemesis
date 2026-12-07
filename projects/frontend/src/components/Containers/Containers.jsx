@@ -680,7 +680,7 @@ const Containers = () => {
     if (sortOrder !== 'desc') {
       params.set('sort_order', sortOrder);
     }
-    
+
     // Use replace: true to avoid adding to browser history for every filter change
     setSearchParams(params, { replace: true });
   }, [filters, sortBy, sortOrder, setSearchParams]);

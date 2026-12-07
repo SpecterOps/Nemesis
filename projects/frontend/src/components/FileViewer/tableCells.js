@@ -85,4 +85,3 @@ export const fitColumnWidth = (column, rows, index, max = MAX_AUTO_COLUMN_WIDTH,
  */
 export const initialColumnWidths = (columns, rows, headerExtraPx = 0) =>
   columns.map((c, i) => fitColumnWidth(c, rows, i, MAX_AUTO_COLUMN_WIDTH, headerExtraPx));
-

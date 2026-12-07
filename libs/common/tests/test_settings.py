@@ -56,7 +56,9 @@ def test_values_come_from_the_environment(monkeypatch):
     assert load_settings(DaprSettings).dapr_http_port == 3503
 
 
-@pytest.mark.parametrize(("value", "enabled"), [("enabled", True), ("Enabled ", True), ("disabled", False), ("", False)])
+@pytest.mark.parametrize(
+    ("value", "enabled"), [("enabled", True), ("Enabled ", True), ("disabled", False), ("", False)]
+)
 def test_llm_setting(monkeypatch, value, enabled):
     monkeypatch.setenv("NEMESIS_LLM", value)
     assert load_settings(LlmSettings).llm_enabled is enabled

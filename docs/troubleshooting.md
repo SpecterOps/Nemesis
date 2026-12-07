@@ -15,7 +15,7 @@ Nemesis uses message queue in its enrichment workflows. To quickly get an overvi
 
 ![RabbitMQ Dashboard](images/rabbitmq.png)
 
-If the queues are backed up, you have three options : 
+If the queues are backed up, you have three options :
 
 1. Do nothing and just wait until Nemesis completes processing the queues. You can get a rough idea how long it will take to process by looking the `deliver / get` rates in the RabbitMQ interface's "Queues and Streams" page.
 2. Monitor Nemesis's performance and adjust its settings to your system and workloads (see [Nemesis Performance Tuning](./performance.md)).

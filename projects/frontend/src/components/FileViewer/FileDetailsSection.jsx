@@ -246,7 +246,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
       query: `
         mutation UpdateFileTags($object_id: uuid!, $file_tags: [String!]) {
           update_files_enriched_by_pk(
-            pk_columns: {object_id: $object_id}, 
+            pk_columns: {object_id: $object_id},
             _set: {file_tags: $file_tags}
           ) {
             object_id

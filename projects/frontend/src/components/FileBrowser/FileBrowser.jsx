@@ -144,7 +144,7 @@ const FileItem = ({ item, onItemClick, onFileClick }) => {
       onClick={handleClick}
       onKeyDown={onActivateKey(handleClick)}
       className={`
-        flex items-center justify-between p-3 border-b border-gray-200 dark:border-gray-700 
+        flex items-center justify-between p-3 border-b border-gray-200 dark:border-gray-700
         cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors
         ${isFile && item.status === 'collected' && item.object_id ? 'hover:bg-blue-50 dark:hover:bg-blue-900/20' : ''}
       `}

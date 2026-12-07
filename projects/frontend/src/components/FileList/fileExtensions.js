@@ -13,7 +13,7 @@ export const CONFIG_FILE_EXTENSIONS = [
     'cfg',     // Generic config
     'env',     // Environment variables
     'properties', // Java properties
-  
+
     // Build Systems & Package Management
     'xml',     // XML (Maven, Ant)
     'pom',     // Maven POM
@@ -27,7 +27,7 @@ export const CONFIG_FILE_EXTENSIONS = [
     'prettierrc', // Prettier config
     'stylelintrc', // Stylelint config
     'editorconfig', // Editor config
-    
+
     // CI/CD & Deployment
     'travis.yml',    // Travis CI
     'gitlab-ci.yml', // GitLab CI
@@ -35,7 +35,7 @@ export const CONFIG_FILE_EXTENSIONS = [
     'circleci',      // Circle CI
     'github',        // GitHub Actions
     'azure-pipelines.yml', // Azure Pipelines
-    
+
     // Infrastructure & Cloud
     'tf',      // Terraform
     'tfvars',  // Terraform variables
@@ -47,13 +47,13 @@ export const CONFIG_FILE_EXTENSIONS = [
     'helm',    // Helm charts
     'cloudformation', // AWS CloudFormation
     'arm',     // Azure ARM templates
-  
+
     // Web Servers
     'htaccess',   // Apache
     'nginx',      // Nginx
     'apache2',    // Apache2
     'vhost',      // Virtual hosts
-  
+
     // Security & Auth
     'cert',    // Certificates
     'crt',     // Certificates
@@ -61,7 +61,7 @@ export const CONFIG_FILE_EXTENSIONS = [
     'pem',     // Privacy Enhanced Mail
     'csr',     // Certificate Signing Requests
     'pub',     // Public keys
-  
+
     // Project-specific
     'rc',          // Generic runtime config
     'gitignore',   // Git ignore rules
@@ -111,7 +111,7 @@ export const SOURCE_CODE_EXTENSIONS = [
     'json',    // JSON
     'xml',     // XML
     'wasm',    // WebAssembly
-  
+
     // Systems Programming
     'c',       // C
     'h',       // C header
@@ -123,7 +123,7 @@ export const SOURCE_CODE_EXTENSIONS = [
     'go',      // Go
     'asm',     // Assembly
     's',       // Assembly
-  
+
     // JVM Languages
     'java',    // Java
     'class',   // Java bytecode
@@ -132,14 +132,14 @@ export const SOURCE_CODE_EXTENSIONS = [
     'kt',      // Kotlin
     'groovy',  // Groovy
     'clj',     // Clojure
-  
+
     // Microsoft/.NET
     'cs',      // C#
     'vb',      // Visual Basic
     'fs',      // F#
     'fsx',     // F# script
     'xaml',    // XAML
-  
+
     // Scripting Languages
     'py',      // Python
     'pyc',     // Python compiled
@@ -155,7 +155,7 @@ export const SOURCE_CODE_EXTENSIONS = [
     'fish',    // Fish
     'lua',     // Lua
     'tcl',     // Tcl
-  
+
     // Mobile Development
     'swift',   // Swift
     'm',       // Objective-C
@@ -163,7 +163,7 @@ export const SOURCE_CODE_EXTENSIONS = [
     'h',       // Objective-C header
     'kotlin',  // Kotlin
     'dart',    // Dart/Flutter
-  
+
     // Data Science/Statistical
     'r',       // R
     'rmd',     // R Markdown
@@ -171,17 +171,17 @@ export const SOURCE_CODE_EXTENSIONS = [
     'matlab',  // MATLAB
     'octave',  // Octave
     'ipynb',   // Jupyter notebook
-  
+
     // Database
     'sql',     // SQL
     'psql',    // PostgreSQL
     'plsql',   // PL/SQL
     'mysql',   // MySQL
-  
+
     // Build
     'cmake',   // CMake
     'make',    // Makefile
-    
+
     // Functional Programming
     'hs',      // Haskell
     'lhs',     // Literate Haskell
@@ -195,7 +195,7 @@ export const SOURCE_CODE_EXTENSIONS = [
     'lisp',    // Lisp
     'scm',     // Scheme
     'rkt',     // Racket
-  
+
     // Other
     'd',       // D
     'nim',     // Nim

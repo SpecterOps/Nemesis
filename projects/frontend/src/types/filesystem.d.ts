@@ -9,7 +9,7 @@ interface FileSystemEntry {
   readonly name: string;
   readonly fullPath: string;
   readonly filesystem: FileSystem;
-  
+
   getMetadata(successCallback: (metadata: Metadata) => void, errorCallback?: (error: Error) => void): void;
   moveTo(parent: FileSystemDirectoryEntry, newName?: string, successCallback?: (entry: FileSystemEntry) => void, errorCallback?: (error: Error) => void): void;
   copyTo(parent: FileSystemDirectoryEntry, newName?: string, successCallback?: (entry: FileSystemEntry) => void, errorCallback?: (error: Error) => void): void;

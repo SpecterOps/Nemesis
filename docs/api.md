@@ -38,7 +38,7 @@ Its access and refresh tokens stop working at once. `nemesis logout` calls it wi
 
 **Parameters:**
 
-- `login_id` (string, **required**): 
+- `login_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -120,9 +120,9 @@ Where the identity provider sends the browser back. Redirects to the sign-in pag
 
 **Parameters:**
 
-- `state` (string, optional): 
-- `code` (string, optional): 
-- `error` (string, optional): 
+- `state` (string, optional):
+- `code` (string, optional):
+- `error` (string, optional):
 
 ---
 
@@ -207,7 +207,7 @@ Delete a role
 
 **Parameters:**
 
-- `role_id` (string, **required**): 
+- `role_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -219,7 +219,7 @@ Change a role
 
 **Parameters:**
 
-- `role_id` (string, **required**): 
+- `role_id` (string, **required**):
 
 **Request Body:** `UpdateRoleRequest` (JSON)
 
@@ -253,7 +253,7 @@ Revoke an API token
 
 **Parameters:**
 
-- `token_id` (string, **required**): 
+- `token_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -283,7 +283,7 @@ Delete a user
 
 **Parameters:**
 
-- `user_id` (string, **required**): 
+- `user_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -295,7 +295,7 @@ Change a user
 
 **Parameters:**
 
-- `user_id` (string, **required**): 
+- `user_id` (string, **required**):
 
 **Request Body:** `UpdateUserRequest` (JSON)
 
@@ -309,7 +309,7 @@ List a user's API tokens
 
 **Parameters:**
 
-- `user_id` (string, **required**): 
+- `user_id` (string, **required**):
 
 **Returns:** 200 on success
 
@@ -321,7 +321,7 @@ Create an API token for a service account
 
 **Parameters:**
 
-- `user_id` (string, **required**): 
+- `user_id` (string, **required**):
 
 **Request Body:** `CreateTokenRequest` (JSON)
 
@@ -335,8 +335,8 @@ Revoke a user's API token
 
 **Parameters:**
 
-- `user_id` (string, **required**): 
-- `token_id` (string, **required**): 
+- `user_id` (string, **required**):
+- `token_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -390,11 +390,11 @@ Where a connector's authorization server sends the browser back. Redirects to th
 
 **Parameters:**
 
-- `connector_name` (string, **required**): 
-- `state` (string, optional): 
-- `code` (string, optional): 
-- `error` (string, optional): 
-- `iss` (string, optional): 
+- `connector_name` (string, **required**):
+- `state` (string, optional):
+- `code` (string, optional):
+- `error` (string, optional):
+- `iss` (string, optional):
 
 ---
 
@@ -406,7 +406,7 @@ Also removes every user's stored credential for it.
 
 **Parameters:**
 
-- `connector_id` (string, **required**): 
+- `connector_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -418,7 +418,7 @@ Change a connector
 
 **Parameters:**
 
-- `connector_id` (string, **required**): 
+- `connector_id` (string, **required**):
 
 **Request Body:** `UpdateConnectorRequest` (JSON)
 
@@ -434,7 +434,7 @@ For a `static_bearer` connector, send your token. For an `mcp_oauth` connector, 
 
 **Parameters:**
 
-- `connector_id` (string, **required**): 
+- `connector_id` (string, **required**):
 
 **Request Body:** `ConnectRequest` (JSON)
 
@@ -450,7 +450,7 @@ Removes your stored credential. Access you approved at the server itself is revo
 
 **Parameters:**
 
-- `connector_id` (string, **required**): 
+- `connector_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -599,8 +599,8 @@ Paged list of a source's needs_to_be_collected paths with the linkings that requ
 
 - `project` (string, **required**): Project the source belongs to
 - `source` (string, **required**): file_listings source
-- `offset` (integer, optional): 
-- `limit` (integer, optional): 
+- `offset` (integer, optional):
+- `limit` (integer, optional):
 - `search` (unknown, optional): Case-insensitive substring filter on the path
 
 **Returns:** 200 on success
@@ -766,7 +766,7 @@ Delete a project that holds no data
 
 **Parameters:**
 
-- `name` (string, **required**): 
+- `name` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -778,7 +778,7 @@ Describe, archive or reopen a project
 
 **Parameters:**
 
-- `name` (string, **required**): 
+- `name` (string, **required**):
 
 **Request Body:** `UpdateProjectRequest` (JSON)
 
@@ -792,7 +792,7 @@ List the people assigned to a project
 
 **Parameters:**
 
-- `name` (string, **required**): 
+- `name` (string, **required**):
 
 **Returns:** 200 on success
 
@@ -806,8 +806,8 @@ Takes effect on their next request, including queries and subscriptions that are
 
 **Parameters:**
 
-- `name` (string, **required**): 
-- `user_id` (string, **required**): 
+- `name` (string, **required**):
+- `user_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -819,8 +819,8 @@ Assign someone to a project
 
 **Parameters:**
 
-- `name` (string, **required**): 
-- `user_id` (string, **required**): 
+- `name` (string, **required**):
+- `user_id` (string, **required**):
 
 **Returns:** 204 on success
 
@@ -1167,4 +1167,3 @@ Get the current status of the enrichment workflow system
 **Returns:** 200 on success
 
 ---
-

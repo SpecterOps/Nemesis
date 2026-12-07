@@ -35,7 +35,7 @@ In RabbitMQ, `Ready` counts signify messages waiting to be processed and the `de
 If the queue message rates are too slow, you can adjust some settings to try and increase performance. The following sections detail the best bang-for-the-buck service-specific adjustments you can make.
 
 ### file_enrichment
-Every uploaded file is first placed on the `files-new_file` queue. The file_enrichment service consumes files from the queue and processes each one with the [applicable enrichment modules](https://github.com/SpecterOps/Nemesis/tree/main/libs/file_enrichment_modules). To improve file_enrichment performance, analyze its CPU usage with `docker compose stats file-enrichment` or in the "Docker Monitoring" dashboard in Grafana. 
+Every uploaded file is first placed on the `files-new_file` queue. The file_enrichment service consumes files from the queue and processes each one with the [applicable enrichment modules](https://github.com/SpecterOps/Nemesis/tree/main/libs/file_enrichment_modules). To improve file_enrichment performance, analyze its CPU usage with `docker compose stats file-enrichment` or in the "Docker Monitoring" dashboard in Grafana.
 
 The first thing to tune is making sure file_enrichment is efficiently using a single core (each file_enrichment container mostly runs Python code on one core at a time: enrichment modules run on a few worker threads, `ENRICHMENT_MODULE_WORKERS`, and the heavier parsers - Office, certificates, PDF, LSASS dumps, registry hives - in a small pool of worker processes, `ISOLATED_PARSER_WORKERS`; see [Module Timeouts and Parser Limits](enrichment_configuration.md#module-timeouts-and-parser-limits)). Good utilization will look like ~90-110% CPU usage. i.e. the worker thread is taking full advantage of a single core. If CPU utilization is low, increase the number of workers with the `ENRICHMENT_MAX_PARALLEL_WORKFLOWS` environment variable (default is 5, meaning 5 workers). You'll also want to make sure this isn't set too high, causing workers to compete for CPU amongst themselves. If you raise the worker count, keep Dapr's RabbitMQ `prefetchCount` in [files.yaml](https://github.com/SpecterOps/Nemesis/blob/main/infra/dapr/components/pubsub/files.yaml) at about twice the number of workers (it is 10 for the default 5): prefetched messages wait unacknowledged, and RabbitMQ redelivers any held longer than its `consumer_timeout` (see [Troubleshooting](troubleshooting.md#failed-messages-dead-letter-queues)).
 
@@ -74,5 +74,3 @@ The number of files processed at once is still set by `ENRICHMENT_MAX_PARALLEL_W
 Additional resources:
 - [Tuning Dapr Scheduler for Production](https://www.diagrid.io/blog/tuning-dapr-scheduler-for-production)
 - [Dapr Scheduler control plane service overview](https://docs.dapr.io/concepts/dapr-services/scheduler/)
-
-
