@@ -26,19 +26,19 @@ const ChatbotPage = () => {
   const [isStreaming, setIsStreaming] = useState(false);
   const [useHistory, setUseHistory] = useState(true);
   const [temperature, setTemperature] = useState(0.7);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(/** @type {string | null} */ (null));
   const [showSettings, setShowSettings] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState('');
   const [originalPrompt, setOriginalPrompt] = useState('');
   const [savingPrompt, setSavingPrompt] = useState(false);
-  const [promptError, setPromptError] = useState(null);
-  const [spendData, setSpendData] = useState(null);
+  const [promptError, setPromptError] = useState(/** @type {string | null} */ (null));
+  const [spendData, setSpendData] = useState(/** @type {{ spend: number | null, total_tokens: number | null } | null} */ (null));
   // The messages array the token warning was dismissed for; any new message re-arms the warning
-  const [tokenWarningDismissedFor, setTokenWarningDismissedFor] = useState(null);
+  const [tokenWarningDismissedFor, setTokenWarningDismissedFor] = useState(/** @type {unknown[] | null} */ (null));
 
-  const messagesEndRef = useRef(null);
-  const abortControllerRef = useRef(null);
-  const textareaRef = useRef(null);
+  const messagesEndRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+  const abortControllerRef = useRef(/** @type {AbortController | null} */ (null));
+  const textareaRef = useRef(/** @type {HTMLTextAreaElement | null} */ (null));
 
   // Auto-scroll to bottom when messages change
   const scrollToBottom = () => {
@@ -207,7 +207,8 @@ const ChatbotPage = () => {
     setError(null);
 
     // Create abort controller for this request
-    abortControllerRef.current = new AbortController();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     try {
       const response = await apiFetch('/api/chatbot/stream', {
@@ -219,13 +220,16 @@ const ChatbotPage = () => {
           use_history: useHistory,
           temperature: temperature
         }),
-        signal: abortControllerRef.current.signal
+        signal: controller.signal
       });
 
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}: ${response.statusText}`);
       }
 
+      if (!response.body) {
+        throw new Error('Empty response from chatbot');
+      }
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let assistantMessage = '';

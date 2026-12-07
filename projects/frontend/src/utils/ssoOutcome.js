@@ -11,8 +11,9 @@ const MESSAGES = {
 };
 
 /**
- * @param {string} hash location.hash
- * @returns {{ signedIn?: true, error?: string } | null} exactly one of the two; null when the fragment is not a sign-on outcome
+ * @param {string | undefined} hash location.hash
+ * @returns {{ signedIn: true, error?: undefined } | { error: string, signedIn?: undefined } | null} null when the
+ *   fragment is not a sign-on outcome
  */
 export function ssoOutcome(hash) {
   const params = new URLSearchParams((hash || '').replace(/^#/, ''));

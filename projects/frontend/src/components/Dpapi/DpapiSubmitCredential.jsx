@@ -110,6 +110,8 @@ const DpapiSubmitCredential = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    // credentialType only ever holds a value from credentialTypes (the type select's options)
+    if (!selectedType) return;
 
     if (isStructuredValue) {
       if (!masterKeyData.trim()) {

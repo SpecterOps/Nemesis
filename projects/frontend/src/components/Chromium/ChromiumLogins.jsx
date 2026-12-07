@@ -37,6 +37,7 @@ const CSV = {
 
 const DEFAULT_SORT = { field: 'times_used', desc: true };
 
+/** @param {{renderActions?: (node: import('react').ReactNode) => void}} props */
 const ChromiumLogins = ({ renderActions = undefined }) => (
   <HasuraTablePage
     table="chromium_logins"

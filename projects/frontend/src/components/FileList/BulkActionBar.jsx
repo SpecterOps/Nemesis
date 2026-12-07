@@ -1,4 +1,7 @@
-// Confirmation / progress / result bar for bulk actions (see hooks/useBulkAction.js)
+/**
+ * Confirmation / progress / result bar for bulk actions (see hooks/useBulkAction.js)
+ * @param {{bulk: import('@/hooks/useBulkAction').BulkState | null, onConfirm: () => Promise<void>, onCancel: () => void}} props
+ */
 const BulkActionBar = ({ bulk, onConfirm, onCancel }) => {
   if (!bulk) return null;
 
@@ -8,7 +11,7 @@ const BulkActionBar = ({ bulk, onConfirm, onCancel }) => {
         <span className="text-amber-800 dark:text-amber-300 font-medium">{bulk.message}</span>
         <span className="text-amber-700 dark:text-amber-400">Enter to confirm, Esc to cancel.</span>
         <span className="flex gap-2 ml-auto">
-          <button onClick={onConfirm} className="px-3 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white">Confirm</button>
+          <button onClick={() => void onConfirm()} className="px-3 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white">Confirm</button>
           <button onClick={onCancel} className="px-3 py-1 rounded bg-gray-200 hover:bg-gray-300 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-800 dark:text-gray-200">Cancel</button>
         </span>
       </div>

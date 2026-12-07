@@ -42,6 +42,7 @@ export function parseLossless(text) {
   if (!mayChange(text)) return JSON.parse(text);
   let pos = 0;
 
+  /** @type {(what: string) => never} */
   const fail = (what) => {
     throw new SyntaxError(`${what} at position ${pos}`);
   };

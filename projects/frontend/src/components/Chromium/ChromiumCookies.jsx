@@ -33,6 +33,7 @@ const CSV = {
 
 const DEFAULT_SORT = { field: 'last_access_utc', desc: true };
 
+/** @param {{renderActions?: (node: import('react').ReactNode) => void}} props */
 const ChromiumCookies = ({ renderActions = undefined }) => (
   <HasuraTablePage
     table="chromium_cookies"

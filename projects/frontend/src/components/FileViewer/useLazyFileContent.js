@@ -8,10 +8,10 @@ const MAX_VIEW_SIZE = 10 * 1024 * 1024; // 10MB preview limit
  * Manages preview content (1MB for hex/text) and full file content (for zip/sqlite/image).
  */
 export function useLazyFileContent(objectId, fileData) {
-  const [previewContent, setPreviewContent] = useState(null);
-  const [fullFileContent, setFullFileContent] = useState(null);
-  const [previewError, setPreviewError] = useState(null);
-  const [fullFileError, setFullFileError] = useState(null);
+  const [previewContent, setPreviewContent] = useState(/** @type {ArrayBuffer | null} */ (null));
+  const [fullFileContent, setFullFileContent] = useState(/** @type {ArrayBuffer | null} */ (null));
+  const [previewError, setPreviewError] = useState(/** @type {string | null} */ (null));
+  const [fullFileError, setFullFileError] = useState(/** @type {string | null} */ (null));
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [isFullFileLoading, setIsFullFileLoading] = useState(false);
 

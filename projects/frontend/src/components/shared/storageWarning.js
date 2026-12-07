@@ -1,5 +1,15 @@
+/**
+ * What the storage warning shows: nothing (`hidden`), that the status couldn't be read (`unavailable`), or the disks
+ * running low on space (`low`; `available` is null when the byte count can't be shown).
+ * @typedef {{ kind: 'hidden' }
+ *   | { kind: 'unavailable' }
+ *   | { kind: 'low', thresholdPercent: number, disks: { path: string, freePercent: number, available: string | null }[] }} StorageWarningModel
+ */
+
+/** @type {StorageWarningModel} */
 const UNAVAILABLE_MODEL = { kind: 'unavailable' };
 
+/** @param {number} bytes @returns {string | null} null for a negative or non-finite count */
 export const formatAvailableBytes = (bytes) => {
   if (!Number.isFinite(bytes) || bytes < 0) return null;
   if (bytes === 0) return '0 B';
@@ -11,6 +21,7 @@ export const formatAvailableBytes = (bytes) => {
   return `${formatted.toFixed(digits)} ${units[unitIndex]}`;
 };
 
+/** @param {any} data the JSON of GET /api/system/storage-status, unchecked @returns {StorageWarningModel} */
 export const getStorageWarningModel = (data) => {
   if (!data || typeof data !== 'object') return UNAVAILABLE_MODEL;
   if (data.enabled === false || data.status === 'disabled') return { kind: 'hidden' };

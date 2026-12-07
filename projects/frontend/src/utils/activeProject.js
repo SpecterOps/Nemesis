@@ -9,14 +9,16 @@ export const ACTIVE_PROJECT_HEADER = 'X-Nemesis-Project';
 let active = '';
 const listeners = new Set();
 // Settled once the signed-in user's projects have loaded and the active project is known (it may be '': none)
+/** @type {() => void} */
 let markKnown;
+/** @type {Promise<void>} */
 let known;
 let isKnown = true;
 // A promise someone may already be waiting on is kept: it settles with the next user's project
 const unknown = () => {
   if (!isKnown) return;
   isKnown = false;
-  known = new Promise((resolve) => {
+  known = new Promise(/** @param {(value?: void) => void} resolve */ (resolve) => {
     markKnown = () => {
       isKnown = true;
       resolve();
@@ -30,6 +32,7 @@ export function getActiveProject() {
 }
 
 /** The active project, once it is known: a connection that names it must not be opened before then. */
+/** @returns {Promise<string>} */
 export function whenActiveProjectKnown() {
   return known.then(() => active);
 }

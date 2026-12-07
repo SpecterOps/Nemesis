@@ -16,7 +16,10 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
-// Status badge component
+/**
+ * Status badge component
+ * @param {{status: string, count?: number | null}} props
+ */
 const StatusBadge = ({ status, count = null }) => {
   const configs = {
     collected: { icon: CheckCircle, className: 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200', label: 'Collected' },
@@ -34,7 +37,7 @@ const StatusBadge = ({ status, count = null }) => {
         <Icon className="w-3 h-3 mr-1" />
         {config.label}
       </span>
-      {count && (
+      {count != null && count > 0 && (
         <span className="text-sm font-semibold text-gray-600 dark:text-gray-400">
           {count.toLocaleString()}
         </span>
@@ -261,33 +264,37 @@ const Pager = ({ start, count, total, canPrev, canNext, onPrev, onNext, noun = '
 // All tree navigation is server-side (web_api /file-browser/*): one folder level per request,
 // files paged with a keyset cursor, so very wide folders (100k+ entries) and deep trees only ever
 // transfer and render one page.
+/** @typedef {{project: string, source: string, totalFiles: number, statusCounts: Record<string, number>}} SourceSummary */
+/** A folder or file entry as /file-browser/children returns it, plus item_type. @typedef {Record<string, any>} BrowserItem */
+/** A path to collect as /file-browser/collection returns it. @typedef {{path: string} & Record<string, any>} CollectionPath */
+
 const FileBrowser = () => {
-  const [sources, setSources] = useState([]);
+  const [sources, setSources] = useState(/** @type {SourceSummary[]} */ ([]));
   // A source is a host within one project: the same name in two projects is two sources
-  const [selectedProject, setSelectedProject] = useState(null);
-  const [selectedSource, setSelectedSource] = useState(null);
+  const [selectedProject, setSelectedProject] = useState(/** @type {string | null} */ (null));
+  const [selectedSource, setSelectedSource] = useState(/** @type {string | null} */ (null));
   const [currentPath, setCurrentPath] = useState('');
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(/** @type {string | null} */ (null));
   const [searchTerm, setSearchTerm] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [showCollectionList, setShowCollectionList] = useState(false);
 
   // Tree view state: folders of the current level + current page of files
-  const [folders, setFolders] = useState([]);
+  const [folders, setFolders] = useState(/** @type {BrowserItem[]} */ ([]));
   const [foldersTruncated, setFoldersTruncated] = useState(false);
-  const [files, setFiles] = useState([]);
+  const [files, setFiles] = useState(/** @type {BrowserItem[]} */ ([]));
   const [totalFiles, setTotalFiles] = useState(0);
-  const [nextCursor, setNextCursor] = useState(null);
+  const [nextCursor, setNextCursor] = useState(/** @type {string | null} */ (null));
   // cursorStack[i] = cursor used to load page i (null for the first page)
-  const [cursorStack, setCursorStack] = useState([null]);
+  const [cursorStack, setCursorStack] = useState(/** @type {(string | null)[]} */ ([null]));
 
   // Collection view state
-  const [collectionPaths, setCollectionPaths] = useState([]);
+  const [collectionPaths, setCollectionPaths] = useState(/** @type {CollectionPath[]} */ ([]));
   const [collectionTotal, setCollectionTotal] = useState(0);
   const [collectionOffset, setCollectionOffset] = useState(0);
 
-  const requestRef = useRef(null);
+  const requestRef = useRef(/** @type {AbortController | null} */ (null));
   const startRequest = () => {
     requestRef.current?.abort();
     const controller = new AbortController();

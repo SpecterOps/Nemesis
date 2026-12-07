@@ -106,7 +106,7 @@ export const hexPrefixRange = (prefix) => {
   const low = hex.length % 2 ? `${hex}0` : hex;
   const high = hex.length % 2 ? `${hex}f` : hex;
   // Smallest byte string greater than every extension of `high`: increment its last byte that isn't ff
-  const bytes = high.match(/../g).map(b => parseInt(b, 16));
+  const bytes = (high.match(/../g) ?? []).map(b => parseInt(b, 16));
   while (bytes.length && bytes[bytes.length - 1] === 0xff) bytes.pop();
   if (bytes.length) bytes[bytes.length - 1] += 1;
   const lt = bytes.length ? `\\x${bytes.map(b => b.toString(16).padStart(2, '0')).join('')}` : null;
@@ -195,7 +195,7 @@ const TYPE_HINTS = {
  * Why no row can match: the column filters whose text can't match their column's type, e.g.
  * "Times Used needs a whole number". Empty when every filter can match something.
  * @param {QueryColumn[]} columns
- * @param {ColumnFilter[]} columnFilters
+ * @param {ColumnFilter[] | undefined} columnFilters
  * @returns {string[]}
  */
 export const unmatchableFilters = (columns, columnFilters) => (columnFilters ?? [])

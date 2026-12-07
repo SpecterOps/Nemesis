@@ -8,15 +8,31 @@ import { clearSession, getSession, onSessionChange, setSession } from '@/utils/s
 import { takeReturnPath } from '@/utils/returnPath';
 import { ssoOutcome } from '@/utils/ssoOutcome';
 
-const AuthContext = createContext(null);
+/**
+ * The signed-in user, as GET /api/auth/me returns it
+ * @typedef {{ id: string, username: string, display_name: string, role: string | null, permissions: string[], has_password: boolean, sso: boolean, active_project?: string | null }} CurrentUser
+ */
+/** @typedef {{ local_login: boolean, sso: boolean, sso_name: string }} AuthConfig */
+/** @typedef {'loading' | 'signedIn' | 'signedOut'} AuthStatus */
+/**
+ * @typedef {object} AuthContextValue
+ * @property {AuthStatus} status
+ * @property {CurrentUser | null} user null unless signed in (useCurrentUser gives it non-null inside the signed-in app)
+ * @property {AuthConfig | null} config null until loaded
+ * @property {string} error '' for none
+ * @property {(username: string, password: string) => Promise<void>} login
+ * @property {() => Promise<void>} logout
+ * @property {() => Promise<void>} reload
+ * @property {(...names: string[]) => boolean} can whether the signed-in user holds every permission named
+ */
 
-/** @typedef {{ id: string, username: string, display_name: string, role: string | null, permissions: string[], has_password: boolean, sso: boolean }} CurrentUser */
+const AuthContext = createContext(/** @type {AuthContextValue | null} */ (null));
 
 export const AuthProvider = ({ children }) => {
   // 'loading' until the first answer from the server; then 'signedIn' or 'signedOut'
-  const [status, setStatus] = useState('loading');
+  const [status, setStatus] = useState(/** @type {AuthStatus} */ ('loading'));
   const [user, setUser] = useState(/** @type {CurrentUser | null} */ (null));
-  const [config, setConfig] = useState(/** @type {{ local_login: boolean, sso: boolean, sso_name: string } | null} */ (null));
+  const [config, setConfig] = useState(/** @type {AuthConfig | null} */ (null));
   const [error, setError] = useState('');
 
   const loadUser = useCallback(async () => {
@@ -82,7 +98,7 @@ export const AuthProvider = ({ children }) => {
     };
   }, [loadUser]);
 
-  const login = useCallback(async (username, password) => {
+  const login = useCallback(async (/** @type {string} */ username, /** @type {string} */ password) => {
     setError('');
     setSession(await apiJson('/api/auth/login', { method: 'POST', body: { username, password } }));
   }, []);
@@ -96,7 +112,7 @@ export const AuthProvider = ({ children }) => {
     clearSession();
   }, []);
 
-  const value = useMemo(() => {
+  const value = useMemo(/** @returns {AuthContextValue} */ () => {
     const permissions = new Set(user?.permissions ?? []);
     return {
       status,
@@ -114,8 +130,20 @@ export const AuthProvider = ({ children }) => {
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 };
 
+/** @returns {AuthContextValue} */
 export const useAuth = () => {
   const context = useContext(AuthContext);
   if (!context) throw new Error('useAuth must be used within an AuthProvider');
   return context;
+};
+
+/**
+ * The signed-in user, for components rendered only inside the signed-in application (App.jsx's Shell), where there
+ * always is one.
+ * @returns {CurrentUser}
+ */
+export const useCurrentUser = () => {
+  const { user } = useAuth();
+  if (!user) throw new Error('useCurrentUser must be used while a user is signed in');
+  return user;
 };

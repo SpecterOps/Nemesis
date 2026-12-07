@@ -57,12 +57,45 @@ const DERIVED_TRANSFORMS_SELECTION = `
   }
 `;
 
-// Signature of the subscription payload, used to skip refetches when nothing relevant changed
+/**
+ * A transform row (its metadata is free-form JSON written by the producing module).
+ * @typedef {{display_type_in_dashboard?: string, display_title?: string, file_name?: string,
+ *   offer_as_download?: boolean, default_display?: boolean, [key: string]: any}} TransformMetadata
+ * @typedef {{transform_object_id: string, type: string, metadata: TransformMetadata}} Transform
+ */
+
+/**
+ * The files_enriched row the viewer loads (with the derived files' transforms merged into `transforms`). Only the
+ * fields read here are listed.
+ * @typedef {{object_id: string, source: string, project: string, path: string, file_name: string, size: number,
+ *   magic_type: string | null, mime_type: string | null, is_plaintext: boolean, is_container: boolean,
+ *   updated_at: string, transforms: Transform[],
+ *   enrichments: Array<{enrichment_id: number, module_name: string, created_at?: string}>,
+ *   findingsByObjectId_aggregate?: {aggregate?: {count: number} | null} | null,
+ *   [key: string]: any}} FileRecord
+ */
+
+/**
+ * A displayable transform's tab: its content (null until fetched) and how to show it.
+ * @typedef {{content: ArrayBuffer | null, type: string | undefined, fileName: string | undefined}} TransformTab
+ */
+
+/**
+ * An enrichment's result_data, loaded on demand.
+ * @typedef {{loading: true} | {json: string} | {error: string}} EnrichmentResult
+ */
+
+/**
+ * Signature of the subscription payload, used to skip refetches when nothing relevant changed.
+ * @param {string} updatedAt
+ * @param {Transform[] | null | undefined} transforms
+ */
 const transformsSignature = (updatedAt, transforms) =>
   `${updatedAt}|${(transforms || []).map(t => `${t.transform_object_id}:${t.type}`).sort().join(',')}`;
 
 const recordedViews = new Map();
 
+/** @param {ArrayBuffer} data @param {number} [maxSize] */
 const createHexView = (data, maxSize = MAX_VIEW_SIZE) => {
   const bytes = new Uint8Array(data.slice(0, maxSize));
   const hexRows = [];
@@ -82,6 +115,7 @@ const createHexView = (data, maxSize = MAX_VIEW_SIZE) => {
   return hexRows.join('\n');
 };
 
+/** @param {string | null | undefined} fileName @param {string | null | undefined} mimeType */
 const isZipFile = (fileName, mimeType) => {
   if (!fileName && !mimeType) return false;
 
@@ -93,11 +127,12 @@ const isZipFile = (fileName, mimeType) => {
     'application/vnd.android.package-archive'
   ];
 
-  const fileExt = fileName ? '.' + fileName.split('.').pop().toLowerCase() : '';
+  const fileExt = fileName ? '.' + (fileName.split('.').pop() ?? '').toLowerCase() : '';
 
-  return zipMimeTypes.includes(mimeType) || zipExtensions.includes(fileExt);
+  return zipMimeTypes.includes(mimeType ?? '') || zipExtensions.includes(fileExt);
 };
 
+/** @param {string | null | undefined} fileName @param {string | null | undefined} mimeType */
 const isSqliteFile = (fileName, mimeType) => {
   if (!fileName && !mimeType) return false;
 
@@ -109,13 +144,14 @@ const isSqliteFile = (fileName, mimeType) => {
     'application/sqlite3'
   ];
 
-  const fileExt = fileName ? '.' + fileName.split('.').pop().toLowerCase() : '';
+  const fileExt = fileName ? '.' + (fileName.split('.').pop() ?? '').toLowerCase() : '';
 
-  return sqliteMimeTypes.includes(mimeType) ||
+  return sqliteMimeTypes.includes(mimeType ?? '') ||
     sqliteExtensions.includes(fileExt) ||
     fileName === 'database';
 };
 
+/** @param {string | null | undefined} fileName @param {string | null} content */
 const isSCCMLogFile = (fileName, content) => {
   if (!content) return false;
   // Only look at the first line (content can be a 10MB preview; avoid splitting all of it)
@@ -124,9 +160,14 @@ const isSCCMLogFile = (fileName, content) => {
   return firstLine.includes('<![LOG[') && firstLine.includes(']LOG]!>');
 };
 
+/**
+ * The text encoding a byte-order mark names, else UTF-8.
+ * (A UTF-8 validity scan used to follow, but it read `buffer.length`, which an ArrayBuffer doesn't have, so it never
+ * ran; it also rejected 4-byte sequences, so it would have decoded emoji as ISO-8859-1.)
+ * @param {ArrayBuffer} buffer
+ * @returns {string}
+ */
 const detectEncodingFromBOM = (buffer) => {
-  if (!buffer || buffer.length < 2) return null;
-
   const bytes = new Uint8Array(buffer.slice(0, 4));
 
   // UTF-8 BOM: EF BB BF
@@ -154,35 +195,7 @@ const detectEncodingFromBOM = (buffer) => {
     return 'utf-32le';
   }
 
-  // No BOM found - try to detect based on content pattern
-  // Check for common UTF-8 patterns
-  let isLikelyUTF8 = true;
-  for (let i = 0; i < Math.min(buffer.length, 1024); i++) {
-    const byte = bytes[i];
-    // Check for invalid UTF-8 sequences
-    if (byte > 0x7F) { // non-ASCII
-      if (byte >= 0xC0 && byte <= 0xDF) { // 2-byte sequence
-        if (i + 1 >= buffer.length || (bytes[i + 1] & 0xC0) !== 0x80) {
-          isLikelyUTF8 = false;
-          break;
-        }
-        i += 1;
-      } else if (byte >= 0xE0 && byte <= 0xEF) { // 3-byte sequence
-        if (i + 2 >= buffer.length ||
-          (bytes[i + 1] & 0xC0) !== 0x80 ||
-          (bytes[i + 2] & 0xC0) !== 0x80) {
-          isLikelyUTF8 = false;
-          break;
-        }
-        i += 2;
-      } else {
-        isLikelyUTF8 = false;
-        break;
-      }
-    }
-  }
-
-  return isLikelyUTF8 ? 'utf-8' : 'iso-8859-1';
+  return 'utf-8';
 };
 
 
@@ -190,6 +203,7 @@ const detectEncodingFromBOM = (buffer) => {
 // Height of every tab's content area (see the TabsContent below)
 const VIEWER_FRAME = 'h-[75vh] min-h-[480px] overflow-auto';
 
+/** @param {Transform} transform */
 const isDisplayableTransform = (transform) => {
   return transform.metadata?.display_type_in_dashboard === 'monaco' ||
     transform.metadata?.display_type_in_dashboard === 'pdf' ||
@@ -200,6 +214,7 @@ const isDisplayableTransform = (transform) => {
 };
 
 // Helper to determine if a transform should be offered as a download
+/** @param {Transform} transform */
 const isDownloadableTransform = (transform) => {
   return transform.metadata?.offer_as_download === true;
 };
@@ -216,26 +231,28 @@ const displayableImageTypes = {
   ])
 };
 
+/** @param {string} fileName @param {string | null} mimeType */
 const isDisplayableImage = (fileName, mimeType) => {
-  const ext = fileName.split('.').pop()?.toLowerCase();
+  const ext = fileName.split('.').pop()?.toLowerCase() ?? '';
   return displayableImageTypes.extensions.has(ext) ||
-    displayableImageTypes.mimeTypes.has(mimeType);
+    displayableImageTypes.mimeTypes.has(mimeType ?? '');
 };
 
 const FileViewer = () => {
   // main File viewing functionality
-  const { objectId } = useParams();
+  // The route is /files/:objectId, so the parameter is always there
+  const objectId = /** @type {string} */ (useParams().objectId);
   const navigate = useNavigate();
   const location = useLocation();
-  const [fileData, setFileData] = useState(null);
-  const [pdfContent, setPdfContent] = useState(null);
-  const [textContent, setTextContent] = useState(null);
+  const [fileData, setFileData] = useState(/** @type {FileRecord | null} */ (null));
+  const [pdfContent, setPdfContent] = useState(/** @type {ArrayBuffer | null} */ (null));
+  const [textContent, setTextContent] = useState(/** @type {string | null} */ (null));
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(/** @type {string | null} */ (null));
   const [currentLanguage, setCurrentLanguage] = useState('plaintext');
   const [isContentTruncated, setIsContentTruncated] = useState(false);
-  const fileContentRef = useRef(null);
-  const [transformData, setTransformData] = useState({});
+  const fileContentRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+  const [transformData, setTransformData] = useState(/** @type {Record<string, TransformTab>} */ ({}));
   const { username } = useUser();
   // Container extraction request: idle → running → started, or error (the button comes back to retry)
   const [containerAnalysis, setContainerAnalysis] = useState(/** @type {{state: 'idle' | 'running' | 'started' | 'error', message?: string}} */ ({ state: 'idle' }));
@@ -270,7 +287,7 @@ const FileViewer = () => {
 
   const initialTabSet = useRef(false);
   const [tabInitialized, setTabInitialized] = useState(false);
-  const lastTransformsSignatureRef = useRef(null);
+  const lastTransformsSignatureRef = useRef(/** @type {string | null} */ (null));
 
 
   // Record that the user viewed this file, once it has loaded in the active project: a file of another project
@@ -353,7 +370,7 @@ const FileViewer = () => {
                 setFileData(prev => {
                   if (!prev) return prev;
                   const merged = mergeTransformMetadata(prev.transforms, updatedFile.transforms);
-                  return merged === prev.transforms ? prev : { ...prev, transforms: merged };
+                  return !merged || merged === prev.transforms ? prev : { ...prev, transforms: merged };
                 });
                 return;
               }
@@ -380,7 +397,9 @@ const FileViewer = () => {
 
                   if (response.ok) {
                     const result = await response.json();
+                    /** @type {Transform[]} */
                     const derivedTransforms = result.data?.derived_transforms || [];
+                    /** @type {Transform[]} */
                     const allTransforms = [...(updatedFile.transforms || []), ...derivedTransforms];
 
                     // Update fileData with merged transforms
@@ -416,7 +435,7 @@ const FileViewer = () => {
               void refetchData();
             }
           },
-          error: (err) => {
+          error: (/** @type {unknown} */ err) => {
             console.error('Subscription error:', err);
             setError('Error in real-time updates');
           },
@@ -470,7 +489,12 @@ const FileViewer = () => {
   const hasPreviewableContent = Boolean(pdfContent || hasPreviewableImage || (fileData && fileData.mime_type === 'application/pdf'));
 
   // helper to get the file view tabs available
+  /**
+   * @returns {Array<{id: string, type: string, label: string, icon: import('react').ElementType,
+   *   displayType?: string, enrichmentId?: string}>}
+   */
   const getAvailableTabs = () => {
+    /** @type {ReturnType<typeof getAvailableTabs>} */
     const tabs = [];
 
     // Add preview tab if content is previewable
@@ -488,7 +512,8 @@ const FileViewer = () => {
       tabs.push({ id: 'sqlite-explorer', type: 'sqlite', label: 'SQLite Explorer', icon: Database });
     }
 
-    if (isSCCMLogFile(fileData.file_name, textContent)) {
+    // Also runs for keyboard shortcuts while the file is loading or failed to load (fileData null)
+    if (isSCCMLogFile(fileData?.file_name, textContent)) {
       tabs.push({ id: 'sccm-log', type: 'sccm-log', label: 'SCCM Log', icon: FileText });
     }
 
@@ -609,20 +634,20 @@ const FileViewer = () => {
   // Start with hex as fallback
   const [activeTab, setActiveTab] = useState('hex');
 
-  const [transformsLoading, setTransformsLoading] = useState({});
-  const transformFetchedRef = useRef({});
-  const transformFullFetchedRef = useRef({});
-  const [enrichmentExpanded, setEnrichmentExpanded] = useState({});
+  const [transformsLoading, setTransformsLoading] = useState(/** @type {Record<string, boolean>} */ ({}));
+  const transformFetchedRef = useRef(/** @type {Record<string, boolean>} */ ({}));
+  const transformFullFetchedRef = useRef(/** @type {Record<string, boolean>} */ ({}));
+  const [enrichmentExpanded, setEnrichmentExpanded] = useState(/** @type {Record<string, boolean>} */ ({}));
   // Enrichment result_data is loaded per tab on demand (can be many MB for containers);
   // cached as { [enrichment_id]: { json: string } | { error } | { loading: true } }
-  const [enrichmentResults, setEnrichmentResults] = useState({});
-  const enrichmentFetchedRef = useRef({});
+  const [enrichmentResults, setEnrichmentResults] = useState(/** @type {Record<string, EnrichmentResult>} */ ({}));
+  const enrichmentFetchedRef = useRef(/** @type {Record<string, boolean>} */ ({}));
   useEffect(() => {
     setEnrichmentResults({});
     enrichmentFetchedRef.current = {};
   }, [objectId]);
 
-  const fetchTransformContent = useCallback(async (tabId) => {
+  const fetchTransformContent = useCallback(async (/** @type {string} */ tabId) => {
     if (transformFetchedRef.current[tabId]) return;
     const transform = transformData[tabId];
     if (!transform || transform.content) return;
@@ -631,7 +656,7 @@ const FileViewer = () => {
     setTransformsLoading(prev => ({ ...prev, [tabId]: true }));
 
     const textBasedTypes = ['monaco', 'markdown', 'csv'];
-    const isTextBased = textBasedTypes.includes(transform.type) || transform.type === 'csv';
+    const isTextBased = textBasedTypes.includes(transform.type ?? '') || transform.type === 'csv';
     const url = isTextBased
       ? `/api/files/${tabId}?length=${MAX_VIEW_SIZE}`
       : `/api/files/${tabId}`;
@@ -656,7 +681,7 @@ const FileViewer = () => {
     }
   }, [transformData]);
 
-  const fetchFullTransformContent = useCallback(async (tabId) => {
+  const fetchFullTransformContent = useCallback(async (/** @type {string} */ tabId) => {
     if (transformFullFetchedRef.current[tabId]) return;
     transformFullFetchedRef.current[tabId] = true;
     setTransformsLoading(prev => ({ ...prev, [tabId]: true }));
@@ -681,7 +706,7 @@ const FileViewer = () => {
     }
   }, []);
 
-  const fetchEnrichmentResult = useCallback(async (enrichmentId) => {
+  const fetchEnrichmentResult = useCallback(async (/** @type {string} */ enrichmentId) => {
     if (!objectId || !enrichmentId || enrichmentFetchedRef.current[enrichmentId]) return;
     enrichmentFetchedRef.current[enrichmentId] = true;
     setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { loading: true } }));
@@ -716,7 +741,7 @@ const FileViewer = () => {
     }
   }, [objectId]);
 
-  const handleTabChange = useCallback((tabId) => {
+  const handleTabChange = useCallback((/** @type {string} */ tabId) => {
     setActiveTab(tabId);
     const enrichmentId = enrichmentIdFromTab(tabId);
     if (enrichmentId) void fetchEnrichmentResult(enrichmentId);
@@ -757,7 +782,7 @@ const FileViewer = () => {
   }, [fullFileContent, isContentTruncated, textEncoding, fileData]);
 
   // Re-decode the text (full file if loaded, else the 10 MB preview) with the encoding picked in the status bar
-  const changeTextEncoding = useCallback((encoding) => {
+  const changeTextEncoding = useCallback((/** @type {string} */ encoding) => {
     setChosenEncoding(encoding);
     const source = !isContentTruncated && fullFileContent ? fullFileContent : previewContent?.slice(0, MAX_VIEW_SIZE);
     if (source) setTextContent(new TextDecoder(encoding).decode(source));
@@ -873,6 +898,7 @@ const FileViewer = () => {
           throw new Error(result.errors[0].message);
         }
 
+        /** @type {FileRecord | undefined} */
         const file = result.data.files_enriched[0];
 
         // Check if file exists
@@ -882,6 +908,7 @@ const FileViewer = () => {
 
         // Merge transforms from derived files (like extracted_plaintext.txt)
         lastTransformsSignatureRef.current = transformsSignature(file.updated_at, file.transforms);
+        /** @type {Transform[]} */
         const derivedTransforms = result.data.derived_transforms || [];
         file.transforms = [...(file.transforms || []), ...derivedTransforms];
 
@@ -928,6 +955,7 @@ const FileViewer = () => {
         // Store transform metadata without fetching content — content is
         // lazy-loaded when the user clicks the tab.
         if (file.transforms) {
+          /** @type {Record<string, TransformTab>} */
           const newTransformData = {};
           file.transforms
             .filter(isDisplayableTransform)
@@ -951,6 +979,7 @@ const FileViewer = () => {
   }, [objectId, username, setPreviewContent, setFullFileContent]);
 
   // Render transform content based on type
+  /** @param {string} tabId */
   const renderTransformContent = (tabId) => {
     const transform = transformData[tabId];
     if (!transform) return null;
@@ -1021,7 +1050,7 @@ const FileViewer = () => {
           <PreviewImage
             key={tabId}
             objectId={tabId}
-            alt={transform.fileName}
+            alt={transform.fileName ?? ''}
             className="max-w-full max-h-full object-contain"
           />
         </div>
@@ -1058,14 +1087,16 @@ const FileViewer = () => {
   };
 
   // Render enrichment content as JSON
+  /** @param {string} tabId */
   const renderEnrichmentContent = (tabId) => {
     const enrichmentKey = enrichmentIdFromTab(tabId);
+    if (!enrichmentKey) return null;
     const enrichment = fileData?.enrichments?.find(e => String(e.enrichment_id) === enrichmentKey);
     if (!enrichment) return null;
 
     const loaded = enrichmentResults[enrichmentKey];
-    if (!loaded || loaded.loading) return <LoadingState message="Loading enrichment results..." />;
-    if (loaded.error) {
+    if (!loaded || 'loading' in loaded) return <LoadingState message="Loading enrichment results..." />;
+    if ('error' in loaded) {
       return (
         <div className="p-4 text-center">
           <p className="text-red-500 mb-2">Error loading enrichment: {loaded.error}</p>
@@ -1098,6 +1129,7 @@ const FileViewer = () => {
   };
 
   // Helper for the common loading → error → content pattern used by tabs that load full files
+  /** @param {string} loadingMsg @param {() => import('react').ReactNode} renderContent */
   const renderFullFileContent = (loadingMsg, renderContent) => {
     if (isFullFileLoading) return <LoadingState message={loadingMsg} />;
     if (fullFileError) {
@@ -1121,6 +1153,8 @@ const FileViewer = () => {
 
   // Per-tab-type render functions — keeps the main render clean
   const renderPreviewTab = () => {
+    // Tabs render only once the file has loaded
+    if (!fileData) return null;
     if (hasPreviewableImage) {
       return (
         <div className="h-full w-full flex justify-center items-center bg-gray-100 dark:bg-gray-800 rounded-lg p-4">
@@ -1147,13 +1181,13 @@ const FileViewer = () => {
 
   const renderZipTab = () => renderFullFileContent('Loading ZIP file...', () => (
     <div className="h-full">
-      <ZipFileViewer fileBuffer={fullFileContent} fileName={fileData.file_name} />
+      <ZipFileViewer fileBuffer={fullFileContent} fileName={fileData?.file_name} />
     </div>
   ));
 
   const renderSqliteTab = () => renderFullFileContent('Loading SQLite database...', () => (
     <div className="h-full">
-      <SQLiteViewer fileBuffer={fullFileContent} fileName={fileData.file_name} />
+      <SQLiteViewer fileBuffer={fullFileContent} fileName={fileData?.file_name} />
     </div>
   ));
 
@@ -1202,14 +1236,15 @@ const FileViewer = () => {
         </div>
       );
     }
-    if (previewContent || fullFileContent) {
+    const hexSource = fullFileContent || previewContent;
+    if (hexSource) {
       return (
         <MonacoContentViewer
-          content={createHexView(fullFileContent || previewContent)}
+          content={createHexView(hexSource)}
           language="plaintext"
           onLanguageChange={() => { }}
           showLanguageSelect={false}
-          isTruncated={fileData?.size > MAX_VIEW_SIZE && !fullFileContent}
+          isTruncated={(fileData?.size ?? 0) > MAX_VIEW_SIZE && !fullFileContent}
           onShowFullContent={() => void fetchFullFile()}
           isLoadingFullContent={isFullFileLoading}
         />
@@ -1218,12 +1253,13 @@ const FileViewer = () => {
     return <LoadingState message="Loading hex view..." />;
   };
 
+  /** @param {{id: string, type: string}} tab */
   const renderTabContent = (tab) => {
     switch (tab.id) {
       case 'preview': return renderPreviewTab();
       case 'zip-explorer': return renderZipTab();
       case 'sqlite-explorer': return renderSqliteTab();
-      case 'sccm-log': return <SCCMLogViewer fileContent={textContent} fileName={fileData.file_name} />;
+      case 'sccm-log': return <SCCMLogViewer fileContent={textContent} fileName={fileData?.file_name} />;
       case 'csv-explorer': return <CsvViewer content={getTextContent('No CSV content available')} />;
       case 'text': return renderTextTab();
       case 'hex': return renderHexTab();
@@ -1234,6 +1270,7 @@ const FileViewer = () => {
   };
 
   // ← to go back, ] / [ for the next / previous viewer tab, f to jump to findings
+  /** @param {KeyboardEvent} e */
   const handleGlobalKeyDown = (e) => {
     const findingsCount = fileData?.findingsByObjectId_aggregate?.aggregate?.count || 0;
     let contentInView = false;
@@ -1258,7 +1295,8 @@ const FileViewer = () => {
         handleBackClick();
         break;
       case 'findings':
-        void navigate(`/findings?object_id=${fileData.object_id}`, { state: { fromFile: fileData.object_id } });
+        // Offered only when the loaded file has findings
+        if (fileData) void navigate(`/findings?object_id=${fileData.object_id}`, { state: { fromFile: fileData.object_id } });
         break;
       case 'tab':
         handleTabChange(action.id);
@@ -1279,7 +1317,7 @@ const FileViewer = () => {
     handleBackRef.current = handleBackClick;
   });
   useEffect(() => {
-    const listener = (e) => globalKeyDownRef.current(e);
+    const listener = (/** @type {KeyboardEvent} */ e) => globalKeyDownRef.current(e);
     window.addEventListener('keydown', listener);
     return () => window.removeEventListener('keydown', listener);
   }, []);
@@ -1298,6 +1336,7 @@ const FileViewer = () => {
 
   const [downloadError, setDownloadError] = useState('');
   const handleDownload = async () => {
+    if (!fileData) return;
     setDownloadError('');
     try {
       // Saved under the file's own name (the server would suggest its object ID)
@@ -1317,7 +1356,7 @@ const FileViewer = () => {
   };
 
   const handleContainerAnalysis = async () => {
-    if (containerAnalysis.state === 'running') return;
+    if (!fileData || containerAnalysis.state === 'running') return;
     const controller = new AbortController();
     containerAbortRef.current = controller;
     setContainerAnalysis({ state: 'running' });
@@ -1347,6 +1386,7 @@ const FileViewer = () => {
   };
 
   const handleSummarization = async () => {
+    if (!fileData) return;
     try {
       setSummarizationStarted(true);
 
@@ -1390,6 +1430,7 @@ const FileViewer = () => {
   };
 
   const handleCredentialAnalysis = async () => {
+    if (!fileData) return;
     try {
       setCredentialAnalysisStarted(true);
 
@@ -1440,6 +1481,7 @@ const FileViewer = () => {
 
   const handleConfirmAnalysis = async () => {
     setShowConfirmDialog(false);
+    if (!fileData) return;
 
     try {
       setDotnetAnalysisStarted(true);
@@ -1482,6 +1524,7 @@ const FileViewer = () => {
 
   const handleConfirmTranslation = async () => {
     setShowTranslateDialog(false);
+    if (!fileData) return;
 
     try {
       setTranslationStarted(true);
@@ -1713,9 +1756,10 @@ const FileViewer = () => {
                             window.location.href = `/files/${transform.transform_object_id}`;
                           } else {
                             // Download other file types
+                            const name = transform.metadata.file_name;
                             downloadFile(
-                              `/api/files/${transform.transform_object_id}?name=${encodeURIComponent(transform.metadata.file_name)}`,
-                              transform.metadata.file_name,
+                              `/api/files/${transform.transform_object_id}${name ? `?name=${encodeURIComponent(name)}` : ''}`,
+                              name,
                             ).catch((e) => console.error('Download failed:', e));
                           }
                         }}

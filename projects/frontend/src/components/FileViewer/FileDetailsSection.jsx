@@ -31,7 +31,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
   const navigate = useNavigate();
   const { isDark } = useTheme();
   const { username } = useUser();
-  const editorRef = useRef(null);
+  const editorRef = useRef(/** @type {import('monaco-editor').editor.IStandaloneCodeEditor | null} */ (null));
   const [feedback, setFeedback] = useState({
     missing_parser: false,
     missing_file_viewer: false,
@@ -45,12 +45,12 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
   const placeholderText = "Add any additional comments here...";
 
   // New state for tags
-  const [availableTags, setAvailableTags] = useState([]);
+  const [availableTags, setAvailableTags] = useState(/** @type {string[]} */ ([]));
   const [newTagInput, setNewTagInput] = useState('');
   const [isTagDropdownOpen, setIsTagDropdownOpen] = useState(false);
-  const [fileTags, setFileTags] = useState(() => fileData?.file_tags || []);
-  const newTagInputRef = useRef(null);
-  const tagDropdownRef = useRef(null);
+  const [fileTags, setFileTags] = useState(/** @returns {string[]} */ () => fileData?.file_tags || []);
+  const newTagInputRef = useRef(/** @type {HTMLInputElement | null} */ (null));
+  const tagDropdownRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   const [showMetadata, setShowMetadata] = useState(false);
 
   // Load the tags of a newly viewed file
@@ -83,8 +83,9 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
 
   // Click outside to close dropdown
   useEffect(() => {
+    /** @param {MouseEvent} event */
     const handleClickOutside = (event) => {
-      if (tagDropdownRef.current && !tagDropdownRef.current.contains(event.target)) {
+      if (tagDropdownRef.current && !tagDropdownRef.current.contains(/** @type {Node | null} */ (event.target))) {
         setIsTagDropdownOpen(false);
       }
     };

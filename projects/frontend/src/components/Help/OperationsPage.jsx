@@ -20,6 +20,7 @@ const OperationsPage = () => {
 
   // Gets the cookie, then goes to the tool. ISCANCELLED: the page has gone meanwhile.
   const open = useCallback(async (/** @type {() => boolean} */ isCancelled) => {
+    if (!next) return; // only called once next is known to be a tool path
     try {
       const response = await apiFetch('/api/auth/operations', { method: 'POST' });
       if (isCancelled()) return;
@@ -53,7 +54,7 @@ const OperationsPage = () => {
   else if (!allowed) message = 'Your role does not include the operations tools (system:Operate). Ask an administrator.';
   else if (error) message = error;
 
-  if (message) {
+  if (message || !next) {
     return (
       <div className="max-w-2xl mx-auto">
         <p role="alert" className="m-2 rounded-md bg-amber-50 dark:bg-amber-900/30 p-3 text-sm text-amber-800 dark:text-amber-200">

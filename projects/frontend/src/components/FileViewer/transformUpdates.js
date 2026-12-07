@@ -6,8 +6,10 @@
 /**
  * `current` with each transform's metadata taken from `updated` (matched by transform_object_id and type); `current`
  * itself when nothing changed, so React skips the re-render. Transforms not in `updated` (a derived file's) are kept.
- * @param {Array<{transform_object_id: string, type: string, metadata?: any}> | undefined} current
+ * @template {{transform_object_id: string, type: string, metadata?: any}} T
+ * @param {T[] | undefined} current
  * @param {Array<{transform_object_id: string, type: string, metadata?: any}> | undefined} updated
+ * @returns {T[] | undefined}
  */
 export function mergeTransformMetadata(current, updated) {
   if (!current || !updated) return current;

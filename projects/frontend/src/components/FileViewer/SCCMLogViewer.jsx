@@ -27,11 +27,22 @@ const CopyMessageButton = ({ text }) => {
   );
 };
 
-// Parse the log content into structured data
+/**
+ * One parsed log entry.
+ * @typedef {{message: string, time: string, date: string, component: string, context: string, type: number,
+ *   thread: string, file: string, raw: string, index: number}} LogEntry
+ */
+
+/**
+ * Parse the log content into structured data.
+ * @param {string | null | undefined} content
+ * @returns {LogEntry[]}
+ */
 const parseLogContent = (content) => {
   if (!content) return [];
 
   const logRegex = /<!\[LOG\[(.*?)\]LOG\]!><time="(.*?)" date="(.*?)" component="(.*?)" context="(.*?)" type="(.*?)" thread="(.*?)" file="(.*?)">/g;
+  /** @type {LogEntry[]} */
   const parsedLogs = [];
   let match;
 
@@ -79,7 +90,11 @@ const formatDateTime = (date, time) => {
   return `${month}/${day}/${year} ${time.split('-')[0]}`;
 };
 
-// Parse a whole log file; returns the entries and their sorted unique component names
+/**
+ * Parse a whole log file; returns the entries and their sorted unique component names.
+ * @param {string | null | undefined} fileContent
+ * @returns {{logs: LogEntry[], components: string[], error: string | null}}
+ */
 const parseLogFile = (fileContent) => {
   if (!fileContent) return { logs: [], components: [], error: null };
   try {
@@ -108,7 +123,7 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
     setSelectedComponents(availableComponents);
   }
 
-  const [selectedLogEntry, setSelectedLogEntry] = useState(null);
+  const [selectedLogEntry, setSelectedLogEntry] = useState(/** @type {LogEntry | null} */ (null));
 
   const filteredLogs = useMemo(
     () => filterLogs(logs, selectedSeverityFilters, selectedComponents),

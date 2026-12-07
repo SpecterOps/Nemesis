@@ -72,7 +72,7 @@ const SqliteSchema = ({ db, focus, onShowAll, onOpenData }) => {
     try {
       return { objects: loadSchema(db), error: null };
     } catch (err) {
-      return { objects: [], error: `Failed to read the schema: ${err.message}` };
+      return { objects: /** @type {ReturnType<typeof loadSchema>} */ ([]), error: `Failed to read the schema: ${err.message}` };
     }
   }, [db]);
   const shown = focus ? schema.objects.filter(o => o.name === focus) : schema.objects;

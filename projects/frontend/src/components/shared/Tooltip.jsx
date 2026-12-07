@@ -3,8 +3,8 @@ import { useEffect, useRef, useState } from 'react';
 const Tooltip = ({ children, content }) => {
   const [isVisible, setIsVisible] = useState(false);
   const [position, setPosition] = useState('right');
-  const tooltipRef = useRef(null);
-  const containerRef = useRef(null);
+  const tooltipRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+  const containerRef = useRef(/** @type {HTMLDivElement | null} */ (null));
 
   const calculatePosition = () => {
     if (!tooltipRef.current || !containerRef.current) return;

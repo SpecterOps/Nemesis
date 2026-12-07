@@ -27,6 +27,7 @@ const CSV = {
 
 const DEFAULT_SORT = { field: 'end_time', desc: true };
 
+/** @param {{renderActions?: (node: import('react').ReactNode) => void}} props */
 const ChromiumDownloads = ({ renderActions = undefined }) => (
   <HasuraTablePage
     table="chromium_downloads"

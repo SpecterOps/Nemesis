@@ -33,6 +33,34 @@ import MarkdownRenderer from '@/components/shared/MarkdownRenderer';
 
 const COLORS = ['#3B82F6', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#EC4899'];
 
+/** @typedef {import('./SystemReportPage').LlmSynthesis} LlmSynthesis */
+
+/**
+ * @typedef {{ finding_id: number, finding_name: string, category: string, severity: number,
+ *   triage_state: string | null, file_path: string | null, created_at: string }} TopFinding
+ */
+
+/**
+ * GET /api/reports/source (only the fields read here)
+ * @typedef {object} SourceReport
+ * @property {{ total_files: number, unique_extensions: number, total_findings: number, verified_true_positives: number,
+ *   verified_false_positives: number, needs_review_findings: number, untriaged_findings: number,
+ *   total_size_bytes: number }} summary
+ * @property {{ credentials: Record<string, number>, sensitive_data: Record<string, number> }} risk_indicators
+ * @property {{ by_category?: Record<string, number>, by_severity?: Record<string, number>,
+ *   triage_breakdown?: Record<string, number> }} findings_detail
+ * @property {TopFinding[]} top_findings
+ */
+
+/**
+ * @typedef {object} StatCardProps
+ * @property {string} title
+ * @property {React.ReactNode} value
+ * @property {React.ElementType} [icon]
+ * @property {string} [className]
+ */
+
+/** @param {StatCardProps} props */
 const StatCard = ({ title, value, icon: Icon, className = '' }) => {
   return (
     <div
@@ -51,6 +79,7 @@ const StatCard = ({ title, value, icon: Icon, className = '' }) => {
   );
 };
 
+/** @param {{ title: string, children: React.ReactNode, action?: React.ReactNode }} props */
 const DashboardSection = ({ title, children, action = null }) => (
   <div className="bg-gray-50 dark:bg-gray-900 p-4 rounded-lg shadow border border-gray-200 dark:border-gray-800">
     <div className="flex justify-between items-center mb-4">
@@ -62,15 +91,16 @@ const DashboardSection = ({ title, children, action = null }) => (
 );
 
 const SourceReportPage = () => {
-  const { sourceName } = useParams();
+  // The route is /reporting/source/:sourceName, so the param is always present
+  const sourceName = /** @type {string} */ (useParams().sourceName);
   const navigate = useNavigate();
-  const [report, setReport] = useState(null);
+  const [report, setReport] = useState(/** @type {SourceReport | null} */ (null));
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(/** @type {string | null} */ (null));
   const [features] = useFeatures();
-  const [llmReport, setLlmReport] = useState(null);
+  const [llmReport, setLlmReport] = useState(/** @type {LlmSynthesis | null} */ (null));
   const [llmLoading, setLlmLoading] = useState(false);
-  const [llmError, setLlmError] = useState(null);
+  const [llmError, setLlmError] = useState(/** @type {string | null} */ (null));
 
   // Reset per-source state when navigating to a different source (adjusted during render, not in an effect).
   // Clearing the AI report also stops a previous source's synthesis from being shown or put in this PDF.
@@ -93,6 +123,7 @@ const SourceReportPage = () => {
           throw new Error(`Failed to fetch report: ${response.status}`);
         }
 
+        /** @type {SourceReport} */
         const data = await response.json();
         if (!cancelled) setReport(data);
       } catch (err) {
@@ -121,6 +152,7 @@ const SourceReportPage = () => {
         throw new Error(`Failed to generate AI report: ${response.status}`);
       }
 
+      /** @type {LlmSynthesis} */
       const data = await response.json();
 
       if (!data.success) {
@@ -460,7 +492,7 @@ const SourceReportPage = () => {
                         {finding.triage_state || 'Untriaged'}
                       </span>
                     </td>
-                    <td className="px-4 py-2 text-sm text-gray-600 dark:text-gray-400 truncate max-w-md" title={finding.file_path}>
+                    <td className="px-4 py-2 text-sm text-gray-600 dark:text-gray-400 truncate max-w-md" title={finding.file_path ?? undefined}>
                       {finding.file_path}
                     </td>
                   </tr>

@@ -24,7 +24,7 @@ export const useObjectUrl = (data, type) => {
   return url;
 };
 
-/** @param {{ data: BlobPart, type?: string, title: string, className?: string }} props */
+/** @param {{ data: BlobPart | null | undefined, type?: string, title: string, className?: string }} props */
 export const BlobFrame = ({ data, type, title, className = '' }) => {
   const url = useObjectUrl(data, type);
   return url ? <iframe title={title} src={url} className={className} /> : null;

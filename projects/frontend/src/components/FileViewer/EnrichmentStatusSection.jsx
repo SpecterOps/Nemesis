@@ -4,10 +4,16 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CheckCircle, XCircle, Clock, AlertCircle } from 'lucide-react';
 import Tooltip from '@/components/shared/Tooltip';
 
+/**
+ * A workflow row from Hasura.
+ * @typedef {{wf_id: string, enrichments_success: string[] | null, enrichments_failure: string[] | null,
+ *   status: string | null, runtime_seconds: number | null, start_time: string | null}} WorkflowRow
+ */
+
 const EnrichmentStatusSection = ({ objectId }) => {
-  const [workflowData, setWorkflowData] = useState(null);
+  const [workflowData, setWorkflowData] = useState(/** @type {WorkflowRow[] | null} */ (null));
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(/** @type {string | null} */ (null));
 
   useEffect(() => {
     const fetchWorkflowData = async () => {

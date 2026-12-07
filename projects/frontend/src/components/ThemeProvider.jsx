@@ -1,8 +1,11 @@
 // src/components/ThemeProvider.jsx
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
-const ThemeContext = createContext(null);
+/** @typedef {{ isDark: boolean, toggleTheme: () => void }} ThemeContextValue */
 
+const ThemeContext = createContext(/** @type {ThemeContextValue | null} */ (null));
+
+/** @returns {ThemeContextValue} */
 export const useTheme = () => {
   const context = useContext(ThemeContext);
   if (!context) {

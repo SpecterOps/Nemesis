@@ -6,14 +6,22 @@ import LoadingSpinner from '@/components/shared/LoadingSpinner';
 
 const SOURCES_PAGE_SIZE = 100;
 
+/**
+ * One row of GET /api/reports/system's sources
+ * @typedef {{ source: string, file_count: number, finding_count: number, verified_findings: number, last_activity: string | null }} SourceSummary
+ */
+/** @typedef {keyof SourceSummary} SortField */
+
+/** @typedef {import('./SystemReportPage').SystemReport} SystemReport */
+
 const ReportingPage = () => {
-  const [sources, setSources] = useState([]);
-  const [systemStats, setSystemStats] = useState(null);
+  const [sources, setSources] = useState(/** @type {SourceSummary[]} */ ([]));
+  const [systemStats, setSystemStats] = useState(/** @type {SystemReport | null} */ (null));
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(/** @type {string | null} */ (null));
   const [searchTerm, setSearchTerm] = useState('');
-  const [sortField, setSortField] = useState('last_activity');
-  const [sortDirection, setSortDirection] = useState('desc');
+  const [sortField, setSortField] = useState(/** @type {SortField} */ ('last_activity'));
+  const [sortDirection, setSortDirection] = useState(/** @type {'asc' | 'desc'} */ ('desc'));
   const [page, setPage] = useState(0);
   const navigate = useNavigate();
 
@@ -28,6 +36,7 @@ const ReportingPage = () => {
           throw new Error('Failed to fetch reporting data');
         }
 
+        /** @type {SystemReport} */
         const systemData = await systemRes.json();
 
         setSources(systemData.sources);
@@ -42,6 +51,7 @@ const ReportingPage = () => {
     void fetchData();
   }, []);
 
+  /** @param {SortField} field */
   const handleSort = (field) => {
     if (sortField === field) {
       setSortDirection(sortDirection === 'asc' ? 'desc' : 'asc');
@@ -57,6 +67,7 @@ const ReportingPage = () => {
   const sortedSources = useMemo(() => {
     const term = searchTerm.toLowerCase();
     const filtered = term ? sources.filter(source => source.source.toLowerCase().includes(term)) : sources;
+    /** @param {SourceSummary} source */
     const valueOf = (source) => {
       const value = source[sortField];
       if (value === null || value === undefined) return null;

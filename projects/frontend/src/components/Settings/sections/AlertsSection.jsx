@@ -13,7 +13,8 @@ const AlertsSection = () => {
   const canReadSystem = can('system:Read');
 
   // Alert information state
-  const [alertInfo, setAlertInfo] = useState(null);
+  // The alerting service's Slack channels (apprise-info); null until there is at least one
+  const [alertInfo, setAlertInfo] = useState(/** @type {{ channels: Array<{ name: string, type: 'main', tag?: undefined } | { name: string, type: 'tagged', tag: string }> } | null} */ (null));
   const [alertInfoError, setAlertInfoError] = useState(false);
 
   // Alert settings state

@@ -51,7 +51,7 @@ test('typing, composition and handled keys are ignored', () => {
 // Dialog stand-in with focusable children
 /** @returns {any} */
 const makeDialog = (n) => {
-  const doc = { activeElement: null };
+  const doc = { activeElement: /** @type {unknown} */ (null) };
   const items = Array.from({ length: n }, (_, i) => ({
     id: i, closest: () => null, focus() { doc.activeElement = this; },
   }));

@@ -13,6 +13,17 @@ import { sqlOrderBy, sqlSummaryQueries, sqlWhere, summaryFromSql } from './table
 /** @typedef {import('./DataTable').TableQuery} TableQuery */
 const EMPTY_QUERY = /** @type {TableQuery} */ ({ sorting: [], globalFilter: '', columnFilters: [] });
 
+/**
+ * The parts of sql.js (which ships no type declarations) this viewer uses.
+ * @typedef {string | number | Uint8Array | null} SqlValue
+ * @typedef {{columns: string[], values: SqlValue[][]}} SqlExecResult
+ * @typedef {{getColumnNames(): string[], step(): boolean, get(): SqlValue[], free(): void}} SqlStatement
+ * @typedef {{exec(sql: string, params?: unknown[]): SqlExecResult[], prepare(sql: string): SqlStatement,
+ *   iterateStatements(sql: string): Iterable<SqlStatement>}} SqlDatabase
+ * @typedef {{Database: new (data: Uint8Array) => SqlDatabase}} SqlJsStatic
+ * @typedef {{columns: string[], values: SqlValue[][], truncated: boolean}} QueryResult
+ */
+
 // Maximum number of rows to display at once
 const MAX_ROWS = 1000;
 
@@ -23,22 +34,22 @@ const escapeSQLIdentifier = (identifier) => {
 };
 
 const SQLiteViewer = ({ fileBuffer, fileName }) => {
-    const [db, setDb] = useState(null);
-    const [tables, setTables] = useState([]);
-    const [views, setViews] = useState([]);
-    const [selectedTable, setSelectedTable] = useState(null);
+    const [db, setDb] = useState(/** @type {SqlDatabase | null} */ (null));
+    const [tables, setTables] = useState(/** @type {string[]} */ ([]));
+    const [views, setViews] = useState(/** @type {string[]} */ ([]));
+    const [selectedTable, setSelectedTable] = useState(/** @type {string | null} */ (null));
     const [sqlQuery, setSqlQuery] = useState('');
-    const [queryResult, setQueryResult] = useState(null);
+    const [queryResult, setQueryResult] = useState(/** @type {QueryResult | null} */ (null));
     const [loading, setLoading] = useState(true);
     const [queryLoading, setQueryLoading] = useState(false);
-    const [error, setError] = useState(null);
+    const [error, setError] = useState(/** @type {string | null} */ (null));
     const [activeTab, setActiveTab] = useState('tables');
     // The table view's sort/search/filters, run as SQL over the whole table
     const [tableQuery, setTableQuery] = useState(EMPTY_QUERY);
     // Schema view: one table's schema (picked from the list) or, when null, the whole database's
     const [schemaFocus, setSchemaFocus] = useState(/** @type {string | null} */ (null));
     const [sqlJsInitialized, setSqlJsInitialized] = useState(false);
-    const sqlJsRef = useRef(null);
+    const sqlJsRef = useRef(/** @type {SqlJsStatic | null} */ (null));
 
     const editorRef = useRef(null);
     const setEditorRef = (editor) => {
@@ -46,7 +57,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
     };
 
     // Switching tables starts the table view's query over and points the SQL editor at the table
-    const selectTable = useCallback((name) => {
+    const selectTable = useCallback((/** @type {string} */ name) => {
         setSelectedTable(name);
         setTableQuery(EMPTY_QUERY);
         setSqlQuery(`SELECT * FROM ${escapeSQLIdentifier(name)} LIMIT 100;`);
@@ -84,7 +95,9 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
 
     // Then try to open the database with enhanced error handling
     useEffect(() => {
-        if (!sqlJsInitialized || !fileBuffer) return;
+        const SQL = sqlJsRef.current;
+        // sqlJsInitialized is set only after sqlJsRef is filled
+        if (!sqlJsInitialized || !SQL || !fileBuffer) return;
 
         try {
             // Before passing to SQL.js, validate that the file looks like a SQLite file
@@ -101,13 +114,13 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
 
             // New approach - wrap this in a try/catch and convert any errors
             try {
-                const sqlDb = new sqlJsRef.current.Database(new Uint8Array(fileBuffer));
+                const sqlDb = new SQL.Database(new Uint8Array(fileBuffer));
                 setDb(sqlDb);
 
                 // Get table list
                 const tableResult = sqlDb.exec("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
                 if (tableResult && tableResult.length > 0) {
-                    const tableNames = tableResult[0].values.flat();
+                    const tableNames = tableResult[0].values.flat().map(String);
                     setTables(tableNames);
 
                     // Select first table by default
@@ -119,7 +132,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                 // Get view list
                 const viewResult = sqlDb.exec("SELECT name FROM sqlite_master WHERE type='view' ORDER BY name");
                 if (viewResult && viewResult.length > 0) {
-                    const viewNames = viewResult[0].values.flat();
+                    const viewNames = viewResult[0].values.flat().map(String);
                     setViews(viewNames);
                 }
 
@@ -227,7 +240,9 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
 
 
     // Column summary over every row of the table that matches the search and filters
-    const summarizeTableColumn = useCallback(async (colIndex, query) => {
+    const summarizeTableColumn = useCallback(async (/** @type {number} */ colIndex, /** @type {TableQuery} */ query) => {
+        // Only asked by the table view, which renders once a table of an open database is selected
+        if (!db || !selectedTable) throw new Error('No table is open');
         const where = sqlWhere(tableColumns, query.globalFilter, query.columnFilters);
         const q = sqlSummaryQueries(selectedTable, tableColumns[colIndex], where);
         const stats = db.exec(q.stats.sql, q.stats.params)[0]?.values[0] ?? [0, 0, 0, 0, null, null, null];
@@ -253,9 +268,11 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
         try {
             // Step through statements ourselves instead of db.exec() so an unbounded
             // SELECT on a huge table only materializes the first MAX_ROWS rows.
+            /** @type {QueryResult | null} */
             let firstResult = null;
             for (const stmt of db.iterateStatements(query)) {
                 const columns = stmt.getColumnNames();
+                /** @type {SqlValue[][]} */
                 const values = [];
                 let truncated = false;
                 while (stmt.step()) {

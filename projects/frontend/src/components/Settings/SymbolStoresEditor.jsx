@@ -17,6 +17,12 @@ const INPUT =
 // Form values are strings (as inputs give them); priority is converted when saved
 const EMPTY = { name: '', url: '', priority: '100', auth_type: 'none', secret: '', enabled: false };
 
+/**
+ * A symbol_stores row as LIST_STORES returns it
+ * @typedef {{ name: string, url: string, enabled: boolean, priority: number, auth_type: string, has_secret: boolean,
+ *   last_status: string | null, last_error: string | null, last_checked_at: string | null }} SymbolStore
+ */
+
 const statusStyle = {
   found: 'text-green-700 dark:text-green-400',
   missing: 'text-gray-600 dark:text-gray-400',
@@ -37,7 +43,7 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
   });
   const [errors, setErrors] = useState(/** @type {Record<string, string>} */ ({}));
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState(null);
+  const [message, setMessage] = useState(/** @type {string | null} */ (null));
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const changed =
@@ -177,12 +183,12 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
 
 // The symbol stores the decompiler service queries for PDBs (one symbol_stores row each)
 const SymbolStoresEditor = () => {
-  const [stores, setStores] = useState(null);
-  const [loadError, setLoadError] = useState(null);
+  const [stores, setStores] = useState(/** @type {SymbolStore[] | null} */ (null));
+  const [loadError, setLoadError] = useState(/** @type {string | null} */ (null));
   const [draft, setDraft] = useState(EMPTY);
   const [errors, setErrors] = useState(/** @type {Record<string, string>} */ ({}));
   const [adding, setAdding] = useState(false);
-  const [addError, setAddError] = useState(null);
+  const [addError, setAddError] = useState(/** @type {string | null} */ (null));
 
   useEffect(() => {
     let cancelled = false;
@@ -198,6 +204,7 @@ const SymbolStoresEditor = () => {
     };
   }, []);
 
+  /** @param {SymbolStore[]} list */
   const sortStores = (list) => [...list].sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name));
 
   const handleAdd = async () => {
@@ -237,8 +244,8 @@ const SymbolStoresEditor = () => {
         <StoreRow
           key={store.name}
           store={store}
-          onSaved={(saved) => setStores((list) => sortStores(list.map((s) => (s.name === saved.name ? saved : s))))}
-          onDeleted={(name) => setStores((list) => list.filter((s) => s.name !== name))}
+          onSaved={(saved) => setStores((list) => sortStores((list || []).map((s) => (s.name === saved.name ? saved : s))))}
+          onDeleted={(name) => setStores((list) => (list || []).filter((s) => s.name !== name))}
         />
       ))}
       <div className="border border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-3 space-y-2">

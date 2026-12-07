@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 
 import { Button, CopyButton } from '@/components/Access/shared';
-import { useAuth } from '@/contexts/AuthContext';
+import { useAuth, useCurrentUser } from '@/contexts/AuthContext';
 import { apiJson } from '@/utils/api';
 
 import { callbackUrl, parseCliRequest } from './cliLogin.js';
@@ -17,7 +17,8 @@ const panel = 'max-w-xl mx-auto m-2 rounded-lg border border-gray-200 dark:borde
  */
 const CliLoginPage = () => {
   const { search } = useLocation();
-  const { user, can } = useAuth();
+  const { can } = useAuth();
+  const user = useCurrentUser();
   const request = parseCliRequest(search);
   const [state, setState] = useState(
     /** @type {'checking' | 'ask' | 'busy' | 'sent' | 'used' | 'denied'} */ ('checking'),

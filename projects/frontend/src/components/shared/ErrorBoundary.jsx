@@ -1,12 +1,16 @@
 import { AlertTriangle } from 'lucide-react';
 import React from 'react';
 
+/** @extends {React.Component<{ children?: React.ReactNode }, { hasError: boolean, error: Error | null }>} */
 class ErrorBoundary extends React.Component {
+  /** @param {{ children?: React.ReactNode }} props */
   constructor(props) {
     super(props);
+    /** @type {{ hasError: boolean, error: Error | null }} */
     this.state = { hasError: false, error: null };
   }
 
+  /** @param {Error} error */
   static getDerivedStateFromError(error) {
     return { hasError: true, error };
   }

@@ -31,13 +31,13 @@ import { useAuth } from '@/contexts/AuthContext';
 
 import { buildQueueRows } from './queueRows';
 
-// Custom tooltip component that can be reused
 // Custom tooltip component with dynamic positioning
+/** @param {{ children: React.ReactNode, content: React.ReactNode }} props */
 const CustomTooltip = ({ children, content }) => {
   const [isVisible, setIsVisible] = useState(false);
   const [position, setPosition] = useState('right');
-  const tooltipRef = useRef(null);
-  const containerRef = useRef(null);
+  const tooltipRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+  const containerRef = useRef(/** @type {HTMLDivElement | null} */ (null));
 
   const updatePosition = useCallback(() => {
     if (containerRef.current && tooltipRef.current) {
@@ -90,13 +90,23 @@ const CustomTooltip = ({ children, content }) => {
   );
 };
 
-// Enhanced stat card with icon and value
+/**
+ * @typedef {object} StatCardProps
+ * @property {string} title
+ * @property {React.ReactNode} value
+ * @property {React.ElementType} [icon]
+ * @property {boolean} isLoading
+ * @property {(() => void) | null} [onClick]
+ * @property {React.ReactNode} [tooltip]
+ */
+
 // Enhanced stat card with icon and value - modified for consistent number alignment
+/** @param {StatCardProps} props */
 const StatCard = ({ title, value, icon: Icon, isLoading, onClick = null, tooltip = null }) => {
   const content = (
     <div
       className={`group relative bg-white dark:bg-dark-secondary p-4 rounded-lg shadow-md transition-colors h-full ${onClick ? 'cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800' : ''}`}
-      onClick={onClick}
+      onClick={onClick ?? undefined}
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}
       onKeyDown={onClick ? (e) => {
@@ -144,6 +154,7 @@ const StatCard = ({ title, value, icon: Icon, isLoading, onClick = null, tooltip
 };
 
 // Section with title and optional action
+/** @param {{ title: string, children: React.ReactNode, action?: React.ReactNode }} props */
 const DashboardSection = ({ title, children, action = null }) => (
   <div className="bg-gray-50 dark:bg-gray-900 p-4 rounded-lg shadow border border-gray-200 dark:border-gray-800">
     <div className="flex justify-between items-center mb-4">
@@ -197,25 +208,55 @@ const usePolling = (fn, intervalMs, enabled = true) => {
   }, [fn, intervalMs, enabled]);
 };
 
+/**
+ * @typedef {object} DashboardStats
+ * @property {number} totalFiles
+ * @property {number} processedFiles
+ * @property {number} containersProcessed
+ * @property {number} unviewedFiles
+ * @property {number} totalFindings
+ * @property {number} titusMatches
+ * @property {number} yaraMatches
+ * @property {number} enabledYaraRules
+ * @property {number} untriagedFindings
+ * @property {number} truePositiveFindings
+ * @property {number} falsePositiveFindings
+ * @property {number} needsReviewFindings
+ */
+
+/** @typedef {{ id: string, filename?: string | null, object_id?: string | null, runtime_seconds?: number | null, timestamp?: string | null, error?: string | null }} WorkflowDetail */
+
+/**
+ * GET /api/workflows/status (only the fields read here)
+ * @typedef {object} EnrichmentStatus
+ * @property {number} [active_workflows]
+ * @property {WorkflowDetail[]} [active_details]
+ * @property {{ completed_count?: number, processing_times?: { avg_seconds: number | null, p50_seconds: number | null, p90_seconds: number | null, max_seconds: number | null } | null } | null} [metrics]
+ */
+
+/** GET /api/workflows/failed @typedef {{ failed_count?: number, workflows?: WorkflowDetail[] }} FailedWorkflows */
+/** GET /api/queues @typedef {{ queue_details?: Record<string, any> | null }} QueueStats */
+/** @typedef {{ date: string, count: number }} FilesOverTimePoint */
+
 const StatsOverview = () => {
   const { can } = useAuth();
   const canReadQueues = can('system:Read');
-  const [stats, setStats] = useState(null);
-  const [enrichmentStats, setEnrichmentStats] = useState(null);
-  const [failedWorkflows, setFailedWorkflows] = useState(null);
-  const [filesOverTime, setFilesOverTime] = useState(null);
+  const [stats, setStats] = useState(/** @type {DashboardStats | null} */ (null));
+  const [enrichmentStats, setEnrichmentStats] = useState(/** @type {EnrichmentStatus | null} */ (null));
+  const [failedWorkflows, setFailedWorkflows] = useState(/** @type {FailedWorkflows | null} */ (null));
+  const [filesOverTime, setFilesOverTime] = useState(/** @type {FilesOverTimePoint[] | null} */ (null));
   const [isLoading, setIsLoading] = useState(true);
   const [isEnrichmentLoading, setIsEnrichmentLoading] = useState(true);
   const [isFailedWorkflowsLoading, setIsFailedWorkflowsLoading] = useState(true);
   const [isTimeSeriesLoading, setIsTimeSeriesLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [enrichmentError, setEnrichmentError] = useState(null);
-  const [failedWorkflowsError, setFailedWorkflowsError] = useState(null);
-  const [timeSeriesError, setTimeSeriesError] = useState(null);
-  const [queueStats, setQueueStats] = useState(null);
+  const [error, setError] = useState(/** @type {string | null} */ (null));
+  const [enrichmentError, setEnrichmentError] = useState(/** @type {string | null} */ (null));
+  const [failedWorkflowsError, setFailedWorkflowsError] = useState(/** @type {string | null} */ (null));
+  const [timeSeriesError, setTimeSeriesError] = useState(/** @type {string | null} */ (null));
+  const [queueStats, setQueueStats] = useState(/** @type {QueueStats | null} */ (null));
   const [isQueueLoading, setIsQueueLoading] = useState(true);
-  const [queueError, setQueueError] = useState(null);
-  const [lastUpdated, setLastUpdated] = useState(null);
+  const [queueError, setQueueError] = useState(/** @type {string | null} */ (null));
+  const [lastUpdated, setLastUpdated] = useState(/** @type {Date | null} */ (null));
 
 
 
@@ -527,6 +568,7 @@ const StatsOverview = () => {
 
 
       // Process the response data into time series format
+      /** @type {FilesOverTimePoint[]} */
       const filesData = [];
       let cumulativeFileCount = 0;
 
@@ -585,6 +627,8 @@ const StatsOverview = () => {
   usePolling(fetchTimeSeriesData, TIME_SERIES_POLL_INTERVAL);
   usePolling(fetchQueueStats, POLL_INTERVAL, canReadQueues);
   const queueRows = useMemo(() => buildQueueRows(queueStats?.queue_details), [queueStats]);
+  const activeDetails = enrichmentStats?.active_details ?? [];
+  const failedWorkflowList = failedWorkflows?.workflows ?? [];
 
   // Processing time breakdown data
   const processingTimeData = enrichmentStats?.metrics?.processing_times && [
@@ -607,6 +651,7 @@ const StatsOverview = () => {
   }
 
   // Function to handle navigation
+  /** @param {string} path */
   const handleNavigation = (path) => {
     window.location.href = path;
   };
@@ -867,7 +912,7 @@ const StatsOverview = () => {
         <DashboardSection title="Running Enrichment Workflows">
           {/* Remove the nested container div and put content directly in section */}
           <div className="space-y-1">
-            {enrichmentStats?.active_details?.slice(0, 10).map((detail) => (
+            {activeDetails.slice(0, 10).map((detail) => (
               <div key={detail.id} className="p-2 bg-white dark:bg-gray-700 rounded shadow-sm flex justify-between items-center">
                 <div>
                   <div className="text-sm font-medium text-gray-800 dark:text-gray-200">
@@ -882,14 +927,14 @@ const StatsOverview = () => {
             ))}
 
             {/* Show count of additional workflows if there are more than 10 */}
-            {enrichmentStats?.active_details?.length > 10 && (
+            {activeDetails.length > 10 && (
               <div className="text-center py-2 text-gray-500 dark:text-gray-400 text-sm">
-                +{enrichmentStats.active_details.length - 10} more running workflows
+                +{activeDetails.length - 10} more running workflows
               </div>
             )}
 
             {/* Show a message when there are no current workflows activities */}
-            {(!enrichmentStats?.active_details || enrichmentStats.active_details.length === 0) && (
+            {activeDetails.length === 0 && (
               <div className="text-center py-10 text-gray-500 dark:text-gray-400">
                 No current enrichment workflows running
               </div>
@@ -901,7 +946,7 @@ const StatsOverview = () => {
       {/* Failed Workflows Section */}
       <DashboardSection title="Failed Workflows">
         <div className="space-y-3">
-          {failedWorkflows?.workflows?.slice(0, 5).map((workflow) => (
+          {failedWorkflowList.slice(0, 5).map((workflow) => (
             <div key={workflow.id} className="p-3 bg-white dark:bg-gray-700 rounded shadow-sm flex justify-between items-center">
               <div className="flex-1">
                 <div className="text-sm font-medium text-gray-800 dark:text-gray-200 flex items-center">
@@ -920,21 +965,21 @@ const StatsOverview = () => {
                   {workflow.runtime_seconds ? workflow.runtime_seconds.toFixed(2) : '0.00'}s
                 </div>
                 <div className="text-xs text-gray-500 dark:text-gray-400">
-                  {new Date(workflow.timestamp).toLocaleTimeString()}
+                  {workflow.timestamp ? new Date(workflow.timestamp).toLocaleTimeString() : ''}
                 </div>
               </div>
             </div>
           ))}
 
           {/* Show count of additional failures if there are more than 5 */}
-          {failedWorkflows?.workflows?.length > 5 && (
+          {failedWorkflowList.length > 5 && (
             <div className="text-center py-2 text-gray-500 dark:text-gray-400 text-sm">
-              +{failedWorkflows.workflows.length - 5} more failed workflows
+              +{failedWorkflowList.length - 5} more failed workflows
             </div>
           )}
 
           {/* Show a message when there are no failed workflows */}
-          {(!failedWorkflows?.workflows || failedWorkflows.workflows.length === 0) && (
+          {failedWorkflowList.length === 0 && (
             <div className="text-center py-10 text-gray-500 dark:text-gray-400">
               No failed workflows
             </div>

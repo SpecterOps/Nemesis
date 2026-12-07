@@ -9,6 +9,13 @@ import { hasSearchFilters, readSearchFilters, writeSearchParams } from '@/utils/
 const MAX_SNIPPET_LINE_CHARS = 400;
 const MAX_LISTED_LINE_NUMBERS = 20;
 
+/**
+ * One search hit as the results list renders it.
+ * @typedef {{object_id: string, file_name: string, file_path: string, content_preview: string, file_type: string,
+ *   agent_id: string | null, source: string | null, matched_lines: number[], total_matches: number,
+ *   timestamp: string}} SearchResult
+ */
+
 const DocumentSearch = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -18,9 +25,9 @@ const DocumentSearch = () => {
   const [debouncedQuery, setDebouncedQuery] = useState(searchQuery);
   const [debouncedFilters, setDebouncedFilters] = useState(filters);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(() => hasSearchFilters(filters));
-  const [searchResults, setSearchResults] = useState([]);
+  const [searchResults, setSearchResults] = useState(/** @type {SearchResult[]} */ ([]));
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(/** @type {string | null} */ (null));
   // The URL this page last wrote, to tell its own updates from back/forward navigation
   const writtenParams = useRef(searchParams.toString());
 
@@ -262,14 +269,14 @@ const DocumentSearch = () => {
 
         const searchTerms = getSearchTerms(debouncedQuery);
         const processedResults = data.data.search_documents.map(result => {
-          const { snippet, matchedLineNumbers, totalMatches } = getContextSnippet(result.content, searchTerms);
+          const { snippet, matchedLineNumbers, totalMatches } = getContextSnippet(result.content ?? '', searchTerms);
 
           return {
             object_id: result.object_id,
             file_name: result.file_name,
             file_path: result.path,
             content_preview: snippet,
-            file_type: result.extension.toUpperCase(),
+            file_type: (result.extension ?? '').toUpperCase(),
             agent_id: result.agent_id,
             source: result.source,
             matched_lines: matchedLineNumbers,

@@ -75,6 +75,7 @@ test('integers get min/max/average; many distinct values fall back to the loaded
   assert.equal(s.distinct, 300);
   assert.deepEqual(s.top, [{ value: '5', count: 2 }, { value: '7', count: 1 }]);
   assert.equal(s.topBase, 3);
+  assert.ok(s.topScope);
   assert.match(s.topScope, /on this page only \(3 rows/);
 });
 

@@ -3,7 +3,7 @@ import { useState } from 'react';
 
 import { Button, ErrorNote, inputClass, labelClass, Panel, successClass, useAction } from '@/components/Access/shared';
 import { ActiveProjectSelect } from '@/components/shared/ProjectSelect';
-import { useAuth } from '@/contexts/AuthContext';
+import { useAuth, useCurrentUser } from '@/contexts/AuthContext';
 import { apiJson } from '@/utils/api';
 
 const ChangePassword = () => {
@@ -52,9 +52,10 @@ const ChangePassword = () => {
 
 // Who is signed in, how, and with which role
 export const ProfileSection = () => {
-  const { user, logout } = useAuth();
+  const user = useCurrentUser();
+  const { logout } = useAuth();
   return (
-    <Panel icon={User} title={user.display_name || user.username} description="Your Nemesis account" actions={<Button icon={LogOut} onClick={logout}>Sign out</Button>}>
+    <Panel icon={User} title={user.display_name || user.username} description="Your Nemesis account" actions={<Button icon={LogOut} onClick={() => void logout()}>Sign out</Button>}>
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm text-gray-900 dark:text-gray-100">
         <dt className="text-gray-500 dark:text-gray-400">Username</dt><dd>{user.username}</dd>
         <dt className="text-gray-500 dark:text-gray-400">Role</dt><dd>{user.role ?? 'None: ask an administrator for access'}</dd>

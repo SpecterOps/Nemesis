@@ -41,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Grafana searches traces (Explore, Tempo data source); **Help > Grafana Dashboard > Traces**
 - Docker Compose: the Dapr sidecars and Scheduler use mTLS, each sidecar with a certificate for its own app ID only (Sentry, per-deployment CA and tokens in `infra/dapr/pki`); no app may operate on another app's workflows (Compose and Helm); each app may be invoked only by its callers; web-api's sidecar token is its own secret, `DAPR_APP_API_TOKEN` ([docs](docs/network.md#dapr-sidecar-identities))
 - Git hooks with [prek](https://prek.j178.dev) (`prek.toml`): ruff, tombi, ESLint, file hygiene and a version check on commit, tsc and ty on push; CI runs the commit hooks
-- Stricter linting: ruff flags silently swallowed errors, SQL built from strings, unsafe XML parsing, shared mutable class attributes and weak hashes used without `usedforsecurity=False`; ESLint flags unsanitized HTML sinks and components that remount on every render; tsc and ty warnings fail like errors, and CI runs ty
+- Stricter checking: the frontend type check enforces null safety (strictNullChecks) and typed ESLint finds unhandled promises; ruff flags silently swallowed errors, SQL built from strings, unsafe XML parsing, shared mutable class attributes and weak hashes used without `usedforsecurity=False`; ESLint flags unsanitized HTML sinks and components that remount on every render; tsc and ty warnings fail like errors, and CI runs ty
 - A **Release** workflow: the next SemVer version follows the changelog's Unreleased headings, then the release is tagged, published and its images built
 - Each service has its own S3 identity in the bundled SeaweedFS, allowed only what it does on the bucket; SeaweedFS serves only S3 and metrics on the network ([docs](docs/network.md#object-store-identities))
 
@@ -101,6 +101,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Titus and .NET no longer retry hopeless files forever
 - Bulk enrichment failed every task
 - JSON views rounded integers above 2^53
+- Web interface crashes on missing data: search results with no extension or text, YARA rules with no source, keyboard shortcuts while a file loads, ZIP archives holding a file and a folder of the same name, empty chatbot replies
+- The markdown views and chatbot no longer rebuild the whole message on every update (lost text selection while a reply streamed)
 - SeaweedFS used up to 200% CPU while idle (#120)
 - File page tab bar overflowed with many tabs (#110)
 - Various UI bugs

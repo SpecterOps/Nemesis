@@ -26,18 +26,18 @@ const FindingsFilters = ({
     const { categories: categoryFilter, severities: severityFilter, triageState: triageFilter, triageSource: triageSourceFilter } = filters;
 
     const [severityDropdownOpen, setSeverityDropdownOpen] = React.useState(false);
-    const severityDropdownRef = useRef(null);
-    const severityButtonRef = useRef(null);
+    const severityDropdownRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+    const severityButtonRef = useRef(/** @type {HTMLButtonElement | null} */ (null));
     const [severityDropdownPosition, setSeverityDropdownPosition] = React.useState({ top: 0, left: 0 });
 
     const [categoryDropdownOpen, setCategoryDropdownOpen] = React.useState(false);
-    const categoryDropdownRef = useRef(null);
-    const categoryButtonRef = useRef(null);
+    const categoryDropdownRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+    const categoryButtonRef = useRef(/** @type {HTMLButtonElement | null} */ (null));
     const [categoryDropdownPosition, setCategoryDropdownPosition] = React.useState({ top: 0, left: 0 });
 
     // The search box updates the (server-side) filter after a short pause in typing
     const [searchFilter, setSearchFilter] = React.useState(filters.search);
-    const searchTimer = useRef(null);
+    const searchTimer = useRef(/** @type {ReturnType<typeof setTimeout> | undefined} */ (undefined));
     // Adopt external changes to the search (e.g. Back/Forward) during render rather than in an effect
     const [prevSearch, setPrevSearch] = React.useState(filters.search);
     if (filters.search !== prevSearch) {
@@ -86,11 +86,14 @@ const FindingsFilters = ({
 
     // Close dropdowns when clicking outside
     useEffect(() => {
+        /** @param {MouseEvent} event */
         const handleClickOutside = (event) => {
-            if (severityDropdownRef.current && !severityDropdownRef.current.contains(event.target) && !severityButtonRef.current.contains(event.target)) {
+            // A mousedown listener on document always has a Node target
+            const target = /** @type {Node} */ (event.target);
+            if (severityDropdownRef.current && !severityDropdownRef.current.contains(target) && !severityButtonRef.current?.contains(target)) {
                 setSeverityDropdownOpen(false);
             }
-            if (categoryDropdownRef.current && !categoryDropdownRef.current.contains(event.target) && !categoryButtonRef.current.contains(event.target)) {
+            if (categoryDropdownRef.current && !categoryDropdownRef.current.contains(target) && !categoryButtonRef.current?.contains(target)) {
                 setCategoryDropdownOpen(false);
             }
         };

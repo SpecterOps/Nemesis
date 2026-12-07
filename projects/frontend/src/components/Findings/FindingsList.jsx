@@ -307,8 +307,9 @@ const FindingsList = () => {
   }, [location.state, navigate, updateParams]);
 
   const modalFindingId = isModalOpen ? (selectedRow && (isTriageMode || String(selectedRow.finding_id) === selectedParam)
-    ? selectedRow.finding_id : parseInt(selectedParam, 10)) : null;
-  const [modalDetails, setModalDetails] = useState(null);
+    ? selectedRow.finding_id : (selectedParam ? parseInt(selectedParam, 10) : null)) : null;
+  // findings_by_pk: the row fields plus the finding's data; null until loaded (or not found)
+  const [modalDetails, setModalDetails] = useState(/** @type {{ finding_id: number, data: unknown, [field: string]: unknown } | null} */ (null));
   useEffect(() => {
     if (!modalFindingId) return undefined;
     let cancelled = false;
@@ -591,7 +592,7 @@ const FindingsList = () => {
 
 // Empty result: tell "no findings at all" apart from "none match the filters" with a 1-row query
 const NoResults = () => {
-  const [anyFindings, setAnyFindings] = useState(null);
+  const [anyFindings, setAnyFindings] = useState(/** @type {boolean | null} */ (null));
   useEffect(() => {
     hasuraRequest('query AnyFinding { findings(limit: 1) { finding_id } }')
       .then((data) => setAnyFindings(data.findings.length > 0))

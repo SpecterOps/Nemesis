@@ -8,7 +8,20 @@ import { entryText } from './zipEntryText.js';
 // Archives can hold 100k+ entries; render at most this many children per folder at a time
 const CHILDREN_PAGE_SIZE = 500;
 
-// Sorted (directories first, then by name) children of a tree node, cached on the node
+/**
+ * The archive as a tree. Directories are keyed in their parent's `children` by name plus '/' and files by name, so
+ * an entry "a" and a folder "a/" in the same archive don't overwrite each other.
+ * @typedef {{name: string, type: 'directory', path: string, children: Record<string, ZipNode>, _sorted?: ZipNode[],
+ *   _lname?: string}} ZipDir
+ * @typedef {{name: string, type: 'file', path: string, size: number, compressedSize: number,
+ *   zipObject: import('jszip').JSZipObject, _lname?: string}} ZipEntry
+ * @typedef {ZipDir | ZipEntry} ZipNode
+ */
+
+/**
+ * Sorted (directories first, then by name) children of a tree node, cached on the node.
+ * @param {ZipDir} node
+ */
 const sortedChildren = (node) => {
     if (!node._sorted) {
         node._sorted = Object.values(node.children).sort((a, b) => {
@@ -22,8 +35,11 @@ const sortedChildren = (node) => {
 
 // Memoized, short-circuiting matcher: does `node` match `term` or contain a match?
 // Only nodes that are actually rendered get evaluated.
+/** @param {string} term */
 const makeMatcher = (term) => {
+    /** @type {Map<string, boolean>} */
     const memo = new Map();
+    /** @param {ZipNode} node @returns {boolean} */
     const test = (node) => {
         let result = memo.get(node.path);
         if (result !== undefined) return result;
@@ -37,23 +53,23 @@ const makeMatcher = (term) => {
 };
 
 const ZipFileViewer = ({ fileBuffer, fileName }) => {
-    const [zipStructure, setZipStructure] = useState(null);
-    const [expandedFolders, setExpandedFolders] = useState({});
-    const [openFiles, setOpenFiles] = useState([]);
-    const [activeTab, setActiveTab] = useState(null);
-    const [fileContents, setFileContents] = useState({});
+    const [zipStructure, setZipStructure] = useState(/** @type {ZipDir | null} */ (null));
+    const [expandedFolders, setExpandedFolders] = useState(/** @type {Record<string, boolean>} */ ({}));
+    const [openFiles, setOpenFiles] = useState(/** @type {ZipEntry[]} */ ([]));
+    const [activeTab, setActiveTab] = useState(/** @type {string | null} */ (null));
+    const [fileContents, setFileContents] = useState(/** @type {Record<string, string>} */ ({}));
     // Entries shown on their first 10 MB: path -> {canLoadFull}
-    const [truncatedFiles, setTruncatedFiles] = useState({});
-    const [loadingFull, setLoadingFull] = useState(null);
+    const [truncatedFiles, setTruncatedFiles] = useState(/** @type {Record<string, {canLoadFull: boolean}>} */ ({}));
+    const [loadingFull, setLoadingFull] = useState(/** @type {string | null} */ (null));
     const [loading, setLoading] = useState(true);
     const [extracting, setExtracting] = useState(false);
     const [searchTerm, setSearchTerm] = useState('');
     const deferredSearchTerm = useDeferredValue(searchTerm);
-    const [childLimits, setChildLimits] = useState({});
-    const [error, setError] = useState(null);
+    const [childLimits, setChildLimits] = useState(/** @type {Record<string, number>} */ ({}));
+    const [error, setError] = useState(/** @type {string | null} */ (null));
 
-    const fileExplorerRef = useRef(null);
-    const searchInputRef = useRef(null);
+    const fileExplorerRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+    const searchInputRef = useRef(/** @type {HTMLInputElement | null} */ (null));
 
     // --- RESIZING LOGIC START ---
     const [sidebarWidth, setSidebarWidth] = useState(256); // Default width (w-64 is 16rem = 256px)
@@ -65,10 +81,13 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
     const startResizing = useCallback(() => {
         isResizing.current = true;
 
+        /** @param {MouseEvent} mouseMoveEvent */
         const handleMouseMove = (mouseMoveEvent) => {
-            if (isResizing.current) {
+            // The sidebar is gone if the viewer unmounted mid-drag
+            const sidebar = fileExplorerRef.current;
+            if (isResizing.current && sidebar) {
                 // Calculate the new width based on mouse movement
-                let newWidth = mouseMoveEvent.clientX - fileExplorerRef.current.getBoundingClientRect().left;
+                let newWidth = mouseMoveEvent.clientX - sidebar.getBoundingClientRect().left;
 
                 // Clamp the width between min and max values
                 if (newWidth < minSidebarWidth) newWidth = minSidebarWidth;
@@ -169,42 +188,53 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
     // buildZipStructure, toggleFolder, openFile, closeTab, formatFileSize, isLikelyBinaryFile, handleSearchChange, filterTree, renderFileTree
     // ... (All these helper functions are identical to your original code)
     //
+    /** @param {import('jszip')} zipContent @returns {ZipDir} */
     const buildZipStructure = (zipContent) => {
+        /** @type {ZipDir} */
         const structure = { name: '/', type: 'directory', path: '/', children: {} };
         Object.keys(zipContent.files).forEach(filePath => {
             const file = zipContent.files[filePath];
             if (file.dir) return;
             const pathSegments = filePath.split('/');
-            const fileName = pathSegments.pop();
+            // split() always returns at least one element
+            const fileName = /** @type {string} */ (pathSegments.pop());
             let currentFolder = structure;
             let currentPath = '/';
             pathSegments.forEach(segment => {
                 if (!segment) return;
                 currentPath += segment + '/';
-                if (!currentFolder.children[segment]) {
-                    currentFolder.children[segment] = {
+                const key = `${segment}/`;
+                let folder = currentFolder.children[key];
+                if (folder?.type !== 'directory') {
+                    folder = {
                         name: segment,
                         type: 'directory',
                         path: currentPath,
                         children: {}
                     };
+                    currentFolder.children[key] = folder;
                 }
-                currentFolder = currentFolder.children[segment];
+                currentFolder = folder;
             });
+            // JSZip keeps the entry's sizes in an undocumented field
+            const sizes = /** @type {{_data?: {uncompressedSize: number, compressedSize: number}}} */ (
+                /** @type {unknown} */ (file))._data;
             currentFolder.children[fileName] = {
                 name: fileName,
                 type: 'file',
                 path: filePath,
-                size: file._data ? file._data.uncompressedSize : 0,
-                compressedSize: file._data ? file._data.compressedSize : 0,
+                size: sizes ? sizes.uncompressedSize : 0,
+                compressedSize: sizes ? sizes.compressedSize : 0,
                 zipObject: file
             };
         });
         return structure;
     };
+    /** @param {string} path */
     const toggleFolder = (path) => {
         setExpandedFolders(prev => ({ ...prev, [path]: !prev[path] }));
     };
+    /** @param {ZipEntry} file */
     const openFile = async (file) => {
         if (!openFiles.find(f => f.path === file.path)) {
             setOpenFiles([...openFiles, file]);
@@ -233,6 +263,7 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
             }
         }
     };
+    /** @param {ZipEntry} file */
     const loadFullFile = async (file) => {
         if (loadingFull) return;
         setLoadingFull(file.path);
@@ -250,6 +281,7 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
             setLoadingFull(null);
         }
     };
+    /** @param {string} path @param {import('react').MouseEvent} e */
     const closeTab = (path, e) => {
         e.stopPropagation();
         const newOpenFiles = openFiles.filter(f => f.path !== path);
@@ -258,14 +290,16 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
             setActiveTab(newOpenFiles.length > 0 ? newOpenFiles[newOpenFiles.length - 1].path : null);
         }
     };
+    /** @param {number} size */
     const formatFileSize = (size) => {
         if (size < 1024) return `${size} B`;
         if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
         return `${(size / (1024 * 1024)).toFixed(1)} MB`;
     };
+    /** @param {string} fileName */
     const isLikelyBinaryFile = (fileName) => {
         const binaryExtensions = ['.pdf', '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.ico', '.svg', '.exe', '.dll', '.so', '.dylib', '.bin', '.dat', '.db', '.sqlite', '.mp3', '.mp4', '.avi', '.mov', '.wmv', '.flv', '.wav', '.ogg', '.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx'];
-        const ext = '.' + fileName.split('.').pop().toLowerCase();
+        const ext = '.' + (fileName.split('.').pop() ?? '').toLowerCase();
         return binaryExtensions.includes(ext);
     };
     const handleSearchChange = (e) => {
@@ -286,6 +320,7 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
         () => (zipStructure && searchLower ? makeMatcher(searchLower) : null),
         [zipStructure, searchLower]
     );
+    /** @param {ZipDir} node @param {number} level */
     const renderChildren = (node, level) => {
         const children = searchMatcher
             ? sortedChildren(node).filter(searchMatcher)
@@ -307,6 +342,7 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
         }
         return shown;
     };
+    /** @param {ZipNode} node @param {number} [level] @returns {import('react').ReactElement | null} */
     const renderFileTree = (node, level = 0) => {
         if (searchMatcher && !searchMatcher(node)) return null;
         if (node.type === 'directory') {

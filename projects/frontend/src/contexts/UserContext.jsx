@@ -6,11 +6,27 @@ import { currentProject, setActiveProject } from '@/utils/activeProject';
 import { apiJson } from '@/utils/api';
 import { msUntilDatePasses, normalizeExpiration } from '@/utils/dataExpiration';
 
-const UserContext = createContext(null);
+/** @typedef {import('@/utils/activeProject').Project} Project */
+/**
+ * @typedef {object} UserContextValue
+ * @property {string} username
+ * @property {string} project the active project ('' for none, and while the projects load)
+ * @property {string} storedProject the chosen project, even when out of reach (see projectPrompt)
+ * @property {Project[]} projects the user's projects ([] while they load)
+ * @property {boolean} projectsLoaded
+ * @property {(name: string) => void} setProject
+ * @property {() => Promise<void>} reloadProjects
+ * @property {string} dataExpirationDays a valid day count, or '' when a date is set
+ * @property {string} dataExpirationDate a future date, or '' when days are set
+ * @property {(days: unknown, date?: unknown) => void} updateDataExpiration pass undefined days to set a date
+ */
+
+const UserContext = createContext(/** @type {UserContextValue | null} */ (null));
 
 const PROJECTS_RECHECK_MS = 5 * 60 * 1000;
 
 // localStorage can throw (blocked site data, some private modes); the app still works with in-memory values
+/** @param {string} key @returns {string | null} */
 const readStored = (key) => {
   try {
     return localStorage.getItem(key);
@@ -24,7 +40,7 @@ export const UserProvider = ({ children }) => {
   const { user } = useAuth();
   const username = user?.username ?? '';
   // The projects the user can reach (null until loaded) and the one new data goes to
-  const [projects, setProjects] = useState(/** @type {any[] | null} */ (null));
+  const [projects, setProjects] = useState(/** @type {Project[] | null} */ (null));
   // The project the user chose, kept on their account (GET /auth/me) so every browser and sign-in starts there. The
   // Shell is keyed by user, so this starts afresh for each account.
   const [storedProject, setStoredProject] = useState(() => user?.active_project ?? '');
@@ -93,7 +109,7 @@ export const UserProvider = ({ children }) => {
   }, [dataExpiration, dataExpirationDate]);
 
   // Takes effect at once; saved on the account for the next sign-in (if that fails, it still applies here)
-  const setProject = useCallback((name) => {
+  const setProject = useCallback((/** @type {string} */ name) => {
     setStoredProject(name);
     apiJson('/api/auth/me/project', { method: 'PUT', body: { project: name || null } }).catch((e) => {
       console.error('Could not save the active project:', e);
@@ -102,7 +118,7 @@ export const UserProvider = ({ children }) => {
 
   // Sets either a number of days or a fixed date (they are mutually exclusive). An invalid value (cleared picker,
   // NaN, 0 or negative days, a past date) falls back to the default number of days.
-  const updateDataExpiration = useCallback((days, date) => {
+  const updateDataExpiration = useCallback((/** @type {unknown} */ days, /** @type {unknown} */ date) => {
     if (days !== undefined) {
       setDataExpiration(normalizeExpiration({ days, date: '' }));
     } else if (date !== undefined) {
@@ -110,7 +126,7 @@ export const UserProvider = ({ children }) => {
     }
   }, []);
 
-  const value = useMemo(() => ({
+  const value = useMemo(/** @returns {UserContextValue} */ () => ({
     username,
     project,
     // The chosen project, even when out of reach (see projectPrompt)
@@ -134,6 +150,7 @@ export const UserProvider = ({ children }) => {
   );
 };
 
+/** @returns {UserContextValue} */
 export const useUser = () => {
   const context = useContext(UserContext);
   if (!context) {

@@ -39,7 +39,7 @@ const Tooltip = ({ children, content, position = 'top' }) => {
 // first (an inline "discard?" bar), so a stray click or keypress can't throw work away.
 const Modal = ({ isOpen, onClose, isDirty = false, children }) => {
   const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const keepEditingRef = useRef(null);
+  const keepEditingRef = useRef(/** @type {HTMLButtonElement | null} */ (null));
   const [wasOpen, setWasOpen] = useState(isOpen);
   if (wasOpen !== isOpen) {
     setWasOpen(isOpen);
@@ -108,13 +108,18 @@ const Modal = ({ isOpen, onClose, isDirty = false, children }) => {
 
 const RULES_PAGE_SIZE = 100;
 
+/**
+ * A yara_rules row as the list query returns it (the rule body is loaded on demand)
+ * @typedef {{ name: string, source: string | null, enabled: boolean, alert_enabled: boolean, created_at: string, updated_at: string }} YaraRule
+ */
+
 const YaraRulesManager = () => {
   const { isDark } = useTheme();
   const { username } = useUser();
-  const [rules, setRules] = useState([]);
+  const [rules, setRules] = useState(/** @type {YaraRule[]} */ ([]));
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [operationError, setOperationError] = useState(null);
+  const [error, setError] = useState(/** @type {string | null} */ (null));
+  const [operationError, setOperationError] = useState(/** @type {string | null} */ (null));
 
   // Filter states
   const [nameFilter, setNameFilter] = useState('');
@@ -124,7 +129,8 @@ const YaraRulesManager = () => {
   const [page, setPage] = useState(0);
 
   // Editor states
-  const [selectedRule, setSelectedRule] = useState(null);
+  // The rule open in the editor, with its body; null when creating a rule or with the editor closed
+  const [selectedRule, setSelectedRule] = useState(/** @type {(YaraRule & { content: string }) | null} */ (null));
   const [editedContent, setEditedContent] = useState('');
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [isNewRule, setIsNewRule] = useState(false);
@@ -133,6 +139,7 @@ const YaraRulesManager = () => {
   const [isReloading, setIsReloading] = useState(false);
   const [showReloadAlert, setShowReloadAlert] = useState(false);
 
+  /** @param {string} content @returns {string | null} */
   const extractRuleName = (content) => {
     const ruleRegex = /(?:private\s+)?rule\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:\/\/[^\n]*)?[\s\n]*{/;
     const match = content.match(ruleRegex);
@@ -192,7 +199,7 @@ const YaraRulesManager = () => {
     return rules
       .filter(rule => {
         if (nameFilter && !rule.name.toLowerCase().includes(nameFilter.toLowerCase())) return false;
-        if (sourceFilter && !rule.source.toLowerCase().includes(sourceFilter.toLowerCase())) return false;
+        if (sourceFilter && !(rule.source ?? '').toLowerCase().includes(sourceFilter.toLowerCase())) return false;
         if (enabledFilter === 'enabled' && !rule.enabled) return false;
         if (enabledFilter === 'disabled' && rule.enabled) return false;
         return true;
@@ -211,6 +218,7 @@ const YaraRulesManager = () => {
   const pageRules = filteredRules.slice(currentPage * RULES_PAGE_SIZE, (currentPage + 1) * RULES_PAGE_SIZE);
 
   // Load a rule's body on demand and open it in the editor
+  /** @param {YaraRule} rule */
   const openRuleEditor = async (rule) => {
     try {
       const response = await apiFetch('/hasura/v1/graphql', {
@@ -241,6 +249,7 @@ const YaraRulesManager = () => {
   };
 
   // Handle rule updates
+  /** @param {YaraRule} rule @param {string} newContent */
   const updateRule = async (rule, newContent) => {
     try {
       const mutation = {
@@ -340,6 +349,7 @@ const YaraRulesManager = () => {
       if (result.errors) throw new Error(result.errors[0].message);
 
       // Update local state
+      /** @type {YaraRule & { content?: string }} */
       const createdRule = { ...result.data.insert_yara_rules_one };
       delete createdRule.content;
       setRules([...rules, createdRule]);
@@ -355,6 +365,7 @@ const YaraRulesManager = () => {
   };
 
   // Handle toggling rule enabled state
+  /** @param {YaraRule} rule */
   const toggleRuleEnabled = async (rule) => {
     try {
       const mutation = {
@@ -711,7 +722,7 @@ const YaraRulesManager = () => {
                 language="yara"
                 theme={isDark ? "vs-dark" : "light"}
                 value={editedContent}
-                onChange={setEditedContent}
+                onChange={(value) => setEditedContent(value ?? '')}
                 options={{
                   minimap: { enabled: true },
                   scrollBeyondLastLine: false,
@@ -748,7 +759,7 @@ const YaraRulesManager = () => {
                 onClick={() => {
                   if (isNewRule) {
                     void createRule();
-                  } else {
+                  } else if (selectedRule) {
                     void updateRule(selectedRule, editedContent);
                   }
                 }}

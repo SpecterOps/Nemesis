@@ -32,7 +32,7 @@ test('binaryFormat follows libmagic descriptions', () => {
     ['ASCII text', null],
     [null, null],
   ];
-  for (const [magic, format] of cases) assert.equal(binaryFormat(magic), format, magic);
+  for (const [magic, format] of cases) assert.equal(binaryFormat(magic), format, String(magic));
 });
 
 test('runStatus is none before the first run', () => {

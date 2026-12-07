@@ -29,6 +29,7 @@ const CSV = {
 
 const DEFAULT_SORT = { field: 'last_visit_time', desc: true };
 
+/** @param {{renderActions?: (node: import('react').ReactNode) => void}} props */
 const ChromiumHistory = ({ renderActions = undefined }) => (
   <HasuraTablePage
     table="chromium_history"

@@ -147,7 +147,20 @@ export function describeSymbols(symbols) {
     : `symbols: ${symbols.pdb_name} from ${symbols.store}`;
 }
 
-// The decompilers usable for a file format, available ones first
+/**
+ * A decompiler as GET /decompilers lists it.
+ * @typedef {{name: string, display_name: string, available: boolean, formats: string[], version?: string | null,
+ *   options?: Array<{name: string, label: string, description?: string | null, default: string,
+ *     choices: Array<{value: string, label: string, description?: string | null}>}>}} Decompiler
+ */
+
+/**
+ * The decompilers usable for a file format, available ones first.
+ * @template {{formats: string[], available: boolean}} D
+ * @param {D[] | null | undefined} decompilers
+ * @param {string} format
+ * @returns {D[]}
+ */
 export function usableDecompilers(decompilers, format) {
   return (decompilers || [])
     .filter((d) => d.formats.includes(format))
@@ -171,7 +184,9 @@ export function initialOptions(decompiler, remembered) {
   const values = {};
   for (const option of decompiler?.options || []) {
     const wanted = remembered?.[option.name];
-    values[option.name] = option.choices.some((c) => c.value === wanted) ? wanted : option.default;
+    values[option.name] = wanted !== undefined && option.choices.some((c) => c.value === wanted)
+      ? wanted
+      : option.default;
   }
   return values;
 }

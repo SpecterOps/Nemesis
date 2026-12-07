@@ -7,7 +7,7 @@ import ChromiumStateKeys from './ChromiumStateKeys';
 
 const Chromium = () => {
   const [activeTab, setActiveTab] = useState('history');
-  const [tabActions, setTabActions] = useState(null);
+  const [tabActions, setTabActions] = useState(/** @type {import('react').ReactNode} */ (null));
 
   const tabs = [
     { id: 'history', label: 'History', component: ChromiumHistory },

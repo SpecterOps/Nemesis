@@ -563,8 +563,9 @@ const DataTable = ({
   // No columns (e.g. an UPDATE): let the message row span the available width
   const tableStyle = columns.length ? { width: totalWidth, minWidth: totalWidth } : { width: '100%' };
 
-  const total = isManual ? manual.totalRows : rows.length;
-  const matching = isManual ? manual.totalRows : filteredRows.length;
+  const total = manual ? manual.totalRows : rows.length;
+  // filteredRows is set exactly when not in manual mode
+  const matching = manual || !filteredRows ? total : filteredRows.length;
   const filtered = Boolean(globalFilter || activeFilterCount);
   const hiddenCount = columns.length - cols.length;
 
@@ -779,7 +780,7 @@ const DataTable = ({
 
       {tip && <CellTooltip tip={tip} />}
 
-      {isManual && pagination && manual.totalRows > 0 && (
+      {manual && pagination && manual.totalRows > 0 && (
         <Pager {...pagination} totalRows={manual.totalRows} />
       )}
 

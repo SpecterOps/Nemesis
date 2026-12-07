@@ -41,7 +41,7 @@ export async function hasuraQuery(query, variables, signal) {
  */
 export function useHasuraTable({ table, fields, where, orderBy, currentPage, pageSize }) {
   const [state, setState] = useState({ records: [], totalCount: 0, isLoading: true, error: null });
-  const countCache = useRef({ key: null, count: 0 });
+  const countCache = useRef(/** @type {{key: string | null, count: number}} */ ({ key: null, count: 0 }));
 
   const whereKey = JSON.stringify(where);
   const orderKey = JSON.stringify(orderBy);

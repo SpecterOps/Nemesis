@@ -25,6 +25,7 @@ const CSV = {
 
 const DEFAULT_SORT = { field: 'originating_object_id', desc: false };
 
+/** @param {{renderActions?: (node: import('react').ReactNode) => void}} props */
 const ChromiumStateKeys = ({ renderActions = undefined }) => (
   <HasuraTablePage
     table="chromium_state_keys"

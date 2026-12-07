@@ -105,6 +105,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
   }), [page, pageSize]);
 
   const handleExportCSV = async () => {
+    if (!csv) return; // the export button only renders with csv
     setIsExporting(true);
     setExportProgress(0);
     try {

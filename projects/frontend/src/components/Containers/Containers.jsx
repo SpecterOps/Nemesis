@@ -20,8 +20,8 @@ import {
 const CustomTooltip = ({ children, content }) => {
   const [isVisible, setIsVisible] = useState(false);
   const [position, setPosition] = useState('top');
-  const tooltipRef = useRef(null);
-  const containerRef = useRef(null);
+  const tooltipRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+  const containerRef = useRef(/** @type {HTMLDivElement | null} */ (null));
 
   const updatePosition = useCallback(() => {
     if (containerRef.current && tooltipRef.current) {
@@ -471,17 +471,25 @@ const FilterControls = ({ filters, onFilterChange, sortBy, sortOrder, onSortChan
   );
 };
 
+/**
+ * A container_processing row as the GetContainers query selects it (only container_id is read here; the card
+ * renders the rest).
+ * @typedef {{container_id: string} & Record<string, any>} ContainerRow
+ */
+
 // Main Containers component
 const Containers = () => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const [containers, setContainers] = useState([]);
+  const [containers, setContainers] = useState(/** @type {ContainerRow[]} */ ([]));
   const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [lastUpdated, setLastUpdated] = useState(null);
+  const [error, setError] = useState(/** @type {string | null} */ (null));
+  const [lastUpdated, setLastUpdated] = useState(/** @type {Date | null} */ (null));
   const [hasMore, setHasMore] = useState(true);
   const [page, setPage] = useState(0);
-  const [stats, setStats] = useState(null);
-  const scrollContainerRef = useRef(null);
+  const [stats, setStats] = useState(
+    /** @type {{total: number, completed: number, processing: number, failed: number} | null} */ (null),
+  );
+  const scrollContainerRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   // Latest loaded page, read by the polling refresh without re-creating fetchContainers
   const pageRef = useRef(0);
   useEffect(() => {

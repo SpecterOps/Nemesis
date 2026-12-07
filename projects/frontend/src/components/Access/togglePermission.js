@@ -10,18 +10,18 @@ export function togglePermission(selected, name, catalog) {
   const next = new Set(selected);
   if (next.has(name)) {
     const remove = [name];
-    while (remove.length) {
-      const gone = remove.pop();
-      next.delete(gone);
-      catalog.filter((p) => next.has(p.name) && p.requires.includes(gone)).forEach((p) => remove.push(p.name));
+    for (let gone = remove.pop(); gone !== undefined; gone = remove.pop()) {
+      const removed = gone; // const so the callback below sees it as a string
+      next.delete(removed);
+      catalog.filter((p) => next.has(p.name) && p.requires.includes(removed)).forEach((p) => remove.push(p.name));
     }
   } else {
     const add = [name];
-    while (add.length) {
-      const wanted = add.pop();
+    for (let wanted = add.pop(); wanted !== undefined; wanted = add.pop()) {
       if (next.has(wanted)) continue;
       next.add(wanted);
-      (catalog.find((p) => p.name === wanted)?.requires ?? []).forEach((r) => add.push(r));
+      const added = wanted;
+      (catalog.find((p) => p.name === added)?.requires ?? []).forEach((r) => add.push(r));
     }
   }
   return catalog.map((p) => p.name).filter((p) => next.has(p));

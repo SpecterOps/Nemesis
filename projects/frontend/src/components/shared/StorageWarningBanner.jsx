@@ -10,7 +10,7 @@ import {
 const POLL_INTERVAL_MS = 60_000;
 
 const StorageWarningBanner = () => {
-  const [model, setModel] = useState(null);
+  const [model, setModel] = useState(/** @type {import('./storageWarning').StorageWarningModel | null} */ (null));
   const [dismissed, setDismissed] = useState(isStorageWarningDismissed);
   const [snoozedUntil, setSnoozedUntil] = useState(getStorageWarningSnoozeUntil);
 
@@ -86,6 +86,13 @@ const StorageWarningBanner = () => {
   return <StorageWarningNotice model={model} onDismiss={dismiss} onSnooze={snooze} />;
 };
 
+/**
+ * @param {{
+ *   model: Exclude<import('./storageWarning').StorageWarningModel, { kind: 'hidden' }>,
+ *   onDismiss: (permanent: boolean) => void,
+ *   onSnooze: (durationMs: number) => void,
+ * }} props
+ */
 export const StorageWarningNotice = ({ model, onDismiss, onSnooze }) => {
   return (
     <aside

@@ -4,10 +4,18 @@ import { useEffect, useState } from 'react';
 import { Panel } from '@/components/Access/shared';
 import { apiFetch } from '@/utils/api';
 
+/**
+ * version.json as tools/generate-version.sh writes it (tag: '' when untagged)
+ * @typedef {{
+ *   git: { shaShort: string, branch: string, tag: string, dirty: boolean, commitMessage: string },
+ *   build: { timestamp: string, source: string },
+ * }} VersionInfo
+ */
+
 // The version of Nemesis this frontend was built from
 const AboutSection = () => {
   // Version information state
-  const [versionInfo, setVersionInfo] = useState(null);
+  const [versionInfo, setVersionInfo] = useState(/** @type {VersionInfo | null} */ (null));
   // Set once the fetch finished without usable version info (e.g. a dev server without a generated version.json)
   const [versionUnavailable, setVersionUnavailable] = useState(false);
 

@@ -26,6 +26,26 @@ import MarkdownRenderer from '@/components/shared/MarkdownRenderer';
 
 const COLORS = ['#3B82F6', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#EC4899'];
 
+/**
+ * GET /api/reports/system (only the fields read by the reporting pages)
+ * @typedef {object} SystemReport
+ * @property {{ total_sources: number, total_files: number, total_findings: number, verified_true_positives: number }} summary
+ * @property {import('./ReportingPage').SourceSummary[]} sources
+ * @property {Record<string, number>} findings_by_category
+ * @property {Record<string, number>} findings_by_severity
+ */
+
+/**
+ * POST /api/reports/{source,system}/synthesize once `success` is true
+ * @typedef {object} LlmSynthesis
+ * @property {boolean} success
+ * @property {string | null} [report_markdown]
+ * @property {string | null} [risk_level] 'high' | 'medium' | 'low'
+ * @property {number | null} [token_usage]
+ * @property {string | null} [error]
+ */
+
+/** @param {{ title: string, children: React.ReactNode, action?: React.ReactNode }} props */
 const DashboardSection = ({ title, children, action = null }) => (
   <div className="bg-gray-50 dark:bg-gray-900 p-4 rounded-lg shadow border border-gray-200 dark:border-gray-800">
     <div className="flex justify-between items-center mb-4">
@@ -38,13 +58,13 @@ const DashboardSection = ({ title, children, action = null }) => (
 
 const SystemReportPage = () => {
   const navigate = useNavigate();
-  const [report, setReport] = useState(null);
+  const [report, setReport] = useState(/** @type {SystemReport | null} */ (null));
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(/** @type {string | null} */ (null));
   const [features] = useFeatures();
-  const [llmReport, setLlmReport] = useState(null);
+  const [llmReport, setLlmReport] = useState(/** @type {LlmSynthesis | null} */ (null));
   const [llmLoading, setLlmLoading] = useState(false);
-  const [llmError, setLlmError] = useState(null);
+  const [llmError, setLlmError] = useState(/** @type {string | null} */ (null));
 
   useEffect(() => {
     const fetchReport = async () => {
@@ -55,6 +75,7 @@ const SystemReportPage = () => {
           throw new Error(`Failed to fetch report: ${response.status}`);
         }
 
+        /** @type {SystemReport} */
         const data = await response.json();
         setReport(data);
       } catch (err) {
@@ -80,6 +101,7 @@ const SystemReportPage = () => {
         throw new Error(`Failed to generate AI report: ${response.status}`);
       }
 
+      /** @type {LlmSynthesis} */
       const data = await response.json();
 
       if (!data.success) {

@@ -15,25 +15,33 @@ const MAX_LINKINGS = 1000;
 const INITIAL_VISIBLE = 50;
 const VISIBLE_STEP = 200;
 
+/**
+ * A file_linkings row.
+ * @typedef {{linking_id: number, file_path_1: string, file_path_2: string, link_type: string | null,
+ *   created_at: string}} Linking
+ */
+
+/** @param {Linking} linking @param {string} currentPath */
 const getLinkedFilePath = (linking, currentPath) => {
   return linking.file_path_1.toLowerCase() === currentPath.toLowerCase() ? linking.file_path_2 : linking.file_path_1;
 };
 
+/** @param {Linking} linking @param {string} currentPath */
 const getRelationshipDirection = (linking, currentPath) => {
   return linking.file_path_1.toLowerCase() === currentPath.toLowerCase() ? 'outbound' : 'inbound';
 };
 
 // Links and listings belong to one project: the same source name in another project is a different host
 const LinkedFilesSection = ({ filePath, source, project }) => {
-  const [linkedFiles, setLinkedFiles] = useState([]);
+  const [linkedFiles, setLinkedFiles] = useState(/** @type {Linking[]} */ ([]));
   const [totalLinkings, setTotalLinkings] = useState(0);
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE);
   const [fileStatusMap, setFileStatusMap] = useState(new Map());
   const statusRequestedRef = useRef(new Set());
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(/** @type {string | null} */ (null));
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
-  const [linkingToDelete, setLinkingToDelete] = useState(null);
+  const [linkingToDelete, setLinkingToDelete] = useState(/** @type {number | null} */ (null));
   const navigate = useNavigate();
 
   useEffect(() => {

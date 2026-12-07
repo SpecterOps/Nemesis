@@ -5,6 +5,15 @@ import { Panel } from '@/components/Access/shared';
 import { useAuth } from '@/contexts/AuthContext';
 import { apiFetch } from '@/utils/api';
 
+/**
+ * An agent as /api/agents lists it
+ * @typedef {{ name: string, type?: string, description: string, enabled: boolean, has_prompt: boolean }} Agent
+ */
+/**
+ * LLM spend totals (from /api/agents/spend-data)
+ * @typedef {{ sum: { spend?: number, total_tokens?: number, prompt_tokens?: number, completion_tokens?: number }, count?: number }} SpendData
+ */
+
 // Status badge component for agents
 const StatusBadge = ({ enabled, hasPrompt }) => {
   if (!enabled) {
@@ -119,13 +128,14 @@ const AgentsSection = () => {
   const canReadSystem = can('system:Read');
 
   // Agent settings state
-  const [agents, setAgents] = useState([]);
+  const [agents, setAgents] = useState(/** @type {Agent[]} */ ([]));
   const [agentsLoading, setAgentsLoading] = useState(true);
-  const [agentsError, setAgentsError] = useState(null);
-  const [editingAgent, setEditingAgent] = useState(null);
+  const [agentsError, setAgentsError] = useState(/** @type {string | null} */ (null));
+  // Name of the agent whose prompt is being edited
+  const [editingAgent, setEditingAgent] = useState(/** @type {string | null} */ (null));
   const [editedPrompt, setEditedPrompt] = useState('');
   const [agentSaving, setAgentSaving] = useState(false);
-  const [spendData, setSpendData] = useState(null);
+  const [spendData, setSpendData] = useState(/** @type {SpendData | null} */ (null));
   const [spendLoading, setSpendLoading] = useState(canReadSystem);
 
   // Fetch agents on component mount
@@ -190,6 +200,7 @@ const AgentsSection = () => {
   }, [canReadSystem]);
 
   // Agent-related handlers
+  /** @param {string} agentName @returns {Promise<string>} */
   const fetchCurrentPrompt = async (agentName) => {
     try {
       const query = {
@@ -225,6 +236,7 @@ const AgentsSection = () => {
     }
   };
 
+  /** @param {string} agentName @param {string} prompt @param {string} description */
   const savePrompt = async (agentName, prompt, description) => {
     try {
       const mutation = {
@@ -272,6 +284,7 @@ const AgentsSection = () => {
     }
   };
 
+  /** @param {Agent} agent */
   const handleEditClick = async (agent) => {
     try {
       setAgentsLoading(true);
@@ -291,7 +304,7 @@ const AgentsSection = () => {
 
     try {
       setAgentSaving(true);
-      await savePrompt(editingAgent, editedPrompt, agent.description);
+      await savePrompt(agent.name, editedPrompt, agent.description);
       setEditingAgent(null);
       setEditedPrompt('');
       setAgentsError(null);

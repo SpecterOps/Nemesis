@@ -26,7 +26,7 @@ import { getToken } from '@/utils/session';
 import { Link, Navigate, Route, BrowserRouter as Router, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 
 // Providers
-import { AuthProvider, useAuth } from '@/contexts/AuthContext';
+import { AuthProvider, useAuth, useCurrentUser } from '@/contexts/AuthContext';
 import { TriageModeProvider } from '@/contexts/TriageModeContext';
 import { UserProvider, useUser } from '@/contexts/UserContext';
 import { ThemeProvider } from './components/ThemeProvider';
@@ -160,6 +160,7 @@ const NavItem = ({ item, isCollapsed, onClose }) => {
 };
 
 // NARROW: shown as a drawer, always with labels; ONCLOSE closes it (after navigating, too)
+/** @param {{ onCollapse?: (collapsed: boolean) => void, narrow?: boolean, onClose?: () => void }} props */
 const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
   const [storedCollapsed, setIsCollapsed] = useState(() => {
     const savedState = localStorage.getItem('sidebarCollapsed');
@@ -374,7 +375,7 @@ const projectFree = (path) => PROJECT_FREE.some((p) => path === p || path.starts
 // ask for one while there is none
 const ProjectScope = ({ children }) => {
   const { project, projectsLoaded } = useUser();
-  const { user } = useAuth();
+  const user = useCurrentUser();
   const { pathname } = useLocation();
   if (!projectsLoaded) return <LoadingState message="Loading projects..." />;
   // Without a role there is nothing to show anyway: the banner above says so
@@ -388,7 +389,8 @@ const Shell = () => {
     const savedState = localStorage.getItem('sidebarCollapsed');
     return savedState ? JSON.parse(savedState) : false;
   });
-  const { user, can } = useAuth();
+  const { can } = useAuth();
+  const user = useCurrentUser();
   const narrow = useIsNarrow();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const menuOpen = narrow && drawerOpen;
@@ -514,7 +516,7 @@ const Shell = () => {
 const Gate = () => {
   const { status, user } = useAuth();
   if (status === 'loading') return <LoadingState message="Loading..." />;
-  if (status !== 'signedIn') return <LoginPage />;
+  if (status !== 'signedIn' || !user) return <LoginPage />;
   // Keyed by user: another account signing in (here or in another tab) starts from a clean page state
   return <Shell key={user.id} />;
 };

@@ -16,6 +16,8 @@ import {
 } from './decompilation.js';
 
 // How often a run in progress is re-checked for going stale (its updates re-render the panel anyway)
+/** @typedef {import('./decompilation.js').Decompiler} Decompiler */
+
 const STALE_CHECK_MS = 15 * 1000;
 
 const readRemembered = () => {
@@ -32,12 +34,12 @@ const readRemembered = () => {
 // its View button).
 const DecompilePanel = ({ fileData }) => {
   const format = binaryFormat(fileData?.magic_type);
-  const [decompilers, setDecompilers] = useState(null);
+  const [decompilers, setDecompilers] = useState(/** @type {Decompiler[] | null} */ (null));
   // The decompiler whose run the panel follows: the last one used here, else the preferred one
-  const [selected, setSelected] = useState(null);
+  const [selected, setSelected] = useState(/** @type {string | null} */ (null));
   const [dialogOpen, setDialogOpen] = useState(false);
   // undefined: nothing requested in this view; otherwise runKey() when the request was made
-  const [requestedFrom, setRequestedFrom] = useState(undefined);
+  const [requestedFrom, setRequestedFrom] = useState(/** @type {string | null | undefined} */ (undefined));
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -47,7 +49,7 @@ const DecompilePanel = ({ fileData }) => {
       .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
       .then((body) => {
         if (cancelled) return;
-        const usable = usableDecompilers(body.decompilers, format);
+        const usable = usableDecompilers(/** @type {Decompiler[] | undefined} */ (body.decompilers), format);
         setDecompilers(usable);
         setSelected(initialDecompiler(usable, readRemembered()));
       })

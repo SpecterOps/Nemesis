@@ -156,7 +156,7 @@ const readUrlState = (searchParams) => {
 // Text filter box that updates its (server-side) filter after a short pause in typing
 const DebouncedInput = ({ value, onChange, ...props }) => {
   const [text, setText] = useState(value);
-  const timer = useRef(null);
+  const timer = useRef(/** @type {ReturnType<typeof setTimeout> | undefined} */ (undefined));
   // Adopt external value changes (e.g. Back/Forward) during render rather than in an effect
   const [prevValue, setPrevValue] = useState(value);
   if (value !== prevValue) {
@@ -192,7 +192,7 @@ const FileList = () => {
 
   const [availableTags, setAvailableTags] = useState([]);
   const [isTagDropdownOpen, setIsTagDropdownOpen] = useState(false);
-  const tagDropdownRef = useRef(null);
+  const tagDropdownRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   const [tagMenuPos, setTagMenuPos] = useState({ top: 0, left: 0 });
 
   // Update URL params from the latest location (not a possibly stale render), replacing by default
