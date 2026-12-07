@@ -101,6 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Titus and .NET no longer retry hopeless files forever
 - Bulk enrichment failed every task
 - JSON views rounded integers above 2^53
+- The LLM actions on a file (summarize, extract credentials, .NET analysis, translate) show when they fail to start and can be clicked again to retry; before, the button vanished as if the job had started
 - Web interface crashes on missing data: search results with no extension or text, YARA rules with no source, keyboard shortcuts while a file loads, ZIP archives holding a file and a folder of the same name, empty chatbot replies
 - The markdown views and chatbot no longer rebuild the whole message on every update (lost text selection while a reply streamed)
 - SeaweedFS used up to 200% CPU while idle (#120)

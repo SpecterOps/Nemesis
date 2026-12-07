@@ -1,5 +1,5 @@
 import { useFeatures } from '@/hooks/useFeatures';
-import { apiFetch, downloadFile, errorDetail, openTextInNewTab } from '@/utils/api';
+import { apiFetch, apiJson, downloadFile, errorDetail, openTextInNewTab } from '@/utils/api';
 import { getHasuraWsClient } from '@/utils/hasura';
 import MarkdownRenderer from '@/components/shared/MarkdownRenderer';
 import {
@@ -33,6 +33,7 @@ import SQLiteViewer from './SQLiteViewer';
 import ZipFileViewer from './ZipFileViewer';
 import { createEnrichmentTabs, enrichmentIdFromTab } from './enrichmentTabs';
 import { initialFileTab } from './initialFileTab';
+import { NO_RUNS, agentButtonLabel, offersAgentRun, startAgentRun } from './agentRuns';
 import { EncodingSelect } from './StatusBar';
 import { searchReturnPath } from '@/utils/searchState';
 import { keyboardFocusedElement } from '@/utils/inputModality';
@@ -258,10 +259,8 @@ const FileViewer = () => {
   const [containerAnalysis, setContainerAnalysis] = useState(/** @type {{state: 'idle' | 'running' | 'started' | 'error', message?: string}} */ ({ state: 'idle' }));
   const containerAbortRef = useRef(/** @type {AbortController | null} */ (null));
   useEffect(() => () => containerAbortRef.current?.abort(), []);
-  const [summarizationStarted, setSummarizationStarted] = useState(false);
-  const [credentialAnalysisStarted, setCredentialAnalysisStarted] = useState(false);
-  const [dotnetAnalysisStarted, setDotnetAnalysisStarted] = useState(false);
-  const [translationStarted, setTranslationStarted] = useState(false);
+  // The LLM actions: a failed request offers its button again, to retry
+  const [agentRuns, setAgentRuns] = useState(NO_RUNS);
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
   const [showSuccessDialog, setShowSuccessDialog] = useState(false);
   const [showTranslateDialog, setShowTranslateDialog] = useState(false);
@@ -564,7 +563,7 @@ const FileViewer = () => {
   };
 
   const shouldShowSummarizationButton = () => {
-    if (!isLiteLLMAvailable || summarizationStarted) return false;
+    if (!isLiteLLMAvailable || !offersAgentRun(agentRuns.text_summarizer)) return false;
 
     // Check if a text_summary transform already exists
     const hasTextSummaryTransform = fileData?.transforms?.some(transform =>
@@ -582,7 +581,7 @@ const FileViewer = () => {
   };
 
   const shouldShowCredentialAnalysisButton = () => {
-    if (!isLiteLLMAvailable || credentialAnalysisStarted) return false;
+    if (!isLiteLLMAvailable || !offersAgentRun(agentRuns.llm_credential_analysis)) return false;
 
     // Check if a llm_extracted_credentials transform already exists
     const hasExtractedCredentialTransform = fileData?.transforms?.some(transform =>
@@ -600,7 +599,7 @@ const FileViewer = () => {
   };
 
   const shouldShowDotNetAnalysisButton = () => {
-    if (!isLiteLLMAvailable || dotnetAnalysisStarted) return false;
+    if (!isLiteLLMAvailable || !offersAgentRun(agentRuns.dotnet_analysis)) return false;
 
     // Check if a dotnet_analysis transform already exists
     const hasDotNetAnalysisTransform = fileData?.transforms?.some(transform =>
@@ -614,7 +613,7 @@ const FileViewer = () => {
   };
 
   const shouldShowTranslationButton = () => {
-    if (!isLiteLLMAvailable || translationStarted) return false;
+    if (!isLiteLLMAvailable || !offersAgentRun(agentRuns.translate)) return false;
 
     // Check if a text_translation transform already exists
     const hasTranslationTransform = fileData?.transforms?.some(transform =>
@@ -1385,93 +1384,36 @@ const FileViewer = () => {
     }
   };
 
+  /**
+   * Ask the agents service to start AGENT's job; while asking, its button is disabled, and a refusal brings the
+   * button back with the reason (clicking it again retries).
+   * @param {import('./agentRuns').AgentName} agent
+   * @param {Record<string, unknown>} body
+   * @returns {Promise<boolean>} whether the job started
+   */
+  const runAgent = async (agent, body) => {
+    if (agentRuns[agent].state === 'running') return false;
+    setAgentRuns((runs) => ({ ...runs, [agent]: { state: 'running' } }));
+    const run = await startAgentRun(agent, body, apiJson);
+    if (run.state === 'error') console.error(`Starting ${agent} failed:`, run.message);
+    setAgentRuns((runs) => ({ ...runs, [agent]: run }));
+    return run.state === 'started';
+  };
+
+  /** The text the LLM reads: the extracted_text transform's object if there is one, else the (plaintext) file. */
+  const textObjectId = () => {
+    const extractedTextTransform = fileData?.transforms?.find(transform => transform.type === 'extracted_text');
+    return extractedTextTransform ? extractedTextTransform.transform_object_id : fileData?.object_id;
+  };
+
   const handleSummarization = async () => {
     if (!fileData) return;
-    try {
-      setSummarizationStarted(true);
-
-      // Determine which object_id to send
-      let objectIdToSummarize;
-
-      // If the file has an extracted_text transform, use that transform's object_id
-      const extractedTextTransform = fileData?.transforms?.find(transform =>
-        transform.type === 'extracted_text'
-      );
-
-      if (extractedTextTransform) {
-        objectIdToSummarize = extractedTextTransform.transform_object_id;
-      } else {
-        // Otherwise use the file's object_id (for plaintext files)
-        objectIdToSummarize = fileData.object_id;
-      }
-
-      // Fire-and-forget: don't await the response since analysis runs in background
-      apiFetch(`/api/agents/text_summarizer`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          object_id: objectIdToSummarize
-        })
-      }).then(response => {
-        if (!response.ok) {
-          console.error('Text summarization request failed:', response.status);
-        } else {
-          console.log('Text summarization started successfully');
-        }
-      }).catch(error => {
-        console.error('Error triggering text summarization:', error);
-      });
-    } catch (error) {
-      console.error('Error triggering text summarization:', error);
-      // Still keeping the button hidden as the request was made
-    }
+    await runAgent('text_summarizer', { object_id: textObjectId() });
   };
 
   const handleCredentialAnalysis = async () => {
     if (!fileData) return;
-    try {
-      setCredentialAnalysisStarted(true);
-
-      // Determine which object_id to send
-      let objectIdToAnalyze;
-
-      // If the file has an extracted_text transform, use that transform's object_id
-      const extractedTextTransform = fileData?.transforms?.find(transform =>
-        transform.type === 'extracted_text'
-      );
-
-      if (extractedTextTransform) {
-        objectIdToAnalyze = extractedTextTransform.transform_object_id;
-      } else {
-        // Otherwise use the file's object_id (for plaintext files)
-        objectIdToAnalyze = fileData.object_id;
-      }
-      console.error("objectIdToAnalyze", objectIdToAnalyze);
-
-      // Fire-and-forget: don't await the response since analysis runs in background
-      apiFetch(`/api/agents/llm_credential_analysis`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          object_id: objectIdToAnalyze
-        })
-      }).then(response => {
-        if (!response.ok) {
-          console.error('LLM credential analysis request failed:', response.status);
-        } else {
-          console.log('LLM credential analysis started successfully');
-        }
-      }).catch(error => {
-        console.error('Error triggering LLM credential analysis:', error);
-      });
-    } catch (error) {
-      console.error('Error triggering LLM credential analysis:', error);
-      // Still keeping the button hidden as the request was made
-    }
+    await runAgent('llm_credential_analysis', { object_id: textObjectId() });
   };
 
   const handleDotNetAnalysis = () => {
@@ -1482,35 +1424,7 @@ const FileViewer = () => {
   const handleConfirmAnalysis = async () => {
     setShowConfirmDialog(false);
     if (!fileData) return;
-
-    try {
-      setDotnetAnalysisStarted(true);
-
-      // Show success message immediately
-      setShowSuccessDialog(true);
-
-      // Fire-and-forget: don't await the response since analysis runs in background
-      apiFetch(`/api/agents/dotnet_analysis`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          object_id: fileData.object_id
-        })
-      }).then(response => {
-        if (!response.ok) {
-          console.error('.NET analysis request failed:', response.status);
-        } else {
-          console.log('.NET analysis started successfully');
-        }
-      }).catch(error => {
-        console.error('Error triggering .NET analysis:', error);
-      });
-
-    } catch (error) {
-      console.error('Error triggering .NET analysis:', error);
-    }
+    if (await runAgent('dotnet_analysis', { object_id: fileData.object_id })) setShowSuccessDialog(true);
   };
 
   const handleCancelAnalysis = () => {
@@ -1525,37 +1439,8 @@ const FileViewer = () => {
   const handleConfirmTranslation = async () => {
     setShowTranslateDialog(false);
     if (!fileData) return;
-
-    try {
-      setTranslationStarted(true);
-
-      // Always use the original file's object_id
-      // The backend will figure out where to read the text from
-      const objectIdToTranslate = fileData.object_id;
-
-      // Fire-and-forget: don't await the response since translation runs in background
-      apiFetch(`/api/agents/translate`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          object_id: objectIdToTranslate,
-          target_language: targetLanguage
-        })
-      }).then(response => {
-        if (!response.ok) {
-          console.error('Translation request failed:', response.status);
-        } else {
-          console.log('Translation started successfully');
-        }
-      }).catch(error => {
-        console.error('Error triggering translation:', error);
-      });
-
-    } catch (error) {
-      console.error('Error triggering translation:', error);
-    }
+    // Always the original file's object_id: the backend finds the text to translate
+    await runAgent('translate', { object_id: fileData.object_id, target_language: targetLanguage });
   };
 
   const handleCancelTranslation = () => {
@@ -1682,35 +1567,76 @@ const FileViewer = () => {
               )}
               {shouldShowSummarizationButton() && (
                 <button
+                  type="button"
                   onClick={() => void handleSummarization()}
-                  className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
+                  disabled={agentRuns.text_summarizer.state === 'running'}
+                  aria-busy={agentRuns.text_summarizer.state === 'running'}
+                  className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
                 >
-                  Summarize Document Text (via LLM)
+                  {agentButtonLabel(agentRuns.text_summarizer, 'Summarize Document Text (via LLM)')}
                 </button>
               )}
               {shouldShowCredentialAnalysisButton() && (
                 <button
+                  type="button"
                   onClick={() => void handleCredentialAnalysis()}
-                  className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
+                  disabled={agentRuns.llm_credential_analysis.state === 'running'}
+                  aria-busy={agentRuns.llm_credential_analysis.state === 'running'}
+                  className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
                 >
-                  Extract Credentials (via LLM)
+                  {agentButtonLabel(agentRuns.llm_credential_analysis, 'Extract Credentials (via LLM)')}
                 </button>
               )}
               {shouldShowDotNetAnalysisButton() && (
                 <button
+                  type="button"
                   onClick={handleDotNetAnalysis}
-                  className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
+                  disabled={agentRuns.dotnet_analysis.state === 'running'}
+                  aria-busy={agentRuns.dotnet_analysis.state === 'running'}
+                  className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
                 >
-                  Analyze .NET Assembly (via LLM)
+                  {agentButtonLabel(agentRuns.dotnet_analysis, 'Analyze .NET Assembly (via LLM)')}
                 </button>
               )}
               {shouldShowTranslationButton() && (
                 <button
+                  type="button"
                   onClick={handleTranslation}
-                  className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
+                  disabled={agentRuns.translate.state === 'running'}
+                  aria-busy={agentRuns.translate.state === 'running'}
+                  className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
                 >
-                  Translate Document (via LLM)
+                  {agentButtonLabel(agentRuns.translate, 'Translate Document (via LLM)')}
                 </button>
+              )}
+              {agentRuns.text_summarizer.state === 'started' && (
+                <span role="status" className="text-sm text-green-700 dark:text-green-400">Summarization started: results appear here when done</span>
+              )}
+              {agentRuns.text_summarizer.state === 'error' && (
+                <span role="alert" className="text-sm text-red-600 dark:text-red-400">
+                  Summarization failed: {agentRuns.text_summarizer.message}
+                </span>
+              )}
+              {agentRuns.llm_credential_analysis.state === 'started' && (
+                <span role="status" className="text-sm text-green-700 dark:text-green-400">Credential extraction started: results appear here when done</span>
+              )}
+              {agentRuns.llm_credential_analysis.state === 'error' && (
+                <span role="alert" className="text-sm text-red-600 dark:text-red-400">
+                  Credential extraction failed: {agentRuns.llm_credential_analysis.message}
+                </span>
+              )}
+              {agentRuns.dotnet_analysis.state === 'error' && (
+                <span role="alert" className="text-sm text-red-600 dark:text-red-400">
+                  .NET analysis failed: {agentRuns.dotnet_analysis.message}
+                </span>
+              )}
+              {agentRuns.translate.state === 'started' && (
+                <span role="status" className="text-sm text-green-700 dark:text-green-400">Translation started: results appear here when done</span>
+              )}
+              {agentRuns.translate.state === 'error' && (
+                <span role="alert" className="text-sm text-red-600 dark:text-red-400">
+                  Translation failed: {agentRuns.translate.message}
+                </span>
               )}
             </div>
           </CardHeader>
