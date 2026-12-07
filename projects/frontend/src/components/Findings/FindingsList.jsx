@@ -275,13 +275,13 @@ const FindingsList = () => {
   // Mirror the triage selection (finding id) into the URL. Outside triage mode ?selected only
   // names the finding whose modal is open (set when it was opened).
   useEffect(() => {
-    if (!initialSelectionDone.current || isLoading) return;
+    if (!initialSelectionDone.current || isLoading) return undefined;
     let id;
     if (isTriageMode) {
-      if (!selectedRow) return;
+      if (!selectedRow) return undefined;
       id = String(selectedRow.finding_id);
     } else {
-      if (isModalOpen) return;
+      if (isModalOpen) return undefined;
       id = null;
     }
     if (id === selectedParam) return undefined;

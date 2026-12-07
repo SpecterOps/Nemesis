@@ -309,6 +309,7 @@ const DocumentSearch = () => {
     text.split(regex).forEach((part, i) => {
       if (searchTerms.some(term => part.toLowerCase() === term.toLowerCase())) {
         parts.push(
+          // eslint-disable-next-line react/no-array-index-key -- pieces of one string, always rebuilt together: the position is their identity
           <span key={i} className="bg-teal-300 dark:bg-green-700 bg-opacity-70">{part}</span>
 
         );

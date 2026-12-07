@@ -478,8 +478,8 @@ const AlertsSection = () => {
             title="Alert Information"
           >
             <div className="space-y-2 text-sm">
-              {alertInfo.channels.map((channel, index) => (
-                <div key={index} className="flex justify-between">
+              {alertInfo.channels.map((channel) => (
+                <div key={`${channel.type}:${channel.tag ?? ''}:${channel.name}`} className="flex justify-between">
                   <span className="text-gray-500 dark:text-gray-400">
                     {channel.type === 'main' ? 'Main Alert Channel' : `${channel.tag.charAt(0).toUpperCase() + channel.tag.slice(1)} Channel`}
                   </span>

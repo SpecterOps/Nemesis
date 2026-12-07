@@ -1,5 +1,5 @@
 // src/contexts/UserContext.jsx
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 
 import { useAuth } from '@/contexts/AuthContext';
 import { currentProject, setActiveProject } from '@/utils/activeProject';
@@ -102,30 +102,33 @@ export const UserProvider = ({ children }) => {
 
   // Sets either a number of days or a fixed date (they are mutually exclusive). An invalid value (cleared picker,
   // NaN, 0 or negative days, a past date) falls back to the default number of days.
-  const updateDataExpiration = (days, date) => {
+  const updateDataExpiration = useCallback((days, date) => {
     if (days !== undefined) {
       setDataExpiration(normalizeExpiration({ days, date: '' }));
     } else if (date !== undefined) {
       setDataExpiration(normalizeExpiration({ days: '', date }));
     }
-  };
+  }, []);
+
+  const value = useMemo(() => ({
+    username,
+    project,
+    // The chosen project, even when out of reach (see projectPrompt)
+    storedProject,
+    projects: projects ?? [],
+    projectsLoaded: projects !== null,
+    setProject,
+    reloadProjects,
+    dataExpirationDays,
+    dataExpirationDate,
+    updateDataExpiration
+  }), [
+    username, project, storedProject, projects, setProject, reloadProjects, dataExpirationDays, dataExpirationDate,
+    updateDataExpiration,
+  ]);
 
   return (
-    <UserContext.Provider
-      value={{
-        username,
-        project,
-        // The chosen project, even when out of reach (see projectPrompt)
-        storedProject,
-        projects: projects ?? [],
-        projectsLoaded: projects !== null,
-        setProject,
-        reloadProjects,
-        dataExpirationDays,
-        dataExpirationDate,
-        updateDataExpiration
-      }}
-    >
+    <UserContext.Provider value={value}>
       {children}
     </UserContext.Provider>
   );

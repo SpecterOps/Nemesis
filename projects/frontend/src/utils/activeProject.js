@@ -69,11 +69,16 @@ export function onActiveProjectChange(listener) {
 export const projectHeaderValue = (project) => encodeURIComponent(project);
 
 /**
+ * A project as GET /api/projects returns it (web_api's ProjectResponse, in part)
+ * @typedef {{ name: string, description?: string, archived: boolean }} Project
+ */
+
+/**
  * The active project, the one every page shows and new data goes to: the user's choice while they can still reach it
  * (an archived project can be looked at), else none, and the web interface asks them to choose one. Never a project
  * picked for them: data must not land in a project nobody chose.
  * @param {string} stored
- * @param {{ name: string, archived: boolean }[] | null} projects null while they are loading
+ * @param {Project[] | null} projects null while they are loading
  */
 export const currentProject = (stored, projects) => {
   if (projects === null) return '';
@@ -85,7 +90,7 @@ export const currentProject = (stored, projects) => {
  * - `lost`: the project they worked in, when it was deleted or they lost access to it ('' otherwise)
  * - `choices`: the projects to choose from (open ones first; an archived one can still be looked at)
  * @param {string} stored
- * @param {{ name: string, archived: boolean }[]} projects
+ * @param {Project[]} projects
  */
 export const projectPrompt = (stored, projects) => ({
   lost: stored && !projects.some((p) => p.name === stored) ? stored : '',

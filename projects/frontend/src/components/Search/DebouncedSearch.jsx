@@ -59,8 +59,8 @@ const DebouncedSearch = () => {
       </div>
 
       <div className="mt-4 space-y-2">
-        {results.map((result, index) => (
-          <div key={index} className="p-3 bg-white border rounded-lg">
+        {results.map((result) => (
+          <div key={result} className="p-3 bg-white border rounded-lg">
             {result}
           </div>
         ))}

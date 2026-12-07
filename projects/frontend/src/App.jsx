@@ -81,6 +81,84 @@ const Logo = () => (
   </>
 );
 
+// A sidebar link; ISCOLLAPSED shows only its icon, with the label as a tooltip
+const NavItem = ({ item, isCollapsed, onClose }) => {
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const itemPath = item.path.split('?')[0];
+  const isActive = location.pathname === itemPath || (itemPath === '/settings' && location.pathname.startsWith('/settings/'));
+  const isFindingsItem = item.id === 'findings';
+
+  const baseClasses = `w-full flex ${isCollapsed ? 'justify-center' : ''} items-center px-3 py-3 text-left transition-colors group relative`;
+  const activeClasses = isActive
+    ? 'bg-blue-100 dark:bg-blue-600/30 text-blue-600 dark:text-blue-300'
+    : 'text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600';
+
+  const handleClick = (e) => {
+    e.preventDefault();
+    navigate(item.path);
+    onClose?.();
+  };
+
+  const labelContent = isFindingsItem
+    ? "Findings"
+    : item.label;
+
+  const tooltipContent = isFindingsItem
+    ? `Findings - ${item.count} Untriaged`
+    : item.label;
+
+  const button = (
+    <button
+      type="button"
+      onClick={handleClick}
+      className={`${baseClasses} ${activeClasses}`}
+      data-active={isActive}
+      aria-label={isFindingsItem ? tooltipContent : item.label}
+      aria-current={isActive ? 'page' : undefined}
+    >
+      <item.icon className="w-5 h-5 flex-shrink-0" />
+
+      {!isCollapsed && (
+        <div className="flex items-center flex-1 ml-3">
+          <span className="text-sm font-medium min-w-0 truncate">{labelContent}</span>
+          {item.count > 0 && (
+            <span className="ml-2 px-2 py-0.5 text-xs font-medium bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 rounded-full">
+              {item.count >= 1000 ? '999+' : item.count}
+            </span>
+          )}
+        </div>
+      )}
+
+      {isCollapsed && item.count > 0 && (
+        <span className="absolute top-0.5 right-0.5 px-1.5 py-0.5 text-xs font-medium bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 rounded-full min-w-[1.25rem] text-center">
+          {item.count >= 1000 ? '999+' : item.count}
+        </span>
+      )}
+    </button>
+  );
+
+  // Show tooltip if sidebar is collapsed OR if it's the Findings item
+  if (isCollapsed || isFindingsItem) {
+    return (
+      <div className="w-full flex justify-center">
+        <Tooltip
+          content={tooltipContent}
+          side="right"
+          align="start"
+          sideOffset={12}
+        >
+          {button}
+        </Tooltip>
+      </div>
+    );
+  }
+
+  // Return button without tooltip for other items when sidebar is expanded
+  return button;
+};
+
 // NARROW: shown as a drawer, always with labels; ONCLOSE closes it (after navigating, too)
 const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
   const [storedCollapsed, setIsCollapsed] = useState(() => {
@@ -196,83 +274,6 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
     { id: 'help', label: 'Help', icon: HelpCircle, path: '/help' }
   ];
 
-  const NavItem = ({ item }) => {
-    const location = useLocation();
-    const navigate = useNavigate();
-
-    const itemPath = item.path.split('?')[0];
-    const isActive = location.pathname === itemPath || (itemPath === '/settings' && location.pathname.startsWith('/settings/'));
-    const isFindingsItem = item.id === 'findings';
-
-    const baseClasses = `w-full flex ${isCollapsed ? 'justify-center' : ''} items-center px-3 py-3 text-left transition-colors group relative`;
-    const activeClasses = isActive
-      ? 'bg-blue-100 dark:bg-blue-600/30 text-blue-600 dark:text-blue-300'
-      : 'text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600';
-
-    const handleClick = (e) => {
-      e.preventDefault();
-      navigate(item.path);
-      onClose?.();
-    };
-
-    const labelContent = isFindingsItem
-      ? "Findings"
-      : item.label;
-
-    const tooltipContent = isFindingsItem
-      ? `Findings - ${item.count} Untriaged`
-      : item.label;
-
-    const button = (
-      <button
-        type="button"
-        onClick={handleClick}
-        className={`${baseClasses} ${activeClasses}`}
-        data-active={isActive}
-        aria-label={isFindingsItem ? tooltipContent : item.label}
-        aria-current={isActive ? 'page' : undefined}
-      >
-        <item.icon className="w-5 h-5 flex-shrink-0" />
-
-        {!isCollapsed && (
-          <div className="flex items-center flex-1 ml-3">
-            <span className="text-sm font-medium min-w-0 truncate">{labelContent}</span>
-            {item.count > 0 && (
-              <span className="ml-2 px-2 py-0.5 text-xs font-medium bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 rounded-full">
-                {item.count >= 1000 ? '999+' : item.count}
-              </span>
-            )}
-          </div>
-        )}
-
-        {isCollapsed && item.count > 0 && (
-          <span className="absolute top-0.5 right-0.5 px-1.5 py-0.5 text-xs font-medium bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 rounded-full min-w-[1.25rem] text-center">
-            {item.count >= 1000 ? '999+' : item.count}
-          </span>
-        )}
-      </button>
-    );
-
-    // Show tooltip if sidebar is collapsed OR if it's the Findings item
-    if (isCollapsed || isFindingsItem) {
-      return (
-        <div className="w-full flex justify-center">
-          <Tooltip
-            content={tooltipContent}
-            side="right"
-            align="start"
-            sideOffset={12}
-          >
-            {button}
-          </Tooltip>
-        </div>
-      );
-    }
-
-    // Return button without tooltip for other items when sidebar is expanded
-    return button;
-  };
-
   return (
     // Scrolls as a whole on short windows so the lower items stay reachable
     <aside
@@ -304,7 +305,7 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
       <nav aria-label="Main" className="shrink-0 py-4">
         <div className="space-y-1">
           {navigationItems.map(item => (
-            <NavItem key={item.id} item={item} />
+            <NavItem key={item.id} item={item} isCollapsed={isCollapsed} onClose={onClose} />
           ))}
         </div>
       </nav>
@@ -313,7 +314,7 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
       <nav aria-label="Utility" className="mt-auto shrink-0 border-t dark:border-gray-700 py-4">
         <div className="space-y-1">
           {utilityItems.map(item => (
-            <NavItem key={item.id} item={item} />
+            <NavItem key={item.id} item={item} isCollapsed={isCollapsed} onClose={onClose} />
           ))}
         </div>
       </nav>

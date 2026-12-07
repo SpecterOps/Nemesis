@@ -1,5 +1,6 @@
 import js from '@eslint/js';
 import jsxA11y from 'eslint-plugin-jsx-a11y';
+import noUnsanitized from 'eslint-plugin-no-unsanitized';
 import react from 'eslint-plugin-react';
 import reactHooks from 'eslint-plugin-react-hooks';
 import globals from 'globals';
@@ -13,6 +14,8 @@ export default [
   react.configs.flat['jsx-runtime'],
   reactHooks.configs.flat.recommended,
   jsxA11y.flatConfigs.recommended,
+  // The UI shows attacker-controlled file content: flag innerHTML-style sinks that could run it
+  noUnsanitized.configs.recommended,
   {
     files: ['**/*.{js,jsx}'],
     languageOptions: {
@@ -27,6 +30,12 @@ export default [
     rules: {
       // The project documents props with defaults/destructuring, not PropTypes
       'react/prop-types': 'off',
+      // A component defined inside another is a new type each render: React remounts it, losing its state
+      'react/no-unstable-nested-components': 'error',
+      // Index keys attach state and DOM to the wrong item when a list is reordered, filtered or prepended
+      'react/no-array-index-key': 'error',
+      // A context value built in render is new each time and re-renders every consumer
+      'react/jsx-no-constructed-context-values': 'error',
       // Requests to Nemesis carry the session token: use apiFetch (src/utils/api.js), which adds it
       'no-restricted-globals': [
         'error',

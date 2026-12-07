@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useState } from 'react';
+import { createContext, useCallback, useContext, useMemo, useState } from 'react';
 
 const TriageModeContext = createContext(null);
 
@@ -7,9 +7,13 @@ export const TriageModeProvider = ({ children }) => {
   // Selected row index per list (e.g. 'files', 'findings') so switching pages doesn't carry
   // one list's index over to another
   const [selectedIndices, setSelectedIndices] = useState({});
+  const value = useMemo(
+    () => ({ isTriageMode, setIsTriageMode, selectedIndices, setSelectedIndices }),
+    [isTriageMode, selectedIndices]
+  );
 
   return (
-    <TriageModeContext.Provider value={{ isTriageMode, setIsTriageMode, selectedIndices, setSelectedIndices }}>
+    <TriageModeContext.Provider value={value}>
       {children}
     </TriageModeContext.Provider>
   );

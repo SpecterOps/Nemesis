@@ -132,7 +132,6 @@ const YaraRulesManager = () => {
   const [needsReload, setNeedsReload] = useState(false);
   const [isReloading, setIsReloading] = useState(false);
   const [showReloadAlert, setShowReloadAlert] = useState(false);
-  const [isBulkRunning, setIsBulkRunning] = useState(false);
 
   const extractRuleName = (content) => {
     const ruleRegex = /(?:private\s+)?rule\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:\/\/[^\n]*)?[\s\n]*{/;
@@ -417,28 +416,6 @@ const YaraRulesManager = () => {
     }
   };
 
-  // Add bulk re-run handler
-  // eslint-disable-next-line no-unused-vars -- button is temporarily disabled (commented out below); kept for re-enable
-  const handleBulkRerun = async () => {
-    try {
-      setIsBulkRunning(true);
-      const response = await apiFetch('/api/enrichments/yara/bulk', { method: 'POST' });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`Server returned ${response.status}: ${errorText || response.statusText}`);
-      }
-
-      // Show bulk re-run notification for 20 seconds
-      setTimeout(() => {
-        setIsBulkRunning(false);
-      }, 20000);
-    } catch (err) {
-      setOperationError(`Failed to trigger bulk Yara re-run: ${err.message}`);
-      setIsBulkRunning(false);
-    }
-  };
-
   if (error) {
     return (
       <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2">
@@ -484,20 +461,6 @@ const YaraRulesManager = () => {
                   <span>Reload Yara Engine</span>
                 </button>
               </Tooltip>
-              {/* Temporarily disabled - will re-enable later */}
-              {/* <Tooltip content="Trigger a bulk re-run of all Yara rules against all files in the system" position="bottom">
-                <button
-                  onClick={handleBulkRerun}
-                  disabled={isBulkRunning}
-                  className={`flex items-center space-x-2 px-4 py-2 rounded-lg transition-colors ${isBulkRunning
-                    ? 'bg-gray-300 text-gray-500 cursor-not-allowed dark:bg-gray-700 dark:text-gray-400'
-                    : 'bg-orange-600 text-white hover:bg-orange-700'
-                    }`}
-                >
-                  <Clock className="w-4 h-4" />
-                  <span>Re-run Yara Rules</span>
-                </button>
-              </Tooltip> */}
             </div>
           </div>
 
@@ -533,15 +496,6 @@ const YaraRulesManager = () => {
               <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-blue-600 dark:border-blue-400"></div>
               <span className="text-blue-800 dark:text-blue-300 font-medium">
                 Yara Engine is Reloading...
-              </span>
-            </div>
-          )}
-
-          {isBulkRunning && (
-            <div className="mt-4 p-3 bg-orange-50 dark:bg-orange-900/20 border border-orange-200 dark:border-orange-800 rounded-lg flex items-center space-x-2">
-              <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-orange-600 dark:border-orange-400"></div>
-              <span className="text-orange-800 dark:text-orange-300 font-medium">
-                Re-running Yara Rules...
               </span>
             </div>
           )}

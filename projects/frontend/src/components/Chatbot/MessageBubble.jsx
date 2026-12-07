@@ -9,6 +9,46 @@ const TypingIndicator = () => (
   </div>
 );
 
+// Renderers live at module level: an object built in render would give react-markdown new component types each
+// time, remounting the message on every streamed chunk
+const markdownComponents = {
+  // Customize code blocks
+  // react-markdown v10 dropped the `inline` prop, so infer it: fenced blocks carry a
+  // language className or span multiple lines
+  code({ className, children, ...props }) {
+    delete props.node;
+    const inline = !className && !String(children).includes('\n');
+    return inline ? (
+      <code
+        className="px-1 py-0.5 bg-gray-200 dark:bg-gray-700 rounded text-xs"
+        {...props}
+      >
+        {children}
+      </code>
+    ) : (
+      <pre className="bg-gray-200 dark:bg-gray-900 p-3 rounded-lg overflow-x-auto">
+        <code className="text-xs" {...props}>
+          {children}
+        </code>
+      </pre>
+    );
+  },
+  // The code renderer above draws its own <pre> for blocks; avoid nesting a second one
+  pre({ children }) {
+    return <>{children}</>;
+  },
+  // Customize tables
+  table({ children }) {
+    return (
+      <div className="overflow-x-auto">
+        <table className="min-w-full divide-y divide-gray-300 dark:divide-gray-600">
+          {children}
+        </table>
+      </div>
+    );
+  },
+};
+
 const MessageBubble = ({ message, isStreaming }) => {
   const isUser = message.role === 'user';
 
@@ -43,43 +83,7 @@ const MessageBubble = ({ message, isStreaming }) => {
               {message.content ? (
                 <div className="prose prose-sm dark:prose-invert max-w-none">
                   <ReactMarkdown
-                    components={{
-                      // Customize code blocks
-                      // react-markdown v10 dropped the `inline` prop, so infer it: fenced blocks carry a
-                      // language className or span multiple lines
-                      code({ className, children, ...props }) {
-                        delete props.node;
-                        const inline = !className && !String(children).includes('\n');
-                        return inline ? (
-                          <code
-                            className="px-1 py-0.5 bg-gray-200 dark:bg-gray-700 rounded text-xs"
-                            {...props}
-                          >
-                            {children}
-                          </code>
-                        ) : (
-                          <pre className="bg-gray-200 dark:bg-gray-900 p-3 rounded-lg overflow-x-auto">
-                            <code className="text-xs" {...props}>
-                              {children}
-                            </code>
-                          </pre>
-                        );
-                      },
-                      // The code renderer above draws its own <pre> for blocks; avoid nesting a second one
-                      pre({ children }) {
-                        return <>{children}</>;
-                      },
-                      // Customize tables
-                      table({ children }) {
-                        return (
-                          <div className="overflow-x-auto">
-                            <table className="min-w-full divide-y divide-gray-300 dark:divide-gray-600">
-                              {children}
-                            </table>
-                          </div>
-                        );
-                      },
-                    }}
+                    components={markdownComponents}
                   >
                     {message.content}
                   </ReactMarkdown>

@@ -37,11 +37,10 @@ const Tooltip = ({ children, content }) => {
   };
 
   useEffect(() => {
-    if (isVisible) {
-      calculatePosition();
-      window.addEventListener('resize', calculatePosition);
-      return () => window.removeEventListener('resize', calculatePosition);
-    }
+    if (!isVisible) return undefined;
+    calculatePosition();
+    window.addEventListener('resize', calculatePosition);
+    return () => window.removeEventListener('resize', calculatePosition);
   }, [isVisible]);
 
   const getTooltipStyles = () => {

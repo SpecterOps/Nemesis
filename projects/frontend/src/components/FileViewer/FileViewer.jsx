@@ -312,7 +312,7 @@ const FileViewer = () => {
   }, [loadedObjectId, objectId, username]);
 
   useEffect(() => {
-    if (!objectId) return;
+    if (!objectId) return undefined;
     lastTransformsSignatureRef.current = null;
 
     const subscription = {

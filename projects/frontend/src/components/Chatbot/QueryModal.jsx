@@ -38,6 +38,7 @@ const QueryModal = ({ queries }) => {
           const isCopied = copiedIndex === index;
 
           return (
+            // eslint-disable-next-line react/no-array-index-key -- a message's queries are a fixed list, and the expanded/copied state is kept by position
             <div key={index} className="transition-colors">
               {/* Query Header - Collapsible */}
               <button

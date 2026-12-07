@@ -38,7 +38,9 @@ describe('parseCliRequest', () => {
   });
 
   it('has no redirect when the code is to be pasted', () => {
-    assert.equal(parseCliRequest(`?code_challenge=${CHALLENGE}`).redirect, null);
+    const request = parseCliRequest(`?code_challenge=${CHALLENGE}`);
+    if ('error' in request) assert.fail(request.error);
+    assert.equal(request.redirect, null);
   });
 
   it('refuses a missing challenge, another method, or a redirect elsewhere', () => {

@@ -137,11 +137,11 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
 
   // Fetch collection status only for the linked files currently rendered
   useEffect(() => {
-    if (!source) return;
+    if (!source) return undefined;
     const paths = visibleGroups
       .map(g => g.linkedPath.toLowerCase())
       .filter(p => !statusRequestedRef.current.has(p));
-    if (paths.length === 0) return;
+    if (paths.length === 0) return undefined;
     paths.forEach(p => statusRequestedRef.current.add(p));
 
     let cancelled = false;

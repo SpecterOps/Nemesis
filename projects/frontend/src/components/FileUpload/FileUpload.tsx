@@ -3,19 +3,12 @@ import { apiFetch } from '@/utils/api';
 import Tooltip from '@/components/shared/Tooltip2';
 import { useActiveProjectOpen } from '@/components/shared/ProjectSelect';
 import { useUser } from '@/contexts/UserContext';
-import { AlertTriangle, Clock, FileText, Folder, HelpCircle, Loader2, X, MapPin, FolderArchive } from 'lucide-react';
+import { AlertTriangle, Clock, FileText, HelpCircle, Loader2, X, MapPin, FolderArchive } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
 import { folderCompressor, CompressionProgress } from '@/utils/FolderCompressor';
 
 interface UploadResponse {
   object_id: string;
-}
-
-interface ContainerUploadResponse {
-  container_id: string;
-  message: string;
-  estimated_files: number;
-  estimated_size: number;
 }
 
 interface FileUploadStatus {
@@ -603,7 +596,6 @@ const FileUpload: React.FC = () => {
   };
 
   const pendingFiles = fileStatuses.filter(fs => fs.status === 'pending');
-  const completedFiles = fileStatuses.filter(fs => fs.status === 'success' || fs.status === 'error');
 
   return (
     <div className="max-w-2xl mx-auto">

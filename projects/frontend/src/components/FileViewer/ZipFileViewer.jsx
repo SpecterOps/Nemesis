@@ -108,39 +108,36 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
 
     // Force layout updates when active tab changes
     useEffect(() => {
-        if (activeTab) {
-            const timer = setTimeout(() => {
-                window.dispatchEvent(new Event('resize'));
-            }, 50);
+        if (!activeTab) return undefined;
+        const timer = setTimeout(() => {
+            window.dispatchEvent(new Event('resize'));
+        }, 50);
 
-            return () => clearTimeout(timer);
-        }
+        return () => clearTimeout(timer);
     }, [activeTab]);
 
     // Additional hook to force layout when viewing a new file
     useEffect(() => {
-        if (activeTab && fileContents[activeTab]) {
-            const timers = [50, 150, 300, 500].map(delay =>
-                setTimeout(() => {
-                    window.dispatchEvent(new Event('resize'));
-                }, delay)
-            );
+        if (!activeTab || !fileContents[activeTab]) return undefined;
+        const timers = [50, 150, 300, 500].map(delay =>
+            setTimeout(() => {
+                window.dispatchEvent(new Event('resize'));
+            }, delay)
+        );
 
-            return () => timers.forEach(timer => clearTimeout(timer));
-        }
+        return () => timers.forEach(timer => clearTimeout(timer));
     }, [activeTab, fileContents]);
 
     // Additional hook that triggers when fileContents is updated for any path
     useEffect(() => {
-        if (activeTab && fileContents[activeTab]) {
-            const timers = [100, 250, 400].map(delay =>
-                setTimeout(() => {
-                    window.dispatchEvent(new Event('resize'));
-                }, delay)
-            );
+        if (!activeTab || !fileContents[activeTab]) return undefined;
+        const timers = [100, 250, 400].map(delay =>
+            setTimeout(() => {
+                window.dispatchEvent(new Event('resize'));
+            }, delay)
+        );
 
-            return () => timers.forEach(timer => clearTimeout(timer));
-        }
+        return () => timers.forEach(timer => clearTimeout(timer));
     }, [fileContents, activeTab]);
 
     // Load and process the ZIP file

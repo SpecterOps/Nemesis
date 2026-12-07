@@ -256,7 +256,7 @@ const SystemReportPage = () => {
                     dataKey="value"
                   >
                     {findingsByCategoryData.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+                      <Cell key={entry.name} fill={COLORS[index % COLORS.length]} />
                     ))}
                   </Pie>
                   <RechartsTooltip />

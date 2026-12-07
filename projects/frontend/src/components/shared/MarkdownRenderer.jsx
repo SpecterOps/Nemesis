@@ -121,126 +121,124 @@ const omitNode = (props) => {
   return rest;
 };
 
-const MarkdownRenderer = ({ content }) => {
-  const isDarkMode = document.documentElement.classList.contains('dark');
+// Renderers live at module level: an object built in render would give react-markdown new component types each
+// time, remounting the whole rendered document
+const markdownComponents = {
+  // Headings
+  h1: (props) => (
+    <h1 {...omitNode(props)} className="text-2xl font-bold dark:text-gray-100 mb-6 pb-2 border-b border-gray-200 dark:border-gray-700">{props.children}</h1>
+  ),
+  h2: (props) => (
+    <h2 {...omitNode(props)} className="text-xl font-bold dark:text-gray-100 mb-4 mt-6">{props.children}</h2>
+  ),
+  h3: (props) => (
+    <h3 {...omitNode(props)} className="text-lg font-semibold dark:text-gray-100 mb-3 mt-4">{props.children}</h3>
+  ),
+  h4: (props) => (
+    <h4 {...omitNode(props)} className="text-base font-medium dark:text-gray-100 mb-2 mt-3">{props.children}</h4>
+  ),
 
-  return (
-    <ReactMarkdown
-      remarkPlugins={[remarkGfm]}
-      components={{
-        // Headings
-        h1: (props) => (
-          <h1 {...omitNode(props)} className="text-2xl font-bold dark:text-gray-100 mb-6 pb-2 border-b border-gray-200 dark:border-gray-700">{props.children}</h1>
-        ),
-        h2: (props) => (
-          <h2 {...omitNode(props)} className="text-xl font-bold dark:text-gray-100 mb-4 mt-6">{props.children}</h2>
-        ),
-        h3: (props) => (
-          <h3 {...omitNode(props)} className="text-lg font-semibold dark:text-gray-100 mb-3 mt-4">{props.children}</h3>
-        ),
-        h4: (props) => (
-          <h4 {...omitNode(props)} className="text-base font-medium dark:text-gray-100 mb-2 mt-3">{props.children}</h4>
-        ),
+  // Lists with reduced spacing
+  ul: (props) => (
+    <ul {...omitNode(props)} className="mb-2" />
+  ),
+  ol: (props) => (
+    <ol {...omitNode(props)} className="mb-2" />
+  ),
+  li: (props) => (
+    <li {...omitNode(props)} className="text-gray-700 dark:text-gray-300 flex items-baseline mb-1">
+      <span className="inline-block w-3 mr-1">•</span>
+      <span className="flex-1">{props.children}</span>
+    </li>
+  ),
 
-        // Lists with reduced spacing
-        ul: (props) => (
-          <ul {...omitNode(props)} className="mb-2" />
-        ),
-        ol: (props) => (
-          <ol {...omitNode(props)} className="mb-2" />
-        ),
-        li: (props) => (
-          <li {...omitNode(props)} className="text-gray-700 dark:text-gray-300 flex items-baseline mb-1">
-            <span className="inline-block w-3 mr-1">•</span>
-            <span className="flex-1">{props.children}</span>
-          </li>
-        ),
+  // Block elements
+  p: (props) => (
+    <p {...omitNode(props)} className="text-gray-700 dark:text-gray-300 mb-4 leading-relaxed" />
+  ),
+  blockquote: (props) => (
+    <blockquote {...omitNode(props)} className="border-l-4 border-gray-200 dark:border-gray-700 pl-4 py-2 mb-4 italic" />
+  ),
 
-        // Block elements
-        p: (props) => (
-          <p {...omitNode(props)} className="text-gray-700 dark:text-gray-300 mb-4 leading-relaxed" />
-        ),
-        blockquote: (props) => (
-          <blockquote {...omitNode(props)} className="border-l-4 border-gray-200 dark:border-gray-700 pl-4 py-2 mb-4 italic" />
-        ),
+  // Table elements
+  table: (props) => (
+    <div className="overflow-x-auto mb-6">
+      <table {...omitNode(props)} className="min-w-full divide-y divide-gray-200 dark:divide-gray-700 border border-gray-200 dark:border-gray-700 rounded-lg" />
+    </div>
+  ),
+  thead: (props) => (
+    <thead {...omitNode(props)} className="bg-gray-50 dark:bg-gray-800" />
+  ),
+  tbody: (props) => (
+    <tbody {...omitNode(props)} className="bg-white dark:bg-gray-900 divide-y divide-gray-200 dark:divide-gray-700" />
+  ),
+  tr: (props) => (
+    <tr {...omitNode(props)} className="hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors" />
+  ),
+  th: (props) => (
+    <th {...omitNode(props)} className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider" />
+  ),
+  td: (props) => (
+    <td {...omitNode(props)} className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400" />
+  ),
 
-        // Table elements
-        table: (props) => (
-          <div className="overflow-x-auto mb-6">
-            <table {...omitNode(props)} className="min-w-full divide-y divide-gray-200 dark:divide-gray-700 border border-gray-200 dark:border-gray-700 rounded-lg" />
-          </div>
-        ),
-        thead: (props) => (
-          <thead {...omitNode(props)} className="bg-gray-50 dark:bg-gray-800" />
-        ),
-        tbody: (props) => (
-          <tbody {...omitNode(props)} className="bg-white dark:bg-gray-900 divide-y divide-gray-200 dark:divide-gray-700" />
-        ),
-        tr: (props) => (
-          <tr {...omitNode(props)} className="hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors" />
-        ),
-        th: (props) => (
-          <th {...omitNode(props)} className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider" />
-        ),
-        td: (props) => (
-          <td {...omitNode(props)} className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400" />
-        ),
+  // Inline elements
+  a: (props) => (
+    <a {...omitNode(props)} className="text-blue-600 dark:text-blue-400 hover:underline">{props.children}</a>
+  ),
+  strong: (props) => (
+    <strong {...omitNode(props)} className="font-bold text-gray-900 dark:text-gray-100" />
+  ),
+  em: (props) => (
+    <em {...omitNode(props)} className="italic text-gray-900 dark:text-gray-100" />
+  ),
 
-        // Inline elements
-        a: (props) => (
-          <a {...omitNode(props)} className="text-blue-600 dark:text-blue-400 hover:underline">{props.children}</a>
-        ),
-        strong: (props) => (
-          <strong {...omitNode(props)} className="font-bold text-gray-900 dark:text-gray-100" />
-        ),
-        em: (props) => (
-          <em {...omitNode(props)} className="italic text-gray-900 dark:text-gray-100" />
-        ),
+  // Code blocks with consistent styling
+  code: ({ className, children, ...props }) => {
+    const isDarkMode = document.documentElement.classList.contains('dark');
+    const match = /language-(\w+)/.exec(className || '');
+    const language = match ? match[1] : 'text';
 
-        // Code blocks with consistent styling
-        code: ({ className, children, ...props }) => {
-          const match = /language-(\w+)/.exec(className || '');
-          const language = match ? match[1] : 'text';
+    // react-markdown v10 has no `inline` prop: fenced blocks with a language get a className
+    return className ? (
+      <SyntaxHighlighter
+        language={language}
+        style={isDarkMode ? customDarkTheme : customLightTheme}
+        customStyle={{
+          margin: '0 0 0 0',
+          borderRadius: '0.5rem',
+          padding: '1rem',
+          background: isDarkMode ? 'rgb(55, 65, 81)' // equivalent to dark:bg-gray-700
+            : 'rgb(249, 250, 251)' // equivalent to bg-gray-50
+        }}
+        {...omitNode(props)}
+      >
+        {String(children).replace(/\n$/, '')}
+      </SyntaxHighlighter>
+    ) : (
+      <span className="inline-flex items-center">
+        <code
+          className="px-1.5 mb-0 pb-0 py-0.5 text-sm bg-gray-300 dark:bg-gray-500 rounded font-mono"
+          {...omitNode(props)}
+        >
+          {children}
+        </code>
+      </span>
+    );
+  },
 
-          // react-markdown v10 has no `inline` prop: fenced blocks with a language get a className
-          return className ? (
-            <SyntaxHighlighter
-              language={language}
-              style={isDarkMode ? customDarkTheme : customLightTheme}
-              customStyle={{
-                margin: '0 0 0 0',
-                borderRadius: '0.5rem',
-                padding: '1rem',
-                background: isDarkMode ? 'rgb(55, 65, 81)' // equivalent to dark:bg-gray-700
-                  : 'rgb(249, 250, 251)' // equivalent to bg-gray-50
-              }}
-              {...omitNode(props)}
-            >
-              {String(children).replace(/\n$/, '')}
-            </SyntaxHighlighter>
-          ) : (
-            <span className="inline-flex items-center">
-              <code
-                className="px-1.5 mb-0 pb-0 py-0.5 text-sm bg-gray-300 dark:bg-gray-500 rounded font-mono"
-                {...omitNode(props)}
-              >
-                {children}
-              </code>
-            </span>
-          );
-        },
-
-        pre: (props) => (
-          <pre {...omitNode(props)} className="mb-4 overflow-x-auto" />
-        ),
-        hr: (props) => (
-          <hr {...omitNode(props)} className="my-8 border-t border-gray-200 dark:border-gray-700" />
-        )
-      }}
-    >
-      {content}
-    </ReactMarkdown>
-  );
+  pre: (props) => (
+    <pre {...omitNode(props)} className="mb-4 overflow-x-auto" />
+  ),
+  hr: (props) => (
+    <hr {...omitNode(props)} className="my-8 border-t border-gray-200 dark:border-gray-700" />
+  ),
 };
+
+const MarkdownRenderer = ({ content }) => (
+  <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+    {content}
+  </ReactMarkdown>
+);
 
 export default MarkdownRenderer;

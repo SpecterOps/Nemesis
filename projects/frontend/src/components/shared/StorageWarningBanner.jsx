@@ -25,7 +25,7 @@ const StorageWarningBanner = () => {
   };
 
   useEffect(() => {
-    if (!snoozedUntil) return;
+    if (!snoozedUntil) return undefined;
     const timeoutId = window.setTimeout(() => {
       setModel(null);
       setSnoozedUntil(0);
@@ -47,7 +47,7 @@ const StorageWarningBanner = () => {
   }, [dismissed, snoozedUntil]);
 
   useEffect(() => {
-    if (dismissed || snoozedUntil > Date.now()) return;
+    if (dismissed || snoozedUntil > Date.now()) return undefined;
     let mounted = true;
     let timeoutId;
     let activeController;

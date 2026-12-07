@@ -108,7 +108,7 @@ const Breadcrumb = ({ currentPath, onNavigate }) => {
         const isLast = index === pathParts.length - 1;
 
         return (
-          <React.Fragment key={index}>
+          <React.Fragment key={partialPath}>
             <ChevronRight className="w-4 h-4" />
             <button
               onClick={() => !isLast && onNavigate(partialPath)}
@@ -180,8 +180,8 @@ const FilePathItem = ({ pathData }) => {
           </div>
           {linkings && linkings.length > 0 && (
             <div className="space-y-1 mt-2">
-              {linkings.map((linking, idx) => (
-                <div key={idx} className="text-xs text-gray-600 dark:text-gray-400 pl-3 border-l-2 border-yellow-300 dark:border-yellow-600">
+              {linkings.map((linking) => (
+                <div key={linking.requiredBy} className="text-xs text-gray-600 dark:text-gray-400 pl-3 border-l-2 border-yellow-300 dark:border-yellow-600">
                   <div className="font-medium text-yellow-700 dark:text-yellow-400">
                     Collection reason: {linking.reason}
                   </div>
@@ -576,8 +576,8 @@ const FileBrowser = () => {
               </div>
             ) : showCollectionList ? (
               collectionPaths.length > 0 ? (
-                collectionPaths.map((pathData, index) => (
-                  <FilePathItem key={`${pathData.path}-${index}`} pathData={pathData} />
+                collectionPaths.map((pathData) => (
+                  <FilePathItem key={pathData.path} pathData={pathData} />
                 ))
               ) : (
                 <div className="text-center py-8 text-gray-500 dark:text-gray-400">

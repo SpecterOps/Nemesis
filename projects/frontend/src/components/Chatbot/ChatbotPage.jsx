@@ -455,6 +455,7 @@ const ChatbotPage = () => {
         <div className="space-y-4 px-2">
           {messages.map((msg, idx) => (
             <MessageBubble
+              // eslint-disable-next-line react/no-array-index-key -- messages have no id (they are stored and sent as role/content); the list only grows at the end
               key={idx}
               message={msg}
               isStreaming={isStreaming && idx === messages.length - 1}
