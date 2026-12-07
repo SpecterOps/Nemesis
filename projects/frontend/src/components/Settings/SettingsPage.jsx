@@ -107,7 +107,7 @@ const SettingsPage = () => {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && listed.length > 0) go(listed[0].id);
+              if (e.key === 'Enter' && listed.length > 0) void go(listed[0].id);
             }}
             placeholder="Search settings"
             aria-label="Search settings"
@@ -119,7 +119,7 @@ const SettingsPage = () => {
         <select
           aria-label="Settings section"
           value={active.id}
-          onChange={(e) => go(e.target.value)}
+          onChange={(e) => void go(e.target.value)}
           className={`${inputClass} lg:hidden`}
         >
           {groups.map((group) => (
@@ -139,7 +139,7 @@ const SettingsPage = () => {
                   <li key={s.id}>
                     <button
                       type="button"
-                      onClick={() => go(s.id)}
+                      onClick={() => void go(s.id)}
                       aria-current={s.id === active.id ? 'page' : undefined}
                       className={`w-full text-left px-3 py-1.5 rounded-md text-sm transition-colors ${s.id === active.id
                         ? 'bg-blue-100 dark:bg-blue-600/30 text-blue-700 dark:text-blue-300 font-medium'

@@ -105,7 +105,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
       }
     };
 
-    fetchLinkedFiles();
+    void fetchLinkedFiles();
   }, [filePath, source, project]);
 
   // Group linked files by path to merge entries with different directions (case-insensitive)
@@ -146,7 +146,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
 
     let cancelled = false;
     let done = false;
-    (async () => {
+    void (async () => {
       try {
         const statusResponse = await apiFetch('/hasura/v1/graphql', {
           method: 'POST',
@@ -206,7 +206,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
     try {
       if (linkInfo?.status === 'collected' && linkInfo?.object_id) {
         // File is collected and has an object_id, navigate directly
-        navigate(`/files/${linkInfo.object_id}`, {
+        await navigate(`/files/${linkInfo.object_id}`, {
           state: { from: 'file' }
         });
       } else {
@@ -353,7 +353,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
                           }`} />
                         {isCollected && (
                           <button
-                            onClick={() => handleFileClick(group.linkedPath, fileInfo)}
+                            onClick={() => void handleFileClick(group.linkedPath, fileInfo)}
                             className="text-green-600 hover:text-green-800 dark:text-green-400 dark:hover:text-green-200 cursor-pointer mt-2"
                             title="Navigate to linked file"
                           >
@@ -393,7 +393,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
                           <button
                             type="button"
                             className="block w-full text-left text-xs truncate mt-1 text-green-600 dark:text-green-400 cursor-pointer hover:text-green-800 dark:hover:text-green-200 hover:underline"
-                            onClick={() => handleFileClick(group.linkedPath, fileInfo)}
+                            onClick={() => void handleFileClick(group.linkedPath, fileInfo)}
                             title="Click to navigate to file"
                           >
                             {group.linkedPath}
@@ -442,7 +442,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
               No
             </button>
             <button
-              onClick={handleConfirmDelete}
+              onClick={() => void handleConfirmDelete()}
               className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
             >
               Yes

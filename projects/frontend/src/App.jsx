@@ -97,7 +97,7 @@ const NavItem = ({ item, isCollapsed, onClose }) => {
 
   const handleClick = (e) => {
     e.preventDefault();
-    navigate(item.path);
+    void navigate(item.path);
     onClose?.();
   };
 
@@ -209,7 +209,7 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
         inFlight = false;
         if (rerun && !cancelled) {
           rerun = false;
-          fetchFindingsCount();
+          void fetchFindingsCount();
         }
       }
     };
@@ -223,20 +223,20 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
           findings_triage_history_aggregate { aggregate { max { id } } }
         }`,
       ],
-      fetchFindingsCount,
+      () => void fetchFindingsCount(),
       {
         debounceMs: 1000,
         onError: (error) => {
           // Signing out closes the socket on purpose: nothing to report, and no session to count with
           if (cancelled || getToken() === null) return;
           console.error('Subscription error:', error);
-          fetchFindingsCount();
+          void fetchFindingsCount();
         },
       }
     );
 
     const refreshId = setInterval(() => {
-      if (!document.hidden) fetchFindingsCount();
+      if (!document.hidden) void fetchFindingsCount();
     }, 60000);
 
     return () => {

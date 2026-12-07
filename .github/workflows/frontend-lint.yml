@@ -33,6 +33,9 @@ jobs:
       - name: ESLint
         run: npm run lint
 
+      - name: Typed lint (unhandled promises)
+        run: npm run lint:types
+
       - name: Type check (checkJs)
         run: npm run typecheck
 

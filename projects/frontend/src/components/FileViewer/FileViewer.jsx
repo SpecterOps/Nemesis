@@ -279,7 +279,7 @@ const FileViewer = () => {
   useEffect(() => {
     if (!username || !loadedObjectId || loadedObjectId !== objectId || recordedViews.has(objectId)) return;
     recordedViews.set(objectId, true);
-    (async () => {
+    void (async () => {
       try {
         const response = await apiFetch('/hasura/v1/graphql', {
           method: 'POST',
@@ -334,7 +334,7 @@ const FileViewer = () => {
 
     let unsubscribe;
 
-    (async () => {
+    try {
       unsubscribe = getHasuraWsClient().subscribe(
         subscription,
         {
@@ -413,7 +413,7 @@ const FileViewer = () => {
                 }
               };
 
-              refetchData();
+              void refetchData();
             }
           },
           error: (err) => {
@@ -425,7 +425,10 @@ const FileViewer = () => {
           },
         },
       );
-    })();
+    } catch (err) {
+      console.error('Subscription error:', err);
+      setError('Error in real-time updates');
+    }
 
     return () => {
       if (unsubscribe) {
@@ -438,9 +441,9 @@ const FileViewer = () => {
   const handleBackClick = () => {
     if (isFromFile) {
       // Opened from another file's linked-files list: return to that file
-      navigate(-1);
+      void navigate(-1);
     } else if (isFromSearch) {
-      navigate(searchReturnPath(location.state?.returnTo));
+      void navigate(searchReturnPath(location.state?.returnTo));
     } else if (isFromFindings) {
       // Go back to the previous page
       window.history.back();
@@ -454,7 +457,7 @@ const FileViewer = () => {
     } else {
       // Preserve the URL search params when navigating back to files
       const searchParams = new URLSearchParams(location.search);
-      navigate(`/files${searchParams.toString() ? '?' + searchParams.toString() : ''}`, {
+      void navigate(`/files${searchParams.toString() ? '?' + searchParams.toString() : ''}`, {
         state: {
           filters: location.state?.filters
         }
@@ -716,17 +719,17 @@ const FileViewer = () => {
   const handleTabChange = useCallback((tabId) => {
     setActiveTab(tabId);
     const enrichmentId = enrichmentIdFromTab(tabId);
-    if (enrichmentId) fetchEnrichmentResult(enrichmentId);
+    if (enrichmentId) void fetchEnrichmentResult(enrichmentId);
     if (['zip-explorer', 'sqlite-explorer'].includes(tabId) && !fullFileContent && !isFullFileLoading) {
-      fetchFullFile();
+      void fetchFullFile();
     }
     // Hex tab — fetch preview content (first 10MB) on activation
     if (tabId === 'hex' && !previewContent && !isPreviewLoading) {
-      fetchPreviewContent();
+      void fetchPreviewContent();
     }
     // Transform tabs — fetch content on activation
     if (transformData[tabId] && !transformData[tabId].content && !transformsLoading[tabId]) {
-      fetchTransformContent(tabId);
+      void fetchTransformContent(tabId);
     }
   }, [fullFileContent, isFullFileLoading, fetchFullFile, previewContent, isPreviewLoading, fetchPreviewContent, transformData, transformsLoading, fetchTransformContent, fetchEnrichmentResult]);
 
@@ -783,18 +786,18 @@ const FileViewer = () => {
   useEffect(() => {
     if (!fileData || !tabInitialized) return;
     if (['zip-explorer', 'sqlite-explorer'].includes(activeTab) && !fullFileContent && !isFullFileLoading) {
-      fetchFullFile();
+      void fetchFullFile();
     }
     // Hex tab — fetch preview content (first 10MB) on activation
     if (activeTab === 'hex' && !previewContent && !isPreviewLoading) {
-      fetchPreviewContent();
+      void fetchPreviewContent();
     }
     // Auto-selected transform tabs (e.g. converted_pdf)
     if (transformData[activeTab] && !transformData[activeTab].content && !transformsLoading[activeTab]) {
-      fetchTransformContent(activeTab);
+      void fetchTransformContent(activeTab);
     }
     const enrichmentId = enrichmentIdFromTab(activeTab);
-    if (enrichmentId) fetchEnrichmentResult(enrichmentId);
+    if (enrichmentId) void fetchEnrichmentResult(enrichmentId);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on tab/data changes only; keying on the loading flags would retry a failed fetch in a loop
   }, [activeTab, fileData, transformData, tabInitialized]);
 
@@ -944,7 +947,7 @@ const FileViewer = () => {
       }
     };
 
-    fetchFileData();
+    void fetchFileData();
   }, [objectId, username, setPreviewContent, setFullFileContent]);
 
   // Render transform content based on type
@@ -964,7 +967,7 @@ const FileViewer = () => {
             className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors"
             onClick={() => {
               transformFetchedRef.current[tabId] = false;
-              fetchTransformContent(tabId);
+              void fetchTransformContent(tabId);
             }}
           >
             Retry
@@ -995,7 +998,7 @@ const FileViewer = () => {
           language={getMonacoLanguage(transform.fileName)}
           onLanguageChange={setCurrentLanguage}
           isTruncated={isTruncated}
-          onShowFullContent={() => fetchFullTransformContent(tabId)}
+          onShowFullContent={() => void fetchFullTransformContent(tabId)}
           isLoadingFullContent={!!transformsLoading[tabId]}
         />
       );
@@ -1036,7 +1039,7 @@ const FileViewer = () => {
           onLanguageChange={() => { }}
           showLanguageSelect={false}
           isTruncated={isTruncated}
-          onShowFullContent={() => fetchFullTransformContent(tabId)}
+          onShowFullContent={() => void fetchFullTransformContent(tabId)}
           isLoadingFullContent={!!transformsLoading[tabId]}
         />
       );
@@ -1069,7 +1072,7 @@ const FileViewer = () => {
           <button
             onClick={() => {
               enrichmentFetchedRef.current[enrichmentKey] = false;
-              fetchEnrichmentResult(enrichmentKey);
+              void fetchEnrichmentResult(enrichmentKey);
             }}
             className="text-blue-500 hover:underline"
           >
@@ -1101,7 +1104,7 @@ const FileViewer = () => {
       return (
         <div className="p-4 text-center">
           <p className="text-red-500 mb-2">Error loading file: {fullFileError}</p>
-          <button onClick={fetchFullFile} className="text-blue-500 hover:underline">Retry</button>
+          <button onClick={() => void fetchFullFile()} className="text-blue-500 hover:underline">Retry</button>
         </div>
       );
     }
@@ -1167,7 +1170,7 @@ const FileViewer = () => {
           onLanguageChange={() => { }}
           showLanguageSelect={false}
           isTruncated={isContentTruncated}
-          onShowFullContent={handleShowFullContent}
+          onShowFullContent={() => void handleShowFullContent()}
           isLoadingFullContent={isFullFileLoading}
           statusItems={encodingSelect}
         />
@@ -1182,7 +1185,7 @@ const FileViewer = () => {
         language={currentLanguage}
         onLanguageChange={setCurrentLanguage}
         isTruncated={isContentTruncated}
-        onShowFullContent={handleShowFullContent}
+        onShowFullContent={() => void handleShowFullContent()}
         isLoadingFullContent={isFullFileLoading}
         statusItems={encodingSelect}
       />
@@ -1195,7 +1198,7 @@ const FileViewer = () => {
       return (
         <div className="p-4 text-center">
           <p className="text-red-500 mb-2">Error loading hex view: {previewError}</p>
-          <button onClick={fetchPreviewContent} className="text-blue-500 hover:underline">Retry</button>
+          <button onClick={() => void fetchPreviewContent()} className="text-blue-500 hover:underline">Retry</button>
         </div>
       );
     }
@@ -1207,7 +1210,7 @@ const FileViewer = () => {
           onLanguageChange={() => { }}
           showLanguageSelect={false}
           isTruncated={fileData?.size > MAX_VIEW_SIZE && !fullFileContent}
-          onShowFullContent={fetchFullFile}
+          onShowFullContent={() => void fetchFullFile()}
           isLoadingFullContent={isFullFileLoading}
         />
       );
@@ -1255,7 +1258,7 @@ const FileViewer = () => {
         handleBackClick();
         break;
       case 'findings':
-        navigate(`/findings?object_id=${fileData.object_id}`, { state: { fromFile: fileData.object_id } });
+        void navigate(`/findings?object_id=${fileData.object_id}`, { state: { fromFile: fileData.object_id } });
         break;
       case 'tab':
         handleTabChange(action.id);
@@ -1594,14 +1597,14 @@ const FileViewer = () => {
             <div className="flex flex-wrap items-center gap-3 py-3">
               <CardTitle className="text-gray-900 dark:text-gray-100">File Content</CardTitle>
               <button
-                onClick={handleDownload}
+                onClick={() => void handleDownload()}
                 className="flex items-center space-x-2 px-2 py-1 bg-blue-600 dark:bg-blue-500 text-white rounded-lg hover:bg-blue-700 dark:hover:bg-blue-600 transition-colors"
               >
                 <Download className="w-4 h-4" />
                 <span>Download</span>
               </button>
               <button
-                onClick={() => navigate(`/findings?object_id=${fileData.object_id}`, { state: { fromFile: fileData.object_id } })}
+                onClick={() => void navigate(`/findings?object_id=${fileData.object_id}`, { state: { fromFile: fileData.object_id } })}
                 className={`${(fileData.findingsByObjectId_aggregate?.aggregate?.count || 0) > 0
                   ? 'bg-red-600 hover:bg-red-700'
                   : 'bg-gray-600 hover:bg-gray-700'
@@ -1613,7 +1616,7 @@ const FileViewer = () => {
               {shouldShowContainerAnalysisButton() && (
                 <button
                   type="button"
-                  onClick={handleContainerAnalysis}
+                  onClick={() => void handleContainerAnalysis()}
                   disabled={containerAnalysis.state === 'running'}
                   aria-busy={containerAnalysis.state === 'running'}
                   className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
@@ -1636,7 +1639,7 @@ const FileViewer = () => {
               )}
               {shouldShowSummarizationButton() && (
                 <button
-                  onClick={handleSummarization}
+                  onClick={() => void handleSummarization()}
                   className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
                 >
                   Summarize Document Text (via LLM)
@@ -1644,7 +1647,7 @@ const FileViewer = () => {
               )}
               {shouldShowCredentialAnalysisButton() && (
                 <button
-                  onClick={handleCredentialAnalysis}
+                  onClick={() => void handleCredentialAnalysis()}
                   className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
                 >
                   Extract Credentials (via LLM)
@@ -1689,7 +1692,7 @@ const FileViewer = () => {
 
                 <div className="ml-2 border-l border-gray-200 dark:border-gray-700 pl-2 flex flex-wrap gap-2">
                   <button
-                    onClick={() => openTextInNewTab(`/api/files/${fileData?.object_id}?raw=True`).catch((e) => console.error('Could not show the raw file:', e))}
+                    onClick={() => void openTextInNewTab(`/api/files/${fileData?.object_id}?raw=True`).catch((e) => console.error('Could not show the raw file:', e))}
                     className="inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 h-9 text-sm font-medium text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
                   >
                     <Eye className="w-4 h-4 mr-2" />
@@ -1766,7 +1769,7 @@ const FileViewer = () => {
               No
             </button>
             <button
-              onClick={handleConfirmAnalysis}
+              onClick={() => void handleConfirmAnalysis()}
               className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
             >
               Yes
@@ -1817,7 +1820,7 @@ const FileViewer = () => {
               Cancel
             </button>
             <button
-              onClick={handleConfirmTranslation}
+              onClick={() => void handleConfirmTranslation()}
               className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
             >
               Translate

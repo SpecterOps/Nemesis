@@ -123,7 +123,7 @@ const CliLoginPage = () => {
           </p>
           {error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}
           <div className="flex gap-2">
-            <Button kind="primary" disabled={state === 'busy'} onClick={allow}>Allow</Button>
+            <Button kind="primary" disabled={state === 'busy'} onClick={() => void allow()}>Allow</Button>
             <Button disabled={state === 'busy'} onClick={deny}>Cancel</Button>
           </div>
         </>

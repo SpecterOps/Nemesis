@@ -45,7 +45,7 @@ const RoleEditor = ({ role, catalog, editable, onSaved }) => {
       confirmLabel: 'Delete role',
     });
     if (!sure) return;
-    action.run(async () => {
+    void action.run(async () => {
       await apiJson(`/api/roles/${role.id}`, { method: 'DELETE' });
       await onSaved();
     });
@@ -63,8 +63,8 @@ const RoleEditor = ({ role, catalog, editable, onSaved }) => {
         </p>
         {editable && (
           <div className="flex gap-2">
-            <Button size="sm" kind="primary" disabled={!changed || action.busy} onClick={save}>Save</Button>
-            <Button size="sm" kind="danger" disabled={action.busy} onClick={remove}>Delete</Button>
+            <Button size="sm" kind="primary" disabled={!changed || action.busy} onClick={() => void save()}>Save</Button>
+            <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void remove()}>Delete</Button>
           </div>
         )}
       </div>
@@ -106,7 +106,7 @@ const RolesTab = () => {
     <div className="space-y-6">
       {manage && (
         <Panel title="New role" icon={PlusCircle}>
-          <form onSubmit={create} className="space-y-3">
+          <form onSubmit={(e) => void create(e)} className="space-y-3">
             <div className="flex flex-wrap gap-3">
               <div className="flex-1 min-w-48">
                 <label htmlFor="role-name" className={labelClass}>Name</label>

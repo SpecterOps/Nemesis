@@ -46,7 +46,7 @@ const CopyButton = ({ text, label }) => {
   return (
     <button
       type="button"
-      onClick={async () => { if (await copyText(text)) setCopied(true); }}
+      onClick={() => { void copyText(text).then((ok) => { if (ok) setCopied(true); }); }}
       className="inline-flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 hover:text-blue-600 dark:hover:text-blue-400"
     >
       {copied ? <Check className="w-3.5 h-3.5 text-green-600" /> : <Copy className="w-3.5 h-3.5" />}

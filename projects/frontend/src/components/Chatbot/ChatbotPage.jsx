@@ -123,7 +123,7 @@ const ChatbotPage = () => {
   useEffect(() => {
     if (showSettings && !systemPrompt) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- async fetch; state is set after the request resolves
-      fetchSystemPrompt();
+      void fetchSystemPrompt();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only (re)load when the panel opens, not while the user edits/clears the prompt
   }, [showSettings]);
@@ -131,7 +131,7 @@ const ChatbotPage = () => {
   // Fetch spend data on mount
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- async fetch; state is set after the request resolves
-    fetchSpendData();
+    void fetchSpendData();
   }, []);
 
   // Token usage estimate; the warning shows once it passes the threshold until dismissed
@@ -265,13 +265,13 @@ const ChatbotPage = () => {
       setIsStreaming(false);
       abortControllerRef.current = null;
       // Refresh spend data after response completes
-      fetchSpendData();
+      void fetchSpendData();
     }
   };
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    sendMessage(currentMessage);
+    void sendMessage(currentMessage);
   };
 
   const handleExampleClick = (example) => {
@@ -415,7 +415,7 @@ const ChatbotPage = () => {
 
               <div className="flex space-x-2 mt-3">
                 <button
-                  onClick={saveSystemPrompt}
+                  onClick={() => void saveSystemPrompt()}
                   disabled={savingPrompt || systemPrompt === originalPrompt}
                   className="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed transition-colors"
                 >

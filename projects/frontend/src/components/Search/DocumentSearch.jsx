@@ -287,7 +287,7 @@ const DocumentSearch = () => {
       }
     };
 
-    performSearch();
+    void performSearch();
   }, [debouncedQuery, debouncedFilters]);
 
   const highlightMatchedText = (text, query) => {
@@ -432,7 +432,7 @@ const DocumentSearch = () => {
                     <h3 className="text-lg font-medium text-blue-600 dark:text-blue-400 min-w-0 break-all">
                       <button
                         type="button"
-                        onClick={() => navigate(`/files/${result.object_id}`, {
+                        onClick={() => void navigate(`/files/${result.object_id}`, {
                           state: { from: 'search', returnTo: `/search${searchParams.toString() ? `?${searchParams}` : ''}` }
                         })}
                         className="text-left cursor-pointer hover:underline"

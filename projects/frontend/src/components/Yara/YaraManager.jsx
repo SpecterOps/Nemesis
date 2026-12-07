@@ -184,7 +184,7 @@ const YaraRulesManager = () => {
       }
     };
 
-    fetchRules();
+    void fetchRules();
   }, []);
 
   // Filter and sort rules
@@ -450,7 +450,7 @@ const YaraRulesManager = () => {
               </button>
               <Tooltip content="Signal the Nemesis Yara engine to reload the modified rule set" position="bottom">
                 <button
-                  onClick={handleReload}
+                  onClick={() => void handleReload()}
                   disabled={!needsReload || isReloading}
                   className={`flex items-center space-x-2 px-4 py-2 rounded-lg transition-colors ${needsReload
                     ? 'bg-green-600 text-white hover:bg-green-700'
@@ -594,7 +594,7 @@ const YaraRulesManager = () => {
                     >
                       <td className="px-3 py-1.5">
                         <button
-                          onClick={() => toggleRuleEnabled(rule)}
+                          onClick={() => void toggleRuleEnabled(rule)}
                           className={`p-1 rounded-full ${rule.enabled
                             ? 'bg-green-100 dark:bg-green-900/20 text-green-600 dark:text-green-400'
                             : 'bg-red-100 dark:bg-red-900/20 text-red-600 dark:text-red-400'
@@ -618,7 +618,7 @@ const YaraRulesManager = () => {
                       <td className="px-3 py-1.5">
                         <Tooltip content="Edit Rule">
                           <button
-                            onClick={() => openRuleEditor(rule)}
+                            onClick={() => void openRuleEditor(rule)}
                             className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded"
                           >
                             <Edit className="w-4 h-4 text-blue-600 dark:text-blue-400" />
@@ -747,9 +747,9 @@ const YaraRulesManager = () => {
               <button
                 onClick={() => {
                   if (isNewRule) {
-                    createRule();
+                    void createRule();
                   } else {
-                    updateRule(selectedRule, editedContent);
+                    void updateRule(selectedRule, editedContent);
                   }
                 }}
                 className="flex items-center space-x-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"

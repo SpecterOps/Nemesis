@@ -49,7 +49,7 @@ const Members = ({ project, onChange }) => {
             <span>
               {m.display_name || m.username} <span className="text-gray-500 dark:text-gray-400">({m.username}, {m.role ?? 'no role'}{m.kind === 'service' ? ', service account' : ''})</span>
             </span>
-            <Button size="sm" kind="danger" disabled={action.busy} onClick={() => change('DELETE', m.id)}>Remove</Button>
+            <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void change('DELETE', m.id)}>Remove</Button>
           </li>
         ))}
       </ul>
@@ -60,7 +60,7 @@ const Members = ({ project, onChange }) => {
             <option key={p.id} value={p.id}>{p.display_name || p.username} ({p.username})</option>
           ))}
         </select>
-        <Button size="sm" kind="primary" disabled={!adding || action.busy} onClick={() => change('PUT', adding)}>Add</Button>
+        <Button size="sm" kind="primary" disabled={!adding || action.busy} onClick={() => void change('PUT', adding)}>Add</Button>
       </div>
     </div>
   );
@@ -107,7 +107,7 @@ const ProjectsTab = () => {
       confirmLabel: 'Delete project',
     });
     if (!sure) return;
-    action.run(async () => {
+    void action.run(async () => {
       await apiJson(projectPath(project), { method: 'DELETE' });
       if (open === project) setOpen(null);
       await reload();
@@ -119,7 +119,7 @@ const ProjectsTab = () => {
       {confirm.dialog}
       {manage && (
         <Panel title="New project" icon={FolderPlus}>
-          <form onSubmit={create} className="flex flex-wrap items-end gap-3">
+          <form onSubmit={(e) => void create(e)} className="flex flex-wrap items-end gap-3">
             <div className="flex-1 min-w-48">
               <label htmlFor="project-name" className={labelClass}>Name</label>
               <input id="project-name" value={name} onChange={(e) => setName(e.target.value)} className={inputClass} placeholder="ASSESS-123" required maxLength={255} />
@@ -156,10 +156,10 @@ const ProjectsTab = () => {
                 {manage && (
                   <div className="flex gap-2">
                     <Button size="sm" onClick={() => setOpen(open === p.name ? null : p.name)} aria-expanded={open === p.name}>Members</Button>
-                    <Button size="sm" disabled={action.busy} onClick={() => update(p.name, { archived: !p.archived })}>
+                    <Button size="sm" disabled={action.busy} onClick={() => void update(p.name, { archived: !p.archived })}>
                       {p.archived ? 'Reopen' : 'Archive'}
                     </Button>
-                    <Button size="sm" kind="danger" disabled={action.busy} onClick={() => remove(p.name)}>Delete</Button>
+                    <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void remove(p.name)}>Delete</Button>
                   </div>
                 )}
               </div>

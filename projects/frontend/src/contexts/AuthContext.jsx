@@ -44,7 +44,7 @@ export const AuthProvider = ({ children }) => {
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+    void (async () => {
       try {
         const loaded = await apiJson('/api/auth/config');
         if (!cancelled) setConfig(loaded);
@@ -74,7 +74,7 @@ export const AuthProvider = ({ children }) => {
     })();
     // A new session (here or in another tab), or its end
     const stop = onSessionChange(() => {
-      if (!cancelled) loadUser();
+      if (!cancelled) void loadUser();
     });
     return () => {
       cancelled = true;

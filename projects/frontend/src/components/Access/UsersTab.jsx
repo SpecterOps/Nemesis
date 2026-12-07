@@ -26,7 +26,7 @@ const ServiceAccountTokens = ({ account }) => {
     if (!projectsLoaded) return undefined;
     let cancelled = false;
     const listMembers = (name) => apiJson(`/api/projects/${encodeURIComponent(name)}/members`);
-    (async () => {
+    void (async () => {
       let found = projects;
       if (canListMembers || account.permissions.includes('projects:AccessAll')) {
         try {
@@ -80,7 +80,7 @@ const UsersTab = () => {
 
   const resetPassword = (u) => {
     const password = window.prompt(`New password for ${u.username} (at least 12 characters). Their sessions are ended.`);
-    if (password) update(u.id, { password });
+    if (password) void update(u.id, { password });
   };
 
   const remove = async (u) => {
@@ -90,7 +90,7 @@ const UsersTab = () => {
       confirmLabel: 'Delete account',
     });
     if (!sure) return;
-    action.run(async () => {
+    void action.run(async () => {
       await apiJson(`/api/users/${u.id}`, { method: 'DELETE' });
       await users.reload();
     });
@@ -100,7 +100,7 @@ const UsersTab = () => {
     <div className="space-y-6">
       {confirm.dialog}
       <Panel title="New account" icon={UserPlus}>
-        <form onSubmit={create} className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+        <form onSubmit={(e) => void create(e)} className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
           <div>
             <label htmlFor="user-kind" className={labelClass}>Kind</label>
             <select id="user-kind" value={form.kind} onChange={set('kind')} className={inputClass}>
@@ -169,7 +169,7 @@ const UsersTab = () => {
                         aria-label={`Role of ${u.username}`}
                         value={u.role ?? ''}
                         disabled={self || action.busy}
-                        onChange={(e) => update(u.id, { role: e.target.value || null })}
+                        onChange={(e) => void update(u.id, { role: e.target.value || null })}
                         className={inputClass}
                       >
                         <option value="">No role</option>
@@ -187,10 +187,10 @@ const UsersTab = () => {
                       {u.kind === 'user' && !self && <Button size="sm" disabled={action.busy} onClick={() => resetPassword(u)}>Set password</Button>}
                       {!self && (
                         <>
-                          <Button size="sm" disabled={action.busy} onClick={() => update(u.id, { disabled: !u.disabled })}>
+                          <Button size="sm" disabled={action.busy} onClick={() => void update(u.id, { disabled: !u.disabled })}>
                             {u.disabled ? 'Enable' : 'Disable'}
                           </Button>
-                          <Button size="sm" kind="danger" disabled={action.busy} onClick={() => remove(u)}>Delete</Button>
+                          <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void remove(u)}>Delete</Button>
                         </>
                       )}
                     </td>

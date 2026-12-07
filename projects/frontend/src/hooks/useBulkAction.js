@@ -56,7 +56,7 @@ export const useBulkAction = () => {
     if (!b) return false;
     if (b.phase === 'confirm') {
       e.preventDefault();
-      if (e.key === 'Enter') confirm();
+      if (e.key === 'Enter') void confirm();
       else if (e.key === 'Escape') cancel();
       return true;
     }

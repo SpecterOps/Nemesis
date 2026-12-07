@@ -30,7 +30,7 @@ const AboutSection = () => {
       }
     };
 
-    fetchVersionInfo();
+    void fetchVersionInfo();
   }, []);
 
   return (

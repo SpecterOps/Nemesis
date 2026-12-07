@@ -300,7 +300,7 @@ const FindingsList = () => {
 
   const closeModal = useCallback(() => {
     if (location.state?.findingModal) {
-      navigate(-1);
+      void navigate(-1);
     } else {
       updateParams((p) => p.delete('modal'));
     }
@@ -407,7 +407,7 @@ const FindingsList = () => {
       // ← with no dialog open: back to the file viewer this list was opened from
       if (e.key === 'ArrowLeft' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && fromFileRef.current) {
         e.preventDefault();
-        navigate(`/files/${fromFileRef.current}`);
+        void navigate(`/files/${fromFileRef.current}`);
         return;
       }
       switch (e.key) {

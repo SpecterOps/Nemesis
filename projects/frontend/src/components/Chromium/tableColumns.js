@@ -22,7 +22,7 @@ export const SOURCE_COLUMNS = [
 /** A boolean as the CSV exports have always written it. @param {unknown} value */
 export const csvBool = (value) => (value ? 'true' : 'false');
 
-/** A timestamp as a quoted ISO string (empty when NULL). @param {unknown} value */
+/** A timestamp as a quoted ISO string (empty when NULL). @param {import('./hasuraTableQuery').HasuraScalar} value */
 export const csvTimestamp = (value) => (value ? `"${new Date(String(value)).toISOString()}"` : '""');
 
 /** `<prefix>_<YYYY-MM-DD>.csv`, dated when the export runs. @param {string} prefix */

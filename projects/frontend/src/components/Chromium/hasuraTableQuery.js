@@ -13,6 +13,7 @@ import { escapeLike } from '../../utils/likePattern.js';
 import { parseFilter } from '../FileViewer/tableModel.js';
 
 /** @typedef {'text' | 'int' | 'bool' | 'timestamp' | 'uuid' | 'bytea'} ColumnType */
+/** A value of one of those columns as Hasura's JSON holds it. @typedef {string | number | boolean | null | undefined} HasuraScalar */
 /**
  * @typedef {{field: string, label: string, type?: ColumnType, urlParam?: string}} QueryColumn
  * Column of a server-paged table; `urlParam` names its filter in the page URL (default: the field).
@@ -32,7 +33,7 @@ const pad2 = (n) => String(n).padStart(2, '0');
 
 /**
  * A timestamp as the tables show it: "YYYY-MM-DD HH:MM:SS" in UTC (sub-seconds dropped).
- * @param {unknown} value ISO string from Hasura
+ * @param {HasuraScalar} value ISO string from Hasura
  * @returns {string | null}
  */
 export const formatTimestamp = (value) => {
@@ -45,7 +46,7 @@ export const formatTimestamp = (value) => {
     + `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}`;
 };
 
-/** Hasura's bytea text ("\\x0a1b...") as lower-case hex. @param {unknown} value */
+/** Hasura's bytea text ("\\x0a1b...") as lower-case hex. @param {HasuraScalar} value */
 export const formatBytea = (value) => {
   if (value === null || value === undefined) return null;
   const s = String(value);
@@ -55,8 +56,8 @@ export const formatBytea = (value) => {
 /**
  * The value a cell holds (what it shows, copies and is filtered on) for a raw Hasura value.
  * @param {QueryColumn} column
- * @param {unknown} raw
- * @returns {unknown}
+ * @param {HasuraScalar} raw
+ * @returns {HasuraScalar}
  */
 export const cellValue = (column, raw) => {
   switch (column.type) {
@@ -334,7 +335,7 @@ export const andWhere = (where, extra) => {
  * Distinct raw values grouped by the cell they show as (e.g. NULL and false both show as No; timestamps that
  * differ below a second show the same), dropping empty cells.
  * @param {QueryColumn} column
- * @param {unknown[]} rawValues
+ * @param {HasuraScalar[]} rawValues
  * @returns {string[]} distinct displayed values
  */
 export const displayedValues = (column, rawValues) => {

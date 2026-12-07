@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { inspect } from 'node:util';
 import {
   DEFAULT_EXPIRATION_DAYS,
   MAX_EXPIRATION_DAYS,
@@ -26,7 +27,7 @@ test('parseExpirationDays accepts whole day counts in range', () => {
 test('parseExpirationDays rejects empty, NaN, zero, negative, fractional and huge values', () => {
   for (const bad of ['', '   ', 'abc', '0', '-5', '1.5', '1e3', '12abc', String(MAX_EXPIRATION_DAYS + 1),
     '999999999999', undefined, null, NaN, Infinity, -1, 2.5, {}, []]) {
-    assert.equal(parseExpirationDays(bad), null, `expected ${String(bad)} to be rejected`);
+    assert.equal(parseExpirationDays(bad), null, `expected ${inspect(bad)} to be rejected`);
   }
 });
 
@@ -38,7 +39,7 @@ test('parseExpirationDate accepts future dates, including datetime-local values'
 test('parseExpirationDate rejects cleared, invalid and past dates', () => {
   for (const bad of ['', '  ', 'not a date', '2026-13-45T99:99', '2020-01-01T00:00', '2026-06-01T12:00:00Z',
     undefined, null, 12345]) {
-    assert.equal(parseExpirationDate(bad, NOW), null, `expected ${String(bad)} to be rejected`);
+    assert.equal(parseExpirationDate(bad, NOW), null, `expected ${inspect(bad)} to be rejected`);
   }
 });
 

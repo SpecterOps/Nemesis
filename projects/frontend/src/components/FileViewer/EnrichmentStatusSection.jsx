@@ -54,7 +54,7 @@ const EnrichmentStatusSection = ({ objectId }) => {
     };
 
     if (objectId) {
-      fetchWorkflowData();
+      void fetchWorkflowData();
     }
   }, [objectId]);
 

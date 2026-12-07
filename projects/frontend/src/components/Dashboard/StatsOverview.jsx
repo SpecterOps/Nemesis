@@ -184,10 +184,10 @@ const usePolling = (fn, intervalMs, enabled = true) => {
         inFlight = false;
       }
     };
-    tick();
-    const intervalId = setInterval(tick, intervalMs);
+    void tick();
+    const intervalId = setInterval(() => void tick(), intervalMs);
     const handleVisibilityChange = () => {
-      if (!document.hidden) tick();
+      if (!document.hidden) void tick();
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
@@ -685,7 +685,7 @@ const StatsOverview = () => {
                     <XAxis dataKey="date" tick={{ fontSize: 10 }} stroke="#6B7280" />
                     <YAxis tick={{ fontSize: 10 }} stroke="#6B7280" />
                     <RechartsTooltip
-                      formatter={(value) => [`${value} files`, 'Count']}
+                      formatter={(value) => [`${String(value)} files`, 'Count']}
                       labelFormatter={(label) => `Date: ${label}`}
                     />
                     <Line type="monotone" dataKey="count" stroke="#3B82F6" strokeWidth={2} dot={{ r: 3 }} />

@@ -68,11 +68,11 @@ const StorageWarningBanner = () => {
           setModel({ kind: 'unavailable' });
         }
       } finally {
-        if (mounted) timeoutId = window.setTimeout(poll, POLL_INTERVAL_MS);
+        if (mounted) timeoutId = window.setTimeout(() => void poll(), POLL_INTERVAL_MS);
       }
     };
 
-    poll();
+    void poll();
     return () => {
       mounted = false;
       window.clearTimeout(timeoutId);

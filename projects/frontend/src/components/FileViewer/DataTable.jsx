@@ -497,7 +497,10 @@ const DataTable = ({
   }, [copied]);
 
   const select = useCallback((rowId, c) => { setActive({ rowId, c }); setCopied(false); }, []);
-  const copy = useCallback(async (value) => { if (await copyText(cellCopyText(value))) setCopied(true); }, []);
+  // copyText reports failure as false, never rejects
+  const copy = useCallback((value) => {
+    void copyText(cellCopyText(value)).then((ok) => { if (ok) setCopied(true); });
+  }, []);
 
   const setColumnFilter = (colIndex, value) => {
     const id = String(colIndex);

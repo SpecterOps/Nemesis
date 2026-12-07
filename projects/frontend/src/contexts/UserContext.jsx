@@ -46,14 +46,14 @@ export const UserProvider = ({ children }) => {
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- data fetch for the signed-in user
-    reloadProjects();
+    void reloadProjects();
   }, [reloadProjects, user?.id]);
 
   // A project can be deleted, or the user removed from it, while they work in it: look again when they come back
   // to the tab and every few minutes, so the pages stop showing it and ask them to choose another
   useEffect(() => {
     const onVisible = () => {
-      if (document.visibilityState === 'visible') reloadProjects();
+      if (document.visibilityState === 'visible') void reloadProjects();
     };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);

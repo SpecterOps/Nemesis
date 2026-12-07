@@ -21,7 +21,7 @@ const DEFAULT_PAGE_SIZE = 250;
  */
 /** @typedef {import('./hasuraTableQuery').TableQuery} TableQuery */
 
-/** @param {{value: unknown}} props */
+/** @param {{value: import('./hasuraTableQuery').HasuraScalar}} props */
 const YesNoBadge = ({ value }) => (
   <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
     value === 'Yes'
@@ -135,7 +135,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
   const exportButton = csv ? (
     <button
       type="button"
-      onClick={() => exportRef.current()}
+      onClick={() => void exportRef.current()}
       disabled={isExporting || isLoading || totalCount === 0}
       className={renderActions
         ? 'flex items-center space-x-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white text-sm font-medium rounded-lg transition-colors disabled:cursor-not-allowed'

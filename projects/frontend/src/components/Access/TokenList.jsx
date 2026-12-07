@@ -46,7 +46,7 @@ const TokenList = ({ path, projects }) => {
       confirmLabel: 'Revoke token',
     });
     if (!sure) return;
-    action.run(async () => {
+    void action.run(async () => {
       await apiJson(`${path}/${token.id}`, { method: 'DELETE' });
       await tokens.reload();
     });
@@ -70,7 +70,7 @@ const TokenList = ({ path, projects }) => {
         </div>
       )}
 
-      <form onSubmit={create} className="flex flex-wrap items-end gap-3">
+      <form onSubmit={(e) => void create(e)} className="flex flex-wrap items-end gap-3">
         <div className="flex-1 min-w-40">
           <label htmlFor={`token-name-${path}`} className={labelClass}>Name</label>
           <input id={`token-name-${path}`} value={name} onChange={(e) => setName(e.target.value)} className={inputClass} placeholder="What will use it" required maxLength={255} />
@@ -119,7 +119,7 @@ const TokenList = ({ path, projects }) => {
                   <td className={cellClass}>{t.expires_at ? formatDate(t.expires_at) : 'Never'}</td>
                   <td className={cellClass}>{formatDate(t.last_used_at)}</td>
                   <td className={`${cellClass} text-right`}>
-                    {!t.revoked_at && <Button size="sm" kind="danger" disabled={action.busy} onClick={() => revoke(t)}>Revoke</Button>}
+                    {!t.revoked_at && <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void revoke(t)}>Revoke</Button>}
                   </td>
                 </tr>
               ))}

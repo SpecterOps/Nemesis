@@ -48,7 +48,7 @@ const ConnectorsTab = () => {
       confirmLabel: 'Delete connector',
     });
     if (!sure) return;
-    change(connector, 'DELETE');
+    void change(connector, 'DELETE');
   };
 
   return (
@@ -90,10 +90,10 @@ const ConnectorsTab = () => {
                   <td className={cellClass}>{c.kind === 'mcp_oauth' ? 'Approving access (OAuth)' : 'Pasting a token'}</td>
                   <td className={cellClass}>{c.enabled ? 'On' : 'Off'}</td>
                   <td className={`${cellClass} text-right whitespace-nowrap space-x-2`}>
-                    <Button size="sm" disabled={action.busy} onClick={() => change(c, 'PATCH', { enabled: !c.enabled })}>
+                    <Button size="sm" disabled={action.busy} onClick={() => void change(c, 'PATCH', { enabled: !c.enabled })}>
                       {c.enabled ? 'Switch off' : 'Switch on'}
                     </Button>
-                    <Button size="sm" kind="danger" disabled={action.busy} onClick={() => remove(c)}>Delete</Button>
+                    <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void remove(c)}>Delete</Button>
                   </td>
                 </tr>
               ))}
@@ -103,7 +103,7 @@ const ConnectorsTab = () => {
       </Panel>
 
       <Panel title="Add a connector" icon={PlusCircle}>
-        <form onSubmit={create} className="grid gap-3 md:grid-cols-2">
+        <form onSubmit={(e) => void create(e)} className="grid gap-3 md:grid-cols-2">
           <div>
             <label htmlFor="connector-name" className={labelClass}>Name (lowercase letters, digits, - and _)</label>
             <input id="connector-name" value={form.name} onChange={set('name')} className={inputClass} required maxLength={64} pattern="[a-z0-9][a-z0-9_\-]*" />

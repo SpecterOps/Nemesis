@@ -42,7 +42,7 @@ const OperationsPage = () => {
     if (!next || !allowed || !automatic) return undefined;
     let cancelled = false;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- state is set only once the request has answered
-    open(() => cancelled);
+    void open(() => cancelled);
     return () => {
       cancelled = true;
     };
@@ -78,7 +78,7 @@ const OperationsPage = () => {
           onClick={() => {
             setOpening(true);
             setError('');
-            open(() => false);
+            void open(() => false);
           }}
           className="px-3 py-1.5 text-sm rounded-md bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white"
         >

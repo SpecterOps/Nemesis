@@ -15,7 +15,7 @@ const CliLogins = () => {
       confirmLabel: 'Sign out',
     });
     if (!sure) return;
-    action.run(async () => {
+    void action.run(async () => {
       await apiJson(`/api/auth/cli/logins/${login.id}`, { method: 'DELETE' });
       await logins.reload();
     });
@@ -51,7 +51,7 @@ const CliLogins = () => {
                   <td className={cellClass}>{formatDate(l.last_used_at)}</td>
                   <td className={cellClass}>{formatDate(l.expires_at)}</td>
                   <td className={`${cellClass} text-right`}>
-                    <Button size="sm" kind="danger" disabled={action.busy} onClick={() => revoke(l)}>Sign out</Button>
+                    <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void revoke(l)}>Sign out</Button>
                   </td>
                 </tr>
               ))}

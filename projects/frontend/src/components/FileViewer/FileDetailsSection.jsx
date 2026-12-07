@@ -76,7 +76,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
     };
 
     if (fileData?.object_id) {
-      fetchInitialData();
+      void fetchInitialData();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload only when the viewed file changes; the fetchers read the current fileData
   }, [fileData?.object_id]);
@@ -494,7 +494,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                     <td className="py-0.5 pr-4 text-gray-500 dark:text-gray-400 whitespace-nowrap w-40">Originating File</td>
                     <td className="py-0.5 font-mono text-sm">
                       <button
-                        onClick={() => navigate(`/files/${fileData.originating_object_id}`)}
+                        onClick={() => void navigate(`/files/${fileData.originating_object_id}`)}
                         className="text-blue-600 dark:text-blue-400 hover:underline"
                       >
                         {fileData.originating_object_id}
@@ -507,7 +507,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                     <td className="py-0.5 pr-4 text-gray-500 dark:text-gray-400 whitespace-nowrap w-40">Originating Container</td>
                     <td className="py-0.5 font-mono text-sm">
                       <button
-                        onClick={() => navigate(`/containers?container_id=${fileData.originating_container_id}`)}
+                        onClick={() => void navigate(`/containers?container_id=${fileData.originating_container_id}`)}
                         className="text-blue-600 dark:text-blue-400 hover:underline"
                       >
                         {fileData.originating_container_id}
@@ -546,7 +546,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                           onChange={(e) => setNewTagInput(e.target.value)}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
-                              handleAddTag(newTagInput);
+                              void handleAddTag(newTagInput);
                             }
                           }}
                           placeholder="Type to create or filter tags..."
@@ -557,7 +557,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                         <div className="max-h-48 overflow-y-auto">
                           {newTagInput && !availableTags.includes(newTagInput) && (
                             <button
-                              onClick={() => handleAddTag(newTagInput)}
+                              onClick={() => void handleAddTag(newTagInput)}
                               className="w-full text-left p-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-700 rounded flex items-center text-blue-600 dark:text-blue-400"
                             >
                               <Plus className="w-3 h-3 mr-2" />
@@ -572,7 +572,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                             .map(tag => (
                               <button
                                 key={tag}
-                                onClick={() => handleAddTag(tag)}
+                                onClick={() => void handleAddTag(tag)}
                                 className="w-full text-left p-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-700 rounded text-gray-900 dark:text-white"
                               >
                                 {tag}
@@ -613,7 +613,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                       >
                         <span>{tag}</span>
                         <button
-                          onClick={() => handleRemoveTag(tag)}
+                          onClick={() => void handleRemoveTag(tag)}
                           className={`ml-1 ${colorClass.hover}`}
                         >
                           <X className="w-3 h-3" />
@@ -711,7 +711,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
 
                 <button
                   className="w-full py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors font-medium"
-                  onClick={handleFeedback}
+                  onClick={() => void handleFeedback()}
                 >
                   Submit Feedback
                 </button>

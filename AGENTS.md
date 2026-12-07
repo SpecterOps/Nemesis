@@ -79,7 +79,7 @@ TOML files are formatted and linted with [tombi](https://github.com/tombi-toml/t
 
 [prek](https://prek.j178.dev) runs the hooks in `prek.toml`. `tools/install_dev_env.sh` installs them; otherwise run `uvx prek install` once per clone (it installs both stages).
 - **pre-commit**, on the staged files: ruff, tombi, ESLint for `projects/frontend` (needs `npm ci` there), file hygiene (whitespace, final newlines, JSON/YAML/TOML syntax, private keys, large files) and the version check.
-- **pre-push**, for the projects the push changes: the frontend's `tsc` type check and `ty` for each changed Python project.
+- **pre-push**, for the projects the push changes: the frontend's `tsc` type check and typed ESLint run (`npm run lint:types`: unhandled promises), and `ty` for each changed Python project.
 
 Warnings fail like errors: ESLint runs with `--max-warnings=0` and each project's ty config sets `error-on-warning`, so fix them rather than commit or push past them. `uvx prek run --all-files` runs the pre-commit hooks over the repo, as CI does (`.github/workflows/prek.yml`, which also runs ty and leaves ESLint and tsc to `frontend-lint.yml`); add `--hook-stage pre-push` for the type checks. Keep its ruff and tombi revs in step with `tools/lint.sh`.
 

@@ -116,10 +116,10 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
         return () => clearTimeout(timer);
     }, [activeTab]);
 
-    // Additional hook to force layout when viewing a new file
+    // Force layout again, a few times, while a newly loaded file's content settles
     useEffect(() => {
         if (!activeTab || !fileContents[activeTab]) return undefined;
-        const timers = [50, 150, 300, 500].map(delay =>
+        const timers = [50, 100, 150, 250, 300, 400, 500].map(delay =>
             setTimeout(() => {
                 window.dispatchEvent(new Event('resize'));
             }, delay)
@@ -127,18 +127,6 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
 
         return () => timers.forEach(timer => clearTimeout(timer));
     }, [activeTab, fileContents]);
-
-    // Additional hook that triggers when fileContents is updated for any path
-    useEffect(() => {
-        if (!activeTab || !fileContents[activeTab]) return undefined;
-        const timers = [100, 250, 400].map(delay =>
-            setTimeout(() => {
-                window.dispatchEvent(new Event('resize'));
-            }, delay)
-        );
-
-        return () => timers.forEach(timer => clearTimeout(timer));
-    }, [fileContents, activeTab]);
 
     // Load and process the ZIP file
     useEffect(() => {
@@ -165,7 +153,7 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
             }
         };
 
-        loadZipContents();
+        void loadZipContents();
     }, [fileBuffer]);
 
     // Make sure Monaco editor relayouts after the active file changes. (This used to also
@@ -339,7 +327,7 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
             );
         } else {
             return (
-                <button type="button" key={node.path} className={`flex w-full text-left items-center cursor-pointer py-1 hover:bg-gray-100 dark:hover:bg-gray-700 pl-2 ${activeTab === node.path ? 'bg-blue-100 dark:bg-blue-900/50' : searchLower && node.name.toLowerCase().includes(searchLower) ? 'bg-yellow-100 dark:bg-yellow-900/30' : ''}`} style={{ paddingLeft: `${level * 12 + 8}px` }} onClick={() => openFile(node)}>
+                <button type="button" key={node.path} className={`flex w-full text-left items-center cursor-pointer py-1 hover:bg-gray-100 dark:hover:bg-gray-700 pl-2 ${activeTab === node.path ? 'bg-blue-100 dark:bg-blue-900/50' : searchLower && node.name.toLowerCase().includes(searchLower) ? 'bg-yellow-100 dark:bg-yellow-900/30' : ''}`} style={{ paddingLeft: `${level * 12 + 8}px` }} onClick={() => void openFile(node)}>
                     <FileText className="w-4 h-4 text-gray-500 dark:text-gray-400 mr-2" />
                     <span className="text-sm truncate text-gray-900 dark:text-gray-200">{node.name}</span>
                     <span className="text-xs text-gray-500 dark:text-gray-400 ml-2">{formatFileSize(node.size)}</span>
@@ -466,7 +454,7 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
                                                     onLanguageChange={() => { }}
                                                     showLanguageSelect={false}
                                                     isTruncated={!!truncatedFiles[file.path]}
-                                                    onShowFullContent={truncatedFiles[file.path]?.canLoadFull ? () => loadFullFile(file) : null}
+                                                    onShowFullContent={truncatedFiles[file.path]?.canLoadFull ? () => void loadFullFile(file) : null}
                                                     isLoadingFullContent={loadingFull === file.path}
                                                     key={`${file.path}-${file.path in fileContents}`}
                                                 />

@@ -299,7 +299,7 @@ const FileList = () => {
   const openFile = useCallback((file) => {
     // Keep the filters/sort/page in the URL so returning from the file viewer restores them
     const currentSearch = window.location.search;
-    navigate(`/files/${file.object_id}${currentSearch}`);
+    void navigate(`/files/${file.object_id}${currentSearch}`);
   }, [navigate]);
 
   // Serialize writes so repeated presses land in order
@@ -400,7 +400,7 @@ const FileList = () => {
         console.error('Failed to fetch available tags:', err);
       }
     };
-    fetchAvailableTags();
+    void fetchAvailableTags();
   }, []);
 
   useEffect(() => {

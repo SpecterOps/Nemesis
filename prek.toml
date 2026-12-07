@@ -1,6 +1,6 @@
 # Git hooks run by prek (https://prek.j178.dev): `prek install` once per clone installs both stages.
 # - pre-commit: formatters, linters and file checks on the staged files (ESLint needs `npm ci` in projects/frontend)
-# - pre-push: the slower whole-project type checks, tsc and ty, for the projects the push changes
+# - pre-push: the slower whole-project type checks, tsc, typed ESLint and ty, for the projects the push changes
 # `prek run --all-files` runs the pre-commit hooks over the repo (CI does, in .github/workflows/prek.yml, leaving ESLint
 # to frontend-lint.yml); add `--hook-stage pre-push` for the type checks. Ruff and tombi versions match tools/lint.sh.
 
@@ -119,6 +119,15 @@ files = '^projects/frontend/.*\.(js|jsx|mjs|cjs)$'
 id = "tsc"
 name = "tsc (frontend)"
 entry = "tools/hooks/tsc.sh"
+language = "system"
+pass_filenames = false
+files = '^projects/frontend/(.*\.(js|jsx|ts|tsx|mjs|cjs)|tsconfig.*\.json|package(-lock)?\.json)$'
+stages = ["pre-push"]
+
+[[repos.hooks]]
+id = "eslint-types"
+name = "eslint typed rules (frontend)"
+entry = "tools/hooks/eslint-types.sh"
 language = "system"
 pass_filenames = false
 files = '^projects/frontend/(.*\.(js|jsx|ts|tsx|mjs|cjs)|tsconfig.*\.json|package(-lock)?\.json)$'

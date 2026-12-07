@@ -152,7 +152,7 @@ const AgentsSection = () => {
       }
     };
 
-    fetchAgents();
+    void fetchAgents();
   }, []);
 
   // Fetch spend data on component mount
@@ -186,7 +186,7 @@ const AgentsSection = () => {
       }
     };
 
-    fetchSpendData();
+    void fetchSpendData();
   }, [canReadSystem]);
 
   // Agent-related handlers

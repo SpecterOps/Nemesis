@@ -39,7 +39,7 @@ const ReportingPage = () => {
         setLoading(false);
       }
     };
-    fetchData();
+    void fetchData();
   }, []);
 
   const handleSort = (field) => {
@@ -107,7 +107,7 @@ const ReportingPage = () => {
           </p>
         </div>
         <button
-          onClick={() => navigate('/reporting/system')}
+          onClick={() => void navigate('/reporting/system')}
           className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg flex items-center space-x-2 transition-colors"
         >
           <BarChart2 className="w-5 h-5" />
@@ -261,7 +261,7 @@ const ReportingPage = () => {
                   </td>
                   <td className="px-4 py-3 text-sm">
                     <button
-                      onClick={() => navigate(`/reporting/source/${encodeURIComponent(source.source)}`)}
+                      onClick={() => void navigate(`/reporting/source/${encodeURIComponent(source.source)}`)}
                       className="text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 flex items-center space-x-1"
                     >
                       <span>View Report</span>

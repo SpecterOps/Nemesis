@@ -69,7 +69,7 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
     const changes = { url: draft.url.trim().replace(/\/+$/, ''), priority: Number(draft.priority), auth_type: draft.auth_type };
     if (draft.auth_type === 'none') changes.auth_secret = null;
     else if (draft.secret) changes.auth_secret = draft.secret;
-    save(changes);
+    void save(changes);
   };
 
   const handleDelete = () =>
@@ -87,7 +87,7 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
               type="checkbox"
               checked={store.enabled}
               disabled={busy}
-              onChange={() => save({ enabled: !store.enabled })}
+              onChange={() => void save({ enabled: !store.enabled })}
               aria-label={`Enable ${store.name}`}
             />
             {store.name}
@@ -101,7 +101,7 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
         {confirmDelete ? (
           <span className="flex items-center gap-2 text-sm">
             Delete {store.name}?
-            <button type="button" onClick={handleDelete} disabled={busy} className="text-red-600 dark:text-red-400 font-medium">
+            <button type="button" onClick={() => void handleDelete()} disabled={busy} className="text-red-600 dark:text-red-400 font-medium">
               Delete
             </button>
             <button type="button" onClick={() => setConfirmDelete(false)} className="text-gray-600 dark:text-gray-400">
@@ -284,7 +284,7 @@ const SymbolStoresEditor = () => {
           </label>
           <button
             type="button"
-            onClick={handleAdd}
+            onClick={() => void handleAdd()}
             disabled={adding}
             className="inline-flex items-center gap-1 text-sm px-3 py-1 rounded bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white"
           >

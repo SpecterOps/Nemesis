@@ -51,7 +51,7 @@ export const CopyButton = ({ text, size = 'sm', label = 'Copy' }) => {
   const tint =
     outcome === 'copied' ? 'text-green-600 dark:text-green-400' : outcome === 'failed' ? 'text-red-600 dark:text-red-400' : '';
   return (
-    <Button size={size} onClick={async () => setOutcome((await copyText(text)) ? 'copied' : 'failed')}>
+    <Button size={size} onClick={() => void copyText(text).then((ok) => setOutcome(ok ? 'copied' : 'failed'))}>
       <Icon className={`w-4 h-4 ${tint}`} aria-hidden="true" />
       <span aria-live="polite">{outcome === 'copied' ? 'Copied' : outcome === 'failed' ? 'Copy failed' : label}</span>
     </Button>
@@ -140,7 +140,7 @@ export function useRows(path) {
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- data fetch on mount
-    reload();
+    void reload();
   }, [reload]);
 
   return { rows, loading, error, reload };

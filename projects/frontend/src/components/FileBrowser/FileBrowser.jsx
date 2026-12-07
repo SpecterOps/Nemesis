@@ -377,7 +377,7 @@ const FileBrowser = () => {
   // Effects and handlers
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- data fetch on source deselect; sets loading state before the request
-    if (!selectedSource) fetchSources();
+    if (!selectedSource) void fetchSources();
   }, [selectedSource, fetchSources]);
 
   const currentCursor = cursorStack[cursorStack.length - 1];
@@ -385,9 +385,9 @@ const FileBrowser = () => {
     if (!selectedSource) return;
     if (showCollectionList) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- data fetch keyed on view/paging state; sets loading state before the request
-      fetchCollectionPaths(selectedProject, selectedSource, collectionOffset, debouncedSearch);
+      void fetchCollectionPaths(selectedProject, selectedSource, collectionOffset, debouncedSearch);
     } else {
-      fetchPathContents(selectedProject, selectedSource, currentPath, currentCursor, debouncedSearch);
+      void fetchPathContents(selectedProject, selectedSource, currentPath, currentCursor, debouncedSearch);
     }
   }, [selectedProject, selectedSource, currentPath, showCollectionList, debouncedSearch, currentCursor, collectionOffset, fetchPathContents, fetchCollectionPaths]);
 

@@ -286,7 +286,7 @@ const DpapiSubmitCredential = () => {
         </div>
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="space-y-6">
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-6">
           {/* Credential Type Dropdown */}
           <div>
             <label htmlFor="credential-type" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">

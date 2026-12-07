@@ -69,7 +69,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
             }
         };
 
-        loadSqlJs();
+        void loadSqlJs();
     }, []);
 
     // Extract file header to help diagnose file issues

@@ -720,7 +720,7 @@ const Containers = () => {
     if (scrollPercentage > 0.8) {
       const nextPage = page + 1;
       setPage(nextPage);
-      fetchContainers(nextPage, false);
+      void fetchContainers(nextPage, false);
     }
   }, [isLoading, hasMore, page, fetchContainers]);
 
@@ -728,10 +728,10 @@ const Containers = () => {
   // (page is reset to 0 by every handler that changes filters/sort, which is what re-creates fetchContainers)
   useEffect(() => {
     pageRef.current = 0;
-    fetchContainers(0, true);
+    void fetchContainers(0, true);
 
     const intervalId = setInterval(() => {
-      if (!document.hidden) fetchContainers(0, false, true);
+      if (!document.hidden) void fetchContainers(0, false, true);
     }, POLL_INTERVAL);
 
     return () => clearInterval(intervalId);
@@ -749,7 +749,7 @@ const Containers = () => {
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (!document.hidden) {
-        fetchContainers(0, false, true);
+        void fetchContainers(0, false, true);
       }
     };
 

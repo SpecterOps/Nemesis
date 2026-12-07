@@ -4,7 +4,7 @@ export const useFileNavigation = () => {
   const navigate = useNavigate();
 
   return (finding) => {
-    navigate(`/files/${finding.object_id}`, {
+    void navigate(`/files/${finding.object_id}`, {
       state: {
         from: 'findings',
       }

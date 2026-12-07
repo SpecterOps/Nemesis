@@ -64,7 +64,7 @@ const DecompileDialog = ({ open, onClose, fileName, format, decompilers, initial
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next && !submitting) onClose(); }}>
-      <form onSubmit={submit} aria-labelledby="decompile-dialog-title" className="space-y-4 text-gray-900 dark:text-gray-100">
+      <form onSubmit={(event) => void submit(event)} aria-labelledby="decompile-dialog-title" className="space-y-4 text-gray-900 dark:text-gray-100">
         <div>
           <h2 id="decompile-dialog-title" className="text-lg font-semibold">Decompile</h2>
           <p className="text-sm text-gray-600 dark:text-gray-400 break-all">{fileName}</p>

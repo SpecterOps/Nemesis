@@ -29,7 +29,7 @@ const ChangePassword = () => {
   };
 
   return (
-    <form onSubmit={submit} className="space-y-3 max-w-sm">
+    <form onSubmit={(e) => void submit(e)} className="space-y-3 max-w-sm">
       <ErrorNote>{action.error}</ErrorNote>
       {done && <p role="status" className={successClass}>Password changed. Your other sessions were signed out.</p>}
       <div>

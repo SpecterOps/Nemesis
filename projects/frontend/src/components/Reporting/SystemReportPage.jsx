@@ -64,7 +64,7 @@ const SystemReportPage = () => {
         setLoading(false);
       }
     };
-    fetchReport();
+    void fetchReport();
   }, []);
 
   const handleGenerateAIReport = async () => {
@@ -169,7 +169,7 @@ const SystemReportPage = () => {
       <div className="flex flex-wrap gap-3 items-center justify-between">
         <div className="flex items-center space-x-4">
           <button
-            onClick={() => navigate('/reporting')}
+            onClick={() => void navigate('/reporting')}
             className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors"
           >
             <ArrowLeft className="w-5 h-5 text-gray-600 dark:text-gray-400" />
@@ -183,7 +183,7 @@ const SystemReportPage = () => {
           {/* The risk assessment needs the LLM services (--llm) */}
           {features.llm && (
             <button
-              onClick={handleGenerateAIReport}
+              onClick={() => void handleGenerateAIReport()}
               disabled={llmLoading}
               className="px-4 py-2 bg-purple-600 hover:bg-purple-700 disabled:bg-gray-400 text-white rounded-lg flex items-center space-x-2 transition-colors"
             >
@@ -201,7 +201,7 @@ const SystemReportPage = () => {
             </button>
           )}
           <button
-            onClick={handleDownloadPDF}
+            onClick={() => void handleDownloadPDF()}
             className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg flex items-center space-x-2 transition-colors"
           >
             <Download className="w-5 h-5" />
@@ -310,7 +310,7 @@ const SystemReportPage = () => {
                     </td>
                     <td className="px-4 py-2 text-sm">
                       <button
-                        onClick={() => navigate(`/reporting/source/${encodeURIComponent(source.source)}`)}
+                        onClick={() => void navigate(`/reporting/source/${encodeURIComponent(source.source)}`)}
                         className="text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 flex items-center space-x-1"
                       >
                         <span>View Report</span>
