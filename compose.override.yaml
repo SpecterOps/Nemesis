@@ -254,6 +254,44 @@ services:
         - { path: ./projects/document_conversion/Dockerfile, action: rebuild }
         - { path: ./infra/docker/python_base/dev.Dockerfile, action: rebuild }
 
+  # A Dapr sidecar shares its app's network namespace: when the dev watcher (develop.watch above) rebuilds and recreates
+  # the app, compose recreates the sidecar too but leaves it stopped unless it restarts with its app
+  web-api-dapr:
+    depends_on:
+      web-api: { condition: service_started, restart: true }
+
+  titus-scanner-dapr:
+    depends_on:
+      titus-scanner: { condition: service_started, restart: true }
+
+  decompiler-service-dapr:
+    depends_on:
+      decompiler-service: { condition: service_started, restart: true }
+
+  dotnet-service-dapr:
+    depends_on:
+      dotnet-service: { condition: service_started, restart: true }
+
+  file-enrichment-dapr:
+    depends_on:
+      file-enrichment: { condition: service_started, restart: true }
+
+  alerting-dapr:
+    depends_on:
+      alerting: { condition: service_started, restart: true }
+
+  agents-dapr:
+    depends_on:
+      agents: { condition: service_started, restart: true }
+
+  housekeeping-dapr:
+    depends_on:
+      housekeeping: { condition: service_started, restart: true }
+
+  document-conversion-dapr:
+    depends_on:
+      document-conversion: { condition: service_started, restart: true }
+
   postgres:
     # expose the port locally
     networks: [internal, dev-host]
