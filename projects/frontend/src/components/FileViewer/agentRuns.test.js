@@ -103,6 +103,7 @@ describe('agentRunStatus', () => {
       state: 'error',
       message: 'The summarization failed: no key.',
       details: 'ModelHTTPError: 401',
+      runId: 'r1',
     });
     // Also after a reload, when the page has no request of its own
     assert.equal(agentRunStatus({ state: 'idle' }, transforms, 'text_summarizer', NOW).state, 'error');
@@ -125,6 +126,16 @@ describe('agentRunStatus', () => {
     const stopped = agentRunStatus({ state: 'idle' }, silent, 'text_summarizer', NOW);
     assert.equal(stopped.state, 'error');
     assert.equal(offersAgentRun(stopped), true);
+  });
+
+  it('hides a failed or stopped run the user dismissed, until another run fails', () => {
+    const dismissed = (/** @type {string | undefined} */ runId) => runId === 'r1';
+    const failed = record({ run_id: 'r1', status: 'failed', message: 'x' });
+    assert.deepEqual(agentRunStatus({ state: 'started', runId: 'r1' }, failed, 'text_summarizer', NOW, dismissed), { state: 'idle' });
+    const silent = record({ run_id: 'r1', status: 'running', updated_at: '2026-12-07T10:30:00Z' });
+    assert.deepEqual(agentRunStatus({ state: 'idle' }, silent, 'text_summarizer', NOW, dismissed), { state: 'idle' });
+    const next = record({ run_id: 'r2', status: 'failed', message: 'y' });
+    assert.equal(agentRunStatus({ state: 'idle' }, next, 'text_summarizer', NOW, dismissed).state, 'error');
   });
 
   it("keeps this page's request while it is under way or was refused, and ignores other agents' records", () => {

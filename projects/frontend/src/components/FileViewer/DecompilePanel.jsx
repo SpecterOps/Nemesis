@@ -1,5 +1,6 @@
 import { apiFetch, httpError } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
+import { useDismissed } from '@/hooks/useDismissed';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useEffect, useState } from 'react';
 import DecompileDialog from './DecompileDialog';
@@ -44,6 +45,7 @@ const DecompilePanel = ({ fileData }) => {
   // The decompiler whose run the panel follows: the last one used here, else the preferred one
   const [selected, setSelected] = useState(/** @type {string | null} */ (null));
   const [dialogOpen, setDialogOpen] = useState(false);
+  const { isDismissed, dismiss } = useDismissed();
   // undefined: nothing requested in this view; otherwise runKey() when the request was made
   const [requestedFrom, setRequestedFrom] = useState(/** @type {string | null | undefined} */ (undefined));
   const [now, setNow] = useState(() => Date.now());
@@ -88,6 +90,8 @@ const DecompilePanel = ({ fileData }) => {
   if (!format || !decompilers || decompilers.length === 0) return null;
 
   const pending = selected !== null && isPending(requestedFrom, transforms, selected);
+  // The failed run shown, by its record: dismissed for this session, until the next run fails
+  const failedRun = status.state === 'failed' && selected ? runKey(transforms, selected) : null;
   const busy = pending || inProgress;
   const selectedInfo = decompilers.find((d) => d.name === selected) || null;
   const anyAvailable = decompilers.some((d) => d.available);
@@ -162,11 +166,12 @@ const DecompilePanel = ({ fileData }) => {
           Decompiled{selectedInfo ? ` with ${selectedInfo.display_name}` : ''}{detail ? ` (${detail})` : ''}
         </span>
       )}
-      {!pending && status.state === 'failed' && (
+      {!pending && status.state === 'failed' && !isDismissed(failedRun) && (
         <ErrorNotice
           className="basis-full"
           message={`Decompiling${selectedInfo ? ` with ${selectedInfo.display_name}` : ''} failed. Its log is in the "Decompilation failed" tab.`}
           details={status.error}
+          onDismiss={() => dismiss(failedRun)}
         />
       )}
       {dialogOpen && (

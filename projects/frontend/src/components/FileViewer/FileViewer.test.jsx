@@ -86,6 +86,7 @@ function renderFile() {
 const SUMMARIZE = 'Summarize Document Text (via LLM)';
 
 beforeEach(() => {
+  sessionStorage.clear();
   vi.mocked(apiJson).mockReset();
   // The page logs the failures these tests cause on purpose
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -145,7 +146,7 @@ describe('a job that fails after it started', () => {
     serve(file, new TextEncoder().encode('hello world'));
     vi.mocked(apiJson).mockResolvedValueOnce({ success: true, run_id: 'run-1' });
     const user = userEvent.setup();
-    renderFile();
+    const view = renderFile();
 
     await user.click(await screen.findByRole('button', { name: SUMMARIZE }));
     await screen.findByText(/Summarization started/);
@@ -164,6 +165,16 @@ describe('a job that fails after it started', () => {
     assert.match(alert.textContent ?? '', /refused the request's credentials/);
     within(alert).getByText('ModelHTTPError: status_code: 401');
     screen.getByRole('button', { name: `Retry: ${SUMMARIZE}` });
+
+    // Dismissed, the failure goes and the action is offered as new; it stays hidden on a reload this session
+    await user.click(within(alert).getByRole('button', { name: 'Dismiss' }));
+    assert.equal(screen.queryByRole('alert'), null);
+    screen.getByRole('button', { name: SUMMARIZE });
+    view.unmount();
+    serve(fileRecord({ transforms: [failed] }), new TextEncoder().encode('hello world'));
+    renderFile();
+    await screen.findByRole('button', { name: SUMMARIZE });
+    assert.equal(screen.queryByRole('alert'), null);
   });
 });
 

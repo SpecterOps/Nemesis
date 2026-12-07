@@ -5,9 +5,10 @@
  * Where one action stands on the page: not asked yet, being asked, accepted (its results will arrive), or refused,
  * in which case its button is offered again so the user can retry.
  * A refusal has what went wrong in plain words, and the underlying error as details when there is one.
- * An accepted job has the ID of its run (the agents service's record of it, below, carries the same).
+ * An accepted job has the ID of its run (the agents service's record of it, below, carries the same), and so does
+ * a failure read from that record (dismissing it hides that run's failure).
  * @typedef {{ state: 'idle' } | { state: 'running' } | { state: 'started', runId?: string }
- *   | { state: 'error', message: string, details?: string }} AgentRun
+ *   | { state: 'error', message: string, details?: string, runId?: string }} AgentRun
  */
 
 /** @typedef {'text_summarizer' | 'llm_credential_analysis' | 'dotnet_analysis' | 'translate'} AgentName */
@@ -105,9 +106,10 @@ export const RUN_STALE_MS = 60 * 60 * 1000;
  * @param {Array<{ type: string, metadata?: unknown }> | undefined} transforms the file's
  * @param {AgentName} agent
  * @param {number} now
+ * @param {(runId: string | undefined) => boolean} [isDismissed] whether the user dismissed a run's failure
  * @returns {AgentRun}
  */
-export function agentRunStatus(local, transforms, agent, now) {
+export function agentRunStatus(local, transforms, agent, now, isDismissed = () => false) {
   if (local.state === 'running' || local.state === 'error') return local;
   const record = /** @type {AgentRunRecord | undefined} */ (
     transforms?.find((t) => t.type === AGENT_RUN_TYPE && /** @type {AgentRunRecord | undefined} */ (t.metadata)?.agent === agent)
@@ -116,10 +118,14 @@ export function agentRunStatus(local, transforms, agent, now) {
   // Once this page started a run, an older run's record (not yet replaced) says nothing about it
   if (!record || (local.state === 'started' && local.runId && record.run_id !== local.runId)) return local;
   const job = AGENT_JOBS[agent];
-  if (record.status === 'failed') return withDetails(record.message || `The ${job} failed.`, record.details);
+  const stale = record.status === 'running' && now - Date.parse(record.updated_at ?? '') > RUN_STALE_MS;
+  if ((record.status === 'failed' || stale) && isDismissed(record.run_id)) return IDLE;
+  /** @param {AgentRun} failure */
+  const ofRun = (failure) => (record.run_id ? { ...failure, runId: record.run_id } : failure);
+  if (record.status === 'failed') return ofRun(withDetails(record.message || `The ${job} failed.`, record.details));
   if (record.status === 'running') {
-    if (now - Date.parse(record.updated_at ?? '') > RUN_STALE_MS) {
-      return withDetails(`The ${job} stopped without finishing (the AI service may have restarted). Run it again.`, undefined);
+    if (stale) {
+      return ofRun(withDetails(`The ${job} stopped without finishing (the AI service may have restarted). Run it again.`, undefined));
     }
     return record.run_id ? { state: 'started', runId: record.run_id } : { state: 'started' };
   }

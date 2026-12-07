@@ -37,9 +37,7 @@ const BulkActionBar = ({ bulk, onConfirm, onCancel }) => {
 
   if (bulk.phase === 'error') {
     return (
-      <ErrorNotice variant="banner" className="rounded-none border-x-0 border-t-0" message={bulk.message} details={bulk.details}>
-        <button onClick={onCancel} className="underline">Dismiss</button>
-      </ErrorNotice>
+      <ErrorNotice variant="banner" className="rounded-none border-x-0 border-t-0" message={bulk.message} details={bulk.details} onDismiss={onCancel} />
     );
   }
 

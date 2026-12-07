@@ -16,6 +16,7 @@ import { Archive, ArrowLeft, Database, Download, Eye, File, FileText, Image } fr
 import { LoadingState } from '@/components/shared/LoadingSpinner';
 import ErrorNotice from '@/components/shared/ErrorNotice';
 import { reportFailure } from '@/utils/failure';
+import { useDismissed } from '@/hooks/useDismissed';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { BlobFrame } from './blobUrl';
@@ -248,6 +249,7 @@ const FileViewer = () => {
   useEffect(() => () => containerAbortRef.current?.abort(), []);
   // The LLM actions: a failed request offers its button again, to retry
   const [agentRuns, setAgentRuns] = useState(NO_RUNS);
+  const { isDismissed, dismiss } = useDismissed();
   // Re-read each minute, so a run left marked running (the AI service restarted mid-job) is offered again
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -255,7 +257,14 @@ const FileViewer = () => {
     return () => clearInterval(timer);
   }, []);
   /** @param {import('./agentRuns').AgentName} agent */
-  const runOf = (agent) => agentRunStatus(agentRuns[agent], fileData?.transforms, agent, now);
+  const runOf = (agent) => agentRunStatus(agentRuns[agent], fileData?.transforms, agent, now, isDismissed);
+  // Dismissing a failure: the page's own refusal goes; one recorded on the file stays hidden for this session
+  /** @param {import('./agentRuns').AgentName} agent */
+  const dismissRun = (agent) => {
+    const run = runs[agent];
+    if (run.state === 'error') dismiss(run.runId);
+    setAgentRuns((current) => ({ ...current, [agent]: { state: 'idle' } }));
+  };
   // Each action as the page shows it: this page's request, or the agents service's record of the job's run
   const runs = {
     text_summarizer: runOf('text_summarizer'),
@@ -1550,12 +1559,12 @@ const FileViewer = () => {
                   {containerAnalysis.state === 'running' ? 'Starting container extraction…' : 'Extract/Process Container Contents'}
                 </button>
               )}
-              {downloadError && <ErrorNotice className="basis-full" message={downloadError.message} details={downloadError.details} />}
+              {downloadError && <ErrorNotice className="basis-full" message={downloadError.message} details={downloadError.details} onDismiss={() => setDownloadError(null)} />}
               {containerAnalysis.state === 'started' && (
                 <span role="status" className="text-sm text-green-700 dark:text-green-400">Container extraction started</span>
               )}
               {containerAnalysis.failure && (
-                <ErrorNotice className="basis-full" message={containerAnalysis.failure.message} details={containerAnalysis.failure.details} />
+                <ErrorNotice className="basis-full" message={containerAnalysis.failure.message} details={containerAnalysis.failure.details} onDismiss={() => setContainerAnalysis({ state: 'idle' })} />
               )}
               {shouldShowSummarizationButton() && (
                 <button
@@ -1605,22 +1614,22 @@ const FileViewer = () => {
                 <span role="status" className="text-sm text-green-700 dark:text-green-400">Summarization started: results appear here when done</span>
               )}
               {runs.text_summarizer.state === 'error' && (
-                <ErrorNotice className="basis-full" message={runs.text_summarizer.message} details={runs.text_summarizer.details} />
+                <ErrorNotice className="basis-full" message={runs.text_summarizer.message} details={runs.text_summarizer.details} onDismiss={() => dismissRun('text_summarizer')} />
               )}
               {runs.llm_credential_analysis.state === 'started' && (
                 <span role="status" className="text-sm text-green-700 dark:text-green-400">Credential extraction started: results appear here when done</span>
               )}
               {runs.llm_credential_analysis.state === 'error' && (
-                <ErrorNotice className="basis-full" message={runs.llm_credential_analysis.message} details={runs.llm_credential_analysis.details} />
+                <ErrorNotice className="basis-full" message={runs.llm_credential_analysis.message} details={runs.llm_credential_analysis.details} onDismiss={() => dismissRun('llm_credential_analysis')} />
               )}
               {runs.dotnet_analysis.state === 'error' && (
-                <ErrorNotice className="basis-full" message={runs.dotnet_analysis.message} details={runs.dotnet_analysis.details} />
+                <ErrorNotice className="basis-full" message={runs.dotnet_analysis.message} details={runs.dotnet_analysis.details} onDismiss={() => dismissRun('dotnet_analysis')} />
               )}
               {runs.translate.state === 'started' && (
                 <span role="status" className="text-sm text-green-700 dark:text-green-400">Translation started: results appear here when done</span>
               )}
               {runs.translate.state === 'error' && (
-                <ErrorNotice className="basis-full" message={runs.translate.message} details={runs.translate.details} />
+                <ErrorNotice className="basis-full" message={runs.translate.message} details={runs.translate.details} onDismiss={() => dismissRun('translate')} />
               )}
             </div>
           </CardHeader>

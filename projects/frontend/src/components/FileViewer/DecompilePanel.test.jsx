@@ -28,6 +28,7 @@ let logged;
 
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
   logged = vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
@@ -70,7 +71,7 @@ describe('starting a decompilation', () => {
 
 describe('a failed run', () => {
   it("says which decompiler failed and where its log is, with the run's error as details", async () => {
-    vi.mocked(apiFetch).mockResolvedValue(json(200, { decompilers: [KUNA] }));
+    vi.mocked(apiFetch).mockImplementation(async () => json(200, { decompilers: [KUNA] }));
     const failed = {
       ...FILE,
       transforms: [{
@@ -79,10 +80,18 @@ describe('a failed run', () => {
         metadata: { decompiler: 'kuna', status: 'failed', error: 'kuna exited with status 137 (out of memory)' },
       }],
     };
-    render(<DecompilePanel fileData={failed} />);
+    const view = render(<DecompilePanel fileData={failed} />);
 
     const alert = await screen.findByRole('alert');
     assert.match(alert.textContent ?? '', /Decompiling with Kuna failed\. Its log is in the "Decompilation failed" tab\./);
     within(alert).getByText('kuna exited with status 137 (out of memory)');
+
+    // Dismissed, it stays hidden for this session, also when the page is opened again
+    await userEvent.setup().click(within(alert).getByRole('button', { name: 'Dismiss' }));
+    assert.equal(screen.queryByRole('alert'), null);
+    view.unmount();
+    render(<DecompilePanel fileData={failed} />);
+    await screen.findByRole('button', { name: 'Decompile again…' });
+    assert.equal(screen.queryByRole('alert'), null);
   });
 });
