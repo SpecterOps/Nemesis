@@ -77,15 +77,15 @@ TOML files are formatted and linted with [tombi](https://github.com/tombi-toml/t
 
 ### Git Hooks (prek)
 
-[prek](https://prek.j178.dev) runs the hooks in `prek.toml` on each commit: ruff, tombi, file hygiene (whitespace, final newlines, JSON/YAML/TOML syntax, private keys, large files) and the version check. `tools/install_dev_env.sh` installs them; otherwise run `uvx prek install` once per clone. `uvx prek run --all-files` checks the whole repo, as CI does (`.github/workflows/prek.yml`). Keep its ruff and tombi revs in step with `tools/lint.sh`.
+[prek](https://prek.j178.dev) runs the hooks in `prek.toml`. `tools/install_dev_env.sh` installs them; otherwise run `uvx prek install` once per clone (it installs both stages).
+- **pre-commit**, on the staged files: ruff, tombi, ESLint for `projects/frontend` (needs `npm ci` there), file hygiene (whitespace, final newlines, JSON/YAML/TOML syntax, private keys, large files) and the version check.
+- **pre-push**, for the projects the push changes: the frontend's `tsc` type check and `ty` for each changed Python project.
+
+Warnings fail like errors: ESLint runs with `--max-warnings=0` and each project's ty config sets `error-on-warning`, so fix them rather than commit or push past them. `uvx prek run --all-files` runs the pre-commit hooks over the repo, as CI does (`.github/workflows/prek.yml`, which also runs ty and leaves ESLint and tsc to `frontend-lint.yml`); add `--hook-stage pre-push` for the type checks. Keep its ruff and tombi revs in step with `tools/lint.sh`.
 
 ### Versioning & Releases
 
-Nemesis has one [SemVer](https://semver.org) version, `MAJOR.MINOR.PATCH`, in the repo-root `VERSION` file. `tools/version.py` writes it into every `pyproject.toml` under `projects/` and `libs/` (and the local packages' versions in each `uv.lock`), the frontend's `package.json`/`package-lock.json` and the Helm chart's `version`/`appVersion`; the CLI takes its version from the release tag. Never edit those versions by hand: the prek hook fails when any disagrees with `VERSION`.
-
-- Record every user-visible change under `## [Unreleased]` in `CHANGELOG.md`, under Added, Changed, Deprecated, Removed, Fixed or Security. The release bump follows these headings: Removed (or an entry marked `BREAKING`) is a major release, Added, Changed or Deprecated a minor one, only Fixed or Security a patch.
-- To release, run the **Release** workflow (Actions, on `main`). It bumps the version (`auto`, or a chosen bump), dates the changelog section, commits `Release vX.Y.Z`, tags `vX.Y.Z`, creates the GitHub release from the changelog and builds the release-tagged images.
-- `python3 tools/version.py next` shows the next version; `tools/version.py --help` lists the rest. Its tests: `uvx pytest tools/tests`.
+Nemesis has one SemVer version, in the repo-root `VERSION` file; `tools/version.py` writes it into every manifest (never edit those versions by hand). **Read [.agents/versioning.md](./.agents/versioning.md) before recording a change in `CHANGELOG.md`**: it says what is a major, minor or patch change (API, GraphQL and schema, CLI, settings, deployment) and how the changelog headings choose the release bump.
 
 ### Type Checking (ty)
 

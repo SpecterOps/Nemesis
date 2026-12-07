@@ -1,6 +1,11 @@
-# Git hooks run by prek (https://prek.j178.dev): `uvx prek install` once per clone, then they run on each commit.
-# `uvx prek run --all-files` checks the whole repo (CI does, in .github/workflows/prek.yml). The ruff and tombi
-# versions match tools/lint.sh.
+# Git hooks run by prek (https://prek.j178.dev): `prek install` once per clone installs both stages.
+# - pre-commit: formatters, linters and file checks on the staged files (ESLint needs `npm ci` in projects/frontend)
+# - pre-push: the slower whole-project type checks, tsc and ty, for the projects the push changes
+# `prek run --all-files` runs the pre-commit hooks over the repo (CI does, in .github/workflows/prek.yml, leaving ESLint
+# to frontend-lint.yml); add `--hook-stage pre-push` for the type checks. Ruff and tombi versions match tools/lint.sh.
+
+default_install_hook_types = ["pre-commit", "pre-push"]
+default_stages = ["pre-commit"]
 
 # Kept byte for byte: test fixtures, patches applied to upstream sources, vendored YARA rules and license texts
 exclude = '''(?x)^(
@@ -102,3 +107,28 @@ entry = "uvx pytest -q -p no:cacheprovider tools/tests"
 language = "system"
 pass_filenames = false
 files = '^tools/(version\.py|tests/.*)$'
+
+[[repos.hooks]]
+id = "eslint"
+name = "eslint (frontend)"
+entry = "tools/hooks/eslint.sh"
+language = "system"
+files = '^projects/frontend/.*\.(js|jsx|mjs|cjs)$'
+
+[[repos.hooks]]
+id = "tsc"
+name = "tsc (frontend)"
+entry = "tools/hooks/tsc.sh"
+language = "system"
+pass_filenames = false
+files = '^projects/frontend/(.*\.(js|jsx|ts|tsx|mjs|cjs)|tsconfig.*\.json|package(-lock)?\.json)$'
+stages = ["pre-push"]
+
+[[repos.hooks]]
+id = "ty"
+name = "ty (changed Python projects)"
+entry = "tools/hooks/ty.sh"
+language = "system"
+files = '^(projects|libs)/[^/]+/.*\.(py|pyi)$|^(projects|libs)/[^/]+/(pyproject\.toml|uv\.lock)$'
+stages = ["pre-push"]
+require_serial = true
