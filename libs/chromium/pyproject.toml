@@ -15,7 +15,6 @@ dependencies = [
     "nemesis_dpapi",
     "pyasn1>=0.6.3",
     "pycryptodome>=3.23.0",
-    "pytest>=9.2.0",
     "structlog>=20.0.0,<30.0.0",
 ]
 

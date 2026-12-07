@@ -79,7 +79,6 @@ dependencies = [
     { name = "fastapi" },
     { name = "gql" },
     { name = "pydantic" },
-    { name = "pytest" },
     { name = "requests" },
     { name = "requests-toolbelt" },
     { name = "structlog" },
@@ -107,7 +106,6 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.136.1,<0.137.0" },
     { name = "gql", specifier = ">=3.5.0,<4.0.0" },
     { name = "pydantic", specifier = ">=2.10.4,<3.0.0" },
-    { name = "pytest", specifier = ">=9.2.0" },
     { name = "requests", specifier = ">=2.32.5,<3.0.0" },
     { name = "requests-toolbelt", specifier = ">=1.0.0,<2.0.0" },
     { name = "structlog", specifier = ">=25.1.0,<26.0.0" },
@@ -379,7 +377,6 @@ dependencies = [
     { name = "pydantic-core" },
     { name = "pydantic-settings" },
     { name = "pyjwt", extra = ["crypto"] },
-    { name = "pytest" },
     { name = "structlog" },
     { name = "urllib3" },
 ]
@@ -411,7 +408,6 @@ requires-dist = [
     { name = "pydantic-core", specifier = ">=2.41.5" },
     { name = "pydantic-settings", specifier = ">=2.16.3,<3" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10" },
-    { name = "pytest", specifier = ">=9.2.0" },
     { name = "structlog", specifier = ">=25.1.0,<26.0.0" },
     { name = "urllib3", specifier = ">=2.8.0" },
 ]

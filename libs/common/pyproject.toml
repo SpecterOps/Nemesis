@@ -32,7 +32,6 @@ dependencies = [
     "pydantic-core>=2.41.5",
     "pydantic-settings>=2.16.3,<3",
     "pyjwt[crypto]>=2.10",
-    "pytest>=9.2.0",
     "structlog>=25.1.0,<26.0.0",
     "urllib3>=2.8.0",
 ]
