@@ -16,7 +16,7 @@ Ensure your machine meets the following requirements:
   - Docker version 28.0.0 or higher is recommended. See [Docker's installation instructions](https://docs.docker.com/engine/install/) for instructions on installing Docker. Running the Docker Engine on Linux or on OS X via Docker Desktop is recommended. If using Docker Desktop, ensure that the VM is configured with sufficient RAM/Disk/swap.
 
 
-**NOTE:** for multi-language support for OCR/document processing, set the `TIKA_OCR_LANGUAGES` ENV var before launching with the [Tesseract language code](https://github.com/tesseract-ocr/tessdata):
+**NOTE:** for OCR in languages other than English, set the `TIKA_OCR_LANGUAGES` ENV var before launching with the [Tesseract language codes](https://github.com/tesseract-ocr/tessdata_fast) (no rebuild needed; see [Enrichment Configuration](enrichment_configuration.md)):
 ```bash
 $ export TIKA_OCR_LANGUAGES="eng chi_sim chi_tra jpn rus deu spa"
 ```

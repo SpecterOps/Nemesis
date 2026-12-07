@@ -534,3 +534,28 @@ def test_both_run_the_pii_model_service_only_with_pii_detection(tmp_path, stub_p
     assert bash["rc"] == 0 and py == bash and "--profile pii" in bash["calls"]
 
 
+def test_both_run_the_ocr_languages_service_only_for_ocr_beyond_english(tmp_path, stub_path):
+    # env.example leaves OCR off: no ocr profile on start
+    bash, py = run_both(tmp_path / "off", stub_path, ["start", "prod"], env_content=env_template("x"))
+    assert bash["rc"] == 0 and py == bash and "--profile ocr" not in bash["calls"]
+
+    def ocr(languages: str) -> str:
+        env = re.sub(r"^TIKA_USE_OCR=.*$", 'TIKA_USE_OCR="true"', env_template("x"), flags=re.M)
+        return re.sub(r"^TIKA_OCR_LANGUAGES=.*$", f'TIKA_OCR_LANGUAGES="{languages}"', env, flags=re.M)
+
+    # English only is built in
+    bash, py = run_both(
+        tmp_path / "eng", stub_path, ["start", "prod"], env_content=ocr("eng"), toml="[processing]\nocr = true\n"
+    )
+    assert bash["rc"] == 0 and py == bash and "--profile ocr" not in bash["calls"]
+    bash, py = run_both(
+        tmp_path / "deu",
+        stub_path,
+        ["start", "prod"],
+        env_content=ocr("eng deu"),
+        toml='[processing]\nocr = true\nocr_languages = "eng deu"\n',
+    )
+    assert bash["rc"] == 0 and py == bash and "--profile ocr" in bash["calls"]
+    # stop and clean always take its container down
+    bash, py = run_both(tmp_path / "stop", stub_path, ["stop", "prod"], env_content=env_template("x"))
+    assert bash["rc"] == 0 and py == bash and "--profile ocr" in bash["calls"]

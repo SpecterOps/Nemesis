@@ -60,6 +60,9 @@ class Deployment:
     # PII detection's model service (its compose profile): start runs it only for ENABLE_PII_DETECTION=true; stop,
     # clean and the other commands always include it
     pii_model: bool = True
+    # The OCR languages service (its compose profile): start runs it only when OCR is on and TIKA_OCR_LANGUAGES names a
+    # language other than English; stop, clean and the other commands always include it
+    ocr_languages: bool = True
 
     @property
     def builds(self) -> bool:
@@ -106,6 +109,8 @@ def compose_base_args(d: Deployment, *, for_build: bool) -> tuple[dict[str, str]
         argv += ["--profile", "seaweedfs"]
     if d.pii_model:
         argv += ["--profile", "pii"]
+    if d.ocr_languages:
+        argv += ["--profile", "ocr"]
     if d.environment == "prod":
         argv += ["-f", "compose.yaml"]
         # The production build file is only needed for a build+start
@@ -254,7 +259,7 @@ class Controller:
 
     def prepare_storage(self, d: Deployment) -> Deployment:
         """The object store: compose's storage settings, and whether the bundled SeaweedFS runs (start only); also
-        whether PII detection's model service runs."""
+        whether PII detection's model and the OCR languages services run."""
         try:
             backend, env = envfile.storage_environment(self.env_file, self.environ)
         except envfile.EnvFileError as e:
@@ -265,10 +270,17 @@ class Controller:
         pii_detection = self.environ.get("ENABLE_PII_DETECTION") or envfile.env_file_value(
             self.env_file, "ENABLE_PII_DETECTION"
         )
+        use_ocr = self.environ.get("TIKA_USE_OCR")
+        if use_ocr is None:
+            use_ocr = envfile.env_file_value(self.env_file, "TIKA_USE_OCR")
+        ocr_languages = self.environ.get("TIKA_OCR_LANGUAGES") or envfile.env_file_value(
+            self.env_file, "TIKA_OCR_LANGUAGES"
+        )
         return replace(
             d,
             seaweedfs=backend == "seaweedfs",
             pii_model=(pii_detection or "").lower() == "true",
+            ocr_languages=bool(use_ocr) and bool(set((ocr_languages or "").replace("+", " ").split()) - {"eng"}),
             settings_env=settings,
         )
 

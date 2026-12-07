@@ -587,6 +587,13 @@ documentConversion:
     registry: ""
     repository: document-conversion
     tag: latest
+  # Tesseract's data for the OCR languages other than English, copied in by an initContainer when env.tikaUseOcr is
+  # true and env.tikaOcrLanguages names another language
+  ocrLanguages:
+    image:
+      registry: ""
+      repository: ocr-languages
+      tag: latest
   replicas: 1
   port: 8000
   dapr:

@@ -16,7 +16,7 @@ error() { echo -e "${RED}[-]${NC} $*" >&2; }
 
 # Services to build (name:dockerfile_path:context)
 # Most use repo root as context (Dockerfiles COPY from ./libs, ./projects).
-# Frontend and pii-model use their own directory as context.
+# Frontend, pii-model and ocr-languages use their own directory as context.
 SERVICES=(
     "web-api:projects/web_api/Dockerfile:."
     "file-enrichment:projects/file_enrichment/Dockerfile:."
@@ -29,6 +29,7 @@ SERVICES=(
     "frontend:projects/frontend/Dockerfile:projects/frontend"
     "agents:projects/agents/Dockerfile:."
     "pii-model:infra/docker/pii_model/Dockerfile:infra/docker/pii_model"
+    "ocr-languages:infra/docker/ocr_languages/Dockerfile:infra/docker/ocr_languages"
 )
 
 usage() {

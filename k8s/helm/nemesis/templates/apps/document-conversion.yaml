@@ -23,8 +23,24 @@ spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
       serviceAccountName: document-conversion
       automountServiceAccountToken: false
+      {{- /* OCR in a language other than English: its data comes from the ocr-languages image (infra/docker/ocr_languages) */}}
+      {{- $env := .Values.documentConversion.env }}
+      {{- $ocrLanguages := and (eq (toString $env.tikaUseOcr) "true") (without (splitList " " (replace "+" " " (toString $env.tikaOcrLanguages))) "eng" "") }}
       initContainers:
         {{- include "nemesis.waitForInfra" . | nindent 8 }}
+        {{- if $ocrLanguages }}
+        # Copies the languages TIKA_OCR_LANGUAGES names into the ocr-languages volume (document-conversion's
+        # TESSDATA_PREFIX); without OCR, or with English only, neither the image nor the volume is needed.
+        - name: ocr-languages
+          image: {{ include "nemesis.image" (dict "image" .Values.documentConversion.ocrLanguages.image "context" .) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          env:
+            - name: TIKA_OCR_LANGUAGES
+              value: {{ $env.tikaOcrLanguages | quote }}
+          volumeMounts:
+            - name: ocr-languages
+              mountPath: /ocr-languages
+        {{- end }}
       containers:
         - name: document-conversion
           image: {{ include "nemesis.image" (dict "image" .Values.documentConversion.image "context" .) }}
@@ -72,6 +88,11 @@ spec:
             - name: tika-config
               mountPath: /tika-config-tesseract.json
               subPath: tika-config-tesseract.json
+            {{- if $ocrLanguages }}
+            - name: ocr-languages
+              mountPath: /ocr-languages
+              readOnly: true
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /healthz
@@ -90,6 +111,11 @@ spec:
         - name: tika-config
           configMap:
             name: tika-config
+        {{- if $ocrLanguages }}
+        - name: ocr-languages
+          emptyDir:
+            sizeLimit: 1Gi
+        {{- end }}
         {{- include "nemesis.daprSecretsVolume" . | nindent 8 }}
 ---
 apiVersion: v1

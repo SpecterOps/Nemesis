@@ -9,6 +9,7 @@ on:
       - 'projects/**'
       - 'infra/docker/python_base/**'
       - 'infra/docker/pii_model/**'
+      - 'infra/docker/ocr_languages/**'
       - 'docker-bake.hcl'
       - '.github/workflows/docker-build.yml'
 
@@ -43,6 +44,7 @@ jobs:
           - frontend
           - housekeeping
           - pii-model
+          - ocr-languages
           - web-api
 
     steps:
@@ -131,6 +133,7 @@ jobs:
           - housekeeping
           - document-conversion
           - pii-model
+          - ocr-languages
 
     steps:
       - name: Log in to the Container registry

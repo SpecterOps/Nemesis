@@ -13,7 +13,7 @@ variable "VERSION_JSON" {
 
 group "default" {
   targets = ["agents", "alerting", "cli", "decompiler-service", "document-conversion", "dotnet-service",
-  "file-enrichment", "frontend", "housekeeping", "pii-model", "titus-scanner", "web-api"]
+  "file-enrichment", "frontend", "housekeeping", "ocr-languages", "pii-model", "titus-scanner", "web-api"]
 }
 
 # CI's docker/metadata-action fills this in with the tags and labels (its bake file); empty locally
@@ -104,4 +104,10 @@ target "frontend" {
 target "pii-model" {
   inherits = ["_prod"]
   context  = "infra/docker/pii_model"
+}
+
+# Tesseract's data for the OCR languages other than English, copied into document-conversion's volume when needed
+target "ocr-languages" {
+  inherits = ["_prod"]
+  context  = "infra/docker/ocr_languages"
 }

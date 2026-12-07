@@ -101,7 +101,7 @@ mounted_container_path = "empty-mounted-containers"
 enable_pii_detection = false
 pii_detection_threshold = 0.7
 # OCR text extraction from images/documents (significantly increases CPU use), and its languages
-# (https://github.com/tesseract-ocr/tessdata; each one installed increases the image size)
+# (https://github.com/tesseract-ocr/tessdata_fast; English is built in, any other pulls the ~670 MB ocr-languages image)
 ocr = false
 ocr_languages = "eng"
 

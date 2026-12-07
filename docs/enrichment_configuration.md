@@ -86,13 +86,15 @@ The [Document Conversion service](https://github.com/SpecterOps/Nemesis/tree/mai
 | `DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS` | 5             | Maxmimum number of parallel conversion workflows allows         |
 | `MAX_WORKFLOW_EXECUTION_TIME`               | 300           | Maximum time (in seconds) workflows can run before being killed |
 | `TIKA_USE_OCR`                              | (empty)       | Any non-empty value enables OCR via Tesseract                   |
-| `TIKA_OCR_LANGUAGES`                        | eng           | Tika/Tesseract OCR languages supported.                         |
+| `TIKA_OCR_LANGUAGES`                        | eng           | Tesseract's OCR languages (space or `+` separated)              |
 
-With the `nemesis` CLI these are `nemesis.toml`'s `[processing]` keys (`documentconversion_max_parallel_workflows`, `max_workflow_execution_time`, `ocr = true`, `ocr_languages`); with `tools/nemesis-ctl.sh`, the variables above in `.env`. For more language packs (see https://github.com/tesseract-ocr/tessdata for a full list):
+With the `nemesis` CLI these are `nemesis.toml`'s `[processing]` keys (`documentconversion_max_parallel_workflows`, `max_workflow_execution_time`, `ocr = true`, `ocr_languages`); with `tools/nemesis-ctl.sh`, the variables above in `.env`. For OCR in more languages (see https://github.com/tesseract-ocr/tessdata_fast for the codes; `script/Latin` and the other script models work too):
 
 ```bash
 TIKA_OCR_LANGUAGES="eng chi_sim chi_tra jpn rus deu spa"
 ```
+
+English is built into the `document-conversion` image. With OCR on and any other language named, Nemesis also pulls the `ocr-languages` image (about 670 MB, every language), which copies the named languages into the `ocr_languages` volume when Nemesis starts (in Kubernetes, an initContainer into the pod). Changing the languages needs only a restart, not a rebuild. An unknown language code stops the `ocr-languages` service, naming the code.
 
 **NOTE:** in `.env`, any non-empty `TIKA_USE_OCR` turns OCR on (Docker's variable substitution checks only that it is set), so `TIKA_USE_OCR=false` enables it too; `TIKA_USE_OCR=""` (the default) leaves it off. `nemesis.toml`'s `ocr = true`/`false` has no such catch. Enabling OCR significantly increases CPU as it will OCR standalone images as well as all images embedded in documents.
 

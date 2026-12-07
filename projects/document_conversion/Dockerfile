@@ -3,11 +3,10 @@ ARG PYTHON_BASE_PROD_IMAGE=nemesis-python-base-prod
 # Minimum openjdk-21-jre-headless version allowed in the image. Builds fail below this.
 # 21.0.13.1+2-1~deb13u1 fixes Java4Shell (CVE-2026-114938) on Debian 13.
 ARG MIN_OPENJDK_VERSION="21.0.13.1+2-1~deb13u1"
-# Tesseract language packs (tesseract-ocr-<lang>), each one adds to the image
-ARG TIKA_OCR_LANGUAGES="eng"
-# What the service runs with, in dev and prod: the JRE for Tika (in-process through JPype), Tesseract and ImageMagick
-# for OCR (infra/tika/tika-config-tesseract.json), binutils for strings, libpq5 for psycopg
-ARG RUNTIME_PACKAGES="openjdk-21-jre-headless tesseract-ocr imagemagick binutils libpq5"
+# What the service runs with, in dev and prod: the JRE for Tika (in-process through JPype), Tesseract (with English;
+# the other OCR languages come from infra/docker/ocr_languages) and ImageMagick for OCR
+# (infra/tika/tika-config-tesseract.json), binutils for strings, libpq5 for psycopg
+ARG RUNTIME_PACKAGES="openjdk-21-jre-headless tesseract-ocr tesseract-ocr-eng imagemagick binutils libpq5"
 
 ########################
 # Tika 4 ships tika-app as a zip (thin launcher jar + lib/). The checksum is the release's .sha512, whose signature
@@ -35,13 +34,11 @@ COPY projects/document_conversion/pyproject.toml projects/document_conversion/uv
 ########################
 FROM base AS dev
 ARG RUNTIME_PACKAGES
-ARG TIKA_OCR_LANGUAGES
 ARG MIN_OPENJDK_VERSION
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && \
-    apt-get install -y --no-install-recommends ${RUNTIME_PACKAGES} \
-        $(for lang in ${TIKA_OCR_LANGUAGES}; do printf 'tesseract-ocr-%s ' "$lang"; done) && \
+    apt-get install -y --no-install-recommends ${RUNTIME_PACKAGES} && \
     JDK_VERSION="$(dpkg-query -W -f='${Version}' openjdk-21-jre-headless)" && \
     { dpkg --compare-versions "${JDK_VERSION}" ge "${MIN_OPENJDK_VERSION}" || \
         { echo "ERROR: openjdk-21-jre-headless ${JDK_VERSION} < ${MIN_OPENJDK_VERSION} (CVE-2026-114938)"; exit 1; }; } && \
@@ -83,11 +80,9 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 ########################
 FROM ${PYTHON_BASE_PROD_IMAGE} AS prod
 ARG RUNTIME_PACKAGES
-ARG TIKA_OCR_LANGUAGES
 ARG MIN_OPENJDK_VERSION
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ${RUNTIME_PACKAGES} \
-        $(for lang in ${TIKA_OCR_LANGUAGES}; do printf 'tesseract-ocr-%s ' "$lang"; done) && \
+    apt-get install -y --no-install-recommends ${RUNTIME_PACKAGES} && \
     JDK_VERSION="$(dpkg-query -W -f='${Version}' openjdk-21-jre-headless)" && \
     { dpkg --compare-versions "${JDK_VERSION}" ge "${MIN_OPENJDK_VERSION}" || \
         { echo "ERROR: openjdk-21-jre-headless ${JDK_VERSION} < ${MIN_OPENJDK_VERSION} (CVE-2026-114938)"; exit 1; }; } && \

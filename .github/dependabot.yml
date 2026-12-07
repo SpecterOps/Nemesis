@@ -5,6 +5,7 @@ version: 2
 updates:
   - package-ecosystem: docker
     directories:
+      - /infra/docker/ocr_languages
       - /infra/docker/pii_model
       - /infra/docker/python_base
       - /projects/agents

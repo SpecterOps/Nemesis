@@ -142,6 +142,8 @@ def test_override_is_valid_compose(tmp_path):
             "seaweedfs",
             "--profile",
             "pii",
+            "--profile",
+            "ocr",
             "-f",
             "compose.yaml",
             "-f",
@@ -322,6 +324,8 @@ def test_stop_and_clean_remove_replicas_whose_override_is_gone(checkout, calls):
             "seaweedfs",
             "--profile",
             "pii",
+            "--profile",
+            "ocr",
             "-f",
             "compose.yaml",
             *tail,
@@ -390,13 +394,15 @@ def test_stop_and_clean_include_the_replicas_then_forget_them(checkout, calls, a
     assert invoke(checkout, "start", "prod", "--enrichment-replicas", "2").exit_code == 0
     path = override_for(checkout)
     assert invoke(checkout, action, "prod").exit_code == 0
-    assert calls[-1][:10] == [
+    assert calls[-1][:12] == [
         "docker",
         "compose",
         "--profile",
         "seaweedfs",
         "--profile",
         "pii",
+        "--profile",
+        "ocr",
         "-f",
         "compose.yaml",
         "-f",
@@ -423,6 +429,8 @@ def test_status_and_logs_include_the_replicas(checkout, calls):
         "seaweedfs",
         "--profile",
         "pii",
+        "--profile",
+        "ocr",
         "-f",
         "compose.yaml",
         "-f",
@@ -437,6 +445,8 @@ def test_status_and_logs_include_the_replicas(checkout, calls):
         "seaweedfs",
         "--profile",
         "pii",
+        "--profile",
+        "ocr",
         "-f",
         "compose.yaml",
         "-f",
@@ -445,7 +455,7 @@ def test_status_and_logs_include_the_replicas(checkout, calls):
         "file-enrichment-2",
     ]
     invoke(checkout, "status", "dev")
-    assert calls[-1] == ["docker", "compose", "--profile", "seaweedfs", "--profile", "pii", "ps"]
+    assert calls[-1] == ["docker", "compose", "--profile", "seaweedfs", "--profile", "pii", "--profile", "ocr", "ps"]
 
 
 def test_config_key(tmp_path, checkout):

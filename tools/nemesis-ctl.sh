@@ -144,6 +144,9 @@ STORAGE_SEAWEEDFS=true
 # PII detection's model service (compose's pii profile): start runs it only for ENABLE_PII_DETECTION=true; stop and
 # clean always include it
 PII_MODEL=true
+# The OCR languages service (compose's ocr profile): start runs it only when OCR is on (TIKA_USE_OCR non-empty) and
+# TIKA_OCR_LANGUAGES names a language other than English; stop and clean always include it
+OCR_LANGUAGES=true
 if [ "$ACTION" = "start" ]; then
   # env.example's secrets are <N_CHAR_RANDOM_STRING> placeholders: replace them with random values, saved in .env
   fill_random_placeholders .env || exit 1
@@ -159,6 +162,11 @@ if [ "$ACTION" = "start" ]; then
   export_storage_environment .env || exit 1
   pii_detection="${ENABLE_PII_DETECTION:-$(env_file_value .env ENABLE_PII_DETECTION)}"
   [ "$(printf '%s' "$pii_detection" | tr '[:upper:]' '[:lower:]')" = "true" ] || PII_MODEL=false
+  use_ocr="${TIKA_USE_OCR-$(env_file_value .env TIKA_USE_OCR)}"
+  ocr_languages="${TIKA_OCR_LANGUAGES:-$(env_file_value .env TIKA_OCR_LANGUAGES)}"
+  if [ -z "$use_ocr" ] || [ -z "$(printf '%s' "$ocr_languages" | tr '+' ' ' | tr -s ' ' '\n' | grep -vx 'eng' | grep .)" ]; then
+    OCR_LANGUAGES=false
+  fi
   warn_if_env_file_shared .env
   export_url_encoded_credentials .env POSTGRES_USER POSTGRES_PASSWORD RABBITMQ_USER RABBITMQ_PASSWORD \
     "${EGRESS_PROXY_PASSWORDS[@]}" || exit 1
@@ -205,6 +213,10 @@ fi
 
 if [ "$PII_MODEL" = "true" ]; then
   DOCKER_CMD+=("--profile" "pii")
+fi
+
+if [ "$OCR_LANGUAGES" = "true" ]; then
+  DOCKER_CMD+=("--profile" "ocr")
 fi
 
 # 2. Handle Environment-specific files

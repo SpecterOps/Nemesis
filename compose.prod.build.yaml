@@ -110,3 +110,8 @@ services:
       context: ./infra/docker/pii_model
       target: prod
 
+  ocr-languages:
+    image: !reset null
+    build:
+      context: ./infra/docker/ocr_languages
+      target: prod

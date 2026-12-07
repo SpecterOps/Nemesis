@@ -40,6 +40,8 @@ volumes:
   decompiler_pdb_cache:
   # PII detection's spaCy model, copied in by pii-model
   pii_model:
+  # Tesseract's data for the OCR languages other than English, copied in by ocr-languages
+  ocr_languages:
   grafana_data:
   loki_data:
   alloy_data:
@@ -874,6 +876,8 @@ services:
     networks: [internal]
     volumes:
       - ./infra/tika/tika-config${TIKA_USE_OCR:+-tesseract}.json:/tika-config.json:ro
+      # OCR languages other than English (ocr-languages copies them in when OCR is on and TIKA_OCR_LANGUAGES names one)
+      - ocr_languages:/ocr-languages:ro
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
@@ -891,7 +895,7 @@ services:
       - DAPR_HTTP_PORT=3501
       - NEMESIS_MONITORING=${NEMESIS_MONITORING:-disabled}
       - TIKA_CONFIG=/tika-config.json
-      # OCR language packs (env.example's TIKA_OCR_LANGUAGES; each one installed increases the image size)
+      # OCR languages (env.example's TIKA_OCR_LANGUAGES): English is built in, the others come from ocr-languages
       - TIKA_OCR_LANGUAGES=${TIKA_OCR_LANGUAGES:?TIKA_OCR_LANGUAGES must be set}
       - MAX_PARALLEL_WORKFLOWS=${DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS:?DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS must be set}
       - MAX_WORKFLOW_EXECUTION_TIME=${MAX_WORKFLOW_EXECUTION_TIME:?MAX_WORKFLOW_EXECUTION_TIME must be set}
@@ -906,6 +910,8 @@ services:
     depends_on:
       postgres: { condition: service_started }
       rabbitmq: { condition: service_healthy }
+      # Only with OCR in a language other than English (the ocr profile)
+      ocr-languages: { condition: service_completed_successfully, required: false }
     deploy:
       resources:
         limits:
@@ -1308,6 +1314,20 @@ services:
     network_mode: none
     volumes:
       - pii_model:/models
+    restart: "no"
+
+  # Tesseract's data for every OCR language but English (~670 MB), outside the document-conversion image: the start
+  # scripts enable the ocr profile when OCR is on and TIKA_OCR_LANGUAGES names another language, and this copies those
+  # languages into the ocr_languages volume
+  ocr-languages:
+    logging: *logging-config
+    profiles: ["ocr"]
+    image: ghcr.io/specterops/nemesis/ocr-languages:${NEMESIS_IMAGE_TAG:?NEMESIS_IMAGE_TAG must be set}
+    network_mode: none
+    environment:
+      - TIKA_OCR_LANGUAGES=${TIKA_OCR_LANGUAGES:?TIKA_OCR_LANGUAGES must be set}
+    volumes:
+      - ocr_languages:/ocr-languages
     restart: "no"
 
   scheduler-init:
