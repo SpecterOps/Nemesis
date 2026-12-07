@@ -368,9 +368,7 @@ class Controller:
         if not self.from_bundle:  # the prebuilt images carry their own version information
             self.write_version_info()
         if d.builds:
-            # Base images must be built for both dev and prod before starting
-            self.echo("Ensuring base images are built...")
-            self._check(["docker", "compose", "-f", "compose.base.yaml", "build"])
+            # The python base images (compose.base.yaml) build as part of this: the build files include them
             self.echo("Building and starting services...")
         else:
             self.echo("Starting services...")

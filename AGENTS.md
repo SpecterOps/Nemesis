@@ -105,9 +105,6 @@ Information about building dev/prod container images can be found in the [docker
 
 General instructions for dev docker containers/images:
 ```bash
-# Build base images first (required before building services)
-docker compose -f compose.base.yaml build
-
 # View logs for a service
 docker compose logs -f web-api
 

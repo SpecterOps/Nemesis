@@ -182,7 +182,15 @@ def test_cli_environment_overrides_config(checkout, calls):
     write_toml(checkout / "nemesis.toml", '[deploy]\nenvironment = "prod"\n')
     result = invoke("clean", "dev", "--project-dir", str(checkout))
     assert result.exit_code == 0, result.output
-    assert calls[-1][0] == ["docker", "compose", "--profile", "seaweedfs", "down", "--volumes", "--remove-orphans"]
+    assert calls[-1][0] == [
+        "docker",
+        "compose",
+        "--profile",
+        "seaweedfs",
+        "down",
+        "--volumes",
+        "--remove-orphans",
+    ]
 
 
 def test_environment_defaults_to_prod(checkout, calls):
@@ -227,7 +235,8 @@ def test_start_uses_config_build_and_phoenix(checkout, calls):
     write_toml(checkout / "nemesis.toml", '[deploy]\nbuild = true\nprofiles = ["llm"]\nphoenix_enabled = false\n')
     result = invoke("start", "prod", "--project-dir", str(checkout))
     assert result.exit_code == 0, result.output
-    assert calls[1][0] == ["docker", "compose", "-f", "compose.base.yaml", "build"]
+    # No separate base-image build: compose builds the python base images the build files include
+    assert not any("compose.base.yaml" in argv for argv, _ in calls)
     argv, env = calls[-1]
     assert argv[-4:] == ["up", "--build", "-d", "--remove-orphans"] and "compose.prod.build.yaml" in argv
     assert env["PHOENIX_ENABLED"] == "false"
@@ -295,7 +304,17 @@ def test_status_and_logs(checkout, calls):
     ]
     result = invoke("logs", "-e", "dev", "-f", "-n", "50", "web-api", "--project-dir", str(checkout))
     assert result.exit_code == 0, result.output
-    assert calls[-1][0] == ["docker", "compose", "--profile", "seaweedfs", "logs", "-f", "--tail", "50", "web-api"]
+    assert calls[-1][0] == [
+        "docker",
+        "compose",
+        "--profile",
+        "seaweedfs",
+        "logs",
+        "-f",
+        "--tail",
+        "50",
+        "web-api",
+    ]
     assert calls[-1][1]["HASURA_ADMIN_SECRET"] == "unused-by-compose-down"
 
 

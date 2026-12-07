@@ -78,7 +78,7 @@ cd "$REPO_ROOT"
 
 # Build base images first
 log "Building base images..."
-docker compose -f compose.base.yaml build
+docker compose -f compose.base.yaml build python-base-dev python-base-prod
 
 # Generate version.json
 if [[ -f "$REPO_ROOT/tools/generate-version.sh" ]]; then

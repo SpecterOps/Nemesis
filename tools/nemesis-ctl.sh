@@ -223,10 +223,7 @@ if [ "$ACTION" = "start" ]; then
   export NEMESIS_VERSION_JSON
 
   if [ "$BUILD" = "true" ]; then
-    # Base images must be built for both dev and prod before starting
-    echo "Ensuring base images are built..."
-    docker compose -f compose.base.yaml build
-
+    # The python base images (compose.base.yaml) build as part of this: the build files include them
     echo "Building and starting services..."
     DOCKER_CMD+=("up" "--build" "-d")
   else

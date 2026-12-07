@@ -8,6 +8,15 @@ networks:
   # the host here also join this one (which also routes them to the internet; production has no such network)
   dev-host: {}
 
+include:
+  # The python base images, built as needed (they never run)
+  - compose.base.yaml
+
+# What the python services build from: compose.base.yaml's images, built first by compose
+x-python-base-contexts: &python-base-contexts
+  nemesis-python-base-dev: service:python-base-dev
+  nemesis-python-base-prod: service:python-base-prod
+
 services:
   hasura:
     environment:
@@ -29,6 +38,7 @@ services:
       context: .
       dockerfile: ./projects/web_api/Dockerfile
       target: dev
+      additional_contexts: *python-base-contexts
     volumes:
       - ./libs/:/src/libs/
       - ./projects/web_api/web_api:/src/projects/web_api/web_api
@@ -56,6 +66,7 @@ services:
       context: .
       dockerfile: ./projects/decompiler_service/Dockerfile
       target: dev
+      additional_contexts: *python-base-contexts
     volumes:
       - ./libs/:/src/libs/
       - ./projects/decompiler_service/decompiler_service:/src/projects/decompiler_service/decompiler_service
@@ -78,6 +89,7 @@ services:
       context: .
       dockerfile: ./projects/file_enrichment/Dockerfile
       target: dev
+      additional_contexts: *python-base-contexts
     environment:
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
     volumes:
@@ -114,6 +126,7 @@ services:
       context: .
       dockerfile: ./projects/alerting/Dockerfile
       target: dev
+      additional_contexts: *python-base-contexts
     environment:
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
 
@@ -123,6 +136,7 @@ services:
       context: .
       dockerfile: ./projects/agents/Dockerfile
       target: dev
+      additional_contexts: *python-base-contexts
     environment:
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
     volumes:
@@ -141,6 +155,7 @@ services:
       context: .
       dockerfile: ./projects/housekeeping/Dockerfile
       target: dev
+      additional_contexts: *python-base-contexts
     volumes:
       - ./libs/:/src/libs/
       - ./projects/housekeeping/housekeeping:/src/projects/housekeeping/housekeeping
@@ -160,6 +175,7 @@ services:
       context: .
       dockerfile: ./projects/document_conversion/Dockerfile
       target: dev
+      additional_contexts: *python-base-contexts
       args:
         - TIKA_OCR_LANGUAGES=${TIKA_OCR_LANGUAGES:?TIKA_OCR_LANGUAGES must be set}
     volumes:

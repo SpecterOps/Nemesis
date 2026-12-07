@@ -2,6 +2,15 @@
 # - It REPLACES 'image' directives with 'build' directives
 # - Sets the Docke build target to "prod"
 
+include:
+  # The python base images, built as needed (they never run)
+  - compose.base.yaml
+
+# What the python services build from: compose.base.yaml's images, built first by compose
+x-python-base-contexts: &python-base-contexts
+  nemesis-python-base-dev: service:python-base-dev
+  nemesis-python-base-prod: service:python-base-prod
+
 services:
   web-api:
     image: !reset null
@@ -9,6 +18,7 @@ services:
       context: .
       dockerfile: ./projects/web_api/Dockerfile
       target: prod
+      additional_contexts: *python-base-contexts
 
   titus-scanner:
     image: !reset null
@@ -23,6 +33,7 @@ services:
       context: .
       dockerfile: ./projects/decompiler_service/Dockerfile
       target: prod
+      additional_contexts: *python-base-contexts
 
   dotnet-service:
     image: !reset null
@@ -37,6 +48,7 @@ services:
       context: .
       dockerfile: ./projects/file_enrichment/Dockerfile
       target: prod
+      additional_contexts: *python-base-contexts
 
   ### Replica #1
   # file-enrichment-1:
@@ -66,6 +78,7 @@ services:
       context: .
       dockerfile: ./projects/alerting/Dockerfile
       target: prod
+      additional_contexts: *python-base-contexts
 
   agents:
     image: !reset null
@@ -73,6 +86,7 @@ services:
       context: .
       dockerfile: ./projects/agents/Dockerfile
       target: prod
+      additional_contexts: *python-base-contexts
 
   housekeeping:
     image: !reset null
@@ -80,6 +94,7 @@ services:
       context: .
       dockerfile: ./projects/housekeeping/Dockerfile
       target: prod
+      additional_contexts: *python-base-contexts
 
   document-conversion:
     image: !reset null
@@ -87,3 +102,5 @@ services:
       context: .
       dockerfile: ./projects/document_conversion/Dockerfile
       target: prod
+      additional_contexts: *python-base-contexts
+

@@ -54,12 +54,10 @@ docker compose \
 
 ## Building and Using Production Images Locally
 
-### Step 1 - Build base images
-```bash
-docker compose -f compose.base.yaml build
-```
+The build files include the python base images (`compose.base.yaml`), so compose builds them as needed: there is no
+separate step.
 
-### Step 2 - Build & then start production images
+### Build & then start production images
 **Example 4: Build & then start production images without monitoring**
 ```bash
 docker compose \
@@ -95,12 +93,7 @@ vim .env
 ```
 Every setting in `.env` is required (compose refuses to start without one, naming it); keep each line, changing only its value.
 
-### Step 2 - Build base images
-```bash
-docker compose -f compose.base.yaml build
-```
-
-### Step 3 - Build and start dev images
+### Step 2 - Build and start dev images
 **Example 6: Build and start dev images without monitoring (implicitly merges compose.yaml and compose.override.yaml)**
 ```bash
 docker compose up -d

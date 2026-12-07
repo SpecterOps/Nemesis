@@ -77,7 +77,8 @@ jobs:
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
-          push: true
+          # zstd layers: smaller pulls that unpack faster (Docker 23+, containerd 1.5+)
+          outputs: type=image,push=true,compression=zstd,compression-level=9,force-compression=true
           platforms: ${{ matrix.platform }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
