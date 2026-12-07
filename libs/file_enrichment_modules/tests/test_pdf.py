@@ -567,6 +567,17 @@ class TestPdfMetadataFixes:
         assert parsing._xmp_declares_pdf_a('<broken pdfaid:part="3"') is True
         assert parsing._xmp_declares_pdf_a("<broken PDF/A") is False
 
+    def test_xmp_entities_are_not_expanded(self):
+        """XMP that declares entities is refused (defusedxml), so an entity can't supply the PDF/A part number."""
+        xmp = (
+            '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY p "3">]>'
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            '<rdf:Description xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" pdfaid:part="&p;"/>'
+            "</rdf:RDF></x:xmpmeta>"
+        )
+        assert parsing._xmp_declares_pdf_a(xmp) is False
+        assert parsing.parse_xmp_to_structured_data(xmp)["namespace_count"] == 0
+
     def test_embedded_file_description(self, tmp_path):
         import fitz
 

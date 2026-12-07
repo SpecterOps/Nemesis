@@ -75,3 +75,7 @@ extra-paths = ["../nemesis_dpapi"]
 
 [tool.ty.src]
 include = ["common"]
+
+[tool.ty.terminal]
+# Warnings fail the check too: the pre-push hook and tools/lint.sh block on them
+error-on-warning = true

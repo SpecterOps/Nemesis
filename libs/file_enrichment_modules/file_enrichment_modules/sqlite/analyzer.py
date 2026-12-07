@@ -2,7 +2,7 @@
 import base64
 import sqlite3
 import tempfile
-from typing import Any
+from typing import Any, ClassVar
 from uuid import UUID
 
 from common.logger import get_logger
@@ -120,7 +120,7 @@ def read_database(conn: sqlite3.Connection) -> dict:
 
 class SqliteParser(EnrichmentModule):
     name: str = "sqlite_parser"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

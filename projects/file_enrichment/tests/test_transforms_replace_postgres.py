@@ -75,7 +75,7 @@ async def test_rerun_replaces_the_modules_transforms_and_deletes_the_old_file(en
 
 @pytest.mark.asyncio
 async def test_other_modules_transforms_are_untouched(env):
-    pool, storage, object_id = env
+    pool, _storage, object_id = env
     a, b, a2 = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     await enrichment_modules.store_enrichment_results(object_id, "mod_a", result("mod_a", a))
     await enrichment_modules.store_enrichment_results(object_id, "mod_b", result("mod_b", b))

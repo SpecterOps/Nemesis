@@ -2,6 +2,7 @@
 import tempfile
 import textwrap
 from pathlib import Path
+from typing import ClassVar
 from urllib.parse import unquote, urlsplit
 from uuid import UUID
 
@@ -20,7 +21,7 @@ logger = get_logger(__name__)
 
 class GitCredentialsParser(EnrichmentModule):
     name: str = "git_credentials_parser"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

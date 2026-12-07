@@ -13,6 +13,7 @@ dependencies = [
     "common",
     "cryptography>=50.0.2",
     "dapr==1.19.0",
+    "defusedxml>=0.7.1",
     "dnfile>=0.15.1,<0.16.0",
     "evtx>=0.11.0",
     "file_linking",
@@ -99,6 +100,10 @@ missing-attribute = "ignore"
 missing-union-attribute = "ignore"
 invalid-argument-type = "ignore"
 possibly-unresolved-reference = "ignore"
+
+[tool.ty.terminal]
+# Warnings fail the check too: the pre-push hook and tools/lint.sh block on them
+error-on-warning = true
 
 [tool.uv]
 constraint-dependencies = ["pyasn1>=0.6.3"]

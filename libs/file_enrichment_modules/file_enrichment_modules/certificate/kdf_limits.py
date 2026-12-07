@@ -238,7 +238,7 @@ def _scan_algorithm_identifiers(root: _Node, cost: KdfCost) -> None:
 def pkcs12_kdf_cost(data: bytes) -> KdfCost:
     """Return the highest KDF cost in a PKCS#12 (PFX) file. Raises Asn1Error if it can't be parsed."""
     reader = _Reader()
-    root, end = reader._parse_tlv(data, 0, 0)
+    root, _end = reader._parse_tlv(data, 0, 0)
     if root is None or not root.is_universal(_TAG_SEQUENCE) or len(root.children) < 2:
         raise Asn1Error("not a PKCS#12 PFX structure")
 

@@ -212,7 +212,7 @@ def _parse_pem_or_der(data: bytes, file_extension: str, result: dict) -> dict:
     try:
         result["public_keys"].append(extract_public_key_info(serialization.load_pem_public_key(data)))
     except Exception:
-        pass
+        logger.debug("Not a PEM public key", exc_info=True)
     return result
 
 
@@ -290,12 +290,12 @@ def extract_certificate_info(cert: x509.Certificate) -> dict:
         if key_usage.key_agreement:
             info["key_usage"] += [n for n in ("encipher_only", "decipher_only") if getattr(key_usage, n)]
     except Exception:
-        pass
+        logger.debug("Certificate key usage unreadable", exc_info=True)
     try:
         for eku in cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value:
             info["extended_key_usage"].append(eku._name if eku._name != "Unknown OID" else eku.dotted_string)
     except Exception:
-        pass
+        logger.debug("Certificate extended key usage unreadable", exc_info=True)
 
     # Extract extensions
     for ext in cert.extensions:

@@ -1,6 +1,7 @@
 # enrichment_modules/exif_metadata/analyzer.py
 import tempfile
 import textwrap
+from typing import ClassVar
 from uuid import UUID
 
 import yaml
@@ -300,7 +301,7 @@ def format_exif_display(exif_data):
 
 class ExifMetadataExtractor(EnrichmentModule):
     name: str = "exif_metadata"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

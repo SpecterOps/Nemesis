@@ -81,7 +81,7 @@ def test_list_children_search_filters_and_escapes():
     pool = FakePool([[("ABC",), ("xyz",)], [(0,)], []])
     result = fb.list_children(pool, "P", "S", "", search="b")
     assert [f["name"] for f in result["folders"]] == ["ABC"]
-    count_sql, params = pool.executed[1]
+    count_sql, _params = pool.executed[1]
     assert "ILIKE %(pattern)s" in count_sql
     pool = FakePool([[], [(0,)], []])
     fb.list_children(pool, "P", "S", "", search="50%_off\\")
@@ -127,7 +127,7 @@ def test_list_collection_paths_with_linkings():
         },
         {"path": "/x/need2", "linkings": []},
     ]
-    link_sql, link_params = pool.executed[2]
+    _link_sql, link_params = pool.executed[2]
     assert link_params == ["P", "S", ["/x/need1", "/x/need2"]]
 
 

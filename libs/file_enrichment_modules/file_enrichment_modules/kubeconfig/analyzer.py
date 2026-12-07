@@ -4,6 +4,7 @@ import codecs
 import json
 import tempfile
 from pathlib import Path
+from typing import ClassVar
 from uuid import UUID
 
 import yaml
@@ -57,7 +58,7 @@ def decode_text(data: bytes) -> str:
 
 class KubeconfigParser(EnrichmentModule):
     name: str = "kubeconfig_parser"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

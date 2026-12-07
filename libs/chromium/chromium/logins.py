@@ -174,7 +174,7 @@ async def _insert_logins(
                         password_value_dec = password_dec_bytes.decode("utf-8", errors="replace")
                         is_decrypted = True
                 except Exception:
-                    pass
+                    logger.debug("Login password did not decrypt", exc_info=True)
 
             # Get state key ID for key/abe encryption
             state_key_id = None

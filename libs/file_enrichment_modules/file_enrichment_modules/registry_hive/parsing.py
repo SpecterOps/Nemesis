@@ -185,9 +185,9 @@ def verify_sam_key(sam_file: str, bootkey: bytes) -> bool | None:
     if isinstance(key, SAM_KEY_DATA):
         qwerty = b"!@#$%^&*()qwertyUIOPAzxcvbnmQQQQQQQQQQQQ)(*@&%\0"
         digits = b"0123456789012345678901234567890123456789\0"
-        rc4_key = hashlib.md5(key.salt + qwerty + bootkey + digits).digest()
+        rc4_key = hashlib.md5(key.salt + qwerty + bootkey + digits, usedforsecurity=False).digest()
         hashed = ARC4.new(rc4_key).encrypt(key.key + key.checksum)
-        return hashlib.md5(hashed[:16] + digits + hashed[:16] + qwerty).digest() == hashed[16:]
+        return hashlib.md5(hashed[:16] + digits + hashed[:16] + qwerty, usedforsecurity=False).digest() == hashed[16:]
 
     return None
 
@@ -339,7 +339,7 @@ def get_sam_user_metadata(sam_file: str) -> dict[int, dict]:
                             user_meta["full_name"] = uac_v.fullname or ""
                             user_meta["comment"] = uac_v.comment or ""
                         except Exception:
-                            pass
+                            logger.debug("SAM user V value unreadable", exc_info=True)
 
                 metadata[rid] = user_meta
 
@@ -775,6 +775,7 @@ def get_installed_services(system_file: str, service_names) -> list[dict]:
         try:
             values = {v.name: v.value for v in hive.get_key(f"\\{control_set}\\Services\\{name}").iter_values()}
         except Exception:
+            logger.debug("Service key not present", exc_info=True)
             continue  # not present
         if not any(k in values for k in ("Type", "Start", "ImagePath")):
             continue

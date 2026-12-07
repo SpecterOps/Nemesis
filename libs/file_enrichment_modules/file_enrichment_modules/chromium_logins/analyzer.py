@@ -2,7 +2,7 @@
 import csv
 import sqlite3
 import tempfile
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 from uuid import UUID
 
 if TYPE_CHECKING:
@@ -45,7 +45,7 @@ def _read_report_data(conn: sqlite3.Connection) -> dict:
 
 class ChromeLoginsParser(EnrichmentModule):
     name: str = "chrome_logins_parser"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

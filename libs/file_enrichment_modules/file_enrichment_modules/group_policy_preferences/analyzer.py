@@ -3,8 +3,10 @@ import base64
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import ClassVar
 from uuid import UUID
 
+import defusedxml.ElementTree as SafeET
 import yara_x
 from common.logger import get_logger
 from common.models import EnrichmentResult, FileObject, Finding, FindingCategory, FindingOrigin, Transform
@@ -32,7 +34,7 @@ def gpp_username(properties: ET.Element) -> str:
 
 class GroupPolicyPreferencesParser(EnrichmentModule):
     name: str = "group_policy_preferences_parser"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()
@@ -125,7 +127,7 @@ rule Detect_GPP_CPassword_XML {
         """Parse the Group Policy Preferences XML content and extract credentials."""
         credentials = []
         try:
-            root = ET.fromstring(xml_content)
+            root = SafeET.fromstring(xml_content)
 
             parents = {child: parent for parent in root.iter() for child in parent}
 

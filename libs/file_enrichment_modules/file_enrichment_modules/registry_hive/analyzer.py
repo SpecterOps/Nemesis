@@ -2,7 +2,7 @@
 import posixpath
 import tempfile
 import textwrap
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 from uuid import UUID
 
 from common.helpers import get_drive_from_path
@@ -85,7 +85,7 @@ def _secret_label(secret: dict) -> str:
 
 class RegistryHiveAnalyzer(EnrichmentModule):
     name: str = "registry_hive"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

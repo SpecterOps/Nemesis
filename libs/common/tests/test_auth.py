@@ -407,7 +407,7 @@ def test_a_verified_token_for_an_unknown_subject_is_refused():
 
 def test_nemesis_own_tokens_never_reach_the_external_verifier():
     seen = []
-    client, conn = external_app(lambda token: seen.append(token), [None])
+    client, _conn = external_app(lambda token: seen.append(token), [None])
     for kind in (TokenKind.SESSION, TokenKind.API, TokenKind.DELEGATED):
         assert client.get("/me", headers={"Authorization": f"Bearer {new_token(kind)}"}).status_code == 401
     assert seen == []

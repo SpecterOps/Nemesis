@@ -3,7 +3,7 @@ import csv
 import sqlite3
 import tempfile
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 from uuid import UUID
 
 from chromium import convert_chromium_timestamp, process_chromium_cookies
@@ -50,7 +50,7 @@ def _read_report_data(conn: sqlite3.Connection) -> dict:
 
 class ChromeCookiesParser(EnrichmentModule):
     name: str = "chrome_cookies_parser"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

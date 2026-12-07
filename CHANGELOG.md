@@ -40,7 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [Scripting](docs/scripting.md) docs: the REST and GraphQL APIs from your own code with an API token
 - Grafana searches traces (Explore, Tempo data source); **Help > Grafana Dashboard > Traces**
 - Docker Compose: the Dapr sidecars and Scheduler use mTLS, each sidecar with a certificate for its own app ID only (Sentry, per-deployment CA and tokens in `infra/dapr/pki`); no app may operate on another app's workflows (Compose and Helm); each app may be invoked only by its callers; web-api's sidecar token is its own secret, `DAPR_APP_API_TOKEN` ([docs](docs/network.md#dapr-sidecar-identities))
-- Git hooks with [prek](https://prek.j178.dev) (`prek.toml`: ruff, tombi, file hygiene, version check), also run in CI
+- Git hooks with [prek](https://prek.j178.dev) (`prek.toml`): ruff, tombi, ESLint, file hygiene and a version check on commit, tsc and ty on push; CI runs the commit hooks
+- Stricter linting: ruff flags silently swallowed errors, unsafe XML parsing, shared mutable class attributes and weak hashes used without `usedforsecurity=False`; ESLint flags unsanitized HTML sinks and components that remount on every render; tsc and ty warnings fail like errors, and CI runs ty
 - A **Release** workflow: the next SemVer version follows the changelog's Unreleased headings, then the release is tagged, published and its images built
 - Each service has its own S3 identity in the bundled SeaweedFS, allowed only what it does on the bucket; SeaweedFS serves only S3 and metrics on the network ([docs](docs/network.md#object-store-identities))
 
@@ -119,6 +120,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - All internet egress goes through the authenticated, allowlisted egress proxy
 - Gotenberg is sandboxed; a PDF-report SSRF and a Java4Shell-vulnerable JRE are fixed
 - Crafted files can no longer hang or exhaust enrichment (archive, decompression-bomb, KDF and ReDoS limits)
+- Enrichment modules parse XML from collected files with defusedxml (no entity expansion or external entities)
 - Helm: no ServiceAccount reads Secrets; pods don't mount API tokens
 - Debug ports bind to localhost; `.env` stays out of the frontend; SVG previews open as text
 - Every API route requires a signed-in user and a permission; Hasura no longer serves unauthenticated requests

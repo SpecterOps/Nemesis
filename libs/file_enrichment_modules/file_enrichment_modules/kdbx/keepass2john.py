@@ -19,6 +19,9 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import defusedxml.ElementTree as SafeET
+from defusedxml import DefusedXmlException
+
 # KeePass file signatures
 FILE_SIGNATURE_OLD_1 = 0x9AA2D903
 FILE_SIGNATURE_OLD_2 = 0xB54BFB65
@@ -220,8 +223,8 @@ def xml_keyfile_key(keyfile_data):
     Raises ValueError for a recognized keyfile whose key isn't 32 bytes.
     """
     try:
-        root = ET.fromstring(keyfile_data)
-    except ET.ParseError:
+        root = SafeET.fromstring(keyfile_data)
+    except (ET.ParseError, DefusedXmlException):
         return None
     if root.tag != "KeyFile":
         return None

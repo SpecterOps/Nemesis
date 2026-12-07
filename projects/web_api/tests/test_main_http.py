@@ -4,6 +4,7 @@ synthesis date filters in web_api.main (#165, #72, #171, #170)."""
 import asyncio
 import functools
 import json
+from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
@@ -370,7 +371,7 @@ class TestWorkflowCompletion:
 class TestDpapiCredentials:
     """DPAPI credentials are scoped to a project: it is required and forwarded to file-enrichment."""
 
-    BODY = {"type": "dpapi_system", "value": "ab" * 40}
+    BODY: ClassVar[dict[str, str]] = {"type": "dpapi_system", "value": "ab" * 40}
 
     def test_project_is_forwarded(self, client, http_mock):
         http_mock.return_value = _response(json_body={"status": "success"})

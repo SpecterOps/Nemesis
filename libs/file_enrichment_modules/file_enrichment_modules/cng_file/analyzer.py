@@ -4,7 +4,7 @@ This module processes Windows CNG (Cryptography Next Generation) key files,
 parsing their structure and attempting to decrypt DPAPI-protected components.
 """
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 from uuid import UUID
 
 import yara_x
@@ -85,7 +85,7 @@ rule is_cng_file
 
 class CngFileAnalyzer(EnrichmentModule):
     name: str = "cng_analyzer"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

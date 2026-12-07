@@ -2,7 +2,7 @@
 import os
 import tempfile
 import textwrap
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 from uuid import UUID
 
 from common.logger import get_logger
@@ -62,7 +62,7 @@ def credential_severity(logon_sessions: list, credentials: list, ticket_count: i
 # adapted from/inspired by https://github.com/login-securite/lsassy/blob/9682127364f6f64ce190e8b7f03cdfa1dd457066/lsassy/parser.py (MIT License)
 class LsassDumpParser(EnrichmentModule):
     name: str = "lsass_dump"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

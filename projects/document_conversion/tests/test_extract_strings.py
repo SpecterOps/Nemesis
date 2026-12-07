@@ -138,7 +138,7 @@ async def test_small_output_is_uploaded_in_full(activity, tmp_path):
 @pytest.mark.asyncio
 async def test_large_output_is_not_truncated(activity, sample):
     """The last write-buffer's worth of strings used to be missing from the upload."""
-    result, storage, leftovers = await activity(sample)
+    _result, storage, leftovers = await activity(sample)
     assert storage.uploaded == [_reference(sample)]
     assert storage.uploaded[0].endswith("x" * 5000 + "\n") or "wide be 299" in storage.uploaded[0].splitlines()[-1]
     assert leftovers == []

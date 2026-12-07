@@ -857,7 +857,7 @@ class DDImageContainerExtractor(BaseContainerExtractor):
                                     walk_directory(sub_directory, file_path, stack + [inode])
                             except Exception:
                                 # Some directories might not be accessible
-                                pass
+                                logger.debug("Directory not accessible", exc_info=True)
                         # If it's a regular file, count it with filtering
                         elif entry.info.meta.type == pytsk3.TSK_FS_META_TYPE_REG:
                             # Security checks (same as extraction)
@@ -881,6 +881,7 @@ class DDImageContainerExtractor(BaseContainerExtractor):
 
                     except Exception:
                         # Skip entries that can't be processed
+                        logger.debug("Directory entry not processable", exc_info=True)
                         continue
 
             for _prefix, fs_info in filesystems:

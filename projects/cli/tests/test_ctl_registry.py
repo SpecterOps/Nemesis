@@ -168,7 +168,7 @@ def test_ocr_off_is_empty_for_compose():
 
 
 def test_an_environment_variable_sets_a_service_setting():
-    [(label, values)] = [layer for layer in environment_layers({"LOG_LEVEL": "DEBUG"}) if layer[0] == "$LOG_LEVEL"]
+    [(_label, values)] = [layer for layer in environment_layers({"LOG_LEVEL": "DEBUG"}) if layer[0] == "$LOG_LEVEL"]
     assert values == {"service": {"LOG_LEVEL": "DEBUG"}}
     with pytest.raises(ConfigError, match=r"\$DECOMPILER_JOBS is not a valid int"):
         environment_layers({"DECOMPILER_JOBS": "two"})

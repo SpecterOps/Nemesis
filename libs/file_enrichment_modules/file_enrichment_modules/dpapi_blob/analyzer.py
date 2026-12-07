@@ -2,7 +2,7 @@
 import base64
 import csv
 import tempfile
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 from uuid import UUID
 
 import yara_x
@@ -22,7 +22,7 @@ logger = get_logger(__name__)
 
 class DpapiBlobAnalyzer(EnrichmentModule):
     name: str = "dpapi_analyzer"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

@@ -199,6 +199,7 @@ class AutoDecryptionObserver(DpapiObserver):
                     backup_key_blob = BackupKeyRecoveryBlob.from_bytes(enc_masterkey.encrypted_key_backup)
                 except Exception:
                     # Skip if we can't parse the backup key blob
+                    logger.debug("Masterkey backup key blob unreadable", exc_info=True)
                     continue
 
                 if backup_key_blob.guid_key != new_backup_key.guid:
@@ -265,6 +266,7 @@ class AutoDecryptionObserver(DpapiObserver):
                     backup_key_blob = BackupKeyRecoveryBlob.from_bytes(masterkey.encrypted_key_backup)
                 except Exception:
                     # Skip if we can't parse the backup key blob
+                    logger.debug("Masterkey backup key blob unreadable", exc_info=True)
                     continue
 
                 masterkey_file = MasterKeyFile(

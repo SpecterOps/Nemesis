@@ -1,4 +1,5 @@
 # enrichment_modules/pdf/analyzer.py
+from typing import ClassVar
 from uuid import UUID
 
 from common.logger import get_logger
@@ -22,7 +23,7 @@ PDF_PARSE_MEMORY_LIMIT_BYTES = _settings.pdf_parse_memory_limit_bytes
 
 class PDFAnalyzer(EnrichmentModule):
     name: str = "pdf_analyzer"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

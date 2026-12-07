@@ -112,7 +112,7 @@ async def test_spreadsheets_are_converted_in_landscape(run):
 
 @pytest.mark.asyncio
 async def test_gotenberg_error_records_failure_and_cleans_up(run):
-    go, received = run
+    go, _received = run
     result, storage, tracking, leftovers = await go(b"doc", ".doc", status=500)
     assert result is None
     assert storage.uploaded == []

@@ -3,6 +3,7 @@ import tarfile
 import tempfile
 import zipfile
 from datetime import UTC, datetime
+from typing import ClassVar
 from uuid import UUID
 
 import py7zr
@@ -18,7 +19,7 @@ logger = get_logger(__name__)
 
 class ContainerAnalyzer(EnrichmentModule):
     name: str = "container_analyzer"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

@@ -318,7 +318,7 @@ def test_connect_timeout_is_retried(small_file, no_sleep):
 
 def test_missing_file(tmp_path, no_sleep):
     transport = RecordingTransport([200])
-    success, error, _ = _upload(tmp_path / "gone.bin", transport)
+    success, _error, _ = _upload(tmp_path / "gone.bin", transport)
     assert success is False
     assert transport.requests == []
 

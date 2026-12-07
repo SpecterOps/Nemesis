@@ -84,6 +84,10 @@ replace-imports-with-any = ["clr"]
 [tool.ty.src]
 include = ["agents"]
 
+[tool.ty.terminal]
+# Warnings fail the check too: the pre-push hook and tools/lint.sh block on them
+error-on-warning = true
+
 [tool.uv]
 constraint-dependencies = ["pyasn1>=0.6.3"]
 # gql 3.5.x caps graphql-core <3.2.7; 3.2.12 fixes GHSA-r77w-qph3-7vf8 / GHSA-vj8h-fx38-h3vc

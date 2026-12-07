@@ -9,8 +9,10 @@ import xml.etree.ElementTree as ET
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from typing import Any
 
+import defusedxml.ElementTree as SafeET
 import fitz  # PyMuPDF
 from common.logger import get_logger
+from defusedxml import DefusedXmlException
 from file_enrichment_modules.pdf.pdf2john import PdfParser
 
 logger = get_logger(__name__)
@@ -62,7 +64,7 @@ def parse_xmp_to_structured_data(xmp_xml: str | None) -> dict[str, Any]:
     result["xmp_size_bytes"] = len(xmp_xml)
 
     try:
-        root = ET.fromstring(xmp_xml)
+        root = SafeET.fromstring(xmp_xml)
 
         # Count unique namespaces
         unique_namespaces = set()
@@ -120,7 +122,7 @@ def parse_xmp_to_structured_data(xmp_xml: str | None) -> dict[str, Any]:
         images = [e for e in root.iter() if e.tag.endswith("image") and e.text]
         result["embedded_image_count"] = len([img for img in images if img.text and len(img.text) > 100])
 
-    except ET.ParseError:
+    except (ET.ParseError, DefusedXmlException):
         result["parse_error"] = "XML parsing failed"
     except Exception as e:
         result["parse_error"] = str(e)
@@ -271,8 +273,8 @@ def _xmp_declares_pdf_a(xmp: str) -> bool:
     """True if the XMP packet carries a pdfaid:part identification (attribute or element form)."""
     part_tag = PDFA_ID_NAMESPACE + "part"
     try:
-        root = ET.fromstring(xmp.strip().encode("utf-8"))
-    except ET.ParseError:
+        root = SafeET.fromstring(xmp.strip().encode("utf-8"))
+    except (ET.ParseError, DefusedXmlException):
         # Malformed XMP: fall back to a textual check for the usual prefix
         return re.search(r"pdfaid:part\s*(?:=\s*[\"']\s*\d|>\s*\d)", xmp) is not None
     for elem in root.iter():

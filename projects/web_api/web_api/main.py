@@ -171,7 +171,7 @@ async def lifespan(app: FastAPI):
         if lock_file:
             try:
                 lock_file.close()
-            except Exception:
+            except OSError:
                 pass
 
 

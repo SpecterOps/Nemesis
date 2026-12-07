@@ -1,10 +1,11 @@
 # enrichment_modules/mcafee_sitelist/analyzer.py
 import base64
 import tempfile
-import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 from uuid import UUID
+
+import defusedxml.ElementTree as SafeET
 
 if TYPE_CHECKING:
     pass
@@ -27,7 +28,7 @@ logger = get_logger(__name__)
 
 class McAfeeSiteListParser(EnrichmentModule):
     name: str = "mcafee_sitelist_parser"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()
@@ -138,7 +139,7 @@ rule Detect_McAfee_SiteList_XML {
         """Parse the SiteList.xml content and extract credentials."""
         credentials = []
         try:
-            root = ET.fromstring(xml_content)
+            root = SafeET.fromstring(xml_content)
 
             for sitelist in root:
                 nodes = list(sitelist)

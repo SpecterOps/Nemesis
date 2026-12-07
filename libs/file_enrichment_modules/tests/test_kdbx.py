@@ -286,6 +286,18 @@ class TestXmlKeyfile:
         path.write_bytes(content)
         assert keepass2john.process_keyfile_v2(path) == "*1*64*" + hashlib.sha256(content).hexdigest()
 
+    def test_entity_declarations_are_refused_not_expanded(self, tmp_path):
+        """A keyfile from a target that declares entities (billion laughs) is not parsed: it is hashed like any other."""
+        from file_enrichment_modules.kdbx import keepass2john
+
+        content = (
+            b'<?xml version="1.0"?><!DOCTYPE KeyFile [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;">]>'
+            b"<KeyFile><Meta><Version>2.0</Version></Meta><Key><Data>&b;</Data></Key></KeyFile>"
+        )
+        path = tmp_path / "entities.keyx"
+        path.write_bytes(content)
+        assert keepass2john.process_keyfile_v2(path) == "*1*64*" + hashlib.sha256(content).hexdigest()
+
 
 class TestKdfParameterTypes:
     """#68: KDF parameters with String/ByteArray variant types must not lose the encrypted_kdbx finding."""

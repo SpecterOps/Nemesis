@@ -69,6 +69,20 @@ select = [
     "RET503",  # missing explicit return in a function that returns a value
     "PT017",  # assert on the exception inside an except block
     "TRY400",  # logging.error inside except drops the traceback; use logging.exception
+    "S110",  # try/except/pass: an error that vanishes without a trace
+    "S112",  # try/except/continue: the same, in a loop
+    "S313",
+    "S314",
+    "S315",
+    "S316",
+    "S317",
+    "S318",
+    "S319",  # stdlib XML parsers on untrusted files; use defusedxml
+    "S324",  # md5/sha1 without usedforsecurity=False (fine for file hashes, not for security decisions)
+    "RUF012",  # mutable class attribute shared by every instance (annotate with ClassVar)
+    "RUF019",  # key check before a dict access that already handles a missing key
+    "RUF059",  # unpacked variable never used
+    "LOG004",  # logger.exception outside an except block (no traceback to log)
 ]
 ignore = [
     "E501",  # line too long, handled by black
@@ -85,7 +99,8 @@ ignore = [
 #   to_thread hop per read would cost more than the read. (yara_manager's disk-rule load runs once, at startup.)
 # - A test's event loop runs only that test, and an example script's only its demo.
 "libs/file_enrichment_modules/file_enrichment_modules/**" = ["ASYNC230", "ASYNC240"]
-"**/tests/**" = ["ASYNC230", "ASYNC240"]
+# Tests rebuild the hashes and formats Nemesis parses, and may swallow errors on purpose
+"**/tests/**" = ["ASYNC230", "ASYNC240", "S110", "S112", "S324"]
 "libs/nemesis_dpapi/examples/**" = ["ASYNC230", "ASYNC240"]
 
 # TODO: Enable this later and address problems

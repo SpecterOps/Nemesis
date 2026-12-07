@@ -2,6 +2,7 @@
 import tempfile
 import threading
 from pathlib import Path
+from typing import ClassVar
 from uuid import UUID
 
 from common.logger import get_logger
@@ -84,7 +85,7 @@ def _new_analyzer_engine() -> AnalyzerEngine:
 
 class PIIAnalyzer(EnrichmentModule):
     name: str = "pii_analyzer"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
     _thread_local = threading.local()
 
     def __init__(self):

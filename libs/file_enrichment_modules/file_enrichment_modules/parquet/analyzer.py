@@ -2,6 +2,7 @@
 import csv
 import os
 import tempfile
+from typing import ClassVar
 from uuid import UUID
 
 import pyarrow as pa
@@ -86,7 +87,7 @@ def _markdown_cell(value) -> str:
 
 class ParquetFileParser(EnrichmentModule):
     name: str = "parquet_file_parser"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

@@ -206,7 +206,7 @@ async def _insert_cookies(
                         value_dec = value_dec_bytes.decode("utf-8", errors="replace")
                         is_decrypted = True
                 except Exception:
-                    pass
+                    logger.debug("Cookie value did not decrypt", exc_info=True)
 
             # Get state key ID for key/abe encryption
             state_key_id = None

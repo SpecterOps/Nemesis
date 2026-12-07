@@ -10,7 +10,7 @@ import tempfile
 import zipfile
 from glob import glob
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 from uuid import UUID
 
 import lief
@@ -492,7 +492,7 @@ def parse_pe_file(file_path: str) -> dict[str, Any]:
 
 class PEAnalyzer(EnrichmentModule):
     name: str = "pe_analyzer"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

@@ -72,7 +72,7 @@ def is_container_file(file_path: Path) -> bool:
     try:
         if zipfile.is_zipfile(file_path):
             return True
-    except Exception:
+    except OSError:
         pass
 
     return False

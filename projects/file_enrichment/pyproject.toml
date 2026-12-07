@@ -68,6 +68,10 @@ python-platform = "linux"
 [tool.ty.src]
 include = ["file_enrichment"]
 
+[tool.ty.terminal]
+# Warnings fail the check too: the pre-push hook and tools/lint.sh block on them
+error-on-warning = true
+
 [tool.uv.sources]
 common = { path = "../../libs/common", editable = true }
 chromium = { path = "../../libs/chromium", editable = true }

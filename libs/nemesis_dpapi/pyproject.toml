@@ -65,6 +65,10 @@ python-platform = "linux"
 [tool.ty.src]
 include = ["nemesis_dpapi"]
 
+[tool.ty.terminal]
+# Warnings fail the check too: the pre-push hook and tools/lint.sh block on them
+error-on-warning = true
+
 [tool.uv]
 constraint-dependencies = ["pyasn1>=0.6.3"]
 

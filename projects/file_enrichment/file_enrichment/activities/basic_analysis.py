@@ -110,7 +110,11 @@ _HASH_CHUNK = 1 << 20
 def file_hashes(path: str) -> dict[str, str]:
     """md5, sha1 and sha256 of the file in one read. Large pieces let hashlib release the GIL for most of the work
     (with 4 KB reads, concurrent analyses spend more CPU contending for the GIL than hashing)."""
-    hashers = {"md5": hashlib.md5(), "sha1": hashlib.sha1(), "sha256": hashlib.sha256()}
+    hashers = {
+        "md5": hashlib.md5(usedforsecurity=False),
+        "sha1": hashlib.sha1(usedforsecurity=False),
+        "sha256": hashlib.sha256(),
+    }
     with open(path, "rb") as f:
         while chunk := f.read(_HASH_CHUNK):
             for hasher in hashers.values():

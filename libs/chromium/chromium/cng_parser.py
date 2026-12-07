@@ -133,7 +133,7 @@ def extract_dpapi_blob_from_cng_property(data: bytes) -> bytes | None:
 
     try:
         # Parse CNG property header
-        struct_len, prop_type, unk, name_len, property_len = struct.unpack("<IIIII", data[:20])
+        struct_len, prop_type, _unk, name_len, property_len = struct.unpack("<IIIII", data[:20])
 
         logger.debug(
             f"CNG property: struct_len={struct_len}, type={prop_type}, name_len={name_len}, property_len={property_len}"

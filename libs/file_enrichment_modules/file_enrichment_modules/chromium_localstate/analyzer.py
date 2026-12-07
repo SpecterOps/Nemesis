@@ -1,6 +1,6 @@
 # enrichment_modules/chromium_logins/analyzer.py
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 from uuid import UUID
 
 import yara_x
@@ -20,7 +20,7 @@ logger = get_logger(__name__)
 
 class ChromeLocalStateParser(EnrichmentModule):
     name: str = "chrome_local_state_parser"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

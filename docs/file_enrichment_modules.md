@@ -41,13 +41,15 @@ libs/file_enrichment_modules/file_enrichment_modules/{module_name}/
 The `analyzer.py` file must export a `create_enrichment_module()` factory function:
 
 ```python
+from typing import ClassVar
+
 from common.models import EnrichmentResult
 from file_enrichment_modules.module_loader import EnrichmentModule
 
 
 class MyAnalyzer(EnrichmentModule):
     name: str = "my_analyzer"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []  # names of modules that must run first
 
     def __init__(self):
         from common.storage import StorageS3
@@ -100,14 +102,14 @@ Then in this folder, run `uv add X` to add a new library. The dynamic module loa
 All modules must implement the `EnrichmentModule` protocol:
 
 ```python
-from typing import Protocol
+from typing import ClassVar, Protocol
 import asyncpg
 from common.models import EnrichmentResult
 
 
 class EnrichmentModule(Protocol):
     name: str  # Unique module identifier
-    dependencies: list[str]  # Other modules this depends on
+    dependencies: ClassVar[list[str]]  # Other modules this depends on
     asyncpg_pool: asyncpg.Pool | None  # Database pool (injected at runtime)
 
     async def should_process(self, object_id: str, file_path: str | None = None) -> bool:

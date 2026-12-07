@@ -59,7 +59,7 @@ def _transform_file_enriched_data(file_data: dict) -> dict:
         "file_modification_time",
     ]
     for field in datetime_fields:
-        if field in file_data and file_data[field]:
+        if file_data.get(field):
             file_data[field] = file_data[field].isoformat()
 
     # Columns are prefixed with file_ in the table; the models use the plain names

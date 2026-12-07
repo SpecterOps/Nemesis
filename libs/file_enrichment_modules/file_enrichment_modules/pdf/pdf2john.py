@@ -24,7 +24,8 @@
 
 import re
 import sys
-from xml.dom import minidom
+
+from defusedxml import minidom
 
 PY3 = sys.version_info[0] == 3
 

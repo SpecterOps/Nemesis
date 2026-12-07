@@ -3,8 +3,10 @@ import base64
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import ClassVar
 from uuid import UUID
 
+import defusedxml.ElementTree as SafeET
 import yara_x
 from common.logger import get_logger
 from common.models import EnrichmentResult, FileObject, Finding, FindingCategory, FindingOrigin, Transform
@@ -26,7 +28,7 @@ NS = {
 
 class UnattendParser(EnrichmentModule):
     name: str = "unattend_parser"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()
@@ -133,7 +135,7 @@ rule Detect_Windows_Unattend_XML {
                 credentials.append(entry)
 
         try:
-            root = ET.fromstring(xml_content)
+            root = SafeET.fromstring(xml_content)
 
             # Parse AutoLogon credentials
             for autologon in root.findall(".//unattend:AutoLogon", ns):

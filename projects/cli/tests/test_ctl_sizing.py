@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 from click.testing import CliRunner
@@ -192,7 +193,7 @@ def calls(monkeypatch):
     """Record docker calls; `fail` makes the compose up/down calls fail."""
 
     class Calls(list):
-        state = {"fail": False}
+        state: ClassVar[dict[str, bool]] = {"fail": False}
 
     recorded = Calls()
     state = recorded.state

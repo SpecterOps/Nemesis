@@ -8,6 +8,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 from unittest.mock import AsyncMock
 
 import pytest
@@ -107,7 +108,7 @@ class FakeResponse:
 
 
 class FakeSession:
-    instances: list["FakeSession"] = []
+    instances: ClassVar[list["FakeSession"]] = []
 
     def __init__(self, response, **kwargs):
         self._response = response
