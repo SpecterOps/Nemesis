@@ -37,6 +37,10 @@ k3d runs k3s inside Docker containers — ideal for local development and testin
 # permission (the administrator has it): open them from the web UI's Operations page.
 ```
 
+The k3d nodes share the host's disk, so their kubelets evict pods only when less than 3% of it is free (k3s's
+defaults of 10-15% evict every pod on a fuller dev machine). Set `K3D_EVICTION_THRESHOLD` (e.g. `10%`) before
+creating the cluster to change it, and `HTTPS_PORT` when 7443 is taken (for example by a compose deployment).
+
 ### Teardown
 
 ```bash
