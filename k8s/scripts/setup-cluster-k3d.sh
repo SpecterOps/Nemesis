@@ -12,7 +12,8 @@ K3D_AGENTS="${K3D_AGENTS:-2}"
 HTTPS_PORT="${HTTPS_PORT:-7443}"
 # Free disk below which the kubelets evict pods. k3s's defaults (15% of the image store, 10% of the node's disk)
 # count the host's whole disk, which k3d nodes share: on a fuller dev machine every pod is evicted. 3% still keeps
-# the disk from filling up.
+# the disk from filling up. The flag replaces kubelet's whole default list, so its memory and inode thresholds are
+# passed again with their default values.
 K3D_EVICTION_THRESHOLD="${K3D_EVICTION_THRESHOLD:-3%}"
 
 RED='\033[0;31m'
@@ -73,7 +74,7 @@ create_cluster() {
         --agents "$K3D_AGENTS" \
         --registry-use "$REGISTRY_NAME:$REGISTRY_PORT" \
         --k3s-arg "--disable=traefik@server:0" \
-        --k3s-arg "--kubelet-arg=eviction-hard=imagefs.available<${K3D_EVICTION_THRESHOLD},nodefs.available<${K3D_EVICTION_THRESHOLD}@all" \
+        --k3s-arg "--kubelet-arg=eviction-hard=imagefs.available<${K3D_EVICTION_THRESHOLD},nodefs.available<${K3D_EVICTION_THRESHOLD},memory.available<100Mi,imagefs.inodesFree<5%,nodefs.inodesFree<5%@all" \
         --k3s-arg "--kubelet-arg=eviction-minimum-reclaim=imagefs.available=1%,nodefs.available=1%@all" \
         --wait
 
