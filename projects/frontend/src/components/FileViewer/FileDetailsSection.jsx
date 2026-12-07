@@ -262,7 +262,6 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
     };
 
     try {
-      console.log('Updating tags with mutation:', JSON.stringify(mutation));
       const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
@@ -284,9 +283,6 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
         ...prevData,
         file_tags: tags
       }));
-
-      console.log('Tags updated successfully:', tags);
-
     } catch (err) {
       console.error('Failed to update file tags:', err);
       // Revert to previous tags on error
@@ -378,9 +374,6 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
           timestamp: new Date().toISOString()
         }
       }));
-
-      console.log('Feedback recorded successfully');
-
     } catch (err) {
       console.error('Failed to record feedback:', err);
     }

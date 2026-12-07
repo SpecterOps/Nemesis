@@ -49,6 +49,9 @@ const ChatbotPage = () => {
     scrollToBottom();
   }, [messages]);
 
+  // Leaving the page stops a reply still streaming, rather than reading it into a page that is gone
+  useEffect(() => () => abortControllerRef.current?.abort(), []);
+
   // Save messages to localStorage whenever they change
   useEffect(() => {
     try {
@@ -256,9 +259,7 @@ const ChatbotPage = () => {
       }
 
     } catch (err) {
-      if (err.name === 'AbortError') {
-        console.log('Request aborted');
-      } else {
+      if (err.name !== 'AbortError') {
         console.error('Streaming error:', err);
         setError(err.message || 'Failed to get response from chatbot');
 
@@ -284,6 +285,8 @@ const ChatbotPage = () => {
 
   const clearHistory = () => {
     if (window.confirm('Clear all conversation history?')) {
+      // A reply still streaming would add itself back to the cleared conversation
+      abortControllerRef.current?.abort();
       setMessages([]);
       setError(null);
       // Clear from localStorage as well

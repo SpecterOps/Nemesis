@@ -34,6 +34,7 @@ import ZipFileViewer from './ZipFileViewer';
 import { createEnrichmentTabs, enrichmentIdFromTab } from './enrichmentTabs';
 import { initialFileTab } from './initialFileTab';
 import { NO_RUNS, agentButtonLabel, offersAgentRun, startAgentRun } from './agentRuns';
+import { transformDisplayType } from './transformDisplay';
 import { EncodingSelect } from './StatusBar';
 import { searchReturnPath } from '@/utils/searchState';
 import { keyboardFocusedElement } from '@/utils/inputModality';
@@ -162,7 +163,7 @@ const isSCCMLogFile = (fileName, content) => {
 };
 
 /**
- * The text encoding a byte-order mark names, else UTF-8.
+ * The text encoding a UTF-8 or UTF-16 byte-order mark names, else UTF-8: always one TextDecoder supports.
  * (A UTF-8 validity scan used to follow, but it read `buffer.length`, which an ArrayBuffer doesn't have, so it never
  * ran; it also rejected 4-byte sequences, so it would have decoded emoji as ISO-8859-1.)
  * @param {ArrayBuffer} buffer
@@ -186,33 +187,16 @@ const detectEncodingFromBOM = (buffer) => {
     return 'utf-16le';
   }
 
-  // UTF-32 BE BOM: 00 00 FE FF
-  if (bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0xFE && bytes[3] === 0xFF) {
-    return 'utf-32be';
-  }
-
-  // UTF-32 LE BOM: FF FE 00 00
-  if (bytes[0] === 0xFF && bytes[1] === 0xFE && bytes[2] === 0x00 && bytes[3] === 0x00) {
-    return 'utf-32le';
-  }
-
+  // No UTF-32: browsers' TextDecoder has no UTF-32 decoder (new TextDecoder('utf-32be') throws), so such a file
+  // decodes as UTF-8 (or, with an FF FE 00 00 mark, UTF-16 LE above) and shows its NUL bytes rather than failing.
   return 'utf-8';
 };
 
-
-// Helper to determine if a transform should be shown as a tab
 // Height of every tab's content area (see the TabsContent below)
 const VIEWER_FRAME = 'h-[75vh] min-h-[480px] overflow-auto';
 
-/** @param {Transform} transform */
-const isDisplayableTransform = (transform) => {
-  return transform.metadata?.display_type_in_dashboard === 'monaco' ||
-    transform.metadata?.display_type_in_dashboard === 'pdf' ||
-    transform.metadata?.display_type_in_dashboard === 'markdown' ||
-    transform.metadata?.display_type_in_dashboard === 'image' ||
-    transform.metadata?.display_type_in_dashboard === 'csv' ||
-    transform.type === 'csv';
-};
+/** Whether a transform has a tab of its own. @param {Transform} transform */
+const isDisplayableTransform = (transform) => transformDisplayType(transform) !== null;
 
 // Helper to determine if a transform should be offered as a download
 /** @param {Transform} transform */
@@ -419,7 +403,7 @@ const FileViewer = () => {
                           ...prev,
                           [transform.transform_object_id]: {
                             content: null,
-                            type: transform.metadata.display_type_in_dashboard,
+                            type: transformDisplayType(transform) ?? undefined,
                             fileName: transform.metadata.file_name
                           }
                         };
@@ -529,9 +513,9 @@ const FileViewer = () => {
             id: transform.transform_object_id,
             type: transform.type,
             label: transform.metadata.display_title || transform.type,
-            displayType: transform.metadata.display_type_in_dashboard,
-            icon: transform.metadata.display_type_in_dashboard === 'pdf' ? Eye :
-              transform.metadata.display_type_in_dashboard === 'image' ? Image : FileText
+            displayType: transformDisplayType(transform) ?? undefined,
+            icon: transformDisplayType(transform) === 'pdf' ? Eye :
+              transformDisplayType(transform) === 'image' ? Image : FileText
           });
         }
       });
@@ -961,7 +945,7 @@ const FileViewer = () => {
             .forEach(transform => {
               newTransformData[transform.transform_object_id] = {
                 content: null,
-                type: transform.metadata.display_type_in_dashboard,
+                type: transformDisplayType(transform) ?? undefined,
                 fileName: transform.metadata.file_name
               };
             });
