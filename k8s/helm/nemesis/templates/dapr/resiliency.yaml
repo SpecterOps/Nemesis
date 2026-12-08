@@ -18,7 +18,7 @@ spec:
         maxRetries: {{ .Values.dapr.resiliency.maxRetries }}
   targets:
     components:
-      {{- range list "alerting" "decompiler" "document-conversion" "dotnet" "dpapi" "titus" "workflow-monitor" }}
+      {{- range list "alerting" "decompiler" "document-conversion" "dotnet" "dpapi" "mcp" "titus" "workflow-monitor" }}
       {{ . }}:
         inbound:
           retry: pubsubDelivery

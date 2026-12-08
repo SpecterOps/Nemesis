@@ -14,8 +14,13 @@
   output schemas, and refuses a call the caller may not make. The tools/list middleware leaves out the tools a
   caller may not call, and refuses calls to them (the SDK marks its middleware API provisional, hence the exact
   `mcp` pin and the tests).
+- Write tools are registered through NemesisMcp.add_write_tool only, from an actions.WriteTool: every call goes
+  through the action flow (actions.submit: validation as the caller, the policy, the action record, then run, queue
+  or refuse). Each has its own annotations, and its description ends with WRITE_NOTE. They, and get_action, exist
+  only while MCP_ENABLE_WRITE_TOOLS is on. A write tool whose policy for the caller is `deny` is not listed.
 - Every tool call is logged once, by the wrapper add_tool puts around the tool (log_call): who, which tool, the
-  arguments (masked), the outcome, row count, response size and duration, never the result text.
+  arguments (masked), the outcome, row count, response size and duration, never the result text; for a write also
+  the policy it met and its action id.
 - Resources (`nemesis://<topic>`, resources.py) are listed and read under the same per-caller rule as tools: only
   for a caller who may call get_reference, and only the topics that caller may read.
 - Prompts (prompts.py) are listed and served under the same per-caller rule: only those whose tools the caller may call.
@@ -42,9 +47,10 @@ from common.logger import get_logger
 from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.routing import Route
-from web_api.mcp.caller import McpAuth, current_caller
+from web_api.mcp import actions
+from web_api.mcp.caller import Caller, McpAuth, current_caller
 from web_api.mcp.formatting import track_call
-from web_api.mcp.policy import ToolKind, ToolPolicy, may_call, policy_for, visible_tools
+from web_api.mcp.policy import EXTERNAL_DEFAULTS, ToolKind, ToolPolicy, may_call, policy_for, visible_tools
 
 from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
 from mcp.server.mcpserver import Context, MCPServer
@@ -111,6 +117,13 @@ def _principal() -> Principal | None:
         return None
 
 
+def _caller() -> Caller | None:
+    try:
+        return current_caller()
+    except LookupError:
+        return None
+
+
 def _unknown_tool(name: str) -> CallToolResult:
     # The SDK's own answer for a tool that doesn't exist: a hidden tool looks the same
     return CallToolResult(content=[TextContent(type="text", text=f"Unknown tool: {name}")], is_error=True)
@@ -118,6 +131,22 @@ def _unknown_tool(name: str) -> CallToolResult:
 
 def _read_annotations() -> ToolAnnotations:
     return ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
+
+
+def write_annotations(*, destructive: bool, idempotent: bool, open_world: bool = False) -> ToolAnnotations:
+    """A write tool's annotations: DESTRUCTIVE when it overwrites or hides something (false for an additive write),
+    IDEMPOTENT when calling it twice with the same arguments does no more than once, OPEN_WORLD when it reaches
+    outside Nemesis (run_agent calls a model)."""
+    return ToolAnnotations(
+        read_only_hint=False, destructive_hint=destructive, idempotent_hint=idempotent, open_world_hint=open_world
+    )
+
+
+# The end of every write tool's description: what a queued call answers, and how to follow it up
+WRITE_NOTE = (
+    "May answer status pending_approval with an action_id instead of a result: the write then waits for a person "
+    "to approve it. get_action(action_id) follows up."
+)
 
 
 def _without_titles(tool: dict[str, Any]) -> dict[str, Any]:
@@ -251,12 +280,16 @@ _SECRET_NAME = re.compile(r"token|secret|passw|credential|cookie|authorization|a
 _LOGGED_ARG_CHARS = 200  # one argument in the call log; a long one (a SQL statement, a pasted blob) is cut
 
 
-def log_arguments(arguments: dict[str, Any]) -> dict[str, str]:
-    """ARGUMENTS as they go into the call log: a value under a secret-looking name is masked (common.log_safety.mask),
-    any other is shown cut to _LOGGED_ARG_CHARS characters. Arguments left unset (None) and the MCP Context object are not shown."""
+def log_arguments(arguments: dict[str, Any], secrets: frozenset[str] = frozenset()) -> dict[str, str]:
+    """ARGUMENTS as they go into the call log: a value named in SECRETS (a write tool's secret arguments) is replaced
+    whole, one under a secret-looking name is masked (common.log_safety.mask), any other is shown cut to
+    _LOGGED_ARG_CHARS characters. Arguments left unset (None) and the MCP Context object are not shown."""
     shown: dict[str, str] = {}
     for key, value in arguments.items():
         if value is None or isinstance(value, Context):  # None is the default: nothing was asked
+            continue
+        if key in secrets:
+            shown[key] = actions.SECRET_MASK
             continue
         if _SECRET_NAME.search(key):
             shown[key] = mask(value)
@@ -271,18 +304,30 @@ def log_arguments(arguments: dict[str, Any]) -> dict[str, str]:
 
 
 def log_call(
-    tool: str, arguments: dict[str, Any], outcome: str, started: float, rows: int | None, chars: int | None
+    tool: str,
+    arguments: dict[str, Any],
+    outcome: str,
+    started: float,
+    rows: int | None,
+    chars: int | None,
+    *,
+    secrets: frozenset[str] = frozenset(),
+    policy: str | None = None,
+    action_id: int | None = None,
 ) -> None:
     """One record for a finished tool call. Who: the caller's username, user id, credential kind (never the
-    credential's id or the token), the client's own label and the active project. Nothing from the result."""
+    credential's id or the token), the client's own label and the active project. For a write, the POLICY it met
+    and its ACTION_ID. Nothing from the result."""
     fields: dict[str, Any] = {
         "tool": tool,
         "outcome": outcome,
-        "arguments": log_arguments(arguments),
+        "arguments": log_arguments(arguments, secrets),
         "rows": rows,
         "response_chars": chars,
         "duration_ms": round((time.perf_counter() - started) * 1000, 1),
     }
+    if policy is not None:
+        fields |= {"policy": policy, "action_id": action_id}
     try:
         who = current_caller()
         principal = who.principal
@@ -309,8 +354,10 @@ class NemesisMcp:
         self.resources: dict[str, str] = {}
         # prompt name -> the tools a caller must be able to call to get it (prompts.py); listed and served per caller
         self.prompts: dict[str, tuple[str, ...]] = {}
-        # MCP_ENABLE_WRITE_TOOLS, read once here: while off, no write tool is registered
+        # MCP_ENABLE_WRITE_TOOLS, read once here: while off, no write tool (and no get_action) is registered
         self.enable_write_tools = enable_write_tools
+        # tool name -> argument names never logged as they are (a write tool's secret arguments)
+        self.secret_arguments: dict[str, frozenset[str]] = {}
         self.skipped_write_tools: list[str] = []
         self.security = transport_security(nemesis_url)
         self.mcp: MCPServer = MCPServer(SERVER_NAME, instructions=INSTRUCTIONS, middleware=[self._gate])
@@ -330,15 +377,17 @@ class NemesisMcp:
         name: str | None = None,
         description: str | None = None,
         annotations: ToolAnnotations | None = None,
+        _write: "actions.WriteTool | None" = None,
     ) -> None:
-        """Register FN as a tool. The one way tools are added.
+        """Register FN as a tool. The one way tools are added (write tools come through add_write_tool).
 
         - Its permissions and kind come from policy.TOOLS (a tool without an entry can't be registered).
         - No output schema (structured_output=False): tools return compact text, and a schema would only add to
           every definition and result.
         - Annotations: read tools get readOnlyHint (and idempotent, closed-world); a write tool must pass its own.
         - A write tool is skipped (not registered, one warning at startup) unless write tools are enabled
-          (MCP_ENABLE_WRITE_TOOLS), so a deployment with the switch off simply has none.
+          (MCP_ENABLE_WRITE_TOOLS), so a deployment with the switch off simply has none; so is a read tool that
+          exists only with them (ToolPolicy.with_writes: get_action).
         - Every call is logged once (log_call), whatever the tool.
         - FN must be async (blocking work goes to asyncio.to_thread). The call is refused, as for an unknown tool,
           when the caller may not use it; the tools/list middleware already refuses it, this holds without it.
@@ -360,19 +409,22 @@ class NemesisMcp:
             annotations = annotations or _read_annotations()
             if annotations.read_only_hint is not True:
                 raise ValueError(f"Read tool {tool_name!r} must have readOnlyHint")
+        elif _write is None or _write.name != tool_name:
+            raise ValueError(f"Write tool {tool_name!r} must be registered with add_write_tool")
         elif annotations is None or annotations.read_only_hint is not False:
             raise ValueError(f"Write tool {tool_name!r} needs its own annotations, with readOnlyHint false")
 
-        if policy.kind is ToolKind.WRITE and not self.enable_write_tools:
+        if (policy.kind is ToolKind.WRITE or policy.with_writes) and not self.enable_write_tools:
             self.skipped_write_tools.append(tool_name)
-            logger.warning("MCP write tool not registered: MCP_ENABLE_WRITE_TOOLS is off", tool=tool_name)
+            logger.warning("MCP tool not registered: it exists only with MCP_ENABLE_WRITE_TOOLS on", tool=tool_name)
             return
+        secrets = _write.secret_arguments if _write is not None else frozenset()
 
         @functools.wraps(fn)
         async def guarded(*args: Any, **kwargs: Any) -> str:
             started = time.perf_counter()
             if not may_call(_principal(), tool_name):
-                log_call(tool_name, kwargs, "refused", started, None, None)
+                log_call(tool_name, kwargs, "refused", started, None, None, secrets=secrets)
                 raise ToolError(f"Unknown tool: {tool_name}")
             outcome, text = "error", None
             with track_call() as stats:
@@ -384,13 +436,67 @@ class NemesisMcp:
                     outcome = "tool_error"
                     raise
                 finally:
-                    log_call(tool_name, kwargs, outcome, started, stats.rows, len(text) if text is not None else None)
+                    log_call(
+                        tool_name,
+                        kwargs,
+                        outcome,
+                        started,
+                        stats.rows,
+                        len(text) if text is not None else None,
+                        secrets=secrets,
+                        policy=stats.policy,
+                        action_id=stats.action_id,
+                    )
 
         self.mcp.add_tool(
             guarded, name=tool_name, description=description, annotations=annotations, structured_output=False
         )
         self.tools[tool_name] = policy
         self.arguments[tool_name] = ToolArguments.of(guarded)
+        self.secret_arguments[tool_name] = secrets
+
+    def add_write_tool(self, tool: "actions.WriteTool", *, description: str, annotations: ToolAnnotations) -> None:
+        """Register the write tool TOOL: every call goes through actions.submit (the action flow), never straight to
+        an effect. Its parameters are those of TOOL.prepare. DESCRIPTION gets WRITE_NOTE appended. ANNOTATIONS must
+        come from write_annotations (destructive, idempotent and open-world all stated).
+
+        Refused: a tool without a write entry in policy.TOOLS or without an external default in
+        policy.EXTERNAL_DEFAULTS. Known to actions.py either way (so its stored secrets are masked and cleared);
+        registered here only while write tools are enabled."""
+        try:
+            entry = policy_for(tool.name)
+        except KeyError:
+            raise ValueError(f"Tool {tool.name!r} has no entry in web_api.mcp.policy.TOOLS") from None
+        if entry.kind is not ToolKind.WRITE:
+            raise ValueError(f"Tool {tool.name!r} is not a write tool in web_api.mcp.policy.TOOLS")
+        if tool.name not in EXTERNAL_DEFAULTS:
+            raise ValueError(f"Write tool {tool.name!r} has no entry in web_api.mcp.policy.EXTERNAL_DEFAULTS")
+        if (
+            annotations.read_only_hint is not False
+            or annotations.destructive_hint is None
+            or annotations.idempotent_hint is None
+            or annotations.open_world_hint is None
+        ):
+            raise ValueError(f"Write tool {tool.name!r} needs write_annotations(destructive=..., idempotent=...)")
+        if not inspect.iscoroutinefunction(tool.prepare) or not inspect.iscoroutinefunction(tool.perform):
+            raise TypeError(f"Write tool {tool.name!r}: prepare and perform must be async")
+        actions.register(tool, enabled=self.enable_write_tools)
+
+        @functools.wraps(tool.prepare)
+        async def call(*args: Any, **kwargs: Any) -> str:
+            if args:
+                raise TypeError("Write tools take keyword arguments only")
+            return await actions.submit(tool, kwargs)
+
+        call.__name__ = tool.name
+        call.__annotations__ = {**call.__annotations__, "return": str}
+        self.add_tool(
+            call,
+            name=tool.name,
+            description=f"{description.rstrip()} {WRITE_NOTE}",
+            annotations=annotations,
+            _write=tool,
+        )
 
     async def _gate(self, ctx: ServerRequestContext[Any, Any], call_next: CallNext) -> HandlerResult:
         """Middleware: tools/list shows only the caller's tools, tools/call refuses the others and checks the
@@ -436,7 +542,7 @@ class NemesisMcp:
         if ctx.method != "tools/list":
             return await call_next(ctx)
         result = await call_next(ctx)
-        visible = visible_tools(_principal(), self.tools)
+        visible = visible_tools(_caller(), self.tools)
         if isinstance(result, dict):
             result["tools"] = [_without_titles(tool) for tool in result.get("tools", []) if tool.get("name") in visible]
         elif isinstance(result, ListToolsResult):
@@ -488,14 +594,18 @@ class NemesisMcp:
             yield
 
 
-def create_mcp(nemesis_url: str, resolve: Callable[[Request], Principal]) -> NemesisMcp:
-    """A new server with every tool registered (run_readonly_sql only while MCP_ENABLE_SQL_TOOL is on)."""
+def create_mcp(
+    nemesis_url: str, resolve: Callable[[Request], Principal], *, enable_write_tools: bool | None = None
+) -> NemesisMcp:
+    """A new server with every tool registered (run_readonly_sql only while MCP_ENABLE_SQL_TOOL is on; get_action and
+    the write tools only while MCP_ENABLE_WRITE_TOOLS is on, or ENABLE_WRITE_TOOLS when given: tests)."""
     from web_api.mcp import prompts, resources
-    from web_api.mcp.tools import content, extracted, files, findings, orient, sql
+    from web_api.mcp.tools import content, extracted, files, findings, orient, sql, status
     from web_api.settings import get_settings
 
     settings = get_settings()
-    server = NemesisMcp(nemesis_url=nemesis_url, resolve=resolve, enable_write_tools=settings.mcp_enable_write_tools)
+    writes = settings.mcp_enable_write_tools if enable_write_tools is None else enable_write_tools
+    server = NemesisMcp(nemesis_url=nemesis_url, resolve=resolve, enable_write_tools=writes)
     orient.register(server)
     content.register(server)
     findings.register(server)
@@ -503,6 +613,7 @@ def create_mcp(nemesis_url: str, resolve: Callable[[Request], Principal]) -> Nem
     files.register(server)
     if settings.mcp_enable_sql_tool:
         sql.register(server)
+    status.register(server)  # get_action: registered only while write tools are enabled
     resources.register(server)
     prompts.register(server)
     return server

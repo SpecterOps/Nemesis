@@ -481,6 +481,11 @@ def remove_world(owner: psycopg.Connection, world: World) -> None:
         ):
             owner.execute(f"DELETE FROM {table} WHERE project = %s", (p.name,))
         owner.execute("DELETE FROM projects WHERE name = %s", (p.name,))
+    # The world's MCP actions (their triage entries went with the files above)
+    owner.execute(
+        "DELETE FROM mcp_actions WHERE user_id IN (SELECT id FROM auth.users WHERE username LIKE %s)",
+        (f"mcpit-%-{world.tag}",),
+    )
     owner.execute("DELETE FROM auth.users WHERE username LIKE %s", (f"mcpit-%-{world.tag}",))
 
 
@@ -658,14 +663,20 @@ def _record(conn) -> None:
 
 
 @contextmanager
-def harness() -> Generator[Harness]:
+def harness(register: Any = None, *, write_tools: bool = False) -> Generator[Harness]:
     """Seed the database, build a fresh MCP server whose tools query it as nemesis_api (and mcp_readonly), yield a
-    Harness to call it; then remove the seed and undo every patch."""
+    Harness to call it; then remove the seed and undo every patch. REGISTER(server) adds tools (a test write tool);
+    WRITE_TOOLS builds the server as with MCP_ENABLE_WRITE_TOOLS on. actions.py's mcp_actions queries run as the
+    owner, as in production (its own pool, here from the owner's URL)."""
     import web_api.db as web_db  # noqa: PLC0415  (imported after tests/conftest.py's patches)
     from fastapi.testclient import TestClient  # noqa: PLC0415
     from mcp_helpers import BASE_URL, Tokens, build_app  # noqa: PLC0415
+    from psycopg_pool import ConnectionPool  # noqa: PLC0415
+    from web_api.mcp import (
+        actions,  # noqa: PLC0415
+        reference,  # noqa: PLC0415
+    )
     from web_api.mcp import db as mcp_db  # noqa: PLC0415
-    from web_api.mcp import reference  # noqa: PLC0415
     from web_api.mcp.tools import content, sql  # noqa: PLC0415
 
     owner = psycopg.connect(OWNER_URL, autocommit=True)
@@ -673,6 +684,7 @@ def harness() -> Generator[Harness]:
     storage = FakeStorage()
     found: list[Harness] = []
     world = None
+    owner_pool = ConnectionPool(OWNER_URL, min_size=1, max_size=8, open=True)
     try:
         with owner.transaction():
             world = build_world(owner)
@@ -697,7 +709,8 @@ def harness() -> Generator[Harness]:
 
         patch.setattr(reference, "_fetch_enrichment_modules", modules)  # the file-enrichment service
         patch.setattr(content, "get_storage", lambda: storage)
-        app, _server = build_app()
+        patch.setattr(actions, "_owner_pool", lambda: owner_pool)
+        app, _server = build_app(register, write_tools=write_tools)
         with TestClient(app, base_url=BASE_URL) as client:
             found.append(Harness(world, client, issued, storage))
             yield found[0]
@@ -706,6 +719,7 @@ def harness() -> Generator[Harness]:
             if pool is not None:
                 pool.close()
         patch.undo()
+        owner_pool.close()
         if world is not None:
             remove_world(owner, world)
         owner.close()

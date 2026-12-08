@@ -129,6 +129,54 @@ CREATE TABLE IF NOT EXISTS files_feedback (
 
 
 -----------------------
+-- MCP ACTIONS
+-----------------------
+-- Every write an MCP client asks for (docs/mcp.md, "Write tools and approval"), whatever became of it: run at once,
+-- queued for a person to approve or reject, or refused. The caller is copied onto the row (who, with which kind of
+-- credential and its project limit, through which client), with the one project everything the call names is in.
+-- Only web-api's MCP server (web_api/mcp/actions.py) reads and writes it, as the owner, with the caller and project
+-- filters in its own queries: no other role is granted anything on it (see the end of this file), and it is not
+-- tracked in Hasura.
+-- A record, so no foreign keys: it outlives the user, project, file or finding it names (like the usernames in
+-- findings_triage_history). A triage entry an action wrote points back at it (findings_triage_history.action_id).
+CREATE TABLE IF NOT EXISTS mcp_actions (
+    id BIGSERIAL PRIMARY KEY,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    tool_name VARCHAR(64) NOT NULL CHECK (btrim(tool_name) <> ''),
+    arguments JSONB NOT NULL,  -- as validated; secret ones are removed once the action is over
+    summary TEXT NOT NULL,  -- one line for the approval page, written by the tool
+    user_id UUID NOT NULL,
+    username VARCHAR(255) NOT NULL,
+    principal_kind VARCHAR(16) NOT NULL CHECK (principal_kind IN ('user', 'service')),
+    credential_kind VARCHAR(16) NOT NULL CHECK (credential_kind IN ('session', 'api', 'delegated', 'cli', 'external')),
+    token_projects TEXT[],  -- the credential's project limit (NULL: none), applied again when an approved action runs
+    client_label VARCHAR(64),  -- X-Nemesis-Client: the client's own label, for the record only
+    agent_name VARCHAR(255),  -- set for an agent run (not yet: no agent calls the MCP server)
+    agent_run_id UUID,
+    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> ''),
+    policy VARCHAR(16) NOT NULL CHECK (policy IN ('auto', 'approve', 'deny')),
+    status VARCHAR(16) NOT NULL CHECK (status IN (
+        'pending', 'awaiting_upload', 'executed', 'failed', 'rejected', 'expired', 'denied'
+    )),
+    -- Who approved or rejected it, from their sign-in. A pending action with decided_at set was approved and is
+    -- running: approval claims it so, and only one approval can
+    decided_by_user_id UUID,
+    decided_by VARCHAR(255),
+    decided_at TIMESTAMP WITH TIME ZONE,
+    decision_note TEXT,
+    executed_at TIMESTAMP WITH TIME ZONE,
+    result JSONB,
+    error TEXT,
+    downstream_ref JSONB,  -- what the action started, for get_action to follow
+    expires_at TIMESTAMP WITH TIME ZONE,  -- a pending action not decided by then expires (MCP_ACTION_TTL_HOURS)
+    upload_token_hash CHAR(64)  -- an upload's single-use token (SHA-256), while the action is awaiting_upload
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_actions_status_created ON mcp_actions (status, created_at);
+CREATE INDEX IF NOT EXISTS idx_mcp_actions_user_status ON mcp_actions (user_id, status);
+CREATE INDEX IF NOT EXISTS idx_mcp_actions_agent_run ON mcp_actions (agent_run_id);
+
+
+-----------------------
 -- FINDINGS
 -----------------------
 CREATE TABLE IF NOT EXISTS findings (
@@ -168,7 +216,10 @@ CREATE TABLE IF NOT EXISTS findings_triage_history (
     explanation VARCHAR(5000),
     confidence REAL,
     true_positive_context VARCHAR(5000),
-    timestamp TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    timestamp TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    -- The MCP action that wrote this entry (NULL: written in the web interface, through the API or by a built-in
+    -- agent). Kept as long as the entry is: an action an entry points at can't be deleted
+    action_id BIGINT REFERENCES mcp_actions(id)
 );
 
 
@@ -1569,7 +1620,10 @@ $$;
 CREATE INDEX IF NOT EXISTS idx_transforms_transform_object_id ON transforms (transform_object_id);
 
 -- Shared configuration, the same for every project: readable, and changed only through its own routes
-GRANT SELECT ON yara_rules, file_tags TO nemesis_api;
+GRANT SELECT ON yara_rules TO nemesis_api;
+-- The list of tag names, shared by every project (no project column, no row-level security): readable, and a name
+-- can be added (the MCP server's tag_file adds the names it tags a file with, as the web interface does)
+GRANT SELECT, INSERT ON file_tags TO nemesis_api;
 
 -- Sequences of the tables above (INSERT needs them)
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public, chromium, dpapi TO nemesis_api;
@@ -1647,3 +1701,14 @@ BEGIN
     END LOOP;
 END
 $$;
+
+-----------------------
+-- MCP ACTIONS: THE OWNER ONLY
+-----------------------
+-- mcp_actions (above) is read and written by web-api's MCP server as the owner, which row-level security does not
+-- apply to. Row-level security is on with no policy, and every other role loses whatever it was given, so a role
+-- that is ever granted the table by mistake still reads no row. Last in this file, after the grants on every
+-- sequence above.
+ALTER TABLE mcp_actions ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api, mcp_readonly, chatbot_readonly;
+REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api, mcp_readonly, chatbot_readonly;

@@ -68,6 +68,13 @@ spec:
               value: {{ .Values.webApi.env.mcpEnableWriteTools | quote }}
             - name: MCP_OUTPUT_CHAR_BUDGET
               value: {{ .Values.webApi.env.mcpOutputCharBudget | quote }}
+            # MCP writes: run at once or wait for approval, how long they wait, and how many may
+            - name: MCP_EXTERNAL_WRITE_POLICY
+              value: {{ .Values.webApi.env.mcpExternalWritePolicy | quote }}
+            - name: MCP_ACTION_TTL_HOURS
+              value: {{ .Values.webApi.env.mcpActionTtlHours | quote }}
+            - name: MCP_MAX_PENDING_ACTIONS
+              value: {{ .Values.webApi.env.mcpMaxPendingActions | quote }}
             - name: MCP_DB_PASSWORD
               valueFrom:
                 secretKeyRef:

@@ -21,10 +21,19 @@ from common.auth.deps import (
     route_permissions,
     unprotected_routes,
 )
-from common.auth.permissions import ADMIN, BUILTIN_ROLES, MANAGER, OPERATOR, Permission, validate_permissions
+from common.auth.permissions import (
+    ADMIN,
+    BUILTIN_ROLES,
+    MANAGER,
+    OPERATOR,
+    REQUIRES,
+    REQUIRES_ALL_PROJECTS,
+    Permission,
+    validate_permissions,
+)
 from common.auth.principal import ExternalIdentity, Principal
 from common.auth.scoped import ScopedPool, scoped_connection_str
-from common.auth.store import DELEGATED_TOKEN_TTL, mint_delegated_token, resolve_identity, resolve_token
+from common.auth.store import DELEGATED_TOKEN_TTL, mint_delegated_token, resolve_identity, resolve_token, resolve_user
 from common.auth.tokens import TokenKind, new_token, token_hash, token_kind
 from fastapi import Depends, FastAPI, Request
 from fastapi.routing import APIRoute
@@ -95,6 +104,23 @@ def test_manager_and_admin_may_run_mcp_sql():
     roles = {role.name: role.permissions for role in BUILTIN_ROLES}
     assert Permission.MCP_RUN_SQL in roles[MANAGER]
     assert Permission.MCP_RUN_SQL in roles[ADMIN]
+
+
+def test_the_mcp_write_permissions_are_placed_by_role():
+    roles = {role.name: role.permissions for role in BUILTIN_ROLES}
+    for permission in (Permission.FINDINGS_CREATE, Permission.TRANSFORMS_CREATE):
+        assert permission in roles[OPERATOR] and permission in roles[MANAGER] and permission in roles[ADMIN]
+    assert Permission.ACTIONS_APPROVE not in roles[OPERATOR]
+    assert Permission.ACTIONS_APPROVE in roles[MANAGER] and Permission.ACTIONS_APPROVE in roles[ADMIN]
+    # Each acts within the caller's projects: no project-wide requirement, nothing needed next to it
+    for permission in (Permission.FINDINGS_CREATE, Permission.TRANSFORMS_CREATE, Permission.ACTIONS_APPROVE):
+        assert permission not in REQUIRES_ALL_PROJECTS and permission not in REQUIRES
+        assert validate_permissions({permission.value}) == {permission}
+    assert (Permission.FINDINGS_CREATE, Permission.TRANSFORMS_CREATE, Permission.ACTIONS_APPROVE) == (
+        "findings:Create",
+        "transforms:Create",
+        "actions:Approve",
+    )
 
 
 def test_builtin_roles_are_valid_role_definitions():
@@ -335,6 +361,29 @@ def test_resolve_identity_finds_the_user_linked_to_the_providers_subject():
     ((sql, params),) = conn.cur.executed
     assert "u.oidc_issuer = %s AND u.oidc_subject = %s" in sql and "NOT u.disabled" in sql
     assert params == ("https://idp.example.test/realms/dev", "subject-1")
+
+
+def test_resolve_user_rebuilds_the_principal_as_the_user_is_now_within_the_credentials_limit():
+    conn = FakeConn([(USER_ID, "alice", "user", "Operator", ["findings:Triage"])])
+    principal = resolve_user(
+        conn, USER_ID, credential=TokenKind.API, credential_id="mcp-action:7", token_projects=("alpha",)
+    )
+    assert principal == Principal(
+        user_id=USER_ID,
+        username="alice",
+        kind="user",
+        role="Operator",
+        permissions=frozenset({"findings:Triage"}),
+        credential=TokenKind.API,
+        credential_id="mcp-action:7",
+        token_projects=("alpha",),
+    )
+    ((sql, params),) = conn.cur.executed
+    assert "u.id = %s" in sql and "NOT u.disabled" in sql and params == (USER_ID,)
+
+
+def test_resolve_user_is_none_for_a_disabled_or_removed_user():
+    assert resolve_user(FakeConn([None]), USER_ID, credential=TokenKind.SESSION, credential_id="x") is None
 
 
 def test_resolve_identity_is_none_for_a_subject_nobody_is_linked_to():

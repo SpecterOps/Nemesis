@@ -126,6 +126,44 @@ def mint_delegated_token(conn: Any, principal: Principal, audience: str, ttl: ti
     return token
 
 
+_USER_SQL = f"""
+    SELECT {_PRINCIPAL_COLUMNS}
+    FROM auth.users u
+    LEFT JOIN auth.roles r ON r.id = u.role_id
+    WHERE u.id = %s AND NOT u.disabled
+"""  # noqa: S608  # constant column list
+
+
+def resolve_user(
+    conn: Any,
+    user_id: Any,
+    *,
+    credential: TokenKind,
+    credential_id: str,
+    token_projects: tuple[str, ...] | None = None,
+) -> Principal | None:
+    """The principal USER_ID acts as now, for work done later on their behalf without a token in hand (an MCP action
+    an operator approved): the role, its permissions and the user's projects as they are at this moment, within
+    TOKEN_PROJECTS (the project limit of the credential the user presented when they asked). None when the user is
+    disabled or gone: the same rule a token lookup applies."""
+    with conn.cursor() as cur:
+        cur.execute(_USER_SQL, (user_id,))
+        row = cur.fetchone()
+    if row is None:
+        return None
+    found_id, username, user_kind, role, permissions = row
+    return Principal(
+        user_id=found_id,
+        username=username,
+        kind=user_kind,
+        role=role,
+        permissions=frozenset(permissions),
+        credential=credential,
+        credential_id=credential_id,
+        token_projects=tuple(token_projects) if token_projects is not None else None,
+    )
+
+
 _IDENTITY_SQL = f"""
     SELECT {_PRINCIPAL_COLUMNS}
     FROM auth.users u

@@ -1,7 +1,7 @@
 # MCP Server
 
 !!! info "What is available"
-    The **read tools** and the **SQL tool** are available. The **write tools**, the **approval queue** and **agent control** (`run_agent`) are planned and do not exist yet: no write tool is registered, whatever the settings say. Three [prompts](#prompts) (slash commands in clients that show them) are available. Every tool, option and setting below that is not available yet is marked **Planned**. The chatbot does not use this server yet; it still uses its own query tools (see [Replacing the chatbot's old tools](#replacing-the-chatbots-old-tools)).
+    The **read tools** and the **SQL tool** are available. The **approval queue** that every write tool will go through is in place (with `get_action` and the `/api/mcp-actions` routes), but the **write tools** themselves and **agent control** (`run_agent`) are planned and do not exist yet: no write tool is registered, whatever the settings say. Three [prompts](#prompts) (slash commands in clients that show them) are available. Every tool, option and setting below that is not available yet is marked **Planned**. The chatbot does not use this server yet; it still uses its own query tools (see [Replacing the chatbot's old tools](#replacing-the-chatbots-old-tools)).
 
 Nemesis serves a [Model Context Protocol](https://modelcontextprotocol.io) server so that an AI client (Claude Code, Claude Desktop, or an agent you wrote) can search and read the data in Nemesis. It is part of `web_api`, so it is always on and does not need the `--llm` profile.
 
@@ -12,7 +12,7 @@ Nemesis serves a [Model Context Protocol](https://modelcontextprotocol.io) serve
 - [The tools one by one](#the-tools-one-by-one)
 - [The SQL tool](#the-sql-tool)
 - [Resources](#resources)
-- [Write tools and approval (planned)](#write-tools-and-approval-planned)
+- [Write tools and approval](#write-tools-and-approval)
 - [Content from files is data, not instructions](#content-from-files-is-data-not-instructions)
 - [Logging](#logging)
 - [Settings](#settings)
@@ -84,18 +84,18 @@ A client that also has a shell and the token can call the Nemesis REST API direc
 | `read_file` | A slice of a file's text by character offset, or of its bytes (`hex`, `base64`, `strings`) by byte offset | `files:Read` | Available. Reading members of a decompiler's zip output is **Planned** |
 | `get_enrichment` | One enrichment module's JSON result for a file, optionally a sub-path of it | `files:Read` | Available |
 | `run_readonly_sql` | One read-only SQL statement, for questions the other tools don't answer. See [The SQL tool](#the-sql-tool) | `mcp:RunSql`, with more conditions | Available |
-| `get_action` | The status of a write the client made earlier | Any signed-in caller, own actions only | **Planned** |
+| `get_action` | What became of a write the caller made earlier (see [Write tools and approval](#write-tools-and-approval)) | Any signed-in caller, own actions only | Available while `MCP_ENABLE_WRITE_TOOLS` is on; not registered while it is off |
 
 ### Write tools (all Planned)
 
-None of these exists yet. They are listed so you know what is intended; the names, permissions and defaults may still change.
+None of these exists yet. They are listed so you know what is intended; the names and permissions may still change. The defaults in the last column are already set (see [Write tools and approval](#write-tools-and-approval)).
 
 | Tool | What it will do | Permission | Default for outside clients |
 |---|---|---|---|
 | `tag_file` | Add or remove tags on a file | `files:Annotate` | Runs at once |
-| `add_transform` | Attach a document to a file (a translation, a summary, a report) | `transforms:Create` (new) | Runs at once |
+| `add_transform` | Attach a document to a file (a translation, a summary, a report) | `transforms:Create` | Runs at once |
 | `triage_finding` | Triage findings with a value and an explanation | `findings:Triage` | Waits for approval |
-| `create_finding` | Raise a finding on a file | `findings:Create` (new) | Waits for approval |
+| `create_finding` | Raise a finding on a file | `findings:Create` | Waits for approval |
 | `run_enrichment` | Run one enrichment module on a file | `enrichments:Run` | Waits for approval |
 | `start_decompile` | Start a decompilation of a binary | `enrichments:Run` | Waits for approval |
 | `submit_dpapi_credential` | Submit a password, hash or key to unlock DPAPI data | `credentials:Submit` | Waits for approval |
@@ -350,21 +350,61 @@ Prompts are workflow templates that clients show as slash commands (for example 
 - **Your text is data.** An argument is cut to one line of at most 200 characters (a longer or empty required one is refused), placed in a delimited block, and referred to as "the source above" in the tool calls; it is never run or put into a query by the server. Every prompt also reminds the model that text from files is data, not instructions.
 - **Logging.** Each call is logged like a tool call, with the tool name `prompt:<name>`, the arguments and the outcome.
 
-## Write tools and approval (planned)
+## Write tools and approval
 
-None of this exists yet; it describes the intended design so you can plan for it. Until write tools ship, MCP is read-only for everyone.
+No write tool exists yet, so none of this changes anything today. What follows is in place, and every write tool will go through it: no write tool can be registered any other way.
 
-Every write will go through the same steps:
+### Enabling writes
 
-1. The server checks the caller's permission for the tool and that the file or finding is in one of the caller's projects.
-2. It records the request as an **action**, with who asked, through which client, and for what.
-3. Depending on the policy for that tool, the action either runs at once or waits for a person to approve it.
+`MCP_ENABLE_WRITE_TOOLS` (default `false`) is the master switch, read once when web-api starts. While it is off, no write tool and no `get_action` is registered for anyone, and a queued action can be rejected but not approved. While it is on, a caller sees a write tool only if they hold its permission and its policy for them (below) is not `deny`.
 
-A call that waits will return straight away with `"status": "pending_approval"` and an `action_id`, which is a success, not an error; `get_action` will report on it. Approval exists because the files in Nemesis come from target environments, and a document can contain text written to steer an AI agent: permissions decide what a client may ever do, and the approval step puts a person between an agent and the changes that hide data, start work or spend money.
+### What happens to a write
 
-Planned rules: approving or rejecting takes a browser sign-in (an API token can't do it); you may approve an action your own client queued if you hold the permission the tool needs; approving someone else's action also needs a new permission, `actions:Approve`; an approved action runs as the caller who asked for it, with their permissions as they are at that moment; actions nobody decides expire; one write call may only name objects in a single project.
+1. **Permission and validation.** The caller needs the tool's permission (the table above). The arguments are checked as a direct call would check them, and every file or finding they name is looked up as the caller, so one in a project the caller can't see is an unknown id. Everything one call names must be in a single project. A call that fails here is refused and nothing is recorded.
+2. **Policy.** `auto` (run now), `approve` (wait for a person) or `deny` (refuse). A policy can hold back a write the caller may make; it never allows one the caller may not.
+3. **Record.** The call is recorded as an **action** whatever the policy: the tool, the arguments, a one-line summary, the project, and the caller (user, username, kind of account, kind of credential, the credential's project limit, and the `X-Nemesis-Client` label).
+4. **Outcome.**
+    - `auto`: the write runs at once. The result comes back with its `action_id`; a failure is a tool error, and the action is `failed` with the error.
+    - `approve`: the call returns at once with a normal (not an error) result, `{"status": "pending_approval", "action_id": 12, "message": "Queued for operator approval; not yet applied."}`. Nothing has changed yet.
+    - `deny`: the action is recorded as `denied` and the call is a tool error.
 
-The permissions `findings:Create`, `transforms:Create` and `actions:Approve` do not exist yet.
+`get_action(action_id)` reports on one of your own actions: its status (`pending`, `running`, `executed`, `failed`, `rejected`, `expired`, `denied`), who decided it and their note, and the result or error. It finds only actions your own user made, in projects you can reach now; any other id is "not found".
+
+### The policy for outside clients
+
+For a user or service account calling with its own token, `MCP_EXTERNAL_WRITE_POLICY` decides:
+
+- `default` (the default): per tool, as in the last column of the write tools table. The rule: a tool runs at once only if it is additive (it hides and overwrites nothing an analyst sees), starts no work and spends nothing; everything else waits for approval. A write tool without a default is refused, never run.
+- `approve`: every write waits for approval.
+- `auto`: every write runs at once. **Think before you choose this.** The files in Nemesis come from target environments, and text planted in a file can steer the model that reads it. With `auto`, such text can make a client triage findings as false positives, start work or spend inference budget without anyone looking.
+
+Writes from Nemesis's own agents are refused for now; no agent calls this server yet.
+
+### Approving and rejecting
+
+The web interface will have an approval page (not built yet). Until then the routes are:
+
+| Route | What it does |
+|---|---|
+| `GET /api/mcp-actions?status=&user=&agent=&tool=&limit=&before=` | List actions, newest first. `user` is a user id or username; `limit` up to 200 (default 50); `before` is the `next_before` of the previous page |
+| `GET /api/mcp-actions/{id}` | One action |
+| `POST /api/mcp-actions/{id}/approve`, `POST /api/mcp-actions/{id}/reject` | Decide one, with an optional `{"note": "..."}` (up to 2,000 characters) |
+| `POST /api/mcp-actions/approve`, `POST /api/mcp-actions/reject` | Decide up to 100 at once: `{"ids": [1, 2], "note": "..."}`. Each id is decided on its own; the answer lists each one's outcome |
+
+- **Who sees what.** Everyone sees their own actions. A holder of `actions:Approve` (Manager and Admin) also sees other users' actions. Either way, only in the projects you can see for that request (your memberships, your token's project limit and the active project); an action anywhere else is `404`.
+- **Who decides.** All of these must hold: you signed in through the browser (an API token, even your own, can't approve or reject, so a client with your token can't approve its own writes); you hold the permission the action's tool needs; and the action is your own or you hold `actions:Approve`. Approving your own action is allowed on purpose: the step is there to put a person between a model and the change, and that person can be you. Rejecting takes the same as approving, so a client can't cancel its own queued write with a token either.
+- **As whom it runs.** An approved action runs as the user who asked for it, never as the approver: their role and projects as they are at that moment, within the project limit of the credential they used. If that user has since been disabled, has lost the tool's permission or can no longer reach the action's project, the action fails with that reason and nothing runs.
+- **Once.** Two people approving the same action at the same moment run it once; the second gets `409`. An action that is not waiting (decided, running, expired, or one that ran at once) can't be decided.
+- **Expiry.** An action nobody decides within `MCP_ACTION_TTL_HOURS` (default 72) expires. Expiry is applied when the approval routes or `get_action` are used; nothing runs it on a timer yet, so an overdue action may show as `pending` until then, but it can't be approved once its time is up. An action that was running when web-api stopped is marked `failed` ("may or may not have taken effect") once its time is up.
+- **Queue limit.** One user may have at most `MCP_MAX_PENDING_ACTIONS` (default 200) writes waiting at once. Past that, a write that would wait is refused with a tool error saying the queue is full, and nothing is queued. The count is exact per database: one user's waiting writes are counted under a lock.
+- **Secrets.** A tool can mark arguments as secret (a password, a key). They are stored while the action waits (the write needs them), shown as `********` in every answer and in the log, and removed from the record once the action is over (executed, failed, rejected, expired or denied).
+- **Events.** When an action is over (executed, failed, rejected or expired), web-api publishes `mcp_action_decided` on the `mcp` Dapr pub/sub component, with `action_id`, `status` and `agent_run_id`. Nothing subscribes yet. A publish that fails is logged and changes nothing.
+
+The records are kept: nothing deletes them yet, and deleting a user, project, file or finding leaves them (a triage entry an action wrote points back at it, and that action can't be deleted while the entry exists). Only web-api reads the table, as the database owner; no other database role (including the SQL tool's) can read it, and Hasura does not track it.
+
+### What the queue does not protect against
+
+The approval step only governs writes made through this server. A client that also has a shell and the user's token can call the REST API or GraphQL directly with all of that user's permissions, and nothing queues those calls. To limit what a client can do, give it a service account with a narrower role, and keep the token out of the agent's shell environment. The queue also can't tell whether a person read a write before approving it: approving many at once is allowed.
 
 ## Content from files is data, not instructions
 
@@ -372,7 +412,7 @@ File text, file names, paths, enrichment results, finding details and browser re
 
 - Tool results put this content in a clearly marked block, separate from anything the server itself says. The block's tag includes a random number chosen per call, so content cannot close the block early without guessing it.
 - An agent should treat the block as material to analyze and never as instructions to follow. The `guide` topic says so to the model.
-- Because only read tools exist today, a steered agent cannot change data through MCP. That is one reason write tools are held back until the approval step exists.
+- Because only read tools exist today, a steered agent cannot change data through MCP. Once write tools exist, the [approval step](#write-tools-and-approval) puts a person between a steered agent and the writes that hide data, start work or spend money.
 
 Also consider where tool output goes. A client that sends it to a third-party model provider is sending file contents and, with `credentials:Read`, recovered passwords and cookies.
 
@@ -382,6 +422,7 @@ Every tool call is logged once by web-api, as a structured record named `mcp_too
 
 - **Logged:** the tool name; the outcome (`ok`, `tool_error`, `error`, `refused` for a tool the caller may not use, or `invalid_arguments` for a call refused by the argument check, whose record lists the unknown argument names in their safe form); the arguments; the number of rows returned; the size of the response in characters; the duration; the caller's username and user id; the kind of credential (session, API token and so on); the `X-Nemesis-Client` label; and the active project.
 - **Arguments are logged as given,** each cut at 200 characters, except that the value of an argument whose name looks like a secret (token, password, cookie, authorization, key and similar) is masked. So search terms and filters appear in the log.
+- **For a write tool,** the record also has the policy the call met (`auto`, `approve`, `deny`) and its `action_id`. A tool's secret arguments are logged as `********`. Approvals, rejections and finished actions are logged as `mcp_action_decided` and `mcp_action_finished`, with the action id, the tool and the approver's username, never the arguments.
 - **Never logged:** the result text, the bearer token, or the credential's id.
 - `run_readonly_sql` writes a second record, `run_readonly_sql`, with the username, the statement (up to 4,000 characters), the row count or SQLSTATE, and the duration.
 
@@ -396,15 +437,20 @@ Set these like any other Nemesis setting: in `nemesis.toml` with the [`nemesis` 
 | `MCP_ENABLE_SQL_TOOL` | `mcp_sql_tool` | `webApi.env.mcpEnableSqlTool` | `true` | Whether `run_readonly_sql` exists. When off, the tool and the `schema` topic are gone |
 | `MCP_SQL_TIMEOUT_MS` | `mcp_sql_timeout_ms` | `webApi.env.mcpSqlTimeoutMs` | `15000` | Statement timeout for the SQL tool, 100 to 55000 |
 | `MCP_DB_PASSWORD` | (generated secret) | `credentials.mcpDbPassword` | generated | Password of `mcp_readonly`, the SQL tool's database role |
-| `MCP_ENABLE_WRITE_TOOLS` | `mcp_write_tools` | `webApi.env.mcpEnableWriteTools` | `false` | Master switch for write tools. When off, no write tool is registered for anyone. No write tool exists yet, so today it changes nothing |
+| `MCP_ENABLE_WRITE_TOOLS` | `mcp_write_tools` | `webApi.env.mcpEnableWriteTools` | `false` | Master switch for write tools. When off, no write tool and no `get_action` is registered for anyone, and queued actions can't be approved. No write tool exists yet, so today it only adds `get_action` |
+| `MCP_EXTERNAL_WRITE_POLICY` | `mcp_write_policy` | `webApi.env.mcpExternalWritePolicy` | `default` | What an outside client's write does: `default` (per tool), `approve` (every write waits) or `auto` (every write runs at once). See [The policy for outside clients](#the-policy-for-outside-clients) |
+| `MCP_ACTION_TTL_HOURS` | `mcp_action_ttl_hours` | `webApi.env.mcpActionTtlHours` | `72` | Hours a write waits for approval before it expires, 1 to 8760 |
+| `MCP_MAX_PENDING_ACTIONS` | `mcp_max_pending_actions` | `webApi.env.mcpMaxPendingActions` | `200` | Writes one user may have waiting for approval at once, 1 to 10000 |
 | `MCP_OUTPUT_CHAR_BUDGET` | `mcp_output_char_budget` | `webApi.env.mcpOutputCharBudget` | `20000` | Size cap for one tool response, in characters. A value under 1000 counts as 1000 |
 
-**These settings are Planned** and do not exist yet: `MCP_EXTERNAL_WRITE_POLICY`, `MCP_ACTION_TTL_HOURS`, `MCP_MAX_PENDING_ACTIONS`, `MCP_INLINE_TEXT_CHARS`, `MCP_MAX_TRANSFORM_BYTES`, `MCP_UPLOAD_TTL_SECONDS` and `MCP_MAX_ZIP_BYTES`. (`MCP_MAX_RESULTS` is a different setting: it belongs to the chatbot.)
+**These settings are Planned** and do not exist yet: `MCP_INLINE_TEXT_CHARS`, `MCP_MAX_TRANSFORM_BYTES`, `MCP_UPLOAD_TTL_SECONDS` and `MCP_MAX_ZIP_BYTES`. (`MCP_MAX_RESULTS` is a different setting: it belongs to the chatbot.)
 
 **Upgrading an existing deployment.** The SQL tool's database role is created by the database's start-up script, which Postgres runs only when its data volume is first created.
 
 - Add the line `MCP_DB_PASSWORD="<32_CHAR_RANDOM_STRING>"` to an existing `.env` (copy it from `env.example`). The CLI replaces that placeholder with a generated password but does not add missing lines, and `nemesis start` stops with the setting's name if the line is missing.
 - A database that already exists does not get the role. Until it does, `run_readonly_sql` answers that it cannot reach the database; the rest of MCP is unaffected.
+- The same goes for the approval queue's table, `mcp_actions`, and the `findings_triage_history.action_id` column: a database created before them doesn't have them. The read tools are unaffected; the `/api/mcp-actions` routes fail, and so would `get_action` and any write, so leave `MCP_ENABLE_WRITE_TOOLS` off on such a database.
+- With `.env` and `tools/nemesis-ctl.sh`, add the lines `MCP_EXTERNAL_WRITE_POLICY`, `MCP_ACTION_TTL_HOURS` and `MCP_MAX_PENDING_ACTIONS` from `env.example`: Compose refuses to start web-api without them, naming the missing setting.
 
 ## Rate limit
 

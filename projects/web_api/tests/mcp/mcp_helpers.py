@@ -47,9 +47,12 @@ def resolver() -> Callable:
     return Authenticator(lambda: nullcontext()).resolve
 
 
-def build_app(register: Callable[[NemesisMcp], None] | None = None) -> tuple[FastAPI, NemesisMcp]:
-    """An app shaped like web_api's (root_path /api) with a fresh MCP server attached and run by its lifespan."""
-    server = create_mcp(NEMESIS_URL, resolver())
+def build_app(
+    register: Callable[[NemesisMcp], None] | None = None, *, write_tools: bool = False
+) -> tuple[FastAPI, NemesisMcp]:
+    """An app shaped like web_api's (root_path /api) with a fresh MCP server attached and run by its lifespan
+    (WRITE_TOOLS: as with MCP_ENABLE_WRITE_TOOLS on)."""
+    server = create_mcp(NEMESIS_URL, resolver(), enable_write_tools=write_tools)
     if register is not None:
         register(server)
     app = FastAPI(root_path="/api", lifespan=lambda _app: server.run())

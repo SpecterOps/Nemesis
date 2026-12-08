@@ -27,6 +27,11 @@ BASELINE_LARGEST_TOOL_BYTES = 3_274
 
 EXPECTED_TOOLS = {"no_permissions": 0, "files_read_only": None, "operator_like": 11, "everything": 12}
 
+# With MCP_ENABLE_WRITE_TOOLS on, for the caller with every permission: the 12 read tools plus get_action (no write
+# tool exists yet). Measured like BASELINE_LIST_BYTES when get_action was added.
+EXPECTED_TOOLS_WITH_WRITES = 13
+BASELINE_LIST_WITH_WRITES_BYTES = 18_252
+
 
 def _principal(name: str):
     if name == "no_permissions":
@@ -43,10 +48,9 @@ def _compact(value) -> str:
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
 
 
-@pytest.fixture
-def listing(monkeypatch):
+def _lister(monkeypatch, *, write_tools: bool):
     tokens = Tokens().install(monkeypatch)
-    app, _server = build_app()
+    app, _server = build_app(write_tools=write_tools)
     with TestClient(app, base_url=BASE_URL) as client:
 
         def tools_for(name: str) -> list[dict]:
@@ -56,10 +60,25 @@ def listing(monkeypatch):
         yield tools_for
 
 
-def expected_count(name: str) -> int:
-    """The tools of policy.TOOLS the caller type's permissions satisfy (so the table can't drift from the policy)."""
+@pytest.fixture
+def listing(monkeypatch):
+    """tools/list as each caller type sees it, write tools off (the default)."""
+    yield from _lister(monkeypatch, write_tools=False)
+
+
+@pytest.fixture
+def listing_with_writes(monkeypatch):
+    """tools/list with MCP_ENABLE_WRITE_TOOLS on."""
+    yield from _lister(monkeypatch, write_tools=True)
+
+
+def expected_count(name: str, *, write_tools: bool = False) -> int:
+    """The tools of policy.TOOLS the caller type's permissions satisfy (so the table can't drift from the policy),
+    without those that exist only with write tools enabled unless WRITE_TOOLS."""
     principal = _principal(name)
-    return sum(1 for entry in policy.TOOLS.values() if entry.allows(principal))
+    return sum(
+        1 for entry in policy.TOOLS.values() if entry.allows(principal) and (write_tools or not entry.with_writes)
+    )
 
 
 @pytest.mark.parametrize("name", list(EXPECTED_TOOLS))
@@ -74,6 +93,26 @@ def test_the_number_of_tools_each_caller_sees(listing, name):
         assert {t["name"] for t in shown} == {
             n for n, e in policy.TOOLS.items() if e.permissions == {Permission.FILES_READ}
         }
+
+
+@pytest.mark.parametrize("name", list(EXPECTED_TOOLS))
+def test_with_write_tools_on_every_caller_also_sees_get_action(listing_with_writes, name):
+    shown = {t["name"] for t in listing_with_writes(name)}
+    assert len(shown) == expected_count(name, write_tools=True)
+    assert "get_action" in shown  # no permission: any signed-in caller, for its own actions
+    if name == "everything":
+        assert len(shown) == EXPECTED_TOOLS_WITH_WRITES
+
+
+def test_the_size_of_tools_list_with_write_tools_on(listing_with_writes, capsys):
+    tools = listing_with_writes("everything")
+    total = len(_compact({"tools": tools}))
+    with capsys.disabled():
+        print(f"\nmcp tools/list with write tools: {total} bytes for {len(tools)} tools")
+    assert total <= BASELINE_LIST_WITH_WRITES_BYTES * HEADROOM
+    assert total > BASELINE_LIST_WITH_WRITES_BYTES * 0.5
+    for tool in tools:
+        assert len(_compact(tool)) <= BASELINE_LARGEST_TOOL_BYTES * HEADROOM, tool["name"]
 
 
 def test_the_size_of_tools_list_for_the_widest_caller(listing, capsys):

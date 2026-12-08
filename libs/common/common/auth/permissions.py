@@ -33,6 +33,10 @@ class Permission(StrEnum):
     TOKENS_MANAGE = "tokens:Manage"  # the caller's own API tokens
     CONNECTORS_MANAGE = "connectors:Manage"
     MCP_RUN_SQL = "mcp:RunSql"  # the MCP server's read-only SQL tool (docs/mcp.md)
+    # Through the MCP server's write tools only (docs/mcp.md), so nothing uses them while MCP_ENABLE_WRITE_TOOLS is off
+    FINDINGS_CREATE = "findings:Create"  # raise a finding on a file
+    TRANSFORMS_CREATE = "transforms:Create"  # attach a document (a translation, a summary) to a file
+    ACTIONS_APPROVE = "actions:Approve"  # approve or reject other callers' queued MCP writes, in the caller's projects
 
 
 # Permissions that reach every project's data, whatever the caller's memberships: a role may only hold them together
@@ -55,7 +59,8 @@ REQUIRES_ALL_PROJECTS = frozenset(
 )
 
 # What each permission needs next to it in a role. The chatbot's tools read files, findings and decrypted credentials,
-# so it is only for those who may read all three.
+# so it is only for those who may read all three. The MCP write permissions need nothing next to them: each acts in
+# the caller's own projects, and deciding an action also takes the permission of the tool that asked for it.
 REQUIRES: dict[Permission, frozenset[Permission]] = {
     p: frozenset({Permission.PROJECTS_ACCESS_ALL}) for p in REQUIRES_ALL_PROJECTS
 } | {
@@ -89,6 +94,8 @@ _OPERATOR = frozenset(
         Permission.ENRICHMENTS_RUN,
         Permission.AGENTS_RUN,
         Permission.TOKENS_MANAGE,
+        Permission.FINDINGS_CREATE,
+        Permission.TRANSFORMS_CREATE,
     }
 )
 _MANAGER = _OPERATOR | {
@@ -99,6 +106,7 @@ _MANAGER = _OPERATOR | {
     Permission.YARA_MANAGE,
     Permission.SYSTEM_READ,
     Permission.MCP_RUN_SQL,
+    Permission.ACTIONS_APPROVE,
 }
 
 OPERATOR = "Operator"

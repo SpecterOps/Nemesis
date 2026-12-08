@@ -7,16 +7,17 @@ import pytest
 from auth_helpers import make_principal
 from common.auth.permissions import Permission
 from common.auth.tokens import TokenKind
+from fake_actions import FakeActions
 from fastapi.testclient import TestClient
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import ToolAnnotations
 from mcp_helpers import BASE_URL, NEMESIS_URL, Tokens, build_app, call, headers, resolver, rpc, text_of, tool_names
 from structlog.testing import capture_logs
 from web_api.mcp import policy, server
+from web_api.mcp.actions import Performed, Prepared, WriteTool
 from web_api.mcp.caller import CLIENT_LABEL_HEADER
 from web_api.mcp.formatting import render_rows
 from web_api.mcp.policy import ToolKind, ToolPolicy
-from web_api.mcp.server import NemesisMcp, log_arguments
+from web_api.mcp.server import NemesisMcp, log_arguments, write_annotations
 
 READER = make_principal(Permission.FILES_READ, username="reader", credential=TokenKind.API)
 SECRET_TEXT = "FILE-DERIVED-TEXT-the-model-must-not-leak-into-logs"
@@ -149,20 +150,27 @@ def test_log_arguments_masks_by_name_and_skips_the_context():
 # --- MCP_ENABLE_WRITE_TOOLS -------------------------------------------------------------------------------------
 
 WRITE = ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_ANNOTATE}))
-WRITE_ANNOTATIONS = ToolAnnotations(read_only_hint=False, destructive_hint=False)
+WRITE_ANNOTATIONS = write_annotations(destructive=False, idempotent=True)
 WRITER = make_principal(Permission.FILES_READ, Permission.FILES_ANNOTATE, username="writer")
+
+
+def _tag_tool(ran: list) -> WriteTool:
+    async def prepare(tag: str = "x", api_key: str | None = None) -> Prepared:
+        return Prepared({"tag": tag, "api_key": api_key}, "alpha", f"Tag with {tag}")
+
+    async def perform(execution, arguments) -> Performed:
+        ran.append(arguments)
+        return Performed({"tagged": arguments["tag"]})
+
+    return WriteTool("tag_file", prepare, perform, secret_arguments=frozenset({"api_key"}))
 
 
 def build_with_write_tool(monkeypatch, enabled: bool):
     monkeypatch.setitem(policy.TOOLS, "tag_file", WRITE)
-    ran = []
-
-    async def tag_file() -> str:
-        ran.append(1)
-        return "tagged"
-
+    FakeActions().install(monkeypatch)
+    ran: list = []
     srv = NemesisMcp(nemesis_url=NEMESIS_URL, resolve=resolver(), enable_write_tools=enabled)
-    srv.add_tool(tag_file, annotations=WRITE_ANNOTATIONS)
+    srv.add_write_tool(_tag_tool(ran), description="Tag a file.", annotations=WRITE_ANNOTATIONS)
     from fastapi import FastAPI
 
     app = FastAPI(root_path="/api", lifespan=lambda _app: srv.run())
@@ -182,27 +190,34 @@ def test_a_write_tool_is_not_registered_while_the_switch_is_off(monkeypatch, tok
 
 def test_a_write_tool_is_logged_once_at_startup_when_skipped(monkeypatch):
     monkeypatch.setitem(policy.TOOLS, "tag_file", WRITE)
-
-    async def tag_file() -> str:
-        return "x"
-
     srv = NemesisMcp(nemesis_url=NEMESIS_URL, resolve=resolver())  # default: off
     with capture_logs() as logs:
-        srv.add_tool(tag_file, annotations=WRITE_ANNOTATIONS)
+        srv.add_write_tool(_tag_tool([]), description="Tag a file.", annotations=WRITE_ANNOTATIONS)
     assert [r["log_level"] for r in logs if r.get("tool") == "tag_file"] == ["warning"]
 
 
 def test_a_write_tool_is_registered_listed_and_callable_while_the_switch_is_on(monkeypatch, tokens):
-    app, srv, _ran = build_with_write_tool(monkeypatch, True)
+    app, srv, ran = build_with_write_tool(monkeypatch, True)
     assert "tag_file" in srv.tools and srv.skipped_write_tools == []
     with TestClient(app, base_url=BASE_URL) as c:
         assert "tag_file" in tool_names(c.post("/mcp", json=rpc("tools/list"), headers=headers(tokens.issue(WRITER))))
-        text, error = text_of(c.post("/mcp", json=call("tag_file"), headers=headers(tokens.issue(WRITER))))
-        assert (text, error) == ("tagged", False)
+        with capture_logs() as logs:
+            text, error = text_of(
+                c.post(
+                    "/mcp",
+                    json=call("tag_file", {"tag": "t1", "api_key": "sk-very-secret"}),
+                    headers=headers(tokens.issue(WRITER)),
+                )
+            )
+        assert not error and "status: executed" in text and "action_id: 1" in text and '"tagged":"t1"' in text
+        assert ran == [{"tag": "t1", "api_key": "sk-very-secret"}]
         # permissions still decide: a reader without files:Annotate neither sees nor calls it
         assert "tag_file" not in tool_names(
             c.post("/mcp", json=rpc("tools/list"), headers=headers(tokens.issue(READER)))
         )
+    record = next(r for r in logs if r.get("event") == "mcp_tool_call")
+    assert record["policy"] == "auto" and record["action_id"] == 1 and record["outcome"] == "ok"
+    assert record["arguments"]["api_key"] == "********" and "sk-very" not in str(logs)
 
 
 def test_create_mcp_reads_the_setting_once(monkeypatch):

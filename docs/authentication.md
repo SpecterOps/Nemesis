@@ -56,13 +56,18 @@ A user has one role. A role is a named set of permissions.
 | `tokens:Manage` | Create and revoke your own API tokens |
 | `connectors:Manage` | Add, switch off and delete connectors |
 | `mcp:RunSql` | Run read-only SQL through the [MCP server](mcp.md#the-sql-tool) |
+| `findings:Create` | Raise a finding on a file through the MCP server's write tools |
+| `transforms:Create` | Attach a document (a translation, a summary) to a file through the MCP server's write tools |
+| `actions:Approve` | Approve or reject other users' queued [MCP writes](mcp.md#write-tools-and-approval), in the projects you can see (approving your own needs only the tool's permission) |
+
+The last three are for the MCP server's write tools only: nothing uses them while `MCP_ENABLE_WRITE_TOOLS` is off, and no write tool exists yet.
 
 Three roles are built in. They are written to the database at every start and can't be edited.
 
 | Role | Permissions |
 |---|---|
-| **Operator** | `files:Read`, `files:Upload`, `files:Annotate`, `findings:Read`, `findings:Triage`, `credentials:Read`, `credentials:Submit`, `enrichments:Run`, `agents:Run`, `tokens:Manage`. Only in the projects they are assigned to. |
-| **Manager** | Everything an Operator has, plus `projects:AccessAll`, `projects:Manage`, `reports:Read`, `chatbot:Use`, `yara:Manage`, `system:Read`, `mcp:RunSql`. |
+| **Operator** | `files:Read`, `files:Upload`, `files:Annotate`, `findings:Read`, `findings:Triage`, `credentials:Read`, `credentials:Submit`, `enrichments:Run`, `agents:Run`, `tokens:Manage`, `findings:Create`, `transforms:Create`. Only in the projects they are assigned to. |
+| **Manager** | Everything an Operator has, plus `projects:AccessAll`, `projects:Manage`, `reports:Read`, `chatbot:Use`, `yara:Manage`, `system:Read`, `mcp:RunSql`, `actions:Approve`. |
 | **Admin** | Every permission. |
 
 **Custom roles.** Holders of `roles:Manage` create further roles under **Settings > Roles** from the permissions above.

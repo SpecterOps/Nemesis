@@ -26,9 +26,15 @@ allow_http_auth = false
 # The MCP server's read-only SQL tool (run_readonly_sql), and how long one statement may run (100 to 55000 ms)
 mcp_sql_tool = true
 mcp_sql_timeout_ms = 15000
-# Whether the MCP server has write tools (none exist yet), and the most characters one tool result holds (1000 or more)
+# Whether the MCP server has write tools, and the most characters one tool result holds (1000 or more)
 mcp_write_tools = false
 mcp_output_char_budget = 20000
+# MCP writes: "default" (per tool: additive writes run at once, the rest wait for approval), "approve" (all wait) or
+# "auto" (none wait: text planted in a file can then make a client write unseen); hours a write waits before it
+# expires; how many writes one caller may have waiting
+mcp_write_policy = "default"
+mcp_action_ttl_hours = 72
+mcp_max_pending_actions = 200
 
 [deploy]
 # Environment used when none is given on the command line: "prod" or "dev".

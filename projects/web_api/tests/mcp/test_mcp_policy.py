@@ -1,13 +1,16 @@
 """The tool permission table, the registration helper's rules, and the Host/Origin allow-lists."""
 
+import asyncio
+
 import pytest
 from auth_helpers import make_principal
 from common.auth.permissions import Permission
 from mcp.types import ToolAnnotations
 from mcp_helpers import NEMESIS_URL, build_app, resolver
 from web_api.mcp import policy
+from web_api.mcp.actions import Performed, Prepared, WriteTool
 from web_api.mcp.policy import ToolKind, ToolPolicy, may_call, visible_tools
-from web_api.mcp.server import NemesisMcp, transport_security
+from web_api.mcp.server import WRITE_NOTE, NemesisMcp, transport_security, write_annotations
 
 # --- the permission table (docs/mcp.md) --------------------------------------------------------------------------
 
@@ -53,7 +56,13 @@ def test_a_policy_condition_is_required_on_top_of_the_permissions():
 
 
 def test_no_write_tools_yet():
+    """The approval queue exists, but no write tool does yet (each is added with its own reviewed entry)."""
     assert {entry.kind for entry in policy.TOOLS.values()} == {ToolKind.READ}
+
+
+def test_get_action_needs_no_permission_and_exists_only_with_write_tools():
+    assert policy.TOOLS["get_action"] == ToolPolicy(ToolKind.READ, frozenset(), with_writes=True)
+    assert [name for name, entry in policy.TOOLS.items() if entry.with_writes] == ["get_action"]
 
 
 def test_nobody_unauthenticated_and_no_unknown_tool():
@@ -86,11 +95,19 @@ PHASE_1_TOOLS = {
 
 
 def test_the_server_registers_exactly_the_phase_1_tools_from_the_table():
-    """A tool can't be silently dropped or added: the registered set, the table and this list all agree."""
+    """A tool can't be silently dropped or added: the registered set, the table and this list all agree. With write
+    tools off (the default) that is the 12 read tools, and get_action is skipped."""
     _app, server = build_app()
-    assert set(server.tools) == PHASE_1_TOOLS == set(policy.TOOLS)
+    assert set(server.tools) == PHASE_1_TOOLS == set(policy.TOOLS) - {"get_action"}
     assert server.tools == {name: policy.TOOLS[name] for name in PHASE_1_TOOLS}
     assert len(server.tools) == 12
+    assert server.skipped_write_tools == ["get_action"]
+
+
+def test_with_write_tools_on_the_server_adds_get_action_and_nothing_else():
+    _app, server = build_app(write_tools=True)
+    assert set(server.tools) == PHASE_1_TOOLS | {"get_action"} == set(policy.TOOLS)
+    assert server.skipped_write_tools == []
 
 
 # --- the registration helper --------------------------------------------------------------------------------
@@ -133,19 +150,84 @@ def test_a_read_tool_cannot_claim_to_write():
         fresh().add_tool(get_reference, annotations=ToolAnnotations(read_only_hint=False))
 
 
-def test_a_write_tool_needs_its_own_annotations(monkeypatch):
+def test_a_write_tool_cannot_be_added_with_add_tool(monkeypatch):
+    """A write tool's effect must go through the action flow: add_tool refuses it, annotations or not."""
     monkeypatch.setitem(policy.TOOLS, "tag_file", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_ANNOTATE})))
 
     async def tag_file() -> str:
         return "x"
 
-    with pytest.raises(ValueError, match="annotations"):
-        fresh().add_tool(tag_file)
-    with pytest.raises(ValueError, match="annotations"):
-        fresh().add_tool(tag_file, annotations=ToolAnnotations(read_only_hint=True))
+    for annotations in (
+        None,
+        ToolAnnotations(read_only_hint=True),
+        write_annotations(destructive=False, idempotent=True),
+    ):
+        with pytest.raises(ValueError, match="add_write_tool"):
+            fresh().add_tool(tag_file, annotations=annotations)
+
+
+async def _prepare() -> Prepared:
+    return Prepared({}, "p", "s")
+
+
+async def _perform(execution, arguments) -> Performed:
+    return Performed({})
+
+
+def test_a_write_tool_needs_its_own_annotations(monkeypatch):
+    monkeypatch.setitem(policy.TOOLS, "tag_file", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_ANNOTATE})))
+    tool = WriteTool("tag_file", _prepare, _perform)
+    for annotations in (
+        ToolAnnotations(read_only_hint=True),
+        ToolAnnotations(read_only_hint=False),  # destructive and idempotent not stated
+        ToolAnnotations(read_only_hint=False, destructive_hint=False),
+    ):
+        with pytest.raises(ValueError, match="annotations"):
+            fresh().add_write_tool(tool, description="Tag a file.", annotations=annotations)
     server = fresh()
-    server.add_tool(tag_file, annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False))
+    server.add_write_tool(
+        tool, description="Tag a file.", annotations=write_annotations(destructive=False, idempotent=True)
+    )
     assert server.tools["tag_file"].kind is ToolKind.WRITE
+
+
+def test_a_write_tool_needs_a_write_entry_and_an_external_default(monkeypatch):
+    annotations = write_annotations(destructive=False, idempotent=True)
+    with pytest.raises(ValueError, match="no entry"):
+        fresh().add_write_tool(WriteTool("not_in_table", _prepare, _perform), description="x", annotations=annotations)
+    with pytest.raises(ValueError, match="not a write tool"):
+        fresh().add_write_tool(WriteTool("get_file", _prepare, _perform), description="x", annotations=annotations)
+    monkeypatch.setitem(policy.TOOLS, "no_default", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_ANNOTATE})))
+    with pytest.raises(ValueError, match="EXTERNAL_DEFAULTS"):
+        fresh().add_write_tool(WriteTool("no_default", _prepare, _perform), description="x", annotations=annotations)
+
+
+def test_a_write_tool_must_be_async(monkeypatch):
+    monkeypatch.setitem(policy.TOOLS, "tag_file", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_ANNOTATE})))
+
+    def blocking(execution, arguments):
+        return Performed({})
+
+    with pytest.raises(TypeError, match="async"):
+        fresh().add_write_tool(
+            WriteTool("tag_file", _prepare, blocking),  # ty: ignore[invalid-argument-type]
+            description="x",
+            annotations=write_annotations(destructive=False, idempotent=True),
+        )
+
+
+def test_a_write_tool_description_ends_with_the_shared_note(monkeypatch):
+    monkeypatch.setitem(policy.TOOLS, "tag_file", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_ANNOTATE})))
+    server = fresh()
+    server.add_write_tool(
+        WriteTool("tag_file", _prepare, _perform),
+        description="Tag a file.",
+        annotations=write_annotations(destructive=False, idempotent=True),
+    )
+    listed = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
+    assert listed["tag_file"].description == f"Tag a file. {WRITE_NOTE}"
+    assert listed["tag_file"].annotations.read_only_hint is False
+    assert "pending_approval" in WRITE_NOTE and "get_action" in WRITE_NOTE
 
 
 # --- Host and Origin ------------------------------------------------------------------------------------------

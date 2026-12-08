@@ -50,6 +50,9 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("MCP_SQL_TIMEOUT_MS", "access", "mcp_sql_timeout_ms", INT, minimum=100, maximum=55000),
     Setting("MCP_ENABLE_WRITE_TOOLS", "access", "mcp_write_tools", BOOL),
     Setting("MCP_OUTPUT_CHAR_BUDGET", "access", "mcp_output_char_budget", INT, minimum=1000),
+    Setting("MCP_EXTERNAL_WRITE_POLICY", "access", "mcp_write_policy", CHOICE, choices=("default", "approve", "auto")),
+    Setting("MCP_ACTION_TTL_HOURS", "access", "mcp_action_ttl_hours", INT, minimum=1, maximum=8760),
+    Setting("MCP_MAX_PENDING_ACTIONS", "access", "mcp_max_pending_actions", INT, minimum=1, maximum=10000),
     # [sso]
     Setting("OIDC_ISSUER_URL", "sso", "issuer_url", TEXT, empty_ok=True),
     Setting("OIDC_CLIENT_ID", "sso", "client_id", TEXT, empty_ok=True),

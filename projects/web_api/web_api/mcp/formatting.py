@@ -54,9 +54,12 @@ def output_budget() -> int:
 
 @dataclass
 class CallStats:
-    """What one tool call reports about itself, for the call log: rows shown by render_rows / render_groups."""
+    """What one tool call reports about itself, for the call log: rows shown by render_rows / render_groups, and for a
+    write the policy it met and its action's id (note_action)."""
 
     rows: int | None = None
+    policy: str | None = None
+    action_id: int | None = None
 
 
 _stats: ContextVar[CallStats | None] = ContextVar("nemesis_mcp_call_stats", default=None)
@@ -72,6 +75,14 @@ def track_call() -> Generator[CallStats]:
         yield stats
     finally:
         _stats.reset(token)
+
+
+def note_action(policy: str, action_id: int | None) -> None:
+    """Record a write's policy and action id for the call log (actions.py, once the action is recorded)."""
+    stats = _stats.get()
+    if stats is not None:
+        stats.policy = policy
+        stats.action_id = action_id
 
 
 def _count_rows(shown: int) -> None:

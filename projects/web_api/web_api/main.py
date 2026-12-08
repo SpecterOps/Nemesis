@@ -86,6 +86,7 @@ from web_api.large_containers import (
     LargeContainerProcessor,
     normalize_container_path,
 )
+from web_api.mcp.routes import router as mcp_actions_router
 from web_api.mcp.server import create_mcp
 from web_api.models.requests import ChatbotRequest, CleanupRequest
 from web_api.models.responses import (
@@ -299,6 +300,8 @@ app.include_router(auth_router)
 app.include_router(operations_router)
 # Connectors are for the agents (the chatbot): there are none without the LLM services
 app.include_router(connectors_router, dependencies=[Depends(require_llm)])
+# The MCP approval queue (/mcp-actions): project-scoped like the data it changes, so not any_project
+app.include_router(mcp_actions_router)
 
 # The MCP server at /mcp (public URL /api/mcp). A plain route that authenticates every request itself, since the
 # app-level dependencies don't run for it (web_api/mcp/caller.py; tests/mcp/test_mcp_route.py).

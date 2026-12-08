@@ -503,6 +503,8 @@ dapr:
       prefetchCount: "10"
     workflowMonitor:
       prefetchCount: "25"
+    mcp:
+      prefetchCount: "25"
 
 # ============================================
 # Application Services
@@ -539,10 +541,16 @@ webApi:
     # milliseconds (100 to 55000)
     mcpEnableSqlTool: "true"
     mcpSqlTimeoutMs: "15000"
-    # Whether the MCP server has write tools (none exist yet), and the most characters one tool result holds (1000 or
-    # more)
+    # Whether the MCP server has write tools, and the most characters one tool result holds (1000 or more)
     mcpEnableWriteTools: "false"
     mcpOutputCharBudget: "20000"
+    # MCP writes (docs/mcp.md): "default" (per tool: additive writes run at once, the rest wait for approval),
+    # "approve" (every write waits) or "auto" (every write runs at once: text planted in a file can then make a client
+    # write without anyone looking); hours a write waits before it expires (1 to 8760); writes one caller may have
+    # waiting at once (1 to 10000)
+    mcpExternalWritePolicy: "default"
+    mcpActionTtlHours: "72"
+    mcpMaxPendingActions: "200"
   resources:
     requests:
       cpu: 100m
