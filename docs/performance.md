@@ -76,3 +76,36 @@ Additional resources:
 - [Dapr Scheduler control plane service overview](https://docs.dapr.io/concepts/dapr-services/scheduler/)
 
 
+# Known Limitations
+
+## Text, hash and path searches do not use their indexes
+
+**Status: open, not fixed.** Found on 2026-12-07 while testing the MCP server; it applies equally to the web UI and REST API, which run as the same database role (`nemesis_api`).
+
+Projects are kept apart by PostgreSQL row-level security: every query a user runs has the project policy's conditions added to it. PostgreSQL will not use an index for a user's own condition on a table with such a policy unless the operator's function is marked `LEAKPROOF` (a function that is not could raise an error that reveals a hidden row). Three operators Nemesis searches with are not marked that way:
+
+| Search | Operator (function) | Index that goes unused |
+|---|---|---|
+| File content, full text | `@@` (`ts_match_vq`) | `idx_plaintext_content_vector` |
+| File by hash | jsonb `@>` (`jsonb_contains`) | `idx_files_enriched_hashes` |
+| Path contains | `ILIKE` (`texticlike`) | `idx_files_enriched_path_trgm` |
+
+So each of these is evaluated on every row the user can see. Results are correct and project isolation is not affected; only speed is. The cost grows with the amount of data a user can see. Measured in a test PostgreSQL 18.7 with 300,000 single-chunk files in three projects, for a user who sees two of them:
+
+| Search | As `nemesis_api` (row-level security) | As the owner (index used) |
+|---|---|---|
+| Full text | 607 to 905 ms | 3 to 4 ms |
+| Hash | 64 to 82 ms | under 1 ms |
+| Path contains | 109 to 121 ms | 3 to 50 ms |
+
+It has not been measured on a production deployment. A strict expected-failure test, `test_search_content_query_can_use_the_text_index_as_nemesis_api` in `projects/web_api/tests/mcp/test_mcp_integration_tools.py`, records the limitation and will start failing (as a reminder to remove the marker) once the index is used.
+
+Remedies tried in a test database, none adopted:
+
+- **Mark the three functions `LEAKPROOF`.** All three searches then use their index (full text: 1 to 8 ms), and access control stays in row-level security. It needs a superuser, is not carried by a schema-only `pg_dump`, and nobody has yet audited those functions for error messages that could reveal row contents. This is the most likely fix, after that audit.
+- **A `project` column on `plaintext_content` with a simpler policy.** Still no index use; about twice as fast.
+- **A `SECURITY DEFINER` search function joined back to the protected tables.** Index used, but called directly it returns the IDs of matching chunks in projects the caller cannot see.
+- **A plain owner-run view holding the project filter.** Index used, but access control moves out of row-level security into the view.
+- **A `security_barrier` view, or a `SECURITY INVOKER` function.** No gain.
+
+Not tried: a custom leakproof operator added to the index's operator family.
