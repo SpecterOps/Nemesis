@@ -422,3 +422,42 @@ describe('untrusted text', () => {
     assert.equal(within(row).getByText(/^A+$/).textContent?.length, 16_000);
   });
 });
+
+describe('one action by id (the link from a finding triaged via MCP)', () => {
+  /** The GET paths requested so far. */
+  const getPaths = () => vi.mocked(apiJson).mock.calls.filter(([, o]) => !o?.method).map(([path]) => String(path));
+
+  it('shows only that action, whatever its status, from GET /api/mcp-actions/{id}', async () => {
+    serve((/** @type {string} */ path) => (path === '/api/mcp-actions/3' ? action({ id: 3, status: 'executed', can_decide: false }) : pageOf([])));
+    renderPage('/mcp-actions?id=3');
+    await screen.findByTestId('action-3');
+    assert.deepEqual(getPaths(), ['/api/mcp-actions/3']);
+    screen.getByText(/Showing only MCP action #3/);
+  });
+
+  it('goes back to the list with "Show all actions"', async () => {
+    serve((/** @type {string} */ path) => (path === '/api/mcp-actions/3' ? action({ id: 3 }) : pageOf([action()])));
+    const user = userEvent.setup();
+    renderPage('/mcp-actions?id=3');
+    await screen.findByTestId('action-3');
+    await user.click(screen.getByRole('button', { name: 'Show all actions' }));
+    await screen.findByTestId('action-5');
+    assert.equal(screen.queryByText(/Showing only/), null);
+    assert.deepEqual(listCalls().slice(-1), ['status=pending&limit=50']);
+  });
+
+  it('says so when the action is not there, or not visible to this user', async () => {
+    serve(httpError(404, 'MCP action not found'));
+    renderPage('/mcp-actions?id=99');
+    await screen.findByText('MCP action #99 was not found, or you may not see it.');
+    assert.equal(screen.queryByText(/not available on this deployment/), null);
+  });
+
+  it('ignores an id that is not a positive integer', async () => {
+    serve(pageOf([action()]));
+    renderPage('/mcp-actions?id=../5');
+    await screen.findByTestId('action-5');
+    assert.deepEqual(getPaths().map((p) => p.split('?')[0]), ['/api/mcp-actions']);
+    assert.equal(screen.queryByText(/Showing only/), null);
+  });
+});

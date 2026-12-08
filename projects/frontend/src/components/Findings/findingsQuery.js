@@ -1,11 +1,26 @@
 // Server-side (Hasura) filter/sort builders for the Findings list. Plain JS with no React or alias
 // imports so it can be unit-checked from node.
 import { escapeLike } from '../../utils/likePattern.js';
+import { TRIAGE_ENTRY_FIELDS } from './triageSource.js';
 
 // Escape LIKE metacharacters so the search text matches literally (e.g. "C:\Users", "file_1")
 export { escapeLike };
 
 export const FINDINGS_PAGE_SIZE = 100;
+
+// A finding row as the list fetches it (and the modal, plus `data`): only what is shown, with its latest triage
+// entry, including the MCP action that wrote it (action_id)
+export const FINDING_ROW_FIELDS = `
+  finding_id
+  finding_name
+  object_id
+  origin_type
+  origin_name
+  category
+  severity
+  created_at
+  files_enriched { path agent_id source magic_type }
+  finding_triage_histories(order_by: {timestamp: desc}, limit: 1) { ${TRIAGE_ENTRY_FIELDS} }`;
 
 export const ALL_CATEGORIES = [
   'credential', 'extracted_hash', 'extracted_data', 'vulnerability', 'yara_match', 'pii', 'misc', 'informational',
@@ -15,7 +30,7 @@ export const DEFAULT_TRIAGE_STATE = 'untriaged_and_actionable';
 export const TRIAGE_STATES = [
   'untriaged_and_actionable', 'all', 'untriaged', 'triaged', 'true_positive', 'false_positive', 'needs_review',
 ];
-export const TRIAGE_SOURCES = ['all', 'automated', 'human'];
+export const TRIAGE_SOURCES = ['all', 'automated', 'mcp', 'human'];
 export const SORT_COLUMNS = ['severity', 'created_at', 'finding_name', 'category', 'origin_name', 'file_path', 'triage_value'];
 
 /** @typedef {import('../../hooks/pagedList.js').BoolExp} BoolExp */
@@ -35,6 +50,9 @@ const UNTRIAGED = { triage_id: { _is_null: true } };
 const TRIAGED = { triage_id: { _is_null: false } };
 const AUTOMATED = { triage_automated: { _eq: true } };
 const HUMAN = { _and: [TRIAGED, { triage_automated: { _eq: false } }] };
+// The latest entry came through the MCP server (an AI client's triage_finding): it names the MCP action that wrote
+// it. MCP entries are automated too, so 'automated' includes them; this follows findings.triage_id to that entry.
+const MCP = { findings_triage_history: { action_id: { _is_null: false } } };
 
 /**
  * @param {string | null | undefined} state
@@ -64,6 +82,7 @@ export const triageStateCondition = (state) => {
  */
 export const triageSourceCondition = (source) => {
   if (source === 'automated') return AUTOMATED;
+  if (source === 'mcp') return MCP;
   if (source === 'human') return HUMAN;
   return null;
 };
@@ -139,7 +158,7 @@ export const buildFindingsOrderBy = (column, direction) => {
  * @param {string | null | undefined} triageSource
  */
 export const matchesAfterHumanTriage = (value, triageState, triageSource) => {
-  if (triageSource === 'automated') return false;
+  if (triageSource === 'automated' || triageSource === 'mcp') return false;
   switch (triageState) {
     case 'untriaged':
     case 'untriaged_and_actionable':

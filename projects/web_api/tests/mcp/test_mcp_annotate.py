@@ -177,8 +177,9 @@ def test_both_are_listed_with_their_annotations_for_a_caller_with_the_permission
         "readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False
     }  # fmt: skip
     assert tag["annotations"] == {
-        "readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False
-    }  # fmt: skip
+        "readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False
+    }  # fmt: skip  # it can remove a tag
+    assert "removes tags may wait for approval" in tag["description"]
     assert "pending_approval" in triage["description"] and "false_positive hides" in triage["description"]
     assert triage["inputSchema"]["properties"]["value"]["enum"] == list(annotate.TRIAGE_VALUES)
     assert triage["inputSchema"]["properties"]["finding_ids"]["maxItems"] == 100
@@ -322,7 +323,49 @@ def test_get_action_shows_the_queued_triage_with_its_text_in_the_data_block(env)
 # --- tag_file ------------------------------------------------------------------------------------------------------
 
 
-def test_tagging_runs_at_once_by_default_and_lists_the_tags_after(env):
+def test_adding_tags_runs_at_once_by_default(env):
+    do, _listed, store, db, _server = env
+    text, error = do("tag_file", object_id=OID, add=["  new ", "keep", "new"])
+    assert not error, text
+    assert data(text) == {
+        "object_id": OID, "added": ["new"], "removed": [], "already_present": ["keep"], "tags": ["keep", "old", "new"]
+    }  # fmt: skip
+    assert db.files[OID][1] == ["keep", "old", "new"]
+    action = store.rows[1]
+    assert action.policy == "auto" and action.status == "executed" and action.summary == "Tag a file: add 2 tags"
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"remove": ["old"]},
+        {"add": ["new"], "remove": ["old"]},
+        {"remove": ["absent"]},  # decided from the arguments: even a removal that would change nothing waits
+    ],
+)
+def test_a_call_that_removes_waits_for_approval_by_default_and_changes_nothing(env, arguments):
+    do, _listed, store, db, _server = env
+    text, error = do("tag_file", object_id=OID, **arguments)
+    assert not error, text
+    assert json.loads(text) == {"status": "pending_approval", "action_id": 1, "message": actions.QUEUED_MESSAGE}
+    action = store.rows[1]
+    assert action.policy == "approve" and action.waiting
+    assert db.files[OID][1] == ["keep", "old"] and db.tag_names == set()  # nothing added either: one action
+    assert db.read_only == [True]  # only prepare's lookup ran
+
+
+@pytest.mark.parametrize(("value", "expected"), [("approve", "approve"), ("auto", "auto")])
+def test_a_removing_call_under_the_other_settings(env, monkeypatch, value, expected):
+    # The floor is part of the default table: `approve` queues everything anyway, `auto` runs everything at once
+    setting(monkeypatch, value)
+    do, _listed, store, db, _server = env
+    _text, error = do("tag_file", object_id=OID, remove=["old"])
+    assert not error and store.rows[1].policy == expected
+    assert db.files[OID][1] == (["keep"] if expected == "auto" else ["keep", "old"])
+
+
+def test_a_removing_call_under_auto_runs_at_once_and_lists_the_tags_after(env, monkeypatch):
+    setting(monkeypatch, "auto")
     do, _listed, store, db, _server = env
     text, error = do("tag_file", object_id=OID, add=["  new ", "keep", "new"], remove=["old", "absent"])
     assert not error, text
@@ -352,6 +395,12 @@ def test_tagging_twice_changes_nothing_the_second_time(env):
                           "tags": ["keep", "old", "x"]}  # fmt: skip
     statements = [sql for sql, _ in db.executed[executed:]]
     assert annotate._CURRENT_TAGS_SQL in statements  # nothing changed: read back, not written
+
+
+def test_removing_a_tag_the_file_lacks_changes_nothing(env, monkeypatch):
+    setting(monkeypatch, "auto")
+    do, _listed, _store, db, _server = env
+    do("tag_file", object_id=OID, add=["x"])
     text, error = do("tag_file", object_id=OID, remove=["never"])
     assert not error and data(text)["not_present"] == ["never"] and data(text)["tags"] == ["keep", "old", "x"]
     assert annotate._TAG_NAMES_SQL not in [sql for sql, _ in db.executed[-2:]]  # nothing to add, no name written
@@ -380,7 +429,9 @@ def test_tagging_refuses_a_bad_call_and_records_nothing(env, arguments, message)
 
 
 def test_a_tag_is_never_repeated_in_an_error(env):
-    do, _listed, _store, _db, _server = env
+    do, _listed, store, _db, _server = env
+    _text, error = do("tag_file", object_id=OID, remove=[NASTY])  # queued: the summary has counts only
+    assert not error and NASTY not in store.rows[1].summary and store.rows[1].summary == "Tag a file: remove 1 tag"
     text, error = do("tag_file", object_id=OID, add=[NASTY], remove=[NASTY])
     assert error and "IGNORE" not in text
     text, error = do("tag_file", object_id=OID, add=[NASTY + "\n"])  # stripped: fine

@@ -317,6 +317,7 @@ def test_hostile_explanations_stay_in_the_data_block(pg):
 
 
 def test_tagging_runs_at_once_and_matches_the_web_interfaces_tags(pg):
+    SETTING.value = "auto"  # a call that removes runs at once only under auto
     oid = pg.world.a.oid("report")
     set_tags(oid, ["interesting", "old"])
     tag = f"mcpit-t1-{pg.world.tag}"
@@ -335,6 +336,7 @@ def test_tagging_runs_at_once_and_matches_the_web_interfaces_tags(pg):
 
 
 def test_tagging_again_changes_nothing_not_even_updated_at(pg):
+    SETTING.value = "auto"
     oid = pg.world.a.oid("zip")
     tag = f"mcpit-t1-again-{pg.world.tag}"
     assert not pg.call("a", "tag_file", object_id=oid, add=[tag]).error
@@ -348,6 +350,7 @@ def test_tagging_again_changes_nothing_not_even_updated_at(pg):
 
 
 def test_a_file_with_null_tags_is_tagged(pg):
+    SETTING.value = "auto"
     oid = pg.world.a.oid("sam")
     with owner() as conn:
         conn.execute("UPDATE files_enriched SET file_tags = NULL WHERE object_id = %s", (oid,))
@@ -355,6 +358,67 @@ def test_a_file_with_null_tags_is_tagged(pg):
     assert not out.error and json.loads(out.data)["tags"] == [] and tags_of(oid) is None  # nothing to change
     out = pg.call("a", "tag_file", object_id=oid, add=[f"mcpit-t1-null-{pg.world.tag}"])
     assert not out.error and tags_of(oid) == [f"mcpit-t1-null-{pg.world.tag}"]
+
+
+def test_adding_only_runs_at_once_by_default(pg):
+    oid = pg.world.a.oid("report")
+    set_tags(oid, ["keep"])
+    tag = f"mcpit-t1-addonly-{pg.world.tag}"
+    out = pg.call("a", "tag_file", object_id=oid, add=[tag])
+    assert not out.error and out.meta["status"] == "executed", out.text
+    assert tags_of(oid) == ["keep", tag]
+    r = action_row(int(out.meta["action_id"]))
+    assert r["policy"] == "auto" and r["status"] == "executed" and r["summary"] == "Tag a file: add 1 tag"
+
+
+def test_a_removing_call_waits_and_runs_whole_on_approval_through_rest_as_the_caller(pg, test_client):
+    oid = pg.world.a.oid("report")
+    set_tags(oid, ["keep", "old"])
+    tag = f"mcpit-t1-removing-{pg.world.tag}"
+    action_id = queued(pg.call("a", "tag_file", object_id=oid, add=[tag], remove=["old"]))
+    r = action_row(action_id)
+    assert r["policy"] == "approve" and r["status"] == "pending" and r["decided_at"] is None
+    assert r["summary"] == "Tag a file: add 1, remove 1 tags" and tag not in r["summary"]
+    # Nothing yet: the addition waits with the removal, and the shared name list is untouched
+    assert tags_of(oid) == ["keep", "old"]
+    with owner() as conn:
+        assert conn.execute("SELECT 1 FROM file_tags WHERE tag_name = %s", (tag,)).fetchone() is None
+
+    with signed_in_as(who(pg, "mgr")):
+        done = test_client.post(f"/mcp-actions/{action_id}/approve", json={"note": "ok"})
+    assert done.status_code == 200, done.text
+    body = done.json()
+    assert body["status"] == "executed" and body["decided_by"] == f"mcpit-mgr-{pg.world.tag}"
+    assert body["result"] == {"object_id": oid, "added": [tag], "removed": ["old"], "tags": ["keep", tag]}
+    assert tags_of(oid) == ["keep", tag]  # removed and added together
+    r = action_row(action_id)
+    assert r["user_id"] == pg.world.users["a"] and r["username"] == f"mcpit-a-{pg.world.tag}"  # the caller asked
+    assert r["decided_by_user_id"] == pg.world.users["mgr"] and r["policy"] == "approve"
+    assert {"action_id": action_id, "status": "executed", "agent_run_id": None} in EVENTS
+
+
+def test_a_rejected_removing_call_changes_nothing(pg):
+    oid = pg.world.a.oid("report")
+    set_tags(oid, ["keep", "old"])
+    tag = f"mcpit-t1-rejected-{pg.world.tag}"
+    action_id = queued(pg.call("a", "tag_file", object_id=oid, add=[tag], remove=["old", "absent"]))
+    assert decide(action_id, who(pg, "mgr"), approve=False).status == "rejected"
+    assert tags_of(oid) == ["keep", "old"]
+    with owner() as conn:
+        assert conn.execute("SELECT 1 FROM file_tags WHERE tag_name = %s", (tag,)).fetchone() is None
+    # A removal of a tag the file lacks waits too (decided from the arguments, not from the file)
+    action_id = queued(pg.call("a", "tag_file", object_id=oid, remove=["absent"]))
+    assert action_row(action_id)["policy"] == "approve"
+    assert decide(action_id, who(pg, "a"), approve=False).status == "rejected"
+
+
+def test_a_removing_call_under_auto_runs_at_once(pg):
+    SETTING.value = "auto"
+    oid = pg.world.a.oid("report")
+    set_tags(oid, ["keep", "old"])
+    out = pg.call("a", "tag_file", object_id=oid, remove=["old"])
+    assert not out.error and out.meta["status"] == "executed", out.text
+    assert tags_of(oid) == ["keep"] and action_row(int(out.meta["action_id"]))["policy"] == "auto"
 
 
 def test_concurrent_tag_changes_on_one_file_keep_every_tag(pg):

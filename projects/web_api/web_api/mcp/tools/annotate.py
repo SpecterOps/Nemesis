@@ -16,6 +16,11 @@ tag_file changes files_enriched.file_tags and adds new tag names to file_tags, a
 changed by one UPDATE that computes the new list from the row it locks, so two calls on one file at once each keep
 the other's tags. Adding a tag the file has, or removing one it doesn't, changes nothing and says so.
 
+A call that removes tags has the floor APPROVE (Prepared.floor): under the default write policy it waits for approval
+as one action, its additions included, even when the file has none of the tags it names (decided from the arguments,
+so the same call always gets the same policy). A call that only adds runs at once. Because it can remove, the tool is
+annotated destructive.
+
 Tags and explanations are model-written text: they appear in results inside the data block (actions.py puts the
 whole result there), and never in an error or a summary, which say counts and positions instead.
 """
@@ -29,6 +34,7 @@ from pydantic import Field
 from web_api.db import user_db
 from web_api.mcp.actions import Execution, Performed, Prepared, WriteTool
 from web_api.mcp.db import read_connection
+from web_api.mcp.policy import Policy
 from web_api.mcp.server import NemesisMcp, write_annotations
 from web_api.mcp.tools.files import parse_object_id
 
@@ -234,7 +240,10 @@ async def tag_prepare(
         raise ToolError("File not found: check the object_id (search_files lists them).")
     parts = [f"add {len(adding)}" if adding else "", f"remove {len(removing)}" if removing else ""]
     summary = f"Tag a file: {', '.join(p for p in parts if p)} tag{'s' if len(adding) + len(removing) > 1 else ''}"
-    return Prepared({"object_id": str(oid), "add": adding, "remove": removing}, project, summary)
+    # Removing takes away something analysts see (perhaps a tag an analyst set), so a call that removes waits for
+    # approval as a whole, adds included; decided from the arguments, not from the file's tags
+    floor = Policy.APPROVE if removing else None
+    return Prepared({"object_id": str(oid), "add": adding, "remove": removing}, project, summary, floor=floor)
 
 
 async def tag_perform(execution: Execution, arguments: dict[str, Any]) -> Performed:
@@ -293,7 +302,8 @@ def register(server: NemesisMcp) -> None:
         TAG,
         description=(
             "Add or remove tags on a file (the tags analysts see in the web interface). Adding a tag the file has, "
-            "or removing one it lacks, changes nothing. Returns the file's tags after the change."
+            "or removing one it lacks, changes nothing. A call that removes tags may wait for approval. Returns the "
+            "file's tags after the change."
         ),
-        annotations=write_annotations(destructive=False, idempotent=True),
+        annotations=write_annotations(destructive=True, idempotent=True),
     )

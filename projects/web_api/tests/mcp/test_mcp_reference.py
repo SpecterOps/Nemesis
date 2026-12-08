@@ -104,7 +104,9 @@ def test_the_real_decompiler_source_reads_the_route_answer(monkeypatch):
 
     monkeypatch.setattr(main, "_decompilers", answer)
     found = asyncio.run(reference._fetch_decompilers())
-    assert found == [{"name": "ilspy", "display_name": "ILSpy", "formats": ["pe"], "available": True, "version": None}]
+    assert found == [
+        {"name": "ilspy", "display_name": "ILSpy", "formats": ["pe"], "available": True, "version": None, "options": []}
+    ]
 
 
 def test_the_description_lists_every_topic_and_stays_short():

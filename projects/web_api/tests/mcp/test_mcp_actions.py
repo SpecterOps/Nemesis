@@ -85,6 +85,51 @@ def test_resolve_fails_closed(monkeypatch, write_entries, value):
     assert resolve(Caller(principal=WRITER, agent_name="t", agent_run_id=uuid.uuid4()), "tag_file") is Policy.DENY
 
 
+_ORDER = [Policy.AUTO, Policy.APPROVE, Policy.DENY]
+
+
+@pytest.mark.parametrize("floor", [None, *_ORDER])
+@pytest.mark.parametrize("tool_policy", _ORDER)
+def test_stricter_takes_the_stricter_of_every_pair(tool_policy, floor):
+    combined = policy.stricter(tool_policy, floor)
+    expected = tool_policy if floor is None else _ORDER[max(_ORDER.index(tool_policy), _ORDER.index(floor))]
+    assert combined is expected
+    assert _ORDER.index(combined) >= _ORDER.index(tool_policy)  # never looser than the tool's policy
+
+
+@pytest.mark.parametrize(
+    ("value", "floor", "tag_file", "triage_finding"),
+    [
+        # default: the floor joins the tool's default, the stricter wins
+        ("default", None, Policy.AUTO, Policy.APPROVE),
+        ("default", Policy.AUTO, Policy.AUTO, Policy.APPROVE),
+        ("default", Policy.APPROVE, Policy.APPROVE, Policy.APPROVE),
+        ("default", Policy.DENY, Policy.DENY, Policy.DENY),
+        # approve and auto: the setting decides every write, the floor is not consulted
+        ("approve", Policy.APPROVE, Policy.APPROVE, Policy.APPROVE),
+        ("approve", Policy.DENY, Policy.APPROVE, Policy.APPROVE),
+        ("auto", Policy.APPROVE, Policy.AUTO, Policy.AUTO),
+        ("auto", Policy.DENY, Policy.AUTO, Policy.AUTO),
+    ],
+)
+def test_a_floor_applies_under_the_default_setting_only(
+    monkeypatch, write_entries, value, floor, tag_file, triage_finding
+):
+    setting(monkeypatch, value)
+    caller = Caller(principal=WRITER)
+    assert resolve(caller, "tag_file", floor=floor) is tag_file
+    assert resolve(caller, "triage_finding", floor=floor) is triage_finding
+
+
+@pytest.mark.parametrize("floor", [None, *_ORDER])
+def test_a_floor_never_opens_what_resolve_closes(monkeypatch, write_entries, floor):
+    setting(monkeypatch, "default")
+    assert resolve(None, "tag_file", floor=floor) is Policy.DENY
+    assert resolve(Caller(principal=READER), "tag_file", floor=floor) is Policy.DENY
+    assert resolve(Caller(principal=WRITER), "unlisted", floor=floor) is Policy.DENY
+    assert resolve(Caller(principal=WRITER, agent_name="t", agent_run_id=None), "tag_file", floor=floor) is Policy.DENY
+
+
 def test_an_unknown_setting_denies(monkeypatch, write_entries):
     setting(monkeypatch, "sometimes")
     assert resolve(Caller(principal=WRITER), "tag_file") is Policy.DENY
@@ -135,7 +180,8 @@ def flow(monkeypatch, write_entries):
     async def tag_prepare(object_id: str, tag: str) -> Prepared:
         if object_id == "unknown":
             raise ToolError("Unknown object_id")
-        return Prepared({"object_id": object_id, "tag": tag}, "alpha", f"Tag\nwith {tag}  " + "x" * 400)
+        floor = {"floor-approve": Policy.APPROVE, "floor-deny": Policy.DENY, "floor-auto": Policy.AUTO}.get(tag)
+        return Prepared({"object_id": object_id, "tag": tag}, "alpha", f"Tag\nwith {tag}  " + "x" * 400, floor=floor)
 
     async def tag_perform(execution, arguments) -> Performed:
         ran.append((execution, arguments))
@@ -200,6 +246,44 @@ def test_approve_returns_a_normal_pending_result(flow):
     assert ran == [] and store.published == []
 
 
+@pytest.mark.parametrize(
+    ("value", "tag", "expected"),
+    [
+        ("default", "floor-auto", "auto"),
+        ("default", "floor-approve", "approve"),
+        ("default", "floor-deny", "deny"),
+        ("approve", "floor-approve", "approve"),
+        ("approve", "floor-deny", "approve"),
+        ("auto", "floor-approve", "auto"),
+        ("auto", "floor-deny", "auto"),
+    ],
+)
+def test_submit_records_and_follows_the_combined_policy(flow, monkeypatch, value, tag, expected):
+    do, _listed, store, ran = flow
+    setting(monkeypatch, value)
+    text, error = do("tag_file", object_id="o1", tag=tag)
+    action = store.rows[1]
+    assert action.policy == expected
+    if expected == "auto":
+        assert not error and action.status == "executed" and len(ran) == 1
+    elif expected == "approve":
+        assert not error and json.loads(text)["status"] == "pending_approval" and action.waiting and ran == []
+    else:
+        assert error and "does not allow tag_file" in text and action.status == "denied" and ran == []
+
+
+def test_a_call_made_stricter_counts_against_the_pending_cap(flow, monkeypatch):
+    do, _listed, store, ran = flow
+    monkeypatch.setattr(
+        actions, "_settings", lambda: type("S", (), {"mcp_action_ttl_hours": 72, "mcp_max_pending_actions": 1})()
+    )
+    do("tag_file", object_id="o1", tag="floor-approve")
+    text, error = do("tag_file", object_id="o1", tag="floor-approve")
+    assert error and "queue is full" in text and len(store.rows) == 1 and ran == []
+    _text, error = do("tag_file", object_id="o1", tag="t")  # the tool's own policy, auto: not capped
+    assert not error and store.rows[2].status == "executed"
+
+
 def test_a_validation_error_records_nothing(flow):
     do, _listed, store, ran = flow
     text, error = do("tag_file", object_id="unknown", tag="t")
@@ -210,7 +294,7 @@ def test_a_validation_error_records_nothing(flow):
 
 def test_deny_is_recorded_and_is_a_tool_error(flow, monkeypatch):
     do, _listed, store, ran = flow
-    monkeypatch.setattr(actions, "resolve", lambda caller, tool: Policy.DENY)
+    monkeypatch.setattr(actions, "resolve", lambda caller, tool, floor=None: Policy.DENY)
     text, error = do("tag_file", object_id="o1", tag="t")
     assert error and "does not allow tag_file" in text and "action_id 1" in text
     assert store.rows[1].status == "denied" and ran == [] and store.published == []
@@ -280,6 +364,9 @@ async def _noop_perform(execution, arguments) -> Performed:
         Prepared({}, "  ", "s"),
         Prepared({"x": float("nan")}, "p", "s"),
         Prepared({"x": object()}, "p", "s"),
+        Prepared({}, "p", "s", floor="approve"),  # ty: ignore[invalid-argument-type]
+        Prepared({}, "p", "s", upload=actions.Upload("u", 1, 1), floor=Policy.APPROVE),  # an upload can't wait
+        Prepared({}, "p", "s", upload=actions.Upload("u", 1, 1), floor=Policy.DENY),
     ],
 )
 def test_a_tool_that_prepares_wrongly_fails_closed(prepared):

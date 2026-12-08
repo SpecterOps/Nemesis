@@ -2,6 +2,7 @@ import MarkdownRenderer from '@/components/shared/MarkdownRenderer';
 import { WrapText } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { trapDialogTab } from './keyboardNavigation';
+import TriageSourceLabel from './TriageSourceLabel';
 import { useFileNavigation } from './navigation';
 
 /**
@@ -177,9 +178,7 @@ const FindingModal = ({
                               <span className="w-32 font-semibold text-gray-700 dark:text-gray-300">Triaged By:</span>
                               <span className="text-gray-900 dark:text-gray-100">
                                 {triage.username}
-                                {triage.automated && (
-                                  <span className="ml-2 text-xs text-gray-500 dark:text-gray-400">(Automated)</span>
-                                )}
+                                <TriageSourceLabel entry={triage} />
                               </span>
                             </div>
                             <div className="flex items-center">

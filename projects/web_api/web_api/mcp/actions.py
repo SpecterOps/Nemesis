@@ -8,7 +8,8 @@ any other way. For every call, `submit` does exactly this:
    `prepare` then validates the arguments as a direct call would and looks up what they name as the caller
    (`read_connection()`, row-level security), so an object in a project the caller can't see is an unknown id; it
    names the one project everything it touches is in (a call naming two projects is refused) and a one-line summary.
-2. The policy (policy.resolve): auto, approve or deny.
+2. The policy (policy.resolve): auto, approve or deny; the tool's, made stricter by the call's own floor
+   (Prepared.floor) when it has one. This one policy is stored on the action and governs the rest.
 3. A row in mcp_actions, whatever the policy, with the whole Caller and the project.
 4. auto: the tool's `perform` (the shared function) runs now and its result is stored (executed, or failed with its
    error). approve: the row stays pending until a person decides it (decide, through the REST routes in routes.py),
@@ -143,12 +144,19 @@ class Prepared:
     """What a write tool's `prepare` returns for a valid call: the ARGUMENTS as validated (stored on the action, as
     JSON, and handed back to `perform` exactly so, whether it runs now or after approval), the one PROJECT everything
     the call touches is in, and a one-line SUMMARY for the approval page. UPLOAD, for a call whose content comes by an
-    upload: the action then waits for it (awaiting_upload) instead of running (see submit and receive_upload)."""
+    upload: the action then waits for it (awaiting_upload) instead of running (see submit and receive_upload).
+
+    FLOOR: this call's own minimum policy, decided from its arguments (tag_file: APPROVE for a call that removes
+    tags). policy.resolve combines it with the tool's policy and keeps the stricter (under the `default` setting
+    only), so it can make one call wait or be refused, never run where the tool's policy would not. A call with an
+    UPLOAD can't have a floor stricter than AUTO (an upload runs only under auto, and receive_upload's re-check could
+    not see it)."""
 
     arguments: Mapping[str, Any]
     project: str
     summary: str
     upload: Upload | None = None
+    floor: Policy | None = None
 
 
 @dataclass(frozen=True)
@@ -370,7 +378,12 @@ def _record(caller: Caller, tool: str, prepared: Prepared, policy: Policy, ttl_h
                 _INSERT,
                 {
                     "tool": tool,
-                    "arguments": Jsonb(dict(prepared.arguments)),
+                    # A denied action is over at once: its secret arguments are never stored
+                    "arguments": Jsonb(
+                        _cleared_arguments(tool, prepared.arguments)
+                        if policy is Policy.DENY
+                        else dict(prepared.arguments)
+                    ),
                     "summary": prepared.summary,
                     "user_id": principal.user_id,
                     "username": principal.username,
@@ -402,9 +415,17 @@ def _check_prepared(tool: str, prepared: Any) -> Prepared:
         raise ValueError(f"{tool}'s prepare must name the one project the call touches")
     if prepared.upload is not None and not isinstance(prepared.upload, Upload):
         raise TypeError(f"{tool}'s prepare must give Upload or None as upload")
+    if prepared.floor is not None and not isinstance(prepared.floor, Policy):
+        raise TypeError(f"{tool}'s prepare must give a Policy or None as floor")
+    if prepared.upload is not None and prepared.floor not in (None, Policy.AUTO):
+        raise ValueError(f"{tool}'s prepare can't give an upload call a floor stricter than auto")
     arguments = _json(dict(prepared.arguments))
     return Prepared(
-        arguments, prepared.project, _one_line(prepared.summary, SUMMARY_MAX_CHARS) or tool, prepared.upload
+        arguments,
+        prepared.project,
+        _one_line(prepared.summary, SUMMARY_MAX_CHARS) or tool,
+        prepared.upload,
+        prepared.floor,
     )
 
 
@@ -421,7 +442,9 @@ async def submit(tool: WriteTool, arguments: dict[str, Any]) -> str:
     or failed call (the action id in the message when one was recorded)."""
     caller = current_caller()
     prepared = _check_prepared(tool.name, await tool.prepare(**arguments))
-    policy = resolve(caller, tool.name)
+    # The one policy of this call (the tool's, made stricter by the call's floor): recorded on the action, and what
+    # the cap, the upload path and a later approval all go by
+    policy = resolve(caller, tool.name, floor=prepared.floor)
     if prepared.upload is not None and policy is not Policy.DENY:
         return await _await_upload(caller, tool, prepared, policy)
     settings = _settings()
@@ -614,6 +637,7 @@ async def receive_upload(
                 agent_name=claimed.agent_name,
                 agent_run_id=claimed.agent_run_id,
             )
+            # No floor to add: an upload call never has one stricter than auto (_check_prepared)
             if resolve(now, claimed.tool_name) is not Policy.AUTO:
                 problem = (
                     "The write policy for this tool is no longer auto for the user who asked: the upload is refused."

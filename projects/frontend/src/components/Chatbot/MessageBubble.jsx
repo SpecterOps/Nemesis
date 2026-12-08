@@ -1,5 +1,6 @@
 import { Bot, User } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
+
+import SafeMarkdown from '@/components/shared/SafeMarkdown';
 
 /** @import { Components } from 'react-markdown' */
 
@@ -90,11 +91,10 @@ const MessageBubble = ({ message, isStreaming }) => {
             <>
               {message.content ? (
                 <div className="prose prose-sm dark:prose-invert max-w-none">
-                  <ReactMarkdown
-                    components={markdownComponents}
-                  >
+                  {/* The shared markdown rules: no raw HTML, no external images, safe links */}
+                  <SafeMarkdown components={markdownComponents}>
                     {message.content}
-                  </ReactMarkdown>
+                  </SafeMarkdown>
                 </div>
               ) : isStreaming ? (
                 <TypingIndicator />

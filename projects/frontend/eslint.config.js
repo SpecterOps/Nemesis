@@ -46,7 +46,21 @@ export default [
         { object: 'window', property: 'fetch', message: 'Use apiFetch from @/utils/api: it sends the session token.' },
         { object: 'globalThis', property: 'fetch', message: 'Use apiFetch from @/utils/api: it sends the session token.' },
       ],
+      // Markdown shown here may be written by a model steered by a collected file: render it only through
+      // SafeMarkdown, which blocks external images and unsafe links (and allows no raw-HTML plugin)
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [{ name: 'react-markdown', message: 'Render markdown with @/components/shared/SafeMarkdown.' }],
+          patterns: [{ group: ['rehype-*', 'react-markdown/*'], message: 'Render markdown with @/components/shared/SafeMarkdown.' }],
+        },
+      ],
     },
+  },
+  {
+    // The one place markdown is rendered
+    files: ['src/components/shared/SafeMarkdown.jsx'],
+    rules: { 'no-restricted-imports': 'off' },
   },
   {
     // Build/tool config files and node:test unit tests run under Node.

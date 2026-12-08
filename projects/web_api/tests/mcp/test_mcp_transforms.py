@@ -461,7 +461,7 @@ def test_upload_under_approve_is_refused_and_records_nothing(server, monkeypatch
 
 
 def test_upload_under_deny_is_recorded_denied(server, monkeypatch):
-    monkeypatch.setattr(actions, "resolve", lambda caller, name: actions.Policy.DENY)
+    monkeypatch.setattr(actions, "resolve", lambda caller, name, floor=None: actions.Policy.DENY)
     text, error = server.do(upload=True)
     assert error and "does not allow" in text
     assert server.store.rows[1].status == "denied" and server.store.hashes == {}

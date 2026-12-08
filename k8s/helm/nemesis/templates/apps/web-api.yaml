@@ -82,6 +82,9 @@ spec:
               value: {{ .Values.webApi.env.mcpMaxTransformBytes | quote }}
             - name: MCP_UPLOAD_TTL_SECONDS
               value: {{ .Values.webApi.env.mcpUploadTtlSeconds | quote }}
+            # The largest zip whose members read_file lists and reads
+            - name: MCP_MAX_ZIP_BYTES
+              value: {{ .Values.webApi.env.mcpMaxZipBytes | quote }}
             - name: MCP_DB_PASSWORD
               valueFrom:
                 secretKeyRef:

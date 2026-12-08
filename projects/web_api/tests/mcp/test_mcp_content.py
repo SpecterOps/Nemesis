@@ -72,6 +72,13 @@ def storage(monkeypatch):
     return fake
 
 
+def only_probed_for_a_zip(storage: "FakeStorage") -> bool:
+    """Storage was asked only for the object's size and, at most, its last 64 KiB + 22 bytes (where a zip's directory
+    record is): what read_file reads of an object with no text to see whether it is a zip whose members it lists."""
+    tail = len(storage.data) - (65536 + 22)
+    return all(c[0] in ("exists", "stats") or (c[0] == "download" and c[2] >= max(tail, 0)) for c in storage.calls)
+
+
 def block_of(text: str) -> str:
     match = re.search(r"<(untrusted-data-[0-9a-f]{16})>\n(.*)\n</\1>", text, re.S)
     assert match, text
@@ -480,7 +487,7 @@ async def test_read_binary_file_with_no_transform_says_what_to_do(db, storage):
     db.script([(False,)], [(0, 0)], [])
     with pytest.raises(ToolError, match=r"no indexed text and no extracted_text.*format=.strings."):
         await content.read_file(str(OID))
-    assert storage.calls == []
+    assert only_probed_for_a_zip(storage)  # it might be a zip (it isn't: nothing is stored)
 
 
 @pytest.mark.asyncio
@@ -982,7 +989,7 @@ async def test_text_of_a_transform_that_says_it_is_binary_is_refused_without_rea
     db.script([], [transform], [(0, 0)])
     with pytest.raises(ToolError, match=r"not text.*format='strings'"):
         await content.read_file(str(TRANSFORM_OBJECT))
-    assert storage.calls == []
+    assert only_probed_for_a_zip(storage)  # only its end was read, to see whether it is a zip (it isn't)
     db.script([], [transform])
     out = await content.read_file(str(TRANSFORM_OBJECT), format="hex")  # its bytes are there for the byte formats
     assert decoded(out, "hex") == storage.data

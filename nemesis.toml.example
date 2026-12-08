@@ -40,6 +40,8 @@ mcp_max_pending_actions = 200
 mcp_inline_text_chars = 16000
 mcp_max_transform_bytes = 104857600
 mcp_upload_ttl_seconds = 900
+# The largest zip whose members read_file lists and reads (default 200 MiB)
+mcp_max_zip_bytes = 209715200
 
 [deploy]
 # Environment used when none is given on the command line: "prod" or "dev".

@@ -112,6 +112,8 @@ services:
       - MCP_INLINE_TEXT_CHARS=${MCP_INLINE_TEXT_CHARS:?MCP_INLINE_TEXT_CHARS must be set}
       - MCP_MAX_TRANSFORM_BYTES=${MCP_MAX_TRANSFORM_BYTES:?MCP_MAX_TRANSFORM_BYTES must be set}
       - MCP_UPLOAD_TTL_SECONDS=${MCP_UPLOAD_TTL_SECONDS:?MCP_UPLOAD_TTL_SECONDS must be set}
+      # The largest zip whose members read_file lists and reads
+      - MCP_MAX_ZIP_BYTES=${MCP_MAX_ZIP_BYTES:?MCP_MAX_ZIP_BYTES must be set}
       - MCP_DB_PASSWORD=${MCP_DB_PASSWORD:?MCP_DB_PASSWORD must be set}
       # Connectors (docs/network.md): the key their stored credentials are encrypted with, and the proxy user their
       # OAuth requests leave through (role connectors, EGRESS_PROXY_CONNECTORS_ALLOW)

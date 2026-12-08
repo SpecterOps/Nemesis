@@ -556,6 +556,8 @@ webApi:
     mcpInlineTextChars: "16000"
     mcpMaxTransformBytes: "104857600"
     mcpUploadTtlSeconds: "900"
+    # The largest zip whose members read_file lists and reads (1 to 4294967296, default 200 MiB)
+    mcpMaxZipBytes: "209715200"
   resources:
     requests:
       cpu: 100m

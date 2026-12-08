@@ -19,13 +19,17 @@ from web_api.mcp import actions
 from web_api.mcp.caller import current_caller
 from web_api.mcp.formatting import cell, render
 from web_api.mcp.server import NemesisMcp
+from web_api.mcp.tools import decompile, enrichment
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-# tool name -> what its downstream_ref points at, now (a workflow's state, an agent run's outcome). None filled yet:
+# tool name -> what its downstream_ref points at, now (a workflow's state, an agent run's outcome):
 # a write tool that starts work adds its resolver here. A resolver reads as the caller and never raises for a
 # reference that is gone (it says so).
-DOWNSTREAM: dict[str, Callable[[Mapping[str, Any]], Awaitable[Mapping[str, Any]]]] = {}
+DOWNSTREAM: dict[str, Callable[[Mapping[str, Any]], Awaitable[Mapping[str, Any]]]] = {
+    "run_enrichment": enrichment.workflow_state,  # the workflow's state, from the workflows table
+    "start_decompile": decompile.downstream,  # the status of the run's decompiler:<name> transform
+}
 
 
 def _what_next(action: actions.Action) -> str | None:

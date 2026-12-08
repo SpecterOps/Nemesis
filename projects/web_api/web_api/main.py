@@ -94,6 +94,7 @@ from web_api.models.responses import (
     ContainerStatusResponse,
     ContainerSubmissionResponse,
     DecompileResponse,
+    DecompilerInfo,
     DecompilersResponse,
     EnrichmentResponse,
     EnrichmentsListResponse,
@@ -1298,6 +1299,21 @@ async def list_decompilers() -> DecompilersResponse:
     "lists them); left out ones take their default, and an unknown option or value is a 400.",
 )
 async def start_decompilation(request: DecompileRequest = Body(...)) -> DecompileResponse:
+    request, info = await check_decompilation(request)
+    return await queue_decompilation(request, info)
+
+
+# Starting a decompilation, shared by POST /decompile and the MCP tool start_decompile (web_api/mcp/tools/decompile.py):
+# check_decompilation validates a request as the caller, queue_decompilation does it. Both raise the route's
+# HTTPException / ServiceError (the tool turns them into its own errors).
+
+
+async def check_decompilation(request: DecompileRequest) -> tuple[DecompileRequest, DecompilerInfo]:
+    """Validate REQUEST as the caller (user_db: a file in a project the caller can't see is not found): a PE, ELF or
+    Mach-O file; a decompiler the service offers, installed, that loads the format; valid options. Returns the request
+    with every option of the decompiler filled in (defaults for the left-out ones) and the decompiler. Changes
+    nothing."""
+
     def magic_type() -> tuple[str | None] | None:
         with user_db().connection() as conn:
             with conn.cursor() as cur:
@@ -1323,8 +1339,13 @@ async def start_decompilation(request: DecompileRequest = Body(...)) -> Decompil
         options = resolve_decompiler_options(info.options, request.options)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"Invalid {info.display_name} options: {e}") from e
-    request = request.model_copy(update={"options": options})
+    return request.model_copy(update={"options": options}), info
 
+
+async def queue_decompilation(request: DecompileRequest, info: DecompilerInfo) -> DecompileResponse:
+    """Start the run check_decompilation validated: its queued placeholder transform (409 while a run of this
+    decompiler is queued or running for the file), then the request on the decompiler's queue (503, and the
+    placeholder removed, when the broker refuses it)."""
     placeholder = decompilation_placeholder(request, datetime.now(UTC))
     if not await asyncio.to_thread(_add_decompilation_placeholder, placeholder, request):
         raise HTTPException(
@@ -1365,20 +1386,23 @@ async def start_decompilation(request: DecompileRequest = Body(...)) -> Decompil
 
 # The run's placeholder transform (status queued), unless a live one (queued or running, recently updated) exists: a
 # run is requested once at a time per file and decompiler. The run's result replaces it (module decompiler:<name>).
-_ADD_DECOMPILATION_PLACEHOLDER = """
+# A placeholder is live (its run queued or running, recently updated) when this holds for its transforms row; the MCP
+# tool start_decompile checks it too, before a run waits for approval.
+LIVE_DECOMPILATION = """(
+            (transforms.metadata->>'status' = 'queued'
+                AND transforms.updated_at > CURRENT_TIMESTAMP - make_interval(secs => %(queued_stale)s))
+            OR (transforms.metadata->>'status' = 'running'
+                AND transforms.updated_at > CURRENT_TIMESTAMP - make_interval(secs => %(running_stale)s))
+        )"""
+_ADD_DECOMPILATION_PLACEHOLDER = f"""
     INSERT INTO transforms (object_id, type, transform_object_id, metadata, module_name)
     VALUES (%(object_id)s, %(type)s, %(transform_object_id)s, %(metadata)s::jsonb, %(module_name)s)
     ON CONFLICT (object_id, transform_object_id) DO UPDATE
         SET type = EXCLUDED.type, metadata = EXCLUDED.metadata, module_name = EXCLUDED.module_name,
             updated_at = CURRENT_TIMESTAMP
-        WHERE NOT (
-            (transforms.metadata->>'status' = 'queued'
-                AND transforms.updated_at > CURRENT_TIMESTAMP - make_interval(secs => %(queued_stale)s))
-            OR (transforms.metadata->>'status' = 'running'
-                AND transforms.updated_at > CURRENT_TIMESTAMP - make_interval(secs => %(running_stale)s))
-        )
+        WHERE NOT {LIVE_DECOMPILATION}
     RETURNING transform_object_id
-"""
+"""  # noqa: S608  # a constant condition; values are parameters
 
 
 def _add_decompilation_placeholder(placeholder: DecompilerTransform, request: DecompileRequest) -> bool:
@@ -1437,6 +1461,13 @@ async def run_enrichment(
     request: EnrichmentRequest = Body(..., description="The enrichment request containing the object ID"),
 ):
     """Run a specific enrichment module by forwarding the request to file-enrichment service."""
+    return await start_enrichment(enrichment_name, request)
+
+
+async def start_enrichment(enrichment_name: str, request: EnrichmentRequest) -> Any:
+    """Start a run of ENRICHMENT_NAME on the file REQUEST names, as the request's caller: the file must be in one of
+    their projects. POST /enrichments/{enrichment_name} and the MCP tool run_enrichment both run this. Returns
+    file-enrichment's answer (its instance_id is the workflow's); HTTPException for a refusal or failure."""
     validate_enrichment_name(enrichment_name)
     try:
         await require_object(request.object_id)
@@ -1609,6 +1640,14 @@ async def submit_dpapi_credential(
     request: DpapiCredentialRequest = Body(..., description="The DPAPI credential data"),
 ):
     """Submit DPAPI credential for masterkey decryption by forwarding to file-enrichment service."""
+    return await forward_dpapi_credential(request)
+
+
+async def forward_dpapi_credential(request: DpapiCredentialRequest) -> Any:
+    """Hand the credential to file-enrichment, which uses it on the masterkeys of request.project only, as the
+    request's caller: the project must exist, be one of theirs and not be archived. POST /dpapi/credentials and the
+    MCP tool submit_dpapi_credential both run this. Returns file-enrichment's answer; HTTPException for a refusal or
+    failure."""
     try:
         # Key material decrypts only the data of its own project
         await require_project(request.project)

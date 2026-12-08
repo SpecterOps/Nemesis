@@ -11,9 +11,9 @@ import { LoadingState } from '@/components/shared/LoadingSpinner';
 import { reportFailure } from '@/utils/failure';
 
 import ActionRow from './ActionRow';
-import { decisionProblem, KNOWN_TOOLS, oneLine, STATUS_FILTERS, statusFilter } from './actionModel.js';
+import { decisionProblem, findingId, KNOWN_TOOLS, oneLine, STATUS_FILTERS, statusFilter } from './actionModel.js';
 import DecisionDialog from './DecisionDialog';
-import { announceDecision, decide, decideMany, listActions, PAGE_SIZE } from './mcpActionsApi.js';
+import { announceDecision, decide, decideMany, getAction, listActions, PAGE_SIZE } from './mcpActionsApi.js';
 
 /** @typedef {import('./actionModel.js').McpAction} McpAction */
 /** @typedef {import('./actionModel.js').BulkOutcome} BulkOutcome */
@@ -58,7 +58,10 @@ const McpActionsPage = () => {
   const status = statusFilter(searchParams.get('status'));
   const tool = searchParams.get('tool') ?? '';
   const user = searchParams.get('user') ?? '';
-  const filterKey = JSON.stringify([status, tool, user]);
+  // `id`: show only that action, whatever the filters (a finding's "via MCP" links here). A positive integer, the
+  // same check as a finding id; anything else is ignored.
+  const onlyId = findingId(searchParams.get('id'));
+  const filterKey = JSON.stringify([status, tool, user, onlyId]);
 
   // The form's text fields, applied on submit
   const [toolInput, setToolInput] = useState(tool);
@@ -92,7 +95,12 @@ const McpActionsPage = () => {
     const controller = new AbortController();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- data fetch for the filters and page shown
     setLoading(true);
-    listActions({ status, tool, user }, before, { signal: controller.signal })
+    const request = onlyId !== null
+      ? getAction(onlyId, { signal: controller.signal }).then((one) => ({
+        actions: one ? [one] : [], total: one ? 1 : 0, nextBefore: null,
+      }))
+      : listActions({ status, tool, user }, before, { signal: controller.signal });
+    request
       .then((loaded) => {
         setPage(loaded);
         setLoadError(null);
@@ -102,21 +110,28 @@ const McpActionsPage = () => {
       .catch((error) => {
         if (controller.signal.aborted) return;
         const code = statusOfError(error);
+        if (onlyId !== null && code === 404) {
+          setLoadError({ failure: { message: `MCP action #${onlyId} was not found, or you may not see it.` }, unavailable: false });
+          return;
+        }
         // An old database has no queue (500), an old web-api no routes (404): not an error to act on
         const unavailable = code !== undefined && (code >= 500 || code === 404);
-        setLoadError({ failure: reportFailure(error, "Couldn't load the MCP actions"), unavailable });
+        const what = onlyId !== null ? `Couldn't load MCP action #${onlyId}` : "Couldn't load the MCP actions";
+        setLoadError({ failure: reportFailure(error, what), unavailable });
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [status, tool, user, before, reloadTick]);
+  }, [status, tool, user, onlyId, before, reloadTick]);
 
   const reload = useCallback(() => setReloadTick((t) => t + 1), []);
 
   /** @param {Record<string, string>} changes */
   const setFilters = (changes) => {
     const next = new URLSearchParams(searchParams);
+    // Choosing filters leaves the single-action view
+    next.delete('id');
     for (const [key, value] of Object.entries(changes)) {
       if (value && !(key === 'status' && value === 'pending')) next.set(key, value);
       else next.delete(key);
@@ -218,6 +233,12 @@ const McpActionsPage = () => {
         <Button type="submit" kind="primary">Apply</Button>
       </form>
 
+      {onlyId !== null && (
+        <p role="status" className="flex flex-wrap items-center gap-2 rounded-md bg-blue-50 dark:bg-blue-900/20 p-3 text-sm text-blue-800 dark:text-blue-200">
+          Showing only MCP action #{onlyId}.
+          <button type="button" className="underline" onClick={() => setFilters({})}>Show all actions</button>
+        </p>
+      )}
       {decisionError && (
         <ErrorNotice variant="banner" message={decisionError.message} details={decisionError.details} onDismiss={() => setDecisionError(null)} />
       )}

@@ -518,7 +518,16 @@ class NemesisMcp:
                     unknown = [shown_name(k) for k in arguments if k not in expected.names][:_SHOWN_NAMES]
                     if unknown:
                         known["unknown_arguments"] = unknown
-                    log_call(name, known, "invalid_arguments", started, None, None)
+                    # A write tool's secret arguments are masked here too (a refused call still carries them)
+                    log_call(
+                        name,
+                        known,
+                        "invalid_arguments",
+                        started,
+                        None,
+                        None,
+                        secrets=self.secret_arguments.get(name, frozenset()),
+                    )
                     return _invalid_arguments(name, problem)
             return await call_next(ctx)
         if ctx.method in ("prompts/list", "prompts/get"):
@@ -604,6 +613,9 @@ def create_mcp(
         annotate,  # triage_finding, tag_file
         content,
         create_finding,
+        decompile,  # start_decompile
+        dpapi,  # submit_dpapi_credential
+        enrichment,  # run_enrichment
         extracted,
         files,
         findings,
@@ -628,6 +640,9 @@ def create_mcp(
     create_finding.register(server)
     annotate.register(server)  # triage_finding, tag_file
     transforms.register(server)  # add_transform
+    enrichment.register(server)  # run_enrichment
+    dpapi.register(server)  # submit_dpapi_credential
+    decompile.register(server)  # start_decompile
     resources.register(server)
     prompts.register(server)
     return server

@@ -11,14 +11,18 @@ import codecs
 import io
 import re
 import threading
+import zipfile
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Annotated, Any
 from uuid import UUID
 
 from common.helpers import create_text_reader
 from common.logger import get_logger
+from common.settings import SettingsError, load_settings
 from common.storage import StorageS3
 from pydantic import Field
+from web_api.mcp import zipread
 from web_api.mcp.db import Order, SortKey, clamp_limit, fetch_page, group_counts, read_connection
 from web_api.mcp.filters import (
     CONTENT,
@@ -42,6 +46,7 @@ from web_api.mcp.filters import (
 )
 from web_api.mcp.formatting import output_budget, render, render_groups, render_rows
 from web_api.mcp.server import NemesisMcp
+from web_api.settings import McpSettings
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -319,6 +324,10 @@ def _not_found() -> ToolError:
     return ToolError("File not found: check the object_id (search_files lists them).")
 
 
+class _NotText(ToolError):
+    """format=text found no text for an object it may read (read_file then lists its members if it is a zip)."""
+
+
 def _chunk_stats(cur: Any, object_id: UUID) -> tuple[int, int]:
     cur.execute(
         "SELECT count(*), COALESCE(sum(length(content)), 0)::bigint FROM plaintext_content WHERE object_id = %(id)s",
@@ -387,7 +396,7 @@ def _resolve(cur: Any, object_id: UUID) -> _Found:
         return _Found(transform_object_id, note, False, declared="text")
     if file_row[0]:
         return _Found(object_id, None, False, declared="text")  # plaintext but not indexed (yet)
-    raise ToolError(
+    raise _NotText(
         "This file has no indexed text and no extracted_text transform. Read its bytes with format='strings' (or "
         "'hex'), or check get_file(include=['transforms']) for a text transform of it."
     )
@@ -475,7 +484,7 @@ async def _text_from_storage(object_id: UUID, declared_text: bool = False) -> tu
     data = await _object_bytes(object_id, 0, min(size, MAX_STORAGE_TEXT_BYTES))
     encoding = _text_encoding(data, declared_text)
     if encoding is None:
-        raise ToolError(
+        raise _NotText(
             "That object is not text: read its bytes with format='strings' or 'hex', or use "
             "get_file(include=['transforms']) to look for a text transform of it."
         )
@@ -518,9 +527,7 @@ async def _read_text(oid: UUID, offset: int, length: int) -> str:
         assert found.total is not None
         return _slice_result(oid, text, found.total, offset, found.note)
     if found.declared == "binary":
-        raise ToolError(
-            "That object is not text (its transform is a PDF or an archive): use format='strings' or 'hex'."
-        )
+        raise _NotText("That object is not text (its transform is a PDF or an archive): use format='strings' or 'hex'.")
     # Not indexed: the lookup above showed the caller can see this object's file, so its bytes may be fetched
     full, cut, encoding = await _text_from_storage(found.source, found.declared == "text")
     past_end(offset, len(full), "text")
@@ -613,26 +620,47 @@ def _strings_block(
     return "\n".join(lines), len(lines), next_offset, False
 
 
-async def _read_bytes(oid: UUID, fmt: str, offset: int, length: int | None) -> str:
-    def lookup() -> None:
-        with read_connection() as conn, conn.cursor() as cur:
-            _visible(cur, oid)
+def _check_visible(oid: UUID) -> None:
+    with read_connection() as conn, conn.cursor() as cur:
+        _visible(cur, oid)
 
-    await asyncio.to_thread(lookup)  # before storage is touched: only a visible file's or transform's object is read
+
+async def _read_bytes(oid: UUID, fmt: str, offset: int, length: int | None) -> str:
+    await asyncio.to_thread(_check_visible, oid)  # before storage: only a visible file's or transform's object is read
     total = await _object_size(oid)
     past_end(offset, total, "file")
+
+    async def read(start: int, count: int) -> bytes:
+        return await _object_bytes(oid, start, count)
+
+    meta: dict[str, Any] = {"object_id": oid, "format": fmt, "total_length": total, "offset": offset}
+    return await _bytes_result(
+        meta, total, fmt, offset, length, read, f"read_file(object_id=…, format='{fmt}', offset=…)"
+    )
+
+
+async def _bytes_result(
+    meta: dict[str, Any],
+    total: int,
+    fmt: str,
+    offset: int,
+    length: int | None,
+    read: Callable[[int, int], Awaitable[bytes]],
+    hint: str,
+    notes: list[str] | None = None,
+) -> str:
+    """A byte format's slice of something TOTAL bytes long (a stored object, a zip member) that READ(start, count)
+    reads: hex, base64 or strings, with its length clamped to what one result holds."""
     most = max_byte_length(fmt, total)
-    notes: list[str] = []
+    notes = list(notes or [])
     if length is not None and length > most:
         unit = "the scan size" if fmt == "strings" else f"what one {fmt} result holds"
         notes.append(f"length clamped to {most} bytes ({unit}); continue with next_offset.")
     want = min(length or most, most)
     end = min(offset + want, total)
-    hint = f"read_file(object_id=…, format='{fmt}', offset=…)"
-    meta: dict[str, Any] = {"object_id": oid, "format": fmt, "total_length": total, "offset": offset}
     if fmt == "strings":
         base = max(offset - _LOOKBEHIND, 0)
-        data = await _object_bytes(oid, base, end - base)
+        data = await read(base, end - base)
         end = base + len(data)
         strings, next_offset = scan_strings(data, base, offset, end, total)
         room = max(max_length() - _STRINGS_HEAD, 100)
@@ -647,7 +675,7 @@ async def _read_bytes(oid: UUID, fmt: str, offset: int, length: int | None) -> s
         if strings and strings[0].continued:
             notes.append("The first string began before offset; only its part from offset is listed.")
         return render(meta, text, notes=notes, hint=hint)
-    data = await _object_bytes(oid, offset, end - offset)
+    data = await read(offset, end - offset)
     stop = offset + len(data)
     meta |= {"returned": len(data), "next_offset": stop if stop < total else None}
     if fmt == "hex":
@@ -658,26 +686,220 @@ async def _read_bytes(oid: UUID, fmt: str, offset: int, length: int | None) -> s
     return render(meta, text, notes=notes, hint=hint)
 
 
+# --- read_file: zip members ---------------------------------------------------------------------------------------
+
+DEFAULT_MAX_ZIP_BYTES = 200 * 1024 * 1024  # MCP_MAX_ZIP_BYTES's default
+ZIP_LIST_MAX = 1000  # members one listing shows at most
+_LIST_RESERVE = 400  # the listing's header lines and notes
+_LIST_NOTE = (
+    "Lines: the member's size in bytes (uncompressed), how it is stored (stored, deflate, bzip2, lzma, directory, "
+    "encrypted, or an unreadable method), its path. offset, length and next_offset count members. "
+    "read_file(object_id=…, member=<path as listed>) reads one (format text, hex, base64 or strings)."
+)
+
+
+def _max_zip_bytes() -> int:
+    """MCP_MAX_ZIP_BYTES (validated at startup; a bad value met later falls back to the default)."""
+    try:
+        return load_settings(McpSettings).mcp_max_zip_bytes
+    except SettingsError:
+        return DEFAULT_MAX_ZIP_BYTES
+
+
+@dataclass(frozen=True)
+class _Zip:
+    archive: zipfile.ZipFile
+    reader: zipread.RangedReader
+
+
+async def _open_zip(oid: UUID) -> _Zip:
+    """The zip OID holds, read through ranged reads of object storage (zipread). Only called once the row check has
+    passed. Raises zipread.NotAZip when its content is not a zip, and a ToolError for one this server won't read."""
+    size = await _object_size(oid)
+    loop = asyncio.get_running_loop()
+    deadline = zipread.now() + zipread.CALL_SECONDS
+
+    def fetch(offset: int, length: int) -> bytes:
+        # On the worker thread zipfile runs on: the ranged read itself runs on the event loop, as every other read
+        future = asyncio.run_coroutine_threadsafe(_object_bytes(oid, offset, length), loop)
+        try:
+            return future.result(timeout=max(deadline - zipread.now(), 0.1))
+        except TimeoutError:
+            future.cancel()
+            reader.check_time()
+            raise ToolError(_STORAGE_ERROR) from None
+
+    reader = zipread.RangedReader(size, fetch, deadline)
+    archive = await asyncio.to_thread(zipread.open_zip, reader, _max_zip_bytes())
+    return _Zip(archive, reader)
+
+
+def _listing_lines(found: _Zip, offset: int, most: int) -> tuple[list[str], int]:
+    entries = zipread.members(found.archive)
+    room = max(max_length() - _LIST_RESERVE, 100)
+    lines: list[str] = []
+    used = 0
+    for member in entries[offset : offset + most]:
+        line = f"{member.size}\t{member.kind}\t{member.shown}"
+        if lines and used + len(line) + 1 > room:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    return lines, len(entries)
+
+
+async def _zip_listing(oid: UUID, found: _Zip, offset: int, length: int | None) -> str:
+    """One page of the zip's member listing: OFFSET is the index of the first member (central-directory order),
+    LENGTH the most members (at most ZIP_LIST_MAX; fewer when the output budget is reached)."""
+    notes = [_LIST_NOTE]
+    if length is not None and length > ZIP_LIST_MAX:
+        notes.append(f"length clamped to {ZIP_LIST_MAX} members; continue with next_offset.")
+    most = min(length or ZIP_LIST_MAX, ZIP_LIST_MAX)
+    lines, total = await asyncio.to_thread(_listing_lines, found, offset, most)
+    past_end(offset, total, "member listing")
+    end = offset + len(lines)
+    meta = {
+        "object_id": oid,
+        "zip_members": total,
+        "offset": offset,
+        "returned": len(lines),
+        "next_offset": end if end < total else None,
+    }
+    return render(meta, "\n".join(lines), notes=notes, hint='read_file(object_id=…, member="", offset=…)')
+
+
+async def _member_text(
+    oid: UUID, found: _Zip, info: zipfile.ZipInfo, offset: int, length: int, notes: list[str]
+) -> str:
+    if length > max_length():
+        raise ToolError(f"length is at most {max_length()} characters; read the rest with offset.")
+    want = min(int(info.file_size), zipread.MAX_MEMBER_TEXT_BYTES)
+    data = await asyncio.to_thread(zipread.member_bytes, found.archive, info, found.reader, 0, want)
+    encoding = _text_encoding(data)
+    if encoding is None:
+        raise ToolError("That member is not text: read it with format='strings' or 'hex' (with the same member).")
+    with create_text_reader(io.BytesIO(data)) as reader:
+        text = reader.read().replace("\x00", "").removeprefix("﻿")
+    past_end(offset, len(text), "text")
+    if info.file_size > zipread.MAX_MEMBER_TEXT_BYTES:
+        notes.append(
+            f"Only the first {zipread.MAX_MEMBER_TEXT_BYTES} bytes of this member are read as text; total_length counts "
+            "those. Read further with format='hex', 'base64' or 'strings'."
+        )
+    piece = text[offset : offset + length]
+    end = offset + len(piece)
+    meta = {
+        "object_id": oid,
+        "text_source": f"zip member, decoded as {encoding}",
+        "total_length": len(text),
+        "offset": offset,
+        "returned": len(piece),
+        "next_offset": end if end < len(text) else None,
+    }
+    return render(meta, piece, notes=notes, hint=f"read_file(object_id=…, member=…, offset={end})")
+
+
+async def _read_member(oid: UUID, found: _Zip, member: str, fmt: str, offset: int, length: int | None) -> str:
+    info, same = zipread.find_member(found.archive, member)
+    zipread.check_member(info)
+    notes: list[str] = []
+    if same > 1:
+        notes.append(f"{same} members have this path; the last of them in the zip's directory is read.")
+    if fmt == "text":
+        return await _member_text(
+            oid, found, info, offset, min(DEFAULT_LENGTH, max_length()) if length is None else length, notes
+        )
+    total = zipread.readable_size(info)
+    if total < info.file_size:
+        notes.append(
+            f"Only the first {total} bytes of this compressed member can be read here (reaching further means "
+            "decompressing everything before it); total_length counts those."
+        )
+    past_end(offset, total, "member")
+
+    async def read(start: int, count: int) -> bytes:
+        return await asyncio.to_thread(zipread.member_bytes, found.archive, info, found.reader, start, count)
+
+    meta: dict[str, Any] = {
+        "object_id": oid,
+        "format": fmt,
+        "member_size": int(info.file_size),
+        "total_length": total,
+        "offset": offset,
+    }
+    hint = f"read_file(object_id=…, member=…, format='{fmt}', offset=…)"
+    return await _bytes_result(meta, total, fmt, offset, length, read, hint, notes)
+
+
+async def _read_zip(oid: UUID, fmt: str, offset: int, length: int | None, member: str) -> str:
+    """read_file with `member`: "" lists the zip's members, a path reads that member in FMT."""
+    if member == "" and fmt != "text":
+        raise ToolError(
+            "member=\"\" lists a zip's members and takes no format. Give a member's path to read it in that format, or "
+            "leave member out to read the zip's own bytes."
+        )
+    await asyncio.to_thread(_check_visible, oid)  # before storage: only a visible file's or transform's object is read
+    try:
+        found = await _open_zip(oid)
+    except zipread.NotAZip:
+        raise ToolError("That object is not a zip archive, so it has no members: leave member out.") from None
+    try:
+        if member == "":
+            return await _zip_listing(oid, found, offset, length)
+        return await _read_member(oid, found, member, fmt, offset, length)
+    finally:
+        found.archive.close()
+
+
+async def _listing_instead(oid: UUID, offset: int, length: int | None) -> str | None:
+    """format=text found no text in OID: its member listing if it is a zip (decided by its content), else None (the
+    text error stands). A zip this server won't read says why (zipread.ZipRefused); anything else that goes wrong
+    looking (not a zip, a damaged one, an object missing from storage, storage unreachable) leaves the text error."""
+    try:
+        found = await _open_zip(oid)
+    except zipread.ZipRefused:
+        raise
+    except (zipread.NotAZip, ToolError):
+        return None
+    try:
+        return await _zip_listing(oid, found, offset, length)
+    finally:
+        found.archive.close()
+
+
 READ_DESCRIPTION = (
     "Read a file or transform object in slices, with total_length and next_offset. format text (default) gives "
     "characters, a PDF's or Office file's through its extracted text; hex, base64 and strings give this object's own "
-    "bytes."
+    "bytes. A zip without text of its own (decompiler output) lists its members instead; member=<path> reads one in "
+    'any format, member="" lists any zip\'s members.'
 )
 
 
 async def read_file(
     object_id: Annotated[str, Field(description="object_id or transform_object_id.")],
-    offset: Annotated[int, Field(description="First character (text) or byte.", ge=0)] = 0,
-    length: Annotated[int | None, Field(description="Characters (text) or bytes.", ge=1)] = None,
+    offset: Annotated[int, Field(description="First character (text), byte or listed member.", ge=0)] = 0,
+    length: Annotated[int | None, Field(description="Characters (text), bytes or members.", ge=1)] = None,
     format: Annotated[str, Field(description="text, hex, strings or base64.")] = "text",  # noqa: A002
+    member: Annotated[
+        str | None, Field(description='A zip member\'s path, as listed; "" lists the members.', max_length=65535)
+    ] = None,
 ) -> str:
     try:
         oid = UUID(object_id.strip())
     except (ValueError, AttributeError):
         raise ToolError("object_id must be a UUID, as returned by search_files or get_file.") from None
     fmt = choose_one(format, FORMATS, "format", "text")
+    if member is not None:
+        return await _read_zip(oid, fmt, offset, length, member)
     if fmt == "text":
-        return await _read_text(oid, offset, min(DEFAULT_LENGTH, max_length()) if length is None else length)
+        try:
+            return await _read_text(oid, offset, min(DEFAULT_LENGTH, max_length()) if length is None else length)
+        except _NotText:
+            # The object was found and may be read, but has no text: a zip's member listing, if it is one
+            listing = await _listing_instead(oid, offset, length)
+            if listing is None:
+                raise
+            return listing
     return await _read_bytes(oid, fmt, offset, length)
 
 

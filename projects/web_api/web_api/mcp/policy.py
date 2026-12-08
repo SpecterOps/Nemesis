@@ -107,6 +107,9 @@ TOOLS: dict[str, ToolPolicy] = {
     "triage_finding": _write(Permission.FINDINGS_TRIAGE),
     "tag_file": _write(Permission.FILES_ANNOTATE),
     "add_transform": _write(Permission.TRANSFORMS_CREATE),
+    "run_enrichment": _write(Permission.ENRICHMENTS_RUN),  # as POST /enrichments/{enrichment_name}
+    "submit_dpapi_credential": _write(Permission.CREDENTIALS_SUBMIT),  # as POST /dpapi/credentials
+    "start_decompile": _write(Permission.ENRICHMENTS_RUN),  # as POST /decompile
 }
 
 # The write tools' entries, added to TOOLS as each tool is built (one permission each):
@@ -119,7 +122,7 @@ TOOLS: dict[str, ToolPolicy] = {
 # nothing; otherwise `approve`. A write tool without an entry here can't be registered (server.py), and resolve()
 # refuses it whatever the setting: never `auto` by omission.
 EXTERNAL_DEFAULTS: dict[str, Policy] = {
-    "tag_file": Policy.AUTO,
+    "tag_file": Policy.AUTO,  # adding; a call that removes tags is approve (its Prepared.floor, resolve)
     "add_transform": Policy.AUTO,
     "triage_finding": Policy.APPROVE,  # hides findings from analysts (false_positive)
     "create_finding": Policy.APPROVE,  # analyst-visible, and can start a triage run that spends inference budget
@@ -150,7 +153,19 @@ def _external_write_policy() -> str:
     return get_settings().mcp_external_write_policy
 
 
-def resolve(caller: Caller | None, tool: str) -> Policy:
+# Least to most strict: a combination of two policies takes the later one
+_STRICTNESS = (Policy.AUTO, Policy.APPROVE, Policy.DENY)
+
+
+def stricter(policy: Policy, floor: Policy | None) -> Policy:
+    """The stricter of POLICY and FLOOR (deny > approve > auto); POLICY when FLOOR is None. A floor only ever makes a
+    write wait or be refused: it never turns approve into auto, or deny into anything else."""
+    if floor is None:
+        return policy
+    return max(policy, floor, key=_STRICTNESS.index)
+
+
+def resolve(caller: Caller | None, tool: str, *, floor: Policy | None = None) -> Policy:
     """What happens to CALLER's call of the write tool TOOL: AUTO, APPROVE or DENY. Fails closed: anything this
     doesn't know (no caller, not a write tool, a tool without an EXTERNAL_DEFAULTS entry, a setting it doesn't
     recognise) is DENY.
@@ -158,8 +173,13 @@ def resolve(caller: Caller | None, tool: str) -> Policy:
     Permission first: a caller without the tool's permission is DENY here too, so a policy never allows a write the
     caller may not make.
 
+    FLOOR: the call's own minimum (actions.Prepared.floor; tag_file's removing call is APPROVE). It is part of the
+    per-tool defaults, so it applies under MCP_EXTERNAL_WRITE_POLICY=default only, and only ever makes the policy
+    stricter (stricter()).
+
     - Outside clients (a user or service account with its own token): MCP_EXTERNAL_WRITE_POLICY. `default` takes the
-      tool's EXTERNAL_DEFAULTS entry, `approve` queues every write, `auto` runs every write at once.
+      tool's EXTERNAL_DEFAULTS entry made stricter by FLOOR, `approve` queues every write, `auto` runs every write at
+      once.
     - Agent runs: DENY. No agent calls this server yet; their policy will come from the agent's definition (its
       allowlist, and `approve` at most after reading file content unless the definition says otherwise), resolved
       here behind the same function.
@@ -176,7 +196,7 @@ def resolve(caller: Caller | None, tool: str) -> Policy:
         return Policy.DENY
     setting = _external_write_policy()
     if setting == "default":
-        return default
+        return stricter(default, floor)
     if setting == "approve":
         return Policy.APPROVE
     if setting == "auto":

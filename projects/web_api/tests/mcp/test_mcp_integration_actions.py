@@ -370,7 +370,7 @@ def test_rejecting_takes_the_same_and_clears_secrets(pg):
 def test_an_auto_or_denied_action_cannot_be_decided(pg, monkeypatch):
     out = pg.call("a", "probe_tag", object_id=pg.world.a.oid("notes"), tag=f"mcpit-x-{pg.world.tag}")
     auto_id = int(out.meta["action_id"])
-    monkeypatch.setattr(actions, "resolve", lambda caller, tool: Policy.DENY)
+    monkeypatch.setattr(actions, "resolve", lambda caller, tool, floor=None: Policy.DENY)
     out = pg.call("a", "probe_triage", finding_id=finding(pg), value="true_positive", api_key=SECRET)
     assert out.error and "does not allow probe_triage" in out.text
     denied_id = int(out.text.split("action_id ")[1].split(")")[0])

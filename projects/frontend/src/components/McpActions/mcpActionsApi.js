@@ -29,6 +29,17 @@ export async function listActions(filters, before, { limit = PAGE_SIZE, signal }
 }
 
 /**
+ * One action the signed-in user may see (GET /api/mcp-actions/{id}); rejects with apiJson's Error (404 when there is
+ * none, or it isn't visible to this user).
+ * @param {number} id
+ * @param {{ signal?: AbortSignal }} [options]
+ * @returns {Promise<import('./actionModel.js').McpAction | null>}
+ */
+export async function getAction(id, { signal } = {}) {
+  return parseAction(await apiJson(`/api/mcp-actions/${id}`, { signal }));
+}
+
+/**
  * How many actions wait for a decision (status pending, which includes the few that are running), for the badge.
  * @param {{ signal?: AbortSignal }} [options]
  */

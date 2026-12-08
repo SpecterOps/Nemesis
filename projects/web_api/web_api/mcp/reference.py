@@ -313,6 +313,33 @@ async def _schema(ctx: ReferenceContext, name: str | None) -> str:
 # --- decompilers ------------------------------------------------------------------------------------------------
 
 
+def _may_start_decompile(principal: Principal) -> bool:
+    """Whether the caller has the start_decompile tool: write tools are on and it would see it (its permission, and a
+    policy that is not deny). Only then does the topic name it."""
+    from web_api.mcp.caller import Caller  # noqa: PLC0415
+    from web_api.mcp.policy import visible  # noqa: PLC0415
+
+    return get_settings().mcp_enable_write_tools and visible(Caller(principal=principal), "start_decompile")
+
+
+def _option_lines(options: list[dict[str, Any]]) -> list[str]:
+    """Each option a decompiler takes, with its choices and default (as the decompiler service describes them)."""
+    lines = []
+    for option in options:
+        label = f" ({option['label']})" if option.get("label") else ""
+        lines.append(f"- {option.get('name')}{label}: default {option.get('default')}")
+        if option.get("description"):
+            lines.append(f"  {option['description']}")
+        for choice in option.get("choices") or []:
+            text = f"  - {choice.get('value')}"
+            if choice.get("label"):
+                text += f": {choice['label']}"
+            if choice.get("description"):
+                text += f" ({choice['description']})"
+            lines.append(text)
+    return lines
+
+
 async def _decompilers(ctx: ReferenceContext, name: str | None) -> str:
     found = await ctx.decompilers()
     names = [str(d.get("name")) for d in found]
@@ -327,8 +354,22 @@ async def _decompilers(ctx: ReferenceContext, name: str | None) -> str:
         if d.get("version"):
             lines.append(f"version: {d['version']}")
         lines.append("formats: " + (", ".join(d.get("formats") or []) or "none"))
+        options = d.get("options") or []
+        if options:
+            lines.append("options (a name and one of its values each; left-out options take their default):")
+            lines += _option_lines(options)
+        else:
+            lines.append("options: none")
         blocks.append("\n".join(lines))
-    return "\n\n".join(blocks) or "The decompiler service lists no decompilers."
+    if not blocks:
+        return "The decompiler service lists no decompilers."
+    if _may_start_decompile(ctx.principal):
+        blocks.insert(
+            0,
+            "These are the valid values of start_decompile's decompiler (an installed one that loads the file's "
+            "format) and of its options.",
+        )
+    return "\n\n".join(blocks)
 
 
 # --- registry ---------------------------------------------------------------------------------------------------
@@ -360,7 +401,7 @@ TOPICS: dict[str, Topic] = {
         ),
         Topic(
             "decompilers",
-            "decompilers, whether each is installed, and the formats it loads",
+            "decompilers, whether each is installed, the formats it loads and its options",
             _decompilers,
             names="one decompiler",
         ),
@@ -429,7 +470,8 @@ async def _fetch_decompilers() -> list[dict[str, Any]]:
     except HTTPException as e:
         raise ToolError(str(e.detail)) from e
     return [
-        d.model_dump(include={"name", "display_name", "formats", "available", "version"}) for d in found.decompilers
+        d.model_dump(include={"name", "display_name", "formats", "available", "version", "options"})
+        for d in found.decompilers
     ]
 
 

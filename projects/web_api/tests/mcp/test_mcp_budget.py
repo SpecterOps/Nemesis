@@ -20,18 +20,19 @@ from web_api.mcp import policy
 # before the test fails. Step 4 measured 17,749 bytes over HTTP, with the envelope and a different serializer.
 # Raised from 16,899 when read_file gained byte formats, search_extracted_data three kinds and get_overview a dpapi
 # section (still 12 tools).
-BASELINE_LIST_BYTES = 17_732
+# Raised again from 17,732 when read_file gained zip members and the decompilers topic its options.
+BASELINE_LIST_BYTES = 18_081
 HEADROOM = 1.10
 # The largest single tool definition, in compact-JSON bytes (plus 10%)
 BASELINE_LARGEST_TOOL_BYTES = 3_274
 
 EXPECTED_TOOLS = {"no_permissions": 0, "files_read_only": None, "operator_like": 11, "everything": 12}
 
-# With MCP_ENABLE_WRITE_TOOLS on, for the caller with every permission: the 12 read tools, get_action and the four write
-# tools (triage_finding, tag_file, create_finding, add_transform). Measured like BASELINE_LIST_BYTES; raised from 18,252
-# (13 tools) when the four write tools were added.
-EXPECTED_TOOLS_WITH_WRITES = 17
-BASELINE_LIST_WITH_WRITES_BYTES = 23_410
+# With MCP_ENABLE_WRITE_TOOLS on, for the caller with every permission: the 12 read tools, get_action and the seven
+# write tools (triage_finding, tag_file, create_finding, add_transform, run_enrichment, submit_dpapi_credential,
+# start_decompile). Measured like BASELINE_LIST_BYTES; raised from 23,410 (17 tools) when the last three were added.
+EXPECTED_TOOLS_WITH_WRITES = 20
+BASELINE_LIST_WITH_WRITES_BYTES = 27_993
 
 
 def _principal(name: str):

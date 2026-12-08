@@ -146,6 +146,9 @@ class McpSettings(ServiceSettings):
     # add_transform with upload=true: the most bytes one upload may hold, and how long its single-use URL lasts
     mcp_max_transform_bytes: Annotated[int, Field(ge=1, le=1_073_741_824)] = 104_857_600
     mcp_upload_ttl_seconds: Annotated[int, Field(ge=60, le=86_400)] = 900
+    # read_file on a zip (its member listing, a member's content): the largest zip it opens; larger ones are refused
+    # (download them from the web interface). A zip's own bytes are read whatever its size.
+    mcp_max_zip_bytes: Annotated[int, Field(ge=1, le=4_294_967_296)] = 209_715_200
     # The most characters one tool result holds (long text is cut with a marker that says how to read the rest)
     # (never under 1000: a smaller value counts as 1000)
     mcp_output_char_budget: int = 20_000
