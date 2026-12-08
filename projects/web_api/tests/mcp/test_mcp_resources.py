@@ -6,9 +6,23 @@ from common.auth.permissions import Permission
 from fastapi.testclient import TestClient
 from mcp_helpers import BASE_URL, Tokens, build_app, headers, result, rpc
 from web_api.mcp import reference, resources
+from web_api.mcp.policy import may_call
 
 READER = make_principal(Permission.FILES_READ, username="reader")
 NOBODY = make_principal(username="nobody")
+# The built-in Operator role's kind of caller: may read files and findings, may not run SQL
+OPERATOR = make_principal(
+    Permission.FILES_READ, Permission.FINDINGS_READ, Permission.CREDENTIALS_READ, username="operator"
+)
+# A manager's kind of caller: also the SQL tool (and so the schema topic)
+MANAGER = make_principal(
+    Permission.FILES_READ,
+    Permission.FINDINGS_READ,
+    Permission.CREDENTIALS_READ,
+    Permission.MCP_RUN_SQL,
+    Permission.PROJECTS_ACCESS_ALL,
+    username="manager",
+)
 EVERYTHING = make_principal(*Permission, username="admin")
 
 
@@ -46,6 +60,9 @@ def listed(client, tokens, principal) -> set[str]:
 
 
 def expected(principal) -> set[str]:
+    """The topics' resources, for a caller who may call get_reference (the same text), the topics it may read."""
+    if not may_call(principal, "get_reference"):
+        return set()
     return {resources.topic_uri(name) for name in reference.topic_names(principal)}
 
 
@@ -98,11 +115,35 @@ def test_a_resource_the_caller_may_not_read_is_refused_like_an_unknown_one(clien
     assert "files" not in str(denied)
 
 
-def test_a_caller_with_no_permissions_still_reads_the_open_topics_but_not_files_only_ones(client, tokens):
-    # guide has no permission of its own beyond being signed in
-    body = post(client, tokens, NOBODY, "resources/read", {"uri": "nemesis://guide"}).json()
-    assert "Nemesis" in body["result"]["contents"][0]["text"]
-    assert "error" in post(client, tokens, NOBODY, "resources/read", {"uri": "nemesis://schema"}).json()
+@pytest.mark.parametrize(
+    ("principal", "shown"),
+    [
+        (NOBODY, set()),
+        (OPERATOR, {"guide", "enrichment_modules", "extracted_data_kinds"}),
+        (MANAGER, {"guide", "enrichment_modules", "extracted_data_kinds", "schema"}),
+    ],
+    ids=["outsider", "operator", "manager"],
+)
+def test_resources_are_listed_like_the_get_reference_tool_and_its_topics(client, tokens, principal, shown):
+    assert listed(client, tokens, principal) == {resources.topic_uri(t) for t in shown}
+
+
+@pytest.mark.parametrize("topic", list(reference.TOPICS))
+def test_a_caller_without_get_reference_reads_no_resource_and_is_told_it_is_unknown(client, tokens, topic):
+    # The outsider has no permissions: no tools, so no resources either; the refusal is the unknown-resource one
+    body = post(client, tokens, NOBODY, "resources/read", {"uri": f"nemesis://{topic}"}).json()
+    assert "result" not in body and body["error"]["message"] == "Unknown resource"
+
+
+@pytest.mark.parametrize(("principal", "readable"), [(OPERATOR, False), (MANAGER, True)], ids=["operator", "manager"])
+def test_the_schema_resource_is_readable_only_with_the_sql_tool(client, tokens, principal, readable):
+    body = post(client, tokens, principal, "resources/read", {"uri": "nemesis://schema"}).json()
+    if readable:
+        assert "files" in body["result"]["contents"][0]["text"]
+    else:
+        assert body["error"]["message"] == "Unknown resource"
+    guide = post(client, tokens, principal, "resources/read", {"uri": "nemesis://guide"}).json()
+    assert "Nemesis" in guide["result"]["contents"][0]["text"]
 
 
 def test_a_resource_read_without_a_token_is_401(client):

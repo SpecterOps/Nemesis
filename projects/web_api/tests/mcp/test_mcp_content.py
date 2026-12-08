@@ -286,10 +286,47 @@ async def test_read_the_last_slice_has_no_next_offset(db, storage):
 
 
 @pytest.mark.asyncio
-async def test_read_offset_beyond_the_text_is_an_error(db, storage):
+@pytest.mark.parametrize("offset", [10, 11, 10_000])
+async def test_read_an_offset_at_or_past_the_end_is_an_error(db, storage, offset):
+    # offset == total_length is past the last character, as is anything beyond it: both are errors, never an empty slice
     db.script([(True,)], [(1, 10)])
-    with pytest.raises(ToolError, match="offset 11 is beyond"):
-        await content.read_file(str(OID), offset=11)
+    with pytest.raises(ToolError, match=rf"offset {offset} is at or past the end of the text \(total_length 10; "):
+        await content.read_file(str(OID), offset=offset)
+
+
+@pytest.mark.asyncio
+async def test_read_the_last_character_is_a_one_character_slice(db, storage):
+    db.script([(True,)], [(1, 10)], [(0, 10)], [("d",)])
+    out = await content.read_file(str(OID), offset=9, length=5)
+    assert block_of(out) == "d" and "returned: 1" in out and "next_offset" not in out
+
+
+@pytest.mark.asyncio
+async def test_read_offset_zero_of_an_empty_stored_text_is_an_empty_slice(db, storage):
+    storage.data = b""
+    db.script([(True,)], [(0, 0)], [])  # plaintext, not indexed, no transform: read from storage, which holds nothing
+    out = await content.read_file(str(OID))
+    assert "total_length: 0" in out and "returned: 0" in out and "next_offset" not in out
+    with pytest.raises(ToolError, match="offset 1 is at or past the end of the text \\(total_length 0\\)"):
+        db.script([(True,)], [(0, 0)], [])
+        await content.read_file(str(OID), offset=1)
+
+
+@pytest.mark.asyncio
+async def test_read_from_storage_at_its_end_is_an_error_too(db, storage):
+    storage.data = b"hello"
+    db.script([(True,)], [(0, 0)], [])
+    with pytest.raises(ToolError, match="offset 5 is at or past the end"):
+        await content.read_file(str(OID), offset=5)
+
+
+def test_past_end_is_the_one_rule_for_both_tools():
+    content.past_end(0, 0, "text")
+    content.past_end(0, 5, "text")
+    content.past_end(4, 5, "text")
+    for offset, total in [(5, 5), (6, 5), (1, 0)]:
+        with pytest.raises(ToolError, match="at or past the end"):
+            content.past_end(offset, total, "result")
 
 
 @pytest.mark.asyncio

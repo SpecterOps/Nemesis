@@ -353,7 +353,13 @@ def test_raw_data_is_only_included_on_request(monkeypatch):
     assert '"raw":1' not in text
     text, _ = get(monkeypatch, [[finding_row()], []], finding_id=7, include=["raw_data"])
     assert '"raw":1' in text and "## raw_data" in text
-    assert "(never triaged)" in text
+
+
+def test_a_finding_never_triaged_says_so_outside_the_data(monkeypatch):
+    text, _ = get(monkeypatch, [[finding_row()], []], finding_id=7)
+    assert "never triaged" not in text.split("<untrusted-data-", 1)[1]  # nothing server-written in the blocks
+    assert "note: No triage history: the finding was never triaged." in text.split("<untrusted-data-", 1)[0]
+    assert "## triage_history" not in text
 
 
 def test_get_finding_with_a_bad_include_or_unknown_id(monkeypatch):

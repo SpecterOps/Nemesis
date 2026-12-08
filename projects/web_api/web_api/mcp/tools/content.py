@@ -216,6 +216,14 @@ def get_storage() -> StorageS3:
     return _STORAGE
 
 
+def past_end(offset: int, total: int, what: str) -> None:
+    """The rule read_file and get_enrichment share: an offset at or past the end of a non-empty text is a ToolError
+    (the last slice already said so by having no next_offset); offset 0 of an empty text is an empty slice."""
+    if offset > 0 and offset >= total:
+        last = f"; offsets run from 0 to {total - 1}" if total else ""
+        raise ToolError(f"offset {offset} is at or past the end of the {what} (total_length {total}{last}).")
+
+
 def _not_found() -> ToolError:
     return ToolError("File not found: check the object_id (search_files lists them).")
 
@@ -350,8 +358,7 @@ async def read_file(
             text = ""
             if found.in_database:
                 assert found.total is not None
-                if offset > found.total:
-                    raise ToolError(f"offset {offset} is beyond the end of the text ({found.total} characters).")
+                past_end(offset, found.total, "text")
                 text = _slice_from_database(cur, found.source, found.total, offset, length)
             return found, text
 
@@ -361,8 +368,7 @@ async def read_file(
         return _slice_result(oid, text, found.total, offset, found.note)
     # Not indexed: the lookup above showed the caller can see this object's file, so its bytes may be fetched
     full, cut = await _text_from_storage(found.source)
-    if offset > len(full):
-        raise ToolError(f"offset {offset} is beyond the end of the text ({len(full)} characters).")
+    past_end(offset, len(full), "text")
     notes = [f"Only the first {MAX_STORAGE_TEXT_BYTES} bytes of this object can be read; total_length counts those."]
     return _slice_result(oid, full[offset : offset + length], len(full), offset, found.note, notes if cut else None)
 

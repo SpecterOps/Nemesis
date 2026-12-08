@@ -509,11 +509,21 @@ def test_get_enrichment_slices_continue_with_next_offset(run):
     assert "offset: 10" in head and "next_offset: 50" in head and "offset=next_offset" in head
 
 
-def test_get_enrichment_last_slice_has_no_next_offset_and_past_the_end_says_so(run):
+def test_get_enrichment_last_slice_has_no_next_offset(run):
     text, _ = run(files.get_enrichment, [[(100, "y" * 10, T1)]], object_id=str(OID), module_name="pe", offset=90)
     assert "next_offset" not in parts(text)[0]
-    text, _ = run(files.get_enrichment, [[(100, "", T1)]], object_id=str(OID), module_name="pe", offset=500)
-    assert "past the end" in parts(text)[0]
+
+
+@pytest.mark.parametrize("offset", [100, 101, 500])
+def test_get_enrichment_offset_at_or_past_the_end_is_an_error_like_read_file(run, offset):
+    with pytest.raises(ToolError, match=rf"offset {offset} is at or past the end of the result \(total_length 100; "):
+        run(files.get_enrichment, [[(100, "", T1)]], object_id=str(OID), module_name="pe", offset=offset)
+
+
+def test_get_enrichment_offset_zero_of_an_empty_value_is_an_empty_slice(run):
+    text, _ = run(files.get_enrichment, [[(0, "", T1)]], object_id=str(OID), module_name="pe", json_path="a")
+    head, data = parts(text)
+    assert "total_length: 0" in head and "returned: 0" in head and "next_offset" not in head and data == ""
 
 
 def test_get_enrichment_length_is_capped_by_the_output_budget(run, monkeypatch):

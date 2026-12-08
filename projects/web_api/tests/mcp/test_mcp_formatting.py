@@ -264,3 +264,190 @@ def test_sections_over_the_budget_are_each_cut_with_their_own_hint():
     assert "get_file(object_id, include=['transforms'])" in out
     assert "search_findings(object_id)" not in out  # the short one was not cut
     assert "short" in out
+
+
+# --- whole rows only: the block always parses, returned counts its rows, no row is lost between pages -------------
+
+
+def _cursor_of(out):
+    for line in out.split("\n"):
+        if line.startswith("next_cursor: "):
+            return line[len("next_cursor: ") :]
+    return None
+
+
+def _returned(out):
+    return int(re.search(r"^returned: (\d+)$", out, re.M).group(1))
+
+
+def test_the_live_failure_a_page_just_over_the_budget_keeps_whole_rows_and_its_cursor():
+    # The shape that failed live: 91 cookie rows of ~310 characters, a long cursor, a page of 200 asked for. The rows
+    # were sized against an estimate, then the cursor and the note made the head longer and render() cut the 63rd
+    # row in the middle, while next_cursor continued at row 64.
+    rows = [(f"host://SAMPLE-WS01-{i:03d}", "sample-lab", "x" * 250, i) for i in range(91)]
+    cursor = "eyJ2IjoxLCJxIjoiZWVjYjNkYzkzYjEwNTM0OCIsInMiOiIyMDIzLTA0LTI0VDE4OjIxOjEw" * 2
+    out = render_rows(
+        ["source", "project", "value", "n"],
+        rows,
+        total_count=91,
+        cursor_for=lambda n: f"{cursor}-{n}",
+        budget=20_000,
+    )
+    table = parse_rows(out)
+    shown = _returned(out)
+    assert len(table["rows"]) == shown and table["rows"][-1][3] == shown - 1
+    assert _cursor_of(out) == f"{cursor}-{shown}"
+    assert "truncated" not in out and "Output limit reached" not in out
+    assert len(out) <= 20_000
+
+
+def _page_through(rows, *, budget, notes, cursor_len, cell_chars, has_more_after=0):
+    """Page through ROWS (a fake keyset: the cursor names the next row's index) and check every page."""
+    seen, start, pages = [], 0, 0
+    while True:
+        page = rows[start:]
+        more = has_more_after > 0 and len(page) > 0
+
+        def cursor_for(n, start=start):
+            return f"c{start + n:06d}" + "x" * max(cursor_len - 7, 0)
+
+        out = render_rows(
+            ["id", "text"],
+            page,
+            total_count=len(rows),
+            has_more=more,
+            cursor_for=cursor_for,
+            notes=notes,
+            budget=budget,
+            max_cell_chars=cell_chars,
+        )
+        assert len(out) <= budget, (len(out), budget)
+        table = parse_rows(out)  # the block parses as JSON on every page
+        assert _returned(out) == len(table["rows"])
+        seen += [r[0] for r in table["rows"]]
+        cursor = _cursor_of(out)
+        pages += 1
+        if cursor is None:
+            assert start + len(table["rows"]) == len(rows), "rows remain but no cursor was given"
+            break
+        assert table["rows"], "a cursor without progress"
+        start = int(cursor[1:7])
+        assert start == len(seen)
+    assert seen == [r[0] for r in rows], "a row was lost or repeated between pages"
+    return pages
+
+
+@pytest.mark.parametrize("budget", [1_000, 1_500, 4_000, 20_000])
+@pytest.mark.parametrize("note_chars", [0, 150, 300])
+@pytest.mark.parametrize("cursor_len", [10, 120, 300])
+def test_every_page_fits_parses_and_no_row_is_lost(budget, note_chars, cursor_len):
+    import random
+
+    if budget == 1_000 and note_chars + cursor_len > 400:
+        pytest.skip("at the minimum budget a 300-character note and cursor leave no room for any row")
+    rng = random.Random(budget * 7 + note_chars * 3 + cursor_len)
+    rows = [(i, "t" * rng.randint(0, 400)) for i in range(rng.randint(1, 120))]
+    notes = ["n" * note_chars] if note_chars else []
+    _page_through(rows, budget=budget, notes=notes, cursor_len=cursor_len, cell_chars=300)
+
+
+def test_many_random_shapes_fit_and_parse():
+    import random
+
+    rng = random.Random(20261207)
+    for _ in range(300):
+        budget = rng.choice([1_000, 1_200, 2_500, 5_000, 20_000])
+        rows = [(i, "é" * rng.randint(0, 700)) for i in range(rng.randint(0, 60))]
+        notes = ["note " * rng.randint(0, 25) for _ in range(rng.randint(0, 2))]  # tools write short notes
+        cursor_len = rng.randint(1, 300)  # real cursors are about 100 to 200 characters
+        cell_chars = rng.choice([50, 300, 1000])
+        if rows:
+            _page_through(rows, budget=budget, notes=notes, cursor_len=cursor_len, cell_chars=cell_chars)
+        else:
+            out = render_rows(["id", "text"], rows, notes=notes, budget=budget)
+            assert len(out) <= budget and parse_rows(out)["rows"] == []
+
+
+def test_a_first_row_over_the_budget_is_shown_whole_with_its_values_cut_shorter():
+    row = tuple("v" * 3000 for _ in range(8))  # 24,000 characters at the SQL tool's 1,000-character cells
+    out = render_rows([f"c{i}" for i in range(8)], [row, row], budget=4_000, max_cell_chars=1000)
+    table = parse_rows(out)
+    assert len(out) <= 4_000 and len(table["rows"]) == 1 == _returned(out)
+    assert all(v.startswith("v") and "…[+" in v for v in table["rows"][0])
+    assert "The first row is longer than the output limit" in out
+
+
+def test_a_row_that_cannot_fit_even_cut_short_is_left_out_with_a_note():
+    row = tuple("v" for _ in range(400))  # 400 columns: the cell cut can't make it small enough
+    out = render_rows([f"column_{i}" for i in range(400)], [row], budget=1_000)
+    assert len(out) <= 1_000 and parse_rows(out)["rows"] == []
+    assert "returned: 0" in out and "even with its values cut short" in out
+
+
+def test_the_cut_note_names_next_cursor_only_when_there_is_one():
+    rows = [(i, "p" * 200) for i in range(30)]
+    with_cursor = render_rows(["a", "b"], rows, budget=2_000, cursor_for=lambda n: f"after-{n}")
+    assert "continue with next_cursor" in with_cursor
+    without = render_rows(["a", "b"], rows, budget=2_000, cut_advice="add LIMIT and OFFSET.")
+    assert "next_cursor" not in without and "add LIMIT and OFFSET." in without
+
+
+def test_groups_cut_by_the_budget_do_not_mention_a_cursor():
+    rows = [(f"g{i}" + "x" * 200, i) for i in range(100)]
+    out = render_groups(["source"], rows, budget=2_000)
+    assert len(out) <= 2_000 and "next_cursor" not in out
+    assert "group by fewer columns" in out
+    assert len(parse_rows(out)["rows"]) == _returned(out)
+
+
+# --- sections: cut at whole lines, tables closed again -----------------------------------------------------------
+
+
+def _table_text(n, width=100):
+    lines = ",\n".join(json.dumps([i, "r" * width]) for i in range(n))
+    return '{"columns":["i","r"],"rows":[\n' + lines + "\n]}"
+
+
+@pytest.mark.parametrize("limit", [60, 200, 777, 1500, 4000])
+def test_a_cut_table_section_keeps_whole_rows_and_still_parses(limit):
+    text = formatting.cut_lines(_table_text(50), limit, "get_enrichment(…)")
+    assert len(text) <= limit
+    if text.startswith('{"columns"') and "\n[truncated:" in text:
+        table, _, marker = text.rpartition("\n[truncated:")
+        rows = json.loads(table)["rows"]
+        assert [r[0] for r in rows] == list(range(len(rows)))
+        assert f"{50 - len(rows)} more lines" in marker and "get_enrichment(…)" in marker
+
+
+def test_a_section_of_json_lines_keeps_whole_lines():
+    text = "\n".join(json.dumps({"entry": i, "why": "w" * 80}) for i in range(40))
+    cut = formatting.cut_lines(text, 1_000, "hint")
+    kept, _, marker = cut.rpartition("\n[truncated:")
+    assert all(json.loads(line)["entry"] == i for i, line in enumerate(kept.split("\n")))
+    assert len(cut) <= 1_000 and "hint" in marker
+
+
+def test_the_related_section_shape_closes_each_open_table():
+    children = _table_text(30, 60)
+    text = 'parent: {"object_id":"p"}\nchildren: ' + children + "\nlinks: " + _table_text(30, 60)
+    cut = formatting.cut_lines(text, 1_500, "")
+    body = cut.rpartition("\n[truncated:")[0]
+    lines = body.split("\n")
+    start = next(i for i, x in enumerate(lines) if x.startswith("children: "))
+    json.loads("\n".join([lines[start][len("children: ") :], *lines[start + 1 :]]))
+
+
+def test_a_single_long_line_is_cut_like_truncate():
+    assert formatting.cut_lines("z" * 5000, 500, "h") == truncate("z" * 5000, 500, "h")[0]
+
+
+def test_get_section_results_hold_whole_table_rows_within_the_budget():
+    sections = [
+        Section("file", json.dumps({"path": "p" * 200})),
+        Section("enrichments", _table_text(100, 200), hint="get_enrichment(object_id=…, module_name=…)"),
+    ]
+    out = render_sections({"object_id": "x"}, sections, budget=4_000)
+    assert len(out) <= 4_000
+    inner = re.search(r"## enrichments\n<(untrusted-data-[0-9a-f]{16})>\n(.*)\n</\1>", out, re.S).group(2)
+    table = inner.rpartition("\n[truncated:")[0]
+    assert json.loads(table)["rows"]

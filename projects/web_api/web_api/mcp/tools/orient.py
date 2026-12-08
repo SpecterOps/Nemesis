@@ -47,6 +47,10 @@ _FINDINGS_NOTE = "Finding counts are left out: they need the findings:Read permi
 _SOURCES_NOTE = (
     "files: collected and processed files; listed: entries known from listings, including files not yet collected."
 )
+_NO_SUCH_PROJECT = (
+    "No project you can see has the name given in project or in the X-Nemesis-Project header, so every count is "
+    "zero. Check the name: get_overview without project, and without that header, lists your projects."
+)
 _NOT_FOUND = "Source not found: check project, source and folder (browse without source lists the sources)."
 
 BrowseSource = Annotated[str | None, Field(description="Source to open, exactly as browse lists it.", max_length=1000)]
@@ -283,6 +287,9 @@ def make_get_overview(server: NemesisMcp):
         sections = [Section("projects", _table(["project", "archived", "files", "first", "last"], data["projects"]))]
         sections.append(Section("top_sources", _table(["project", "source", "files"], data["sources"])))
         notes = []
+        if not data["projects"] and (Filters(project=project).project or principal.active_project):
+            # The same words whether the project does not exist or is one the caller can't see; nothing is echoed
+            notes.append(_NO_SUCH_PROJECT)
         if data["more_projects"]:
             notes.append(f"Only the {MAX_PROJECTS} projects with the most files are listed.")
         if data["more_sources"]:

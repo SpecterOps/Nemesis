@@ -16,7 +16,10 @@
   `mcp` pin and the tests).
 - Every tool call is logged once, by the wrapper add_tool puts around the tool (log_call): who, which tool, the
   arguments (masked), the outcome, row count, response size and duration, never the result text.
-- Resources (`nemesis://<topic>`, resources.py) are listed and read under the same per-caller rule as tools.
+- Resources (`nemesis://<topic>`, resources.py) are listed and read under the same per-caller rule as tools: only
+  for a caller who may call get_reference, and only the topics that caller may read.
+- Arguments are checked before a tool runs (check_arguments): an unknown argument name is refused, and a value
+  that does not fit its parameter is refused with a short message naming the parameter and what it takes.
 - Host and Origin headers are checked against NEMESIS_URL and the in-cluster names (DNS rebinding).
 """
 
@@ -27,6 +30,7 @@ import re
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -34,6 +38,7 @@ from common.auth.deps import caller
 from common.auth.principal import Principal
 from common.log_safety import mask
 from common.logger import get_logger
+from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.routing import Route
 from web_api.mcp.caller import McpAuth, current_caller
@@ -43,6 +48,8 @@ from web_api.mcp.policy import ToolKind, ToolPolicy, may_call, policy_for, visib
 from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.utilities.context_injection import find_context_parameter
+from mcp.server.mcpserver.utilities.func_metadata import FuncMetadata, func_metadata
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.exceptions import MCPError
@@ -122,6 +129,121 @@ def _without_titles(tool: dict[str, Any]) -> dict[str, Any]:
     return tool
 
 
+@dataclass(frozen=True)
+class ToolArguments:
+    """What a tool's arguments must look like: the SDK's own argument model for it (the same one the SDK validates
+    with), its parameter names in order, and each parameter's JSON schema (for the error messages)."""
+
+    metadata: FuncMetadata
+    names: tuple[str, ...]
+    schema: dict[str, dict[str, Any]]
+
+    @classmethod
+    def of(cls, fn: Callable[..., Any]) -> "ToolArguments":
+        context = find_context_parameter(fn)
+        metadata = func_metadata(fn, skip_names=[context] if context else [], structured_output=False)
+        properties = metadata.arg_model.model_json_schema(by_alias=True).get("properties") or {}
+        names = tuple(field.alias or name for name, field in metadata.arg_model.model_fields.items())
+        return cls(metadata, names, {name: properties.get(name) or {} for name in names})
+
+
+_SHOWN_NAME_CHARS = 40  # an unknown argument name, echoed in an error: cut to this
+_SHOWN_NAMES = 5  # at most this many unknown names are echoed
+_UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9_.-]")
+_ERRORS_SHOWN = 3  # parameters named in one validation error
+
+
+def shown_name(name: object) -> str:
+    """An argument NAME the caller sent, safe to echo: characters other than letters, digits, `_`, `.` and `-` become
+    `?`, and it is cut to _SHOWN_NAME_CHARS."""
+    text = _UNSAFE_NAME_CHARS.sub("?", str(name))
+    return text if len(text) <= _SHOWN_NAME_CHARS else text[: _SHOWN_NAME_CHARS - 1] + "…"
+
+
+def _number(value: Any) -> str:
+    return str(int(value)) if isinstance(value, float) and value.is_integer() else str(value)
+
+
+def _shape(schema: dict[str, Any]) -> str:
+    """What one parameter (its JSON schema) takes, in words: 'a whole number from 1 to 200'."""
+    variants = [v for v in (schema.get("anyOf") or [schema]) if isinstance(v, dict) and v.get("type") != "null"]
+    return " or ".join(dict.fromkeys(_one_shape(v) for v in variants)) or "a value of the right type"
+
+
+def _one_shape(schema: dict[str, Any]) -> str:
+    kind = schema.get("type")
+    low = next((schema[k] for k in ("minimum", "exclusiveMinimum") if k in schema), None)
+    high = next((schema[k] for k in ("maximum", "exclusiveMaximum") if k in schema), None)
+    if kind in ("integer", "number"):
+        what = "a whole number" if kind == "integer" else "a number"
+        if low is not None and high is not None:
+            return f"{what} from {_number(low)} to {_number(high)}"
+        if low is not None:
+            return f"{what} of at least {_number(low)}"
+        if high is not None:
+            return f"{what} of at most {_number(high)}"
+        return what
+    if kind == "boolean":
+        return "true or false"
+    if kind == "string":
+        if schema.get("format") == "date-time":
+            return "an ISO 8601 date and time (e.g. 2026-01-31T12:00:00Z)"
+        if schema.get("format") == "date":
+            return "an ISO 8601 date"
+        if "maxLength" in schema:
+            return f"text of at most {schema['maxLength']} characters"
+        return "text"
+    if kind == "array":
+        items = schema.get("items") if isinstance(schema.get("items"), dict) else {}
+        of = " of " + ("names" if items.get("type") == "string" else _one_shape(items) + " values") if items else ""
+        if "maxItems" in schema:
+            return f"a list{of} (at most {schema['maxItems']})"
+        return f"a list{of}"
+    return "a value of the right type"
+
+
+def check_arguments(tool: str, expected: ToolArguments, arguments: dict[str, Any]) -> str | None:
+    """Why ARGUMENTS can't be passed to TOOL, or None when they can. The message names the parameters and what they
+    take; it never repeats a value the caller sent, and an argument name only as shown_name makes it safe."""
+    unknown = [name for name in arguments if name not in expected.names]
+    if unknown:
+        shown = ", ".join(shown_name(n) for n in unknown[:_SHOWN_NAMES])
+        more = f" and {len(unknown) - _SHOWN_NAMES} more" if len(unknown) > _SHOWN_NAMES else ""
+        plural = "s" if len(unknown) > 1 else ""
+        return (
+            f"Unknown argument{plural} {shown}{more}: {tool} does not take {'them' if plural else 'it'}. "
+            f"Its parameters: {', '.join(expected.names)}."
+        )
+    try:
+        expected.metadata.validate_arguments(arguments)
+    except ValidationError as e:
+        problems: dict[str, str] = {}
+        for error in e.errors():
+            loc = error.get("loc") or ()
+            name = loc[0] if loc and loc[0] in expected.names else None
+            if name is None:
+                return f"The arguments do not fit {tool}'s parameters: {', '.join(expected.names)}."
+            if name in problems:
+                continue
+            shape = _shape(expected.schema.get(str(name), {}))
+            problems[str(name)] = (
+                f"{name} is required ({shape})" if error.get("type") == "missing" else f"{name} must be {shape}"
+            )
+        listed = list(problems.values())
+        text = "; ".join(listed[:_ERRORS_SHOWN])
+        if len(listed) > _ERRORS_SHOWN:
+            text += f"; and {len(listed) - _ERRORS_SHOWN} more"
+        return f"Invalid argument{'s' if len(listed) > 1 else ''}: {text}."
+    return None
+
+
+def _invalid_arguments(tool: str, message: str) -> CallToolResult:
+    # The same prefix the SDK puts on every other tool error
+    return CallToolResult(
+        content=[TextContent(type="text", text=f"Error executing tool {tool}: {message}")], is_error=True
+    )
+
+
 # Argument names whose values are never logged as they are (masked to two characters)
 _SECRET_NAME = re.compile(r"token|secret|passw|credential|cookie|authorization|api[_-]?key|private", re.IGNORECASE)
 _LOGGED_ARG_CHARS = 200  # one argument in the call log; a long one (a SQL statement, a pasted blob) is cut
@@ -179,6 +301,8 @@ class NemesisMcp:
 
     def __init__(self, *, nemesis_url: str, resolve: Callable[[Request], Principal], enable_write_tools: bool = False):
         self.tools: dict[str, ToolPolicy] = {}
+        # tool name -> what its arguments must look like, checked by the middleware before the SDK sees them
+        self.arguments: dict[str, ToolArguments] = {}
         # resource URI -> reference topic (resources.py); the lists and reads are filtered per caller like tools
         self.resources: dict[str, str] = {}
         # MCP_ENABLE_WRITE_TOOLS, read once here: while off, no write tool is registered
@@ -214,6 +338,8 @@ class NemesisMcp:
         - Every call is logged once (log_call), whatever the tool.
         - FN must be async (blocking work goes to asyncio.to_thread). The call is refused, as for an unknown tool,
           when the caller may not use it; the tools/list middleware already refuses it, this holds without it.
+        - Its arguments are checked by the middleware first (check_arguments): an unknown name or a value that does
+          not fit is refused with a short message, logged with the outcome `invalid_arguments`.
         """
         tool_name = name or getattr(fn, "__name__", "")
         if not tool_name:
@@ -260,13 +386,30 @@ class NemesisMcp:
             guarded, name=tool_name, description=description, annotations=annotations, structured_output=False
         )
         self.tools[tool_name] = policy
+        self.arguments[tool_name] = ToolArguments.of(guarded)
 
     async def _gate(self, ctx: ServerRequestContext[Any, Any], call_next: CallNext) -> HandlerResult:
-        """Middleware: tools/list shows only the caller's tools, tools/call refuses the others."""
+        """Middleware: tools/list shows only the caller's tools, tools/call refuses the others and checks the
+        arguments of the rest (check_arguments) before the SDK validates and runs them."""
         if ctx.method == "tools/call":
-            name = (ctx.params or {}).get("name")
-            if isinstance(name, str) and not may_call(_principal(), name):
+            params = ctx.params or {}
+            name = params.get("name")
+            if not isinstance(name, str):
+                return await call_next(ctx)
+            if not may_call(_principal(), name):
                 return _unknown_tool(name)
+            arguments = params.get("arguments") or {}
+            expected = self.arguments.get(name)
+            if expected is not None and isinstance(arguments, dict):
+                started = time.perf_counter()
+                problem = check_arguments(name, expected, arguments)
+                if problem is not None:
+                    known = {k: v for k, v in arguments.items() if k in expected.names}
+                    unknown = [shown_name(k) for k in arguments if k not in expected.names][:_SHOWN_NAMES]
+                    if unknown:
+                        known["unknown_arguments"] = unknown
+                    log_call(name, known, "invalid_arguments", started, None, None)
+                    return _invalid_arguments(name, problem)
             return await call_next(ctx)
         if ctx.method == "resources/read":
             uri = str((ctx.params or {}).get("uri", ""))
@@ -300,11 +443,12 @@ class NemesisMcp:
         return result
 
     def visible_resources(self, principal: Principal | None) -> set[str]:
-        """The resource URIs PRINCIPAL may list and read: those of the reference topics it may read (the topic's own
+        """The resource URIs PRINCIPAL may list and read: the reference topics, for a caller who may call
+        get_reference (the resources serve the same text), and of those the ones it may read (the topic's own
         check, reference.TOPICS)."""
         from web_api.mcp.reference import TOPICS  # noqa: PLC0415
 
-        if principal is None:
+        if principal is None or not may_call(principal, "get_reference"):
             return set()
         return {uri for uri, topic in self.resources.items() if TOPICS[topic].available(principal)}
 

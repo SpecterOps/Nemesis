@@ -43,6 +43,7 @@ from web_api.mcp.filters import (
 from web_api.mcp.formatting import Section, cell, output_budget, render, render_groups, render_rows, render_sections
 from web_api.mcp.server import NemesisMcp
 from web_api.mcp.tools import findings as findings_tool
+from web_api.mcp.tools.content import past_end
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -469,6 +470,7 @@ async def get_enrichment(
         total, chunk, created_at = row
         if total is None:
             raise ToolError("json_path is not in that enrichment's result (get_file lists its top-level keys).")
+        past_end(offset, total, "result")
         end = offset + len(chunk or "")
         meta = {
             "object_id": str(oid),
@@ -479,9 +481,7 @@ async def get_enrichment(
             "next_offset": end if end < total else None,
         }
         notes = []
-        if offset >= total:
-            notes.append("offset is past the end of the result.")
-        elif end < total:
+        if end < total:
             notes.append("More follows: call again with offset=next_offset.")
         return render(meta, chunk or "", notes=notes, hint=f"get_enrichment(offset={end}) continues")
 

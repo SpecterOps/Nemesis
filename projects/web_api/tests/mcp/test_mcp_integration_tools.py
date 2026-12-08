@@ -503,10 +503,22 @@ def test_read_file_reassembles_text_across_chunks(pg, A):
 
 def test_read_file_at_and_past_the_end(pg, A):
     full = "".join(A.chunks["notes"])
-    out = pg.ok("a", "read_file", object_id=A.oid("notes"), offset=len(full))
-    assert out.data == "" and out.meta["returned"] == "0"
-    out = pg.call("a", "read_file", object_id=A.oid("notes"), offset=len(full) + 1)
-    assert out.error and "beyond the end" in out.text
+    out = pg.ok("a", "read_file", object_id=A.oid("notes"), offset=len(full) - 1)
+    assert out.data == full[-1] and out.meta["returned"] == "1" and "next_offset" not in out.meta
+    for offset in (len(full), len(full) + 1):
+        out = pg.call("a", "read_file", object_id=A.oid("notes"), offset=offset)
+        assert out.error and f"offset {offset} is at or past the end of the text (total_length {len(full)};" in out.text
+
+
+def test_read_file_and_get_enrichment_agree_at_the_end(pg, A):
+    """The same rule in both: the last character is a one-character slice, total_length and past it are errors."""
+    out = pg.ok("a", "get_enrichment", object_id=A.oid("notes"), module_name="module_one")
+    total = int(out.meta["total_length"])
+    out = pg.ok("a", "get_enrichment", object_id=A.oid("notes"), module_name="module_one", offset=total - 1)
+    assert out.meta["returned"] == "1" and "next_offset" not in out.meta
+    for offset in (total, total + 1):
+        out = pg.call("a", "get_enrichment", object_id=A.oid("notes"), module_name="module_one", offset=offset)
+        assert out.error and f"offset {offset} is at or past the end of the result (total_length {total};" in out.text
 
 
 def test_read_file_follows_the_extracted_text_transform(pg, A):
@@ -709,8 +721,8 @@ def test_get_enrichment_not_found_and_bad_paths(pg, A):
     ):
         out = pg.call("a", "get_enrichment", object_id=A.oid("notes"), **args)
         assert out.error and text in out.text, args
-    out = pg.ok("a", "get_enrichment", object_id=A.oid("exe"), module_name="module_one", offset=10**6)
-    assert out.data == "" and any("past the end" in n for n in out.notes)
+    out = pg.call("a", "get_enrichment", object_id=A.oid("exe"), module_name="module_one", offset=10**6)
+    assert out.error and "at or past the end of the result" in out.text
 
 
 # --- search_findings ---------------------------------------------------------------------------------------------
@@ -853,7 +865,9 @@ def test_get_finding_with_history_newest_first(pg, A):
 
 def test_get_finding_untriaged_and_stored_not_triaged(pg, A):
     out = pg.ok("a", "get_finding", finding_id=A.findings["cred"])
-    assert out.sections["triage_history"] == "(never triaged)" and "raw_data" not in out.sections
+    assert "triage_history" not in out.sections and "raw_data" not in out.sections
+    assert "No triage history: the finding was never triaged." in out.notes
+    assert all("never triaged" not in block for block in out.blocks)  # server words stay outside the data
     assert json.loads(out.sections["finding"])["triage_value"] == "untriaged"
     out = pg.ok("a", "get_finding", finding_id=A.findings["vuln"])
     assert json.loads(out.sections["finding"])["triage_value"] == "untriaged"
@@ -1044,3 +1058,74 @@ def test_search_content_query_can_use_the_text_index_as_nemesis_api(pg):
         set_caller(conn, principals(pg.world)["mgr_ab"], read_only=True)
         plan = explain(conn, query, params)
     assert "idx_plaintext_content_vector" in plan, plan
+
+
+# --- output limit: whole rows on every page, against real rows -----------------------------------------------------
+
+
+@pytest.mark.parametrize("budget", ["1000", "1500", "3000"])
+@pytest.mark.parametrize(
+    ("who", "tool", "arguments", "key"),
+    [
+        ("a", "search_files", {}, "object_id"),
+        ("a", "search_findings", {}, "finding_id"),
+        ("a", "search_content", {"query": "the"}, None),
+        ("a", "search_extracted_data", {"kind": "browser_cookies"}, None),
+        ("a", "search_extracted_data", {"kind": "browser_logins"}, None),
+        ("mgr_ab", "browse", {}, None),
+    ],
+)
+def test_a_small_output_budget_pages_every_row_exactly_once(pg, monkeypatch, budget, who, tool, arguments, key):
+    """With the budget far below a page of 200, each page is cut to whole rows that parse (Out.rows parses the block),
+    returned equals the rows present, and following next_cursor delivers every row exactly once."""
+    expected, _ = pg.pages(who, tool, 200, **arguments)  # the same search at the default budget
+    monkeypatch.setenv("MCP_OUTPUT_CHAR_BUDGET", budget)
+    rows, cursor, pages = [], None, 0
+    while True:
+        out = pg.ok(who, tool, limit=200, **({"cursor": cursor} if cursor else {}), **arguments)
+        assert len(out.text) <= int(budget)
+        assert int(out.meta["returned"]) == len(out.rows)
+        assert "truncated" not in out.data and "Output limit reached" not in out.text
+        rows += out.rows
+        pages += 1
+        if any(n.startswith("The first row is longer") for n in out.notes):
+            assert len(out.rows) == 1
+        cursor = out.cursor
+        if cursor is None:
+            break
+        assert out.rows, "a cursor without progress"
+    assert len(rows) == len(expected) > 0
+    for got, want in zip(rows, expected, strict=True):
+        for column, value in want.items():
+            # The same row; only a first row too long for the tiny budget has its values cut shorter (with a note)
+            assert got[column] == value or (isinstance(got[column], str) and "…[+" in got[column]), (column, got)
+    if key is not None:
+        assert len({r[key] for r in rows}) == len(rows)
+    if budget == "1000" and len(expected) > 3:
+        assert pages > 1  # the budget, not the limit, ended the pages
+
+
+def test_the_sql_tool_cut_by_the_output_limit_says_what_to_do_without_a_cursor(pg, monkeypatch):
+    if not mcp_pg.MCP_URL:
+        pytest.skip("needs NEMESIS_TEST_POSTGRES_MCP_URL")
+    monkeypatch.setenv("MCP_OUTPUT_CHAR_BUDGET", "1500")
+    out = pg.ok("admin", "run_readonly_sql", sql="SELECT object_id, path, hashes FROM files_enriched", limit=1000)
+    assert len(out.text) <= 1500 and int(out.meta["returned"]) == len(out.rows) > 0
+    assert "next_cursor" not in out.text
+    assert any("the tool has no cursor" in n and "LIMIT/OFFSET" in n for n in out.notes)
+
+
+# --- get_overview: a project the caller can't see ------------------------------------------------------------------
+
+
+def test_overview_of_a_project_the_caller_cannot_see_reads_like_one_that_does_not_exist(pg):
+    hidden = pg.world.b.name  # exists, but operator a is not in it
+    for kwargs in ({"project": hidden}, {"active_project": hidden}):
+        seen = pg.call("a", "get_overview", **kwargs)
+        missing = pg.call("a", "get_overview", **dict.fromkeys(kwargs, f"no-such-{pg.world.tag}"))
+        assert not seen.error and not missing.error
+        assert seen.notes == missing.notes and seen.meta == missing.meta
+        assert any(n.startswith("No project you can see has the name given") for n in seen.notes)
+        assert hidden not in seen.text and "no-such" not in missing.text
+    visible = pg.ok("a", "get_overview", project=pg.world.a.name)
+    assert not any("No project you can see" in n for n in visible.notes)

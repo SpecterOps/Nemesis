@@ -105,7 +105,7 @@ None of these exists yet. They are listed so you know what is intended; the name
 
 - **Submitting files.** Use the [CLI](./cli.md) or `POST /api/files`.
 - **Deleting data, bulk enrichment, YARA reloads** and other administration.
-- **DPAPI key material.** It is never returned.
+- **The DPAPI tables.** No tool reads the DPAPI tables (master keys, domain backup keys, decrypted secrets). This does not cover files: a collected file is returned as it is, so a file that itself holds key material (a domain backup key exported to JSON, for example) can be read with `read_file`, and an enrichment result can include an encrypted blob.
 - **Summarize, translate and credential analysis** as separate tools. They are agents, which will be started with `run_agent` (Planned).
 - **MCP prompts** (workflow templates shown as slash commands) are **Planned**.
 
@@ -114,12 +114,15 @@ None of these exists yet. They are listed so you know what is intended; the name
 These rules hold for every tool unless a tool says otherwise.
 
 - **Start with `get_overview`,** then `get_reference(topic="guide")`, which explains the entities, the shared filters and the recommended order of tools.
-- **Paging.** Search tools return up to `limit` rows (default 25, at most 200; a value outside 1 to 200 is an error, not clamped) and a `next_cursor` to pass back for the next page. Paging is by keyset, not offset, so rows added meanwhile do not shift later pages.
+- **Paging.** Search tools return up to `limit` rows (default 25, at most 200; a value outside 1 to 200 is an error, not clamped) and a `next_cursor` to pass back for the next page. Paging is by keyset, not offset, so rows added meanwhile do not shift later pages. A cursor is not tied to `limit`: a cursor made at one `limit` works at another.
 - **Cursors are bound to their query.** A cursor works only with exactly the filters, sort and tool that produced it. Anything else is refused with `Invalid cursor`, and so is a cursor that was altered or is not a cursor.
 - **Totals.** Row searches report `total_count`, an exact count made by a second query. `search_content` has none.
 - **`group_by`.** Pass `group_by` (at most three names, from the list the tool gives) to get counts per distinct value in place of rows, largest group first. At most 200 groups come back; a note says when there were more. Counts are of the rows the tool searches, so a file that matches in several groups is counted in each. `group_by` ignores `sort`, and **a `cursor` together with `group_by` is an error** (`cursor does not apply with group_by; omit it.`) for every search tool. There are no separate count tools.
 - **Sorting.** `sort` takes a column name: a bare name sorts ascending, a name with a leading `-` sorts descending (`sort="-size"`). With no `sort` each tool uses its own default, given below. An unknown name is an error that lists the valid ones.
-- **Output size.** Each response is capped at about 20,000 characters (`MCP_OUTPUT_CHAR_BUDGET`). If a page of rows does not fit, rows are dropped from its end, a note says so, and `next_cursor` continues after the last row shown. Text from a single long field is cut with a marker that says how to fetch the rest.
+- **Output size.** Each response is at most `MCP_OUTPUT_CHAR_BUDGET` characters (20,000 by default), header lines, notes and cursor included.
+    - **Rows.** If a page of rows does not fit, whole rows are dropped from its end until the response fits, and a note says so (`Output limit: showing N of M rows on this page; …`). The data block always holds whole rows and parses as JSON, `returned` is the number of rows in it, and `next_cursor` continues after the last row shown, so following it delivers every row once. A first row that alone is longer than the limit is shown with its values cut shorter (a note says to how many characters); a row that does not fit even then is left out with a note. `group_by` answers and the SQL tool have no cursor: their note says what to do instead (group by fewer columns or narrow the filters; select fewer columns or page with `ORDER BY` and `LIMIT`/`OFFSET`).
+    - **Sections of `get_file`, `get_finding` and `get_overview`.** Each section gets a share of the limit. A section that does not fit is cut at a whole line: a table keeps whole rows and is closed so it still parses, and a marker line after it says how many lines were left out and how to fetch the rest. A section that is one long line (a file record, a finding's data) is cut inside the text, with the same kind of marker.
+    - **Text slices** (`read_file`, `get_enrichment`) are sized to fit, so they are not cut.
 - **Cell cuts.** One value in a row is cut at 300 characters (`…[+N chars]`); snippets from `search_content` at 600, the SQL tool's cells at 1,000, the fields of `get_finding` at 1,000 (the finding's own fields) or 1,500 (triage history).
 - **Statement time limit.** Every database statement of a read tool runs in a read-only transaction and is stopped after 10 seconds, which is not configurable. A search that is too expensive fails with a timeout error: narrow the filters.
 - **Request time limit and body size.** web_api answers `504` (`Request timeout`) to a request on `/api/mcp` that runs longer than 60 seconds, whatever the tool is doing; that is why `MCP_SQL_TIMEOUT_MS` stops at 55,000. A request body over 4 MiB (the MCP SDK's default, which Nemesis does not change) is refused with `413`.
@@ -128,6 +131,7 @@ These rules hold for every tool unless a tool says otherwise.
 - **Time filters** mean different things per tool; see the table below.
 - **Not found.** An ID that does not exist and an ID in a project you cannot see give the same `not found` error, and the message does not repeat the ID.
 - **Fixable errors** (an unknown name, a bad filter, a missing permission) come back as tool errors that name the right parameter, value or permission.
+- **Arguments are checked before the tool runs.** An argument name a tool does not take is an error (`Unknown argument extension: search_content does not take it. Its parameters: …`), never silently ignored. The name is echoed only as letters, digits, `_`, `.` and `-` (anything else shows as `?`), cut to 40 characters, and at most five names are listed. A value that does not fit its parameter is an error that names the parameter and what it takes (`Invalid argument: limit must be a whole number from 1 to 200.`, `start_time must be an ISO 8601 date and time`); the value you sent is not repeated.
 - **Untrusted text.** Everything that came from files or the database is inside a `<untrusted-data-…>` block whose tag has a random part that changes on every call. The server's own lines (counts, cursors, notes) and error messages never contain such text. See [Content from files is data](#content-from-files-is-data-not-instructions).
 - **Polling for new work.** `search_files` and `search_findings` accept `created_after`, which is exclusive and compares the row's insert time. Use `sort="created_at"` (ascending) with it. Poll from about five minutes before the last row you saw and skip the IDs you have already handled, because a row can be committed slightly after its timestamp.
 - **Large binaries.** A client with a shell should download with `GET /api/files/{object_id}` and analyze locally instead of paging through `read_file`.
@@ -148,10 +152,12 @@ These rules hold for every tool unless a tool says otherwise.
 
 ### `get_overview`
 
-Parameter: `project`. Returns the projects you can see (file count, first and last file timestamp, archived flag), the top sources by file count, the file total, and, with `findings:Read`, finding totals by category and how many are untriaged. It also says how many enrichment modules are enabled and whether write tools and agents are available to you.
+Parameter: `project`. Returns the projects you can see (file count, first and last file timestamp, archived flag), the top sources by file count, the file total, and, with `findings:Read`, finding totals by category and how many are untriaged. It also says how many modules the enrichment service runs and whether write tools and agents are available to you.
 
 - At most 50 projects (most files first) and the 10 largest sources are listed, with a note when cut; `browse` lists every source.
 - A project with no files is listed with 0 files.
+- `files` counts every row in the files table, which includes files Nemesis derived from others (extracted text, `strings.txt` output, converted PDFs, decompiler output). There is no separate count of transforms.
+- If `project` or the `X-Nemesis-Project` header names a project you cannot see, every count is 0 and a note says that no project you can see has that name. The note is the same whether the project does not exist or exists in a project you are not in, and it does not repeat the name.
 - Without `findings:Read` the findings parts are left out, with a note.
 - The module count reads `unavailable` if the enrichment service cannot be reached. This does not change the tool list.
 - `write_tools` is `no` while there are no write tools, which is always at present.
@@ -164,7 +170,7 @@ Parameters: `topic`, and `name` to narrow it to one section, table, module or ki
 |---|---|
 | `guide` | What Nemesis holds, the entities, the recommended order of tools, the shared filters, polling, and why file content is data |
 | `schema` | Tables and columns that `run_readonly_sql` can read, with comments. Offered only to callers who can use that tool, and only while it is on |
-| `enrichment_modules` | The enabled module names (the valid `module_name` values). Needs the enrichment service: if it is down you get an error that says so |
+| `enrichment_modules` | The modules the enrichment service runs. Other services (secret scanning, .NET analysis) write results under module names of their own that are not in this list; `search_files(group_by=["enrichment_module"])` lists every module name that has results in your projects, and any of them works in `get_enrichment` and `search_files(enrichment_module=…)`. With `name`, a name the service does not run is an error that says it may still have results from another service (the check does not look at stored results). Needs the enrichment service: if it is down you get an error that says so |
 | `extracted_data_kinds` | Each `search_extracted_data` kind with its fields, filters, sorts and `group_by` names. A kind you lack the permission for is marked unavailable |
 
 An unknown topic is an error that lists the valid ones. The same topics are available as [resources](#resources).
@@ -195,7 +201,7 @@ Parameters: `project`, `source`, `folder`, `limit`, `cursor`.
 Parameters: the seven shared filters, plus `file_name` (contains), `extension` (exact, with or without the dot, any case), `hash` (an MD5, SHA-1 or SHA-256 digest; the type is chosen by length), `mime_type` (contains), `tag` (exact), `has_findings`, `is_container`, `enrichment_module` (files that have a result from this module), `enrichment_contains` (text in that module's result; needs `enrichment_module`), `group_by`, `sort`, `limit`, `cursor`.
 
 - Sort: `timestamp` (default, newest first), `size`, `findings_count`, `created_at`.
-- `group_by`: `project`, `source`, `extension`, `mime_type`, `tag`, `enrichment_module`. A file with three tags is counted three times under `tag`, and a file with several enrichments is counted once per module under `enrichment_module`, so the group counts can add up to more than the number of files. Grouping by both, `group_by=["tag", "enrichment_module"]`, counts one for each file, tag and module together, so a file with 3 tags and 4 module results counts 12 times in total.
+- `group_by`: `project`, `source`, `extension`, `mime_type`, `tag`, `enrichment_module`. Under `tag` and `enrichment_module`, files with no tag or no enrichment result are counted in a `null` group. A file with three tags is counted three times under `tag`, and a file with several enrichments is counted once per module under `enrichment_module`, so the group counts can add up to more than the number of files. Grouping by both, `group_by=["tag", "enrichment_module"]`, counts one for each file, tag and module together, so a file with 3 tags and 4 module results counts 12 times in total.
 - `has_findings` uses the stored findings count for the file.
 - `enrichment_contains` is a case-insensitive text match on the module's whole JSON result. No index serves it, so on a large instance it scans that module's results; combine it with other filters. Matching rows get a 200-character `excerpt` around the first match.
 - Rows show size, MIME type, findings count, tags and timestamp. Hashes are in `get_file`.
@@ -207,9 +213,10 @@ Parameters: `query`, the seven shared filters, `group_by`, `limit`, `cursor`. Qu
 - Full-text search over the text Nemesis extracted from files, including documents converted to text. It matches **whole words**, not stems (searching `password` does not find `passwords`), and supports `"a phrase"`, `OR` and `-word`.
 - **No ranking and no total.** Results are the newest files first (there is no `sort`), and there is no `total_count`; you get `next_cursor` while more exist.
 - **Chunks, not files.** A row is one matching chunk of one file, so a file can appear several times. `group_by` (`source`, `project`, `extension`) counts chunks, not files, and says so in a note.
-- Each row has the file, `chunk_number`, a character `offset` for `read_file`, and a snippet with matches in `«»`.
+- Each row has the file, `chunk_number`, a character `offset` for `read_file`, and a snippet with matches in `«»`. **`offset` is where the chunk starts, not where the match is.** A chunk is up to 100,000 characters, so `read_file(offset=…)` can start tens of thousands of characters before the match; read on with `next_offset`, or look for the snippet's words in what `read_file` returns.
 - Text extracted from a PDF or Office file is indexed under a derived file; such hits also give `original_object_id` and `original_path` for the real document.
 - Only files that have indexed text are searched.
+- **Text inside XML and HTML tags is not searchable.** The index uses PostgreSQL's text parser, which treats `<…>` as a tag and leaves it out, attribute values included. So the user names and passwords in `tomcat-users.xml`, the connection strings in a `web.config` and the `cpassword` in a Group Policy `groups.xml` are not found (`search_content("tomcat")` finds nothing in `tomcat-users.xml`), while text between tags (`<Password>Password123!</Password>`) is. Text that merely looks like a tag is dropped too (in `a<b && c>d`, the `b` and `c`), and so is everything in an HTML comment. Read such files with `read_file`, or find them with `search_files(file_name=…)` or `search_files(enrichment_contains=…)`.
 - **Speed.** The word match is evaluated per visible chunk, not through the text-search index, so on a large deployment a search reads the text of every file the caller can see and can hit the 10 second limit. See [Shared behaviour](#shared-behaviour) ("Text matches run without their index").
 
 ### `search_findings`
@@ -226,7 +233,7 @@ Needs `findings:Read` and is hidden without it. Parameters: the seven shared fil
 
 ### `get_finding`
 
-Needs `findings:Read`. Parameters: `finding_id`, `include=["raw_data"]`. Returns the finding, the file it is on (path, source, project) and its triage history, newest first (the newest 50 entries; a note says when there are more).
+Needs `findings:Read`. Parameters: `finding_id`, `include=["raw_data"]`. Returns the finding, the file it is on (path, source, project) and its triage history, newest first (the newest 50 entries; a note says when there are more). A finding that was never triaged has no `triage_history` section, and a note says so.
 
 ### `search_extracted_data`
 
@@ -248,6 +255,7 @@ Parameters: `object_id`, `include` (any of `enrichments`, `transforms`, `finding
 - `transforms`: up to 100, with a note when cut. Metadata cells are cut at 300 characters.
 - `findings`: up to 50, worst first, with the same columns as `search_findings` rows; a note points to `search_findings(object_id=…)` for the rest.
 - `related`: the parent container, up to 50 children and up to 50 links (files this one requires or is required by, matched by exact path, source and project, with whether the other file was collected), each with a note when cut.
+- **Members of a container that were not extracted as files.** Observed on the sample data: a zip whose members were not extracted has no children and its members are not found by `search_files(path=…)`; its member list is only in its `container_contents` transform (a Markdown table of paths and sizes), which `get_file(include=["transforms"])` lists and `read_file` reads.
 - Without `findings:Read`, the findings counts and the `findings` section are left out, with a note.
 - An unknown `include` or `detail` value is an error. A section's text is cut within its share of the output size.
 
@@ -256,6 +264,7 @@ Parameters: `object_id`, `include` (any of `enrichments`, `transforms`, `finding
 Parameters: `object_id`, `module_name`, `json_path`, `offset`, `length`. Returns the module's JSON result, or the part at `json_path` (dotted names; array positions are numbers, e.g. `parsed.credentials.0`; at most 20 parts), as text in slices.
 
 - `offset` and `length` count characters. `length` defaults to 8,000 and is at most 20,000, and further limited by the output size. When more follows, `next_offset` is given; on the last slice there is no `next_offset` line.
+- **At the end** (the same rule as `read_file`): `offset` runs from 0 to `total_length - 1`. An `offset` equal to `total_length` or beyond it is an error that gives `total_length`. The one exception is an empty value (`total_length: 0`), whose `offset=0` returns an empty slice.
 - `total_length` is the length of the JSON as the database writes it (with spaces).
 - A path that is not in the result is an error that is different from an unknown file or module.
 
@@ -266,7 +275,8 @@ Parameters: `object_id` (a file's `object_id`, or a `transform_object_id` of a f
 - **Text only.** It reads the text Nemesis indexed for the file, so its character offsets are the same as the `offset` that `search_content` returns. There is no hex, strings or base64 format yet (Planned).
 - A file with no indexed text is read through its latest `extracted_text` transform (a converted PDF or Office document), and the result says so (`text_source`). A text file that is not indexed is read from object storage.
 - **Storage fallback limit.** Text read straight from storage covers only the first 1 MiB of the object; `total_length` counts those bytes and a note says so. A non-text object is refused, with a pointer to `get_file(include=["transforms"])`.
-- `length` defaults to 8,000 and is at most the output size cap minus 600 characters (19,400 by default); a larger value is an error. An `offset` past the end is an error.
+- `length` defaults to 8,000 and is at most the output size cap minus 600 characters (19,400 by default); a larger value is an error.
+- **At the end:** `offset` runs from 0 to `total_length - 1`, and the last slice has no `next_offset`. An `offset` equal to `total_length` or beyond it is an error that gives `total_length` (it never returns an empty slice), except `offset=0` of an empty text, which returns an empty slice.
 - The result gives `total_length`, `offset`, `returned` and `next_offset`; the last slice has no `next_offset` line.
 
 ## The SQL tool
@@ -287,7 +297,7 @@ Parameters: `object_id` (a file's `object_id`, or a `transform_object_id` of a f
 **What it does.**
 
 - One statement per call (`SELECT`, `WITH`, `EXPLAIN` or `SHOW`; a single trailing semicolon is dropped). Two statements are refused. The statement is at most 20,000 characters.
-- `limit` is the most rows to return: 100 by default, at most 1,000. Rows beyond it are not read, and a note (`truncated: the statement returned more than limit=…`) says the result was truncated. A statement that returns no rows gives an empty table with no column names. One value in a row is cut at 1,000 characters, and the whole result is held to the output size cap.
+- `limit` is the most rows to return: 100 by default, at most 1,000. Rows beyond it are not read, and a note (`truncated: the statement returned more than limit=…`) says the result was truncated. A statement that returns no rows gives an empty table with no column names. One value in a row is cut at 1,000 characters, and the whole result is held to the output size cap: rows that do not fit are dropped from the end, and since this tool has no cursor the note says to select fewer or shorter columns, add `WHERE`, or fetch the rest in parts with `ORDER BY` and `LIMIT`/`OFFSET`.
 - Each call runs in its own read-only transaction that is always rolled back, and the connection's session is then cleared (`DISCARD ALL`: a `PREPARE`, `LISTEN` or session setting does not reach the next call); a connection that cannot be cleared is closed, not reused.
 - A statement is cancelled after `MCP_SQL_TIMEOUT_MS` (15 seconds by default, 100 to 55,000). The role also has a 2-second lock timeout, a 1 GB limit on temporary files, and at most 20 connections; each web-api replica runs at most 2 statements at once, and a third call waits up to 5 seconds, then is told the tool is busy.
 - The database's own error messages are shown inside the data block, because they can quote values.
@@ -296,14 +306,15 @@ Parameters: `object_id` (a file's `object_id`, or a `transform_object_id` of a f
 
 - A single very large value is loaded into web-api's memory before it is cut to the cell limit.
 - A statement can raise its own `work_mem` for itself.
-- Everyone who can use the tool shares one database role, so they can see each other's running statements in `pg_stat_activity` and could cancel each other's.
+- Everyone who can use the tool shares one database role. In `pg_stat_activity` the role sees the full text of other `mcp_readonly` sessions' running statements (another user's SQL tool call) and can cancel them with `pg_cancel_backend`; other roles' sessions, web-api's own queries among them, show their query text as `<insufficient privilege>`. (Checked on PostgreSQL 18.7 with the real schema.)
+- PostgreSQL's public statistics views are readable too, `pg_stat_statements` among them: every caller of the tool can see the normalized text of statements earlier SQL tool calls ran (constants are replaced by `$1`, `$2`…), and how often and how long; other roles' statements show as `<insufficient privilege>`. They are not in the `schema` topic, which lists Nemesis tables only.
 - The SQL text (cut to 4,000 characters) is written to the web-api log with the username, so anything you put in a statement ends up in the log. Secrets that appear in query results are not logged.
 - A database created before this tool existed has no `mcp_readonly` role (see [Settings](#settings)); the tool then reports that it cannot reach the database.
 - Index use at scale has not been measured: a broad statement on a large instance may run into the time limit.
 
 ## Resources
 
-The reference topics are also published as MCP resources, `nemesis://guide`, `nemesis://schema`, `nemesis://enrichment_modules` and `nemesis://extracted_data_kinds`, for clients that attach resources to a conversation. They are the same text `get_reference` returns. The list and each read are filtered like the tools: `nemesis://schema` is listed and readable only for callers who can use the SQL tool and only while it is on. An unknown resource and one you may not read give the same `Unknown resource` error.
+The reference topics are also published as MCP resources, `nemesis://guide`, `nemesis://schema`, `nemesis://enrichment_modules` and `nemesis://extracted_data_kinds`, for clients that attach resources to a conversation. They are the same text `get_reference` returns. The list and each read are filtered like the tools: a caller who may not call `get_reference` (it needs `files:Read`) gets an empty list and cannot read any of them, and `nemesis://schema` is listed and readable only for callers who can use the SQL tool and only while it is on. An unknown resource and one you may not read give the same `Unknown resource` error.
 
 ## Write tools and approval (planned)
 
@@ -335,12 +346,12 @@ Also consider where tool output goes. A client that sends it to a third-party mo
 
 Every tool call is logged once by web-api, as a structured record named `mcp_tool_call`:
 
-- **Logged:** the tool name; the outcome (`ok`, `tool_error`, `error`, or `refused` for a tool the caller may not use); the arguments; the number of rows returned; the size of the response in characters; the duration; the caller's username and user id; the kind of credential (session, API token and so on); the `X-Nemesis-Client` label; and the active project.
+- **Logged:** the tool name; the outcome (`ok`, `tool_error`, `error`, `refused` for a tool the caller may not use, or `invalid_arguments` for a call refused by the argument check, whose record lists the unknown argument names in their safe form); the arguments; the number of rows returned; the size of the response in characters; the duration; the caller's username and user id; the kind of credential (session, API token and so on); the `X-Nemesis-Client` label; and the active project.
 - **Arguments are logged as given,** each cut at 200 characters, except that the value of an argument whose name looks like a secret (token, password, cookie, authorization, key and similar) is masked. So search terms and filters appear in the log.
 - **Never logged:** the result text, the bearer token, or the credential's id.
 - `run_readonly_sql` writes a second record, `run_readonly_sql`, with the username, the statement (up to 4,000 characters), the row count or SQLSTATE, and the duration.
 
-Calls rejected before the tool runs (for example a malformed argument) and requests refused with `401` are not in this log.
+Requests refused with `401`, and calls to a tool the caller may not see that the list filter refuses before the tool's own check, are not in this log.
 
 ## Settings
 

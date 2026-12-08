@@ -39,7 +39,12 @@ MAX_SQL_LIMIT = 1000
 MAX_SQL_CHARS = 20_000
 MAX_SQL_CELL_CHARS = 1000  # one value; longer text is cut with a marker
 _LOGGED_SQL_CHARS = 4000
-_NO_RESULT = "didn't produce a result"  # psycopg's stream() on a statement that returns no rows
+_NO_RESULT = "didn't produce a result"
+# What a caller can do when the rows do not fit the output limit (the SQL tool has no cursor)
+_CUT_ADVICE = (
+    "the tool has no cursor: select fewer or shorter columns, add WHERE, or fetch the rest in parts with ORDER BY "
+    "and LIMIT/OFFSET."
+)  # psycopg's stream() on a statement that returns no rows
 
 DESCRIPTION = (
     "Run one read-only PostgreSQL statement, for questions the other tools can't answer. Read "
@@ -161,7 +166,14 @@ async def run_readonly_sql(sql: Sql, limit: SqlLimit = DEFAULT_SQL_LIMIT) -> str
             f"truncated: the statement returned more than limit={limit} rows. Add WHERE, ORDER BY or LIMIT, aggregate, "
             f"or raise limit (max {MAX_SQL_LIMIT})."
         )
-    return render_rows(columns, rows, has_more=more, notes=notes, max_cell_chars=MAX_SQL_CELL_CHARS)
+    return render_rows(
+        columns,
+        rows,
+        has_more=more,
+        notes=notes,
+        max_cell_chars=MAX_SQL_CELL_CHARS,
+        cut_advice=_CUT_ADVICE,
+    )
 
 
 def register(server: NemesisMcp) -> None:

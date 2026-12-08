@@ -145,19 +145,27 @@ def render(
     """The result envelope: `key: value` lines (META, skipping None), `note:` lines, then DATA in its block.
 
     META and NOTES are server-written (counts, cursors, how to continue), never text from files. DATA is cut to what
-    is left of the budget, with a marker that carries HINT. A result without DATA has no block."""
+    is left of the budget (data_room), with a marker that carries HINT. A result without DATA has no block."""
     budget = budget or output_budget()
-    lines = [f"{key}: {_meta(value)}" for key, value in (meta or {}).items() if value is not None]
-    lines += [f"note: {n}" for n in notes]
-    head = "\n".join(lines)
+    head = _head(meta, notes)
     if data is None:
         return head
-    room = max(budget - len(head) - len(_CUT_NOTE) - 8 - _WRAPPER_RESERVE, 0)
-    text, omitted = truncate(data, room, hint)
+    text, omitted = truncate(data, data_room(head, budget), hint)
     block = data_block(text)
     if omitted:
         head += ("\n" if head else "") + f"note: {_CUT_NOTE}"
     return f"{head}\n{block}" if head else block
+
+
+def _head(meta: Mapping[str, Any] | None, notes: Sequence[str]) -> str:
+    lines = [f"{key}: {_meta(value)}" for key, value in (meta or {}).items() if value is not None]
+    lines += [f"note: {n}" for n in notes]
+    return "\n".join(lines)
+
+
+def data_room(head: str, budget: int) -> int:
+    """How many characters of data `render` puts in the block under HEAD (the header lines) without cutting it."""
+    return max(budget - len(head) - len(_CUT_NOTE) - 8 - _WRAPPER_RESERVE, 0)
 
 
 def _meta(value: Any) -> str:
@@ -166,6 +174,9 @@ def _meta(value: Any) -> str:
     if isinstance(value, datetime):
         return value.isoformat()
     return str(value)
+
+
+_MIN_SHRUNK_CELL = 20  # an oversized single row is shown with its values cut down to no less than this
 
 
 def render_rows(
@@ -178,38 +189,69 @@ def render_rows(
     notes: Sequence[str] = (),
     budget: int | None = None,
     max_cell_chars: int = MAX_CELL_CHARS,
+    cut_advice: str = "use a smaller limit or narrow the filters.",
 ) -> str:
     """A page of table rows: header lines, then `{"columns":[…],"rows":[…]}` with one JSON array per row line.
 
     - ROWS are one page (already limited); HAS_MORE says the database has rows after it.
-    - If the rows do not fit the budget, the tail is dropped (always keeping the first row) and a note says so.
+    - The block always holds whole rows and parses as JSON: if the rows do not fit the budget, rows are dropped from
+      the end until the whole result (header lines, notes and cursor included) fits, and a note says so. `returned`
+      is the number of rows in the block.
     - CURSOR_FOR(n) is the cursor that continues after the n-th row (db.Page.cursor_after); `next_cursor` is
-      given whenever rows remain, whether the cut was the page limit or the budget.
+      given whenever rows remain, whether the cut was the page limit or the budget, and is always the one after the
+      last row shown. Without a cursor the note names CUT_ADVICE instead (what the caller can do to see the rest).
+    - A first row that alone is over the budget is shown with its values cut shorter; one that does not fit even
+      so is left out, with a note.
     - TOTAL_COUNT, when the tool computed it, is shown as is."""
     budget = budget or output_budget()
-    head_room = budget - 400 - sum(len(n) for n in notes)  # header lines, notes, tags
+    prefix = '{"columns":' + json.dumps(list(columns), separators=(",", ":")) + ',"rows":[\n'
+    suffix = "\n]}"
     lines = [_line(r, max_cell_chars) for r in rows]
-    shown = 0
-    used = len(json.dumps(list(columns), ensure_ascii=False, separators=(",", ":"))) + 20
-    for line in lines:
-        if shown and used + len(line) + 1 > head_room:
+
+    def attempt(n: int, shown_lines: Sequence[str], extra: Sequence[str] = ()) -> tuple[str, str] | None:
+        """(head, body) for the first N rows, or None when they do not fit with their own header lines."""
+        more = has_more or n < len(rows)
+        cursor = cursor_for(n) if more and cursor_for is not None and n else None
+        page_notes = [*notes, *extra]
+        if n < len(rows):
+            how = "continue with next_cursor or use a smaller limit." if cursor else cut_advice
+            page_notes.append(f"Output limit: showing {n} of {len(rows)} rows on this page; {how}")
+        elif more and cursor is None and not page_notes:
+            page_notes.append("More rows exist than this page returns; narrow the filters.")
+        head = _head({"total_count": total_count, "returned": n, "next_cursor": cursor}, page_notes)
+        size = len(prefix) + sum(len(x) for x in shown_lines[:n]) + 2 * max(n - 1, 0) + len(suffix)
+        if size > data_room(head, budget):
+            return None
+        return head, prefix + ",\n".join(shown_lines[:n]) + suffix
+
+    found: tuple[int, tuple[str, str]] | None = None
+    # Start from the most rows whose text alone fits the budget, then step down until the header fits too
+    n, size = 0, len(prefix) + len(suffix)
+    while n < len(lines) and size + len(lines[n]) + 2 <= budget:
+        size += len(lines[n]) + 2
+        n += 1
+    for count in range(n, 0, -1):
+        result = attempt(count, lines)
+        if result is not None:
+            found = (count, result)
             break
-        used += len(line) + 1
-        shown += 1
-    notes = list(notes)
-    more = has_more or shown < len(rows)
-    if shown < len(rows):
-        notes.append(
-            f"Output limit: showing {shown} of {len(rows)} rows on this page; continue with next_cursor or use a "
-            "smaller limit."
-        )
-    cursor = cursor_for(shown) if more and cursor_for else None
-    if more and cursor is None and shown == len(rows) and not notes:
-        notes.append("More rows exist than this page returns; narrow the filters.")
+    if found is None and lines:
+        # Not even the first row fits: show it with its values cut shorter
+        cap = min(max_cell_chars, budget) // 2
+        while found is None and cap >= _MIN_SHRUNK_CELL:
+            note = f"The first row is longer than the output limit: its values are cut to {cap} characters."
+            result = attempt(1, [_line(rows[0], cap)], [note])
+            if result is not None:
+                found = (1, result)
+            cap //= 2
+    if found is None:
+        extra = ["A row is longer than the output limit even with its values cut short; return fewer columns."]
+        result = attempt(0, lines, extra if lines else ())
+        # Not even the column names fit (hundreds of columns): an empty table, the note says why
+        found = (0, result or (_head({"returned": 0}, extra), '{"columns":[],"rows":[\n\n]}'))
+    shown, (head, body) = found
     _count_rows(shown)
-    meta = {"total_count": total_count, "returned": shown, "next_cursor": cursor}
-    body = '{"columns":' + json.dumps(list(columns), separators=(",", ":")) + ',"rows":[\n' + ",\n".join(lines[:shown])
-    return render(meta, body + "\n]}", notes=notes, budget=budget)
+    return f"{head}\n{data_block(body)}" if head else data_block(body)
 
 
 def render_groups(
@@ -222,11 +264,18 @@ def render_groups(
     budget: int | None = None,
 ) -> str:
     """Grouped counts (the answer to `group_by`): the group columns, then `count`. TRUNCATED says there were more
-    groups than the cap; groups are listed largest first."""
+    groups than the cap; groups are listed largest first. Groups have no cursor: a cut names other remedies."""
     notes = list(notes)
     if truncated:
         notes.append("More groups exist than are listed (largest first); narrow the filters or group by fewer columns.")
-    return render_rows([*group_columns, "count"], rows, total_count=total_count, notes=notes, budget=budget)
+    return render_rows(
+        [*group_columns, "count"],
+        rows,
+        total_count=total_count,
+        notes=notes,
+        budget=budget,
+        cut_advice="narrow the filters or group by fewer columns.",
+    )
 
 
 def section_budgets(total: int, wanted: Mapping[str, int]) -> dict[str, int]:
@@ -261,7 +310,8 @@ def render_sections(
     budget: int | None = None,
 ) -> str:
     """A get_* result: the header, then each section under a `## name` title, each within its share of the budget
-    (section_budgets) and with its own hint in the cut marker. Untrusted sections are in their own data block."""
+    (section_budgets) and with its own hint in the cut marker (cut_lines: whole lines, tables closed). Untrusted
+    sections are in their own data block."""
     budget = budget or output_budget()
     head = "\n".join(
         [f"{k}: {_meta(v)}" for k, v in (meta or {}).items() if v is not None] + [f"note: {n}" for n in notes]
@@ -270,6 +320,37 @@ def render_sections(
     shares = section_budgets(budget - overhead, {s.name: len(s.text) for s in sections})
     parts = [head] if head else []
     for s in sections:
-        text, _ = truncate(s.text, shares[s.name], s.hint)
+        text = cut_lines(s.text, shares[s.name], s.hint)
         parts.append(f"## {s.name}\n{data_block(text) if s.untrusted else text}")
     return "\n".join(parts)
+
+
+_TABLE_OPEN = '"rows":['
+_TABLE_CLOSE = "]}"
+
+
+def cut_lines(text: str, limit: int, hint: str = "") -> str:
+    """TEXT cut to at most LIMIT characters, at a line boundary when it has several lines: whole lines are kept, a
+    table (`{"columns":…,"rows":[` … `]}`, one row per line) that is cut is closed again so it still parses, and a
+    marker line says how many lines were left out and HINT. A single line is cut like `truncate`."""
+    if len(text) <= limit:
+        return text
+    lines = text.split("\n")
+    best: str | None = None
+    used = 0
+    open_tables = 0
+    for kept, line in enumerate(lines, start=1):
+        used += len(line) + (1 if kept > 1 else 0)
+        if line.endswith(_TABLE_OPEN):
+            open_tables += 1
+        elif line == _TABLE_CLOSE:
+            open_tables = max(open_tables - 1, 0)
+        last = line[:-1] if open_tables and line.endswith(",") else line
+        closing = ("\n" + _TABLE_CLOSE) * open_tables
+        left = sum(1 for x in lines[kept:] if x != _TABLE_CLOSE)
+        marker = f"\n[truncated: {left} more lines{'. ' + hint if hint else ''}]"
+        size = used - len(line) + len(last) + len(closing) + len(marker)
+        if size > limit:
+            break
+        best = "\n".join([*lines[: kept - 1], last]) + closing + marker
+    return best if best is not None else truncate(text, limit, hint)[0]

@@ -1,6 +1,7 @@
 """mcp/reference.py: the topic registry, and get_reference served from it."""
 
 import asyncio
+import re
 
 import pytest
 from auth_helpers import make_principal
@@ -93,14 +94,40 @@ def test_an_unknown_guide_section_lists_the_valid_ones():
 
 def test_enrichment_modules_lists_the_names_sorted():
     text = render(READER, "enrichment_modules", modules=["yara", "dpapi"])
-    assert "2 enrichment modules" in text
+    assert "runs these 2 modules" in text
     assert text.index("dpapi") < text.index("yara")
 
 
+def test_enrichment_modules_says_results_can_carry_other_names_and_how_to_find_them():
+    text = render(READER, "enrichment_modules", modules=["yara", "dpapi"])
+    assert "search_files(group_by=['enrichment_module'])" in text
+    assert "not in this list" in text
+    assert "valid module_name values" not in text  # the old, untrue claim that the list is complete
+
+
+def test_enrichment_modules_names_no_tool_that_does_not_exist():
+    from web_api.mcp.policy import TOOLS
+
+    text = render(READER, "enrichment_modules", modules=["yara", "dpapi"])
+    named = set(re.findall(r"\b([a-z]+_[a-z_]+)\(", text))
+    assert named and named <= set(TOOLS)
+    assert "run_enrichment" not in text
+
+
 def test_enrichment_modules_can_check_one_name():
-    assert "yara" in render(READER, "enrichment_modules", "yara")
-    with pytest.raises(ToolError, match=r"Unknown enrichment module 'nope'.*pe_analysis, yara"):
-        render(READER, "enrichment_modules", "nope")
+    assert "a module the enrichment service runs" in render(READER, "enrichment_modules", "yara")
+    with pytest.raises(ToolError) as e:
+        render(READER, "enrichment_modules", "titus")
+    message = str(e.value)
+    assert "'titus' is not a module the enrichment service runs" in message
+    assert "may still have results" in message and "group_by=['enrichment_module']" in message
+    assert "Unknown" not in message
+
+
+def test_a_long_module_name_is_cut_in_the_error():
+    with pytest.raises(ToolError) as e:
+        render(READER, "enrichment_modules", "x" * 190)
+    assert "x" * 70 not in str(e.value)
 
 
 def test_enrichment_modules_when_the_service_is_down_is_a_clean_error():

@@ -307,7 +307,11 @@ def _render(row: tuple, history: list[tuple], include: list[str]) -> str:
     ]
     if "raw_data" in include:
         sections.append(Section("raw_data", _json(raw_data)))
-    sections.append(Section("triage_history", "\n".join(lines) if lines else "(never triaged)"))
+    if lines:
+        sections.append(Section("triage_history", "\n".join(lines)))
+    else:
+        # The server's own words, so outside the data: no triage_history section at all
+        notes.append("No triage history: the finding was never triaged.")
     return render_sections({"finding_id": fid}, sections, notes=notes)
 
 

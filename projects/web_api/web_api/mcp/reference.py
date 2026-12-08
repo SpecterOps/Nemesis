@@ -60,8 +60,8 @@ findings. You can search all of it. Start with get_overview, then narrow with th
 - project: a body of work; you see only the projects your account may access. source: where a file came from
   (usually a host, e.g. host://WS01). agent_id: which collector submitted it.
 - file (object_id, a UUID): path, source, project, hashes, size, mime type, tags. Its derived data:
-  - enrichment: one module's JSON result for the file (get_enrichment; modules are listed in the
-    enrichment_modules topic).
+  - enrichment: one module's JSON result for the file (get_enrichment; the enrichment_modules topic lists the
+    modules the enrichment service runs, and other services add results under names of their own).
   - transform (transform_id, with its own transform_object_id): a file derived from this one (extracted text,
     decompiler output, an analyst's or agent's attachment); read it with read_file.
   - finding (finding_id, an integer): something notable a module or analyst raised on a file, with a triage
@@ -201,16 +201,33 @@ async def _extracted_data_kinds(ctx: ReferenceContext, name: str | None) -> str:
 # --- enrichment_modules -----------------------------------------------------------------------------------------
 
 
+# Said wherever the list is given: results can carry names the enrichment service does not run
+OTHER_MODULES = (
+    "Other Nemesis services (for example secret scanning and .NET analysis) store their results under module names "
+    "of their own, which are not in this list; search_files(group_by=['enrichment_module']) lists every module name "
+    "that has results in your projects. Use any of them as module_name in get_enrichment and as enrichment_module "
+    "in search_files."
+)
+
+
 async def _enrichment_modules(ctx: ReferenceContext, name: str | None) -> str:
     modules = sorted(await ctx.enrichment_modules())
     if name is not None:
         if name not in modules:
-            raise ToolError(f"Unknown enrichment module {name!r}. Valid values: {', '.join(modules)}.")
-        return f"{name}: enabled enrichment module. Use it as module_name in get_enrichment and search_files."
-    return (
-        f"{len(modules)} enrichment modules are enabled. These are the valid module_name values "
-        "(get_enrichment, search_files enrichment_module, run_enrichment):\n" + "\n".join(modules)
-    )
+            raise ToolError(
+                f"{_echo_name(name)} is not a module the enrichment service runs (get_reference(topic="
+                "'enrichment_modules') lists those). It may still have results written by another service: "
+                "search_files(group_by=['enrichment_module']) lists the module names that have results."
+            )
+        return (
+            f"{name}: a module the enrichment service runs. Use it as module_name in get_enrichment and search_files."
+        )
+    return f"The enrichment service runs these {len(modules)} modules:\n" + "\n".join(modules) + "\n\n" + OTHER_MODULES
+
+
+def _echo_name(name: str) -> str:
+    text = repr(name)
+    return text if len(text) <= 60 else text[:59] + "…'"
 
 
 # --- schema -----------------------------------------------------------------------------------------------------
@@ -265,7 +282,7 @@ TOPICS: dict[str, Topic] = {
         ),
         Topic(
             "enrichment_modules",
-            "enabled enrichment modules (the module_name values)",
+            "modules the enrichment service runs; results can have others",
             _enrichment_modules,
             names="check one module",
         ),
