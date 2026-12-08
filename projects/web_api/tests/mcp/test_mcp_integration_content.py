@@ -33,6 +33,23 @@ ORTEXT = FILLER * 120 + "only oronlyword shows up. " + FILLER * 20
 ANGLES = "if a<b and c>d then " * 400 + "<x>anglewordx</x> after"
 META = FILLER * 50 + "regex a.b* value, (parenword) and back\\slash then done " + FILLER
 TRAP = "subtrapword trapwords x trapword end"  # trapword inside longer words before the word itself
+
+
+def joined(prefix: str, count: int, sep: str) -> str:
+    """COUNT distinct letters-only words starting with PREFIX, joined by SEP."""
+    return sep.join(f"{prefix}{chr(97 + i % 26)}{chr(97 + i // 26)}" for i in range(count))
+
+
+# The text parser splits words at _ (managed_user_id is the words managed, user and id), so a match can sit right
+# next to a _, and so can the first or last word of a snippet
+JSON_USER = '{"ephemeral":false,"managed_user_id":"","x":1}'
+DDL_USER = (
+    "CREATE TABLE logins (blacklisted_by_user INTEGER NOT NULL, scheme INTEGER NOT NULL, password_type INTEGER, "
+    "times_used INTEGER, form_data_" + joined("more", 60, "_")
+)
+TAIL = joined("lead", 60, " ") + " by_tailneedle_x " + joined("mid", 5, " ") + "_" + joined("more", 60, "_")
+HEAD = joined("prefix", 60, "_") + "_" + joined("mid", 5, " ") + " x_headneedle_id " + joined("trail", 60, " ")
+FALLBACK_USER = "«quoted» then a_user_b here"  # its own « » keep the snippet from being found as it is
 UNICODE = "naïve café ✓ 🙂 Ünïcödé € 𝄞 " * 300 + "Ünïcödéword ends. ✓"
 GUILLEMETS = "«quoted» " * 50 + FILLER * 20 + "guillemetword «here» and " + FILLER
 CHUNK = 20_000  # read_file's default length (8,000) is less than a chunk
@@ -54,6 +71,11 @@ FILES = {
     "unicode": chunked(UNICODE),
     "guillemets": [GUILLEMETS],
     "trap": [TRAP],
+    "json_user": [JSON_USER],
+    "ddl_user": [DDL_USER],
+    "tail": [TAIL],
+    "head": [HEAD],
+    "fallback_user": [FALLBACK_USER],
 }
 
 
@@ -231,6 +253,48 @@ def test_the_offset_works_through_the_original_document_too(pg):
     assert row["offset"] == len(chunks[0]) + chunks[1].index("zeppelin")
     assert read_at(pg, row).startswith("zeppelin end.")
     assert read_at(pg, row, object_id=row["original_object_id"]).startswith("zeppelin end.")
+
+
+def hit_in(pg, query, key):
+    """The hit in this module's file KEY, among the hits of a word other files have too."""
+    rows = [r for r in search(pg, query) if r["object_id"] == pg.world.a.oid(f"content_{key}")]
+    assert len(rows) == 1, rows
+    return rows[0]
+
+
+def plain(snippet: str) -> str:
+    return snippet.replace("«", "").replace("»", "")
+
+
+@pytest.mark.parametrize(
+    ("key", "text", "before"),
+    [("json_user", JSON_USER, "managed_"), ("ddl_user", DDL_USER, "blacklisted_by_")],
+)
+def test_a_word_joined_by_underscores_is_located(pg, key, text, before):
+    row = hit_in(pg, "user", key)
+    assert "«user»" in row["snippet"]
+    assert row["offset"] == text.index(before + "user") + len(before)
+    assert read_at(pg, row).startswith(text[row["offset"] :][:20]) and read_at(pg, row).startswith("user")
+
+
+def test_a_snippet_whose_last_word_is_followed_by_an_underscore(pg):
+    row = one_hit(pg, "tailneedle", "tail")
+    shown = plain(row["snippet"])
+    assert TAIL[TAIL.index(shown) + len(shown)] == "_"  # the case: the snippet ends next to a _
+    assert row["offset"] == TAIL.index("tailneedle") and read_at(pg, row).startswith("tailneedle_x")
+
+
+def test_a_snippet_whose_first_word_is_preceded_by_an_underscore(pg):
+    row = one_hit(pg, "headneedle", "head")
+    shown = plain(row["snippet"])
+    assert HEAD[HEAD.index(shown) - 1] == "_"  # the case: the snippet starts next to a _
+    assert row["offset"] == HEAD.index("headneedle") and read_at(pg, row).startswith("headneedle_id")
+
+
+def test_the_fallback_finds_a_word_joined_by_underscores(pg):
+    row = hit_in(pg, "user", "fallback_user")
+    assert plain(row["snippet"]) not in FALLBACK_USER  # the snippet route can't work here
+    assert row["offset"] == FALLBACK_USER.index("user") and read_at(pg, row).startswith("user_b here")
 
 
 # --- row-level security ----------------------------------------------------------------------------------------------

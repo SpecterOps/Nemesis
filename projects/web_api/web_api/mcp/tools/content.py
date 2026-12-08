@@ -81,15 +81,18 @@ _QUERY_TERM = re.compile(r'-?"[^"]*"?|\S+')
 # position in the translated text is a position in the content.
 #
 # Where the match is: the headline is a run of the text with «» around the matched words. Without the «» it is found
-# in the chunk (strpos), and the first « inside it says how far in the match is; a hit that ends inside a longer word
-# is not taken. When that fails (the text itself has « or »), the first whole-word occurrence of any of the query's
-# words is taken; when that fails too, the chunk's start. Character offsets count from 0, as read_file's do.
+# in the chunk (strpos), and the first « inside it says how far in the match is; a hit that starts or ends inside a
+# longer word (strpos can find the plain text earlier, inside other words) is not taken. When that fails (the text
+# itself has « or »), the first whole-word occurrence of any of the query's words is taken; when that fails too, the
+# chunk's start. Character offsets count from 0, as read_file's do.
+# A word character here is a letter or digit, as for the text parser: it splits words at _ (managed_user_id is three
+# words), and at - it indexes the parts as well as the whole, so a match may be located at a part.
 # Each LATERAL ends in OFFSET 0 so Postgres computes the headline once per row instead of once per use.
 _DETAIL_SQL = f"""
     WITH terms AS (
         SELECT websearch_to_tsquery('simple', %(query)s) AS tsq,
-               (SELECT '(?<![[:alnum:]_])(?:' || string_agg(regexp_replace(l, %(special)s, %(escaped)s, 'g'), '|')
-                       || ')(?![[:alnum:]_])'
+               (SELECT '(?<![[:alnum:]])(?:' || string_agg(regexp_replace(l, %(special)s, %(escaped)s, 'g'), '|')
+                       || ')(?![[:alnum:]])'
                 FROM unnest(tsvector_to_array(to_tsvector('simple', translate(%(words)s, '<>', '  ')))) AS l
                ) AS pattern
     )
@@ -98,9 +101,9 @@ _DETAIL_SQL = f"""
              WHERE p2.object_id = pc.object_id AND p2.chunk_number < pc.chunk_number)
            + COALESCE(
                CASE WHEN f.mark > 0 AND f.at > 0
-                     AND NOT (substr(tx.text, f.at - 1, 1) ~ '[[:alnum:]_]' AND left(f.plain, 1) ~ '[[:alnum:]_]')
-                     AND NOT (right(f.plain, 1) ~ '[[:alnum:]_]'
-                              AND substr(tx.text, f.at + length(f.plain), 1) ~ '[[:alnum:]_]')
+                     AND NOT (substr(tx.text, f.at - 1, 1) ~ '[[:alnum:]]' AND left(f.plain, 1) ~ '[[:alnum:]]')
+                     AND NOT (right(f.plain, 1) ~ '[[:alnum:]]'
+                              AND substr(tx.text, f.at + length(f.plain), 1) ~ '[[:alnum:]]')
                     THEN f.at + f.mark - 2 END,
                NULLIF(regexp_instr(tx.text, terms.pattern, 1, 1, 0, 'i'), 0) - 1,
                0),
