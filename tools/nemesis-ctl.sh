@@ -8,7 +8,19 @@ set -euo pipefail
 # Deprecated: the nemesis CLI (projects/cli, `nemesis start|stop|clean`) takes the same arguments and will replace
 # this script. Shown first and again when the script exits (however it exits), on stderr so it never mixes with
 # output a caller parses.
-DEPRECATED_ARGS="${*:-start prod}"
+# --env-file is left out of the suggested command: the CLI has no such option.
+declare -a DEPRECATED_ARGV=()
+deprecated_skip=false
+for deprecated_arg in "$@"; do
+  if $deprecated_skip; then
+    deprecated_skip=false
+  elif [ "$deprecated_arg" = "--env-file" ]; then
+    deprecated_skip=true
+  elif [[ "$deprecated_arg" != --env-file=* ]]; then
+    DEPRECATED_ARGV+=("$deprecated_arg")
+  fi
+done
+DEPRECATED_ARGS="${DEPRECATED_ARGV[*]:-start prod}"
 deprecation_banner() {
   cat >&2 << EOF
 ##############################################################################################################
@@ -44,6 +56,8 @@ Options:
   --build         Build images before starting (not for 'stop' or 'clean' actions).
   --monitoring    Enable the monitoring profile (Grafana, Prometheus).
   --llm           Enable the LLM services profile.
+  --env-file PATH Read the settings from PATH instead of the checkout's .env (default: \$NEMESIS_ENV_FILE, else
+                  .env); a relative PATH is taken from the current directory. May go anywhere on the command line.
 
 Examples:
   # Start production services with monitoring
@@ -67,6 +81,32 @@ SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 COMPOSE_DIR="$( dirname "$SCRIPT_DIR" )"
 
 # --- Argument Parsing ---
+# The settings file: --env-file PATH (anywhere on the command line), else $NEMESIS_ENV_FILE, else the checkout's .env
+ENV_FILE_ARG="${NEMESIS_ENV_FILE:-}"
+declare -a ARGS=()
+while [[ "$#" -gt 0 ]]; do
+  case $1 in
+    --env-file)
+      if [[ "$#" -lt 2 || -z "$2" ]]; then
+        echo "Error: --env-file needs a path." >&2
+        exit 1
+      fi
+      ENV_FILE_ARG=$2
+      shift 2
+      ;;
+    --env-file=*)
+      ENV_FILE_ARG=${1#--env-file=}
+      if [ -z "$ENV_FILE_ARG" ]; then
+        echo "Error: --env-file needs a path." >&2
+        exit 1
+      fi
+      shift
+      ;;
+    *) ARGS+=("$1"); shift ;;
+  esac
+done
+set -- ${ARGS[@]+"${ARGS[@]}"}
+
 if [[ $# -lt 2 ]]; then
   echo "Error: Missing required arguments." >&2
   echo "" >&2
@@ -112,12 +152,28 @@ if ( [ "$ACTION" = "stop" ] || [ "$ACTION" = "clean" ] ) && [ "$BUILD" = "true" 
   exit 1
 fi
 
+# An alternate env file (relative to the caller's directory) must exist for every action; compose reads it in place of
+# the checkout's .env. Without one, ENV_FILE is .env in COMPOSE_DIR and compose reads it by default.
+declare -a COMPOSE_ENV_FILE_ARGS=()
+if [ -n "$ENV_FILE_ARG" ]; then
+  [[ "$ENV_FILE_ARG" == /* ]] || ENV_FILE_ARG="${PWD}/${ENV_FILE_ARG}"
+  if [ ! -f "$ENV_FILE_ARG" ]; then
+    echo "Error: Configuration file '${ENV_FILE_ARG}' not found (from --env-file or NEMESIS_ENV_FILE)." >&2
+    echo "Create it by copying env.example from ${COMPOSE_DIR}, then review and customize its variables." >&2
+    exit 1
+  fi
+  ENV_FILE=$ENV_FILE_ARG
+  COMPOSE_ENV_FILE_ARGS=("--env-file" "$ENV_FILE")
+else
+  ENV_FILE=.env
+fi
+
 # --- Main Logic ---
 cd "${COMPOSE_DIR}"
 
 # --- Pre-flight Checks (only for 'start' action) ---
 if [ "$ACTION" = "start" ]; then
-  if [ ! -f ".env" ]; then
+  if [ ! -f "$ENV_FILE" ]; then
     echo "Error: Configuration file '.env' not found in ${COMPOSE_DIR}" >&2
     echo "Please create one by copying the example file:" >&2
     echo "" >&2
@@ -150,29 +206,29 @@ PII_MODEL=true
 OCR_LANGUAGES=true
 if [ "$ACTION" = "start" ]; then
   # env.example's secrets are <N_CHAR_RANDOM_STRING> placeholders: replace them with random values, saved in .env
-  fill_random_placeholders .env || exit 1
+  fill_random_placeholders "$ENV_FILE" || exit 1
   # Every setting compose needs must be in .env: there are no hidden defaults
-  check_required_settings .env compose.yaml || exit 1
+  check_required_settings "$ENV_FILE" compose.yaml || exit 1
   # Compose appends paths to NEMESIS_URL (GF_SERVER_ROOT_URL is ${NEMESIS_URL}grafana), so it must end in "/"
-  nemesis_url="${NEMESIS_URL:-$(env_file_value .env NEMESIS_URL)}"
+  nemesis_url="${NEMESIS_URL:-$(env_file_value "$ENV_FILE" NEMESIS_URL)}"
   if [[ "$nemesis_url" != */ ]]; then
     echo "Error: NEMESIS_URL must end in '/', got '$nemesis_url' (e.g. https://nemesis.example.com:7443/)." >&2
     exit 1
   fi
   # The object store: the bundled SeaweedFS, or an external store through the egress proxy's storage listener
-  export_storage_environment .env || exit 1
-  pii_detection="${ENABLE_PII_DETECTION:-$(env_file_value .env ENABLE_PII_DETECTION)}"
+  export_storage_environment "$ENV_FILE" || exit 1
+  pii_detection="${ENABLE_PII_DETECTION:-$(env_file_value "$ENV_FILE" ENABLE_PII_DETECTION)}"
   [ "$(printf '%s' "$pii_detection" | tr '[:upper:]' '[:lower:]')" = "true" ] || PII_MODEL=false
-  use_ocr="${TIKA_USE_OCR-$(env_file_value .env TIKA_USE_OCR)}"
-  ocr_languages="${TIKA_OCR_LANGUAGES:-$(env_file_value .env TIKA_OCR_LANGUAGES)}"
+  use_ocr="${TIKA_USE_OCR-$(env_file_value "$ENV_FILE" TIKA_USE_OCR)}"
+  ocr_languages="${TIKA_OCR_LANGUAGES:-$(env_file_value "$ENV_FILE" TIKA_OCR_LANGUAGES)}"
   if [ -z "$use_ocr" ] || [ -z "$(printf '%s' "$ocr_languages" | tr '+' ' ' | tr -s ' ' '\n' | grep -vx 'eng' | grep .)" ]; then
     OCR_LANGUAGES=false
   fi
-  warn_if_env_file_shared .env
-  export_url_encoded_credentials .env POSTGRES_USER POSTGRES_PASSWORD RABBITMQ_USER RABBITMQ_PASSWORD \
+  warn_if_env_file_shared "$ENV_FILE"
+  export_url_encoded_credentials "$ENV_FILE" POSTGRES_USER POSTGRES_PASSWORD RABBITMQ_USER RABBITMQ_PASSWORD \
     "${EGRESS_PROXY_PASSWORDS[@]}" || exit 1
   # A self-signed certificate per deployment (none ships with Nemesis); your own server.crt/server.key is kept
-  ensure_tls_certificate infra/traefik/certs .env || exit 1
+  ensure_tls_certificate infra/traefik/certs "$ENV_FILE" || exit 1
   export_tls_certificate_fingerprint infra/traefik/certs
   # The Dapr sidecars' CA and per-app tokens (Sentry signs each sidecar's mTLS certificate for its own app ID)
   ensure_dapr_pki infra/dapr/pki || exit 1
@@ -183,11 +239,12 @@ else
   # `down` still interpolates the compose file, so supply throwaway values for the required settings that
   # .env doesn't have.
   # shellcheck disable=SC2046  # one name per word
-  export_placeholders_for_compose_down .env $(required_compose_settings compose.yaml)
+  export_placeholders_for_compose_down "$ENV_FILE" $(required_compose_settings compose.yaml)
 fi
 
 # --- Build Command ---
-declare -a DOCKER_CMD=("docker" "compose")
+# An alternate env file replaces compose's default .env (the dev watcher's command starts the same way)
+declare -a DOCKER_CMD=("docker" "compose" ${COMPOSE_ENV_FILE_ARGS[@]+"${COMPOSE_ENV_FILE_ARGS[@]}"})
 declare -a ENV_VARS=()
 
 # 1. Handle Profiles and associated Environment Variables
@@ -201,7 +258,7 @@ if [ "$LLM" = "true" ]; then
   DOCKER_CMD+=("--profile" "llm")
   # PHOENIX_ENABLED comes from the environment or .env, like every setting; checked on start only (stop/clean supply
   # a throwaway value for every required setting .env lacks)
-  phoenix_enabled="${PHOENIX_ENABLED:-$(env_file_value .env PHOENIX_ENABLED)}"
+  phoenix_enabled="${PHOENIX_ENABLED:-$(env_file_value "$ENV_FILE" PHOENIX_ENABLED)}"
   if [ "$ACTION" = "start" ] && [ "$phoenix_enabled" != "true" ] && [ "$phoenix_enabled" != "false" ]; then
     echo "Error: PHOENIX_ENABLED must be 'true' or 'false', got '$phoenix_enabled'." >&2
     exit 1

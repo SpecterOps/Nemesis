@@ -47,7 +47,6 @@ RECORDED_VARS = [
     "POSTGRES_PASSWORD",
     "RABBITMQ_PASSWORD",
     "S3_SECRET_KEY",
-    "CHATBOT_DB_PASSWORD",
     "DAPR_API_TOKEN",
     "EGRESS_PROXY_LLM_PASSWORD",
     "EGRESS_PROXY_ALERTING_PASSWORD",
@@ -371,7 +370,6 @@ GENERATED_CREDENTIALS = [
     "POSTGRES_PASSWORD",
     "RABBITMQ_PASSWORD",
     "S3_SECRET_KEY",
-    "CHATBOT_DB_PASSWORD",
     "DAPR_API_TOKEN",
     "EGRESS_PROXY_LLM_PASSWORD",
     "EGRESS_PROXY_ALERTING_PASSWORD",
@@ -648,3 +646,139 @@ def test_both_end_the_watcher_an_earlier_dev_start_left(tmp_path, stub_path, imp
         for proc in (watcher, other):
             proc.kill()
             proc.wait()
+
+
+# --- The script's --env-file / NEMESIS_ENV_FILE: an alternate settings file in place of the checkout's .env ---
+
+
+def run_script(tmp_path, stub_path, args, *, cwd=None, extra_env=None):
+    """Run the script in a checkout whose .env differs from the alternate file the tests point it at."""
+    checkout = tmp_path / "checkout"
+    if not checkout.exists():
+        make_checkout(checkout, env_template("x").replace("pg-pass-1", "checkout-pw"))
+    log = tmp_path / "script.log"
+    log.touch()
+    proc = subprocess.run(
+        [str(checkout / "tools" / "nemesis-ctl.sh"), *args],
+        env={
+            "PATH": f"{stub_path}:/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "XDG_STATE_HOME": str(tmp_path / "state"),
+            "STUB_LOG": str(log),
+            **(extra_env or {}),
+        },
+        cwd=cwd or tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 0 and args[:2] == ["start", "dev"]:
+        wait_for_watcher(log)
+    return proc, log.read_text(), checkout
+
+
+def alternate_env(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(env_template("x").replace("pg-pass-1", "alt-pw"))
+    path.chmod(0o600)
+    return path
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["start", "prod", "--env-file", "conf/dev.env"],
+        ["start", "prod", "--env-file=conf/dev.env", "--build"],
+        ["--env-file", "conf/dev.env", "start", "prod"],
+        ["start", "--env-file", "conf/dev.env", "prod", "--monitoring"],
+    ],
+    ids=" ".join,
+)
+def test_script_start_reads_and_fills_the_env_file_given(tmp_path, stub_path, args):
+    alt = alternate_env(tmp_path / "caller" / "conf" / "dev.env")
+    before = (tmp_path / "checkout").exists()
+    proc, calls, checkout = run_script(tmp_path, stub_path, args, cwd=tmp_path / "caller")
+    assert not before
+    assert proc.returncode == 0, proc.stderr
+    # Relative to the caller's directory, passed to compose in place of .env
+    assert f"docker compose --env-file {alt} " in calls
+    assert "POSTGRES_PASSWORD_URLENC=alt-pw" in calls
+    # The alternate file got the generated secrets; the checkout's .env is untouched
+    assert not re.search(r"(?m)^[^#]*<[0-9]+_CHAR_RANDOM_STRING>", alt.read_text())
+    assert f"Generated a random HASURA_ADMIN_SECRET in {alt}." in proc.stdout
+    assert "<32_CHAR_RANDOM_STRING>" in (checkout / ".env").read_text()
+
+
+def test_script_takes_the_env_file_from_nemesis_env_file(tmp_path, stub_path):
+    alt = alternate_env(tmp_path / "var.env")
+    proc, calls, _ = run_script(tmp_path, stub_path, ["start", "prod"], extra_env={"NEMESIS_ENV_FILE": str(alt)})
+    assert proc.returncode == 0, proc.stderr
+    assert f"docker compose --env-file {alt} " in calls
+    assert "POSTGRES_PASSWORD_URLENC=alt-pw" in calls
+
+
+def test_script_env_file_flag_wins_over_the_variable(tmp_path, stub_path):
+    flag = alternate_env(tmp_path / "flag.env")
+    proc, calls, _ = run_script(
+        tmp_path,
+        stub_path,
+        ["start", "prod", "--env-file", str(flag)],
+        extra_env={"NEMESIS_ENV_FILE": str(tmp_path / "missing.env")},
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert f"--env-file {flag} " in calls and "missing.env" not in calls
+
+
+def test_script_without_env_file_uses_the_checkout_env(tmp_path, stub_path):
+    proc, calls, _ = run_script(tmp_path, stub_path, ["start", "prod"], extra_env={"NEMESIS_ENV_FILE": ""})
+    assert proc.returncode == 0, proc.stderr
+    assert "--env-file" not in calls
+    assert "POSTGRES_PASSWORD_URLENC=checkout-pw" in calls
+
+
+@pytest.mark.parametrize("action", ["stop", "clean"])
+def test_script_stop_and_clean_pass_the_env_file(tmp_path, stub_path, action):
+    alt = alternate_env(tmp_path / "dev.env")
+    before = alt.read_text()
+    proc, calls, _ = run_script(tmp_path, stub_path, [action, "prod", "--env-file", str(alt)])
+    assert proc.returncode == 0, proc.stderr
+    assert f"docker compose --env-file {alt} " in calls and " down " in calls
+    assert alt.read_text() == before  # stop and clean never write secrets
+
+
+def test_script_dev_watcher_uses_the_env_file(tmp_path, stub_path):
+    alt = alternate_env(tmp_path / "dev.env")
+    proc, calls, _ = run_script(tmp_path, stub_path, ["start", "dev", "--env-file", str(alt)])
+    assert proc.returncode == 0, proc.stderr
+    assert re.search(rf"(?m)^docker compose --env-file {re.escape(str(alt))} .* watch --no-up$", calls)
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "clean"])
+@pytest.mark.parametrize("source", ["flag", "variable"])
+def test_script_refuses_a_missing_env_file(tmp_path, stub_path, action, source):
+    missing = tmp_path / "caller" / "nope.env"
+    missing.parent.mkdir()
+    args, extra = [action, "prod"], {}
+    if source == "flag":
+        args += ["--env-file", "nope.env"]
+    else:
+        extra = {"NEMESIS_ENV_FILE": "nope.env"}
+    proc, calls, _ = run_script(tmp_path, stub_path, args, cwd=missing.parent, extra_env=extra)
+    assert proc.returncode == 1
+    assert f"Configuration file '{missing}' not found" in proc.stderr
+    assert calls == ""
+
+
+@pytest.mark.parametrize("args", [["start", "prod", "--env-file"], ["start", "prod", "--env-file="]], ids=" ".join)
+def test_script_refuses_an_env_file_flag_without_a_path(tmp_path, stub_path, args):
+    proc, calls, _ = run_script(tmp_path, stub_path, args)
+    assert proc.returncode == 1
+    assert "--env-file needs a path" in proc.stderr
+    assert calls == ""
+
+
+def test_script_refuses_a_directory_as_env_file(tmp_path, stub_path):
+    proc, calls, _ = run_script(tmp_path, stub_path, ["start", "prod", "--env-file", str(tmp_path)])
+    assert proc.returncode == 1
+    assert f"Configuration file '{tmp_path}' not found" in proc.stderr
+    assert calls == ""

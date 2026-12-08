@@ -167,7 +167,8 @@ def test_bash_fills_placeholders_the_same_way(tmp_path):
     env.write_text(ENV_WITH_PLACEHOLDERS)
     out = bash('fill_random_placeholders "$1"', str(env))
     _check_filled(env.read_text())
-    assert out.splitlines() == [f"Generated a random {n} in .env." for n in ("SECRET", "INDENTED", "SALT", "TWO")]
+    # The script names the file it wrote (--env-file may point elsewhere)
+    assert out.splitlines() == [f"Generated a random {n} in {env}." for n in ("SECRET", "INDENTED", "SALT", "TWO")]
     assert env.stat().st_mode & 0o777 == 0o600
 
 

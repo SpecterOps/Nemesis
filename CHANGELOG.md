@@ -140,6 +140,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `start dev` rebuilds a service when its dependencies or Dockerfile change; alerting reloads code in dev
 - Dev images keep their dependency layers across code edits; the venv lives at `/venv`
 - Opt-in smoke test suite (`tests/smoke`)
+- `tools/nemesis-ctl.sh` reads its settings from `--env-file PATH` or `NEMESIS_ENV_FILE` instead of `.env`
 
 ## [2.2.3]
 
