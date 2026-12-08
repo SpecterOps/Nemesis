@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import { initialFileTab } from './initialFileTab.js';
 
 test('a download-only decompiled .zip cannot select a tab that does not exist', () => {

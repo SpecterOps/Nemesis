@@ -1,6 +1,6 @@
 [project]
 name = "nemesis_dpapi"
-version = "0.1.0"
+version = "2.2.3"
 description = ""
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
@@ -15,7 +15,6 @@ dependencies = [
     "pyasn1>=0.6.3",
     "pycryptodome>=3.23.0,<4.0.0",
     "pydantic>=2.0.0,<3.0.0",
-    "pytest>=9.2.0",
 ]
 
 [dependency-groups]
@@ -65,6 +64,10 @@ python-platform = "linux"
 
 [tool.ty.src]
 include = ["nemesis_dpapi"]
+
+[tool.ty.terminal]
+# Warnings fail the check too: the pre-push hook and tools/lint.sh block on them
+error-on-warning = true
 
 [tool.uv]
 constraint-dependencies = ["pyasn1>=0.6.3"]

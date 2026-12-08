@@ -6,13 +6,13 @@
 # - Nemesis itself (the UI, /api, and the GraphQL endpoint under /hasura) has no login here: users sign in to
 #   Nemesis (docs/authentication.md), and web-api and Hasura refuse every request without a valid session or API
 #   token.
-# - The operations tools (Hasura's console and admin APIs, RabbitMQ, Jupyter, Grafana, Prometheus, Jaeger, LiteLLM,
-#   Phoenix) know nothing of Nemesis users and see every project's data. They keep the `auth` middleware: HTTP basic
-#   auth with the infrastructure login (auth.yml).
+# - The operations tools (RabbitMQ, Grafana, LiteLLM, Phoenix; Hasura's console and admin APIs in development) know
+#   nothing of Nemesis users and see every project's data. They have the `operations-auth` middleware (auth.yml):
+#   web-api lets through only users with `system:Operate`.
 #
-# Routes for services in a profile that isn't running (jupyter, monitoring, llm) answer 502 Bad Gateway, behind
-# the infrastructure login. Middlewares are in auth.yml, rabbitmq.yml and cross-site.yml; the RabbitMQ UI routers
-# are in rabbitmq.yml (they derive a value from RABBITMQ_PASSWORD).
+# Prometheus and Tempo have no route: Grafana shows their data. Routes for services in a profile that isn't running
+# (monitoring, llm) answer 502 Bad Gateway, after the sign-in. Middlewares are in auth.yml, rabbitmq.yml and
+# cross-site.yml; the RabbitMQ UI router is in rabbitmq.yml (the sign-in, then RabbitMQ's own login).
 http:
   routers:
     frontend:
@@ -32,56 +32,46 @@ http:
       tls: {}
       middlewares: [hasura-stripprefix]
       service: hasura
-    # Everything else Hasura serves (the console, the metadata and schema APIs) is for operators: the
-    # infrastructure login here, then Hasura's admin secret. (The longer rule above wins for the endpoint.)
+    {{- if eq (env "HASURA_CONSOLE") "true" }}
+    # Development only (HASURA_CONSOLE, set by compose.override.yaml): everything else Hasura serves (the console,
+    # the metadata and schema APIs), behind the operations sign-in, then Hasura's admin secret. Production has no
+    # route to them: nobody but the services holds the admin secret. (The longer rule above wins for the endpoint.)
     hasura-admin:
       rule: PathPrefix(`/hasura`)
       entryPoints: [websecure]
       tls: {}
-      middlewares: [auth, hasura-stripprefix]
+      middlewares: [operations-auth, hasura-stripprefix]
       service: hasura
+    {{- end }}
     # The RabbitMQ UI routers are in rabbitmq.yml
-    # --profile jupyter
-    jupyter:
-      rule: PathPrefix(`/jupyter`)
-      entryPoints: [websecure]
-      tls: {}
-      middlewares: [auth]
-      service: jupyter
     # --profile monitoring
-    jaeger:
-      rule: PathPrefix(`/jaeger`)
-      entryPoints: [websecure]
-      tls: {}
-      middlewares: [auth]
-      service: jaeger
     grafana:
       rule: PathPrefix(`/grafana`)
       entryPoints: [websecure]
       tls: {}
-      middlewares: [auth]
+      middlewares: [operations-auth, grafana-no-login]
       service: grafana
-    prometheus:
-      rule: PathPrefix(`/prometheus`)
-      entryPoints: [websecure]
-      tls: {}
-      middlewares: [auth]
-      service: prometheus
     # --profile llm
     litellm:
       rule: PathPrefix(`/llm`)
       entryPoints: [websecure]
       tls: {}
-      middlewares: [auth]
+      middlewares: [operations-auth]
       service: litellm
     phoenix:
       rule: PathPrefix(`/phoenix`)
       entryPoints: [websecure]
       tls: {}
-      middlewares: [auth, phoenix-stripprefix]
+      middlewares: [operations-auth, phoenix-stripprefix]
       service: phoenix
 
   middlewares:
+    # Grafana has no accounts, but its top bar still links anonymous users to /grafana/login, an empty page: send
+    # them back to Grafana's home instead
+    grafana-no-login:
+      redirectRegex:
+        regex: "^(https?://[^/]+)/grafana/login(\\?.*)?$"
+        replacement: "${1}/grafana/"
     hasura-stripprefix:
       stripPrefix:
         prefixes: [/hasura]
@@ -102,18 +92,9 @@ http:
     rabbitmq-ui:
       loadBalancer:
         servers: [{url: "http://rabbitmq:15672"}]
-    jupyter:
-      loadBalancer:
-        servers: [{url: "http://jupyter:8888"}]
-    jaeger:
-      loadBalancer:
-        servers: [{url: "http://jaeger:16686"}]
     grafana:
       loadBalancer:
         servers: [{url: "http://grafana:3000"}]
-    prometheus:
-      loadBalancer:
-        servers: [{url: "http://prometheus:9090"}]
     litellm:
       loadBalancer:
         servers: [{url: "http://litellm:4000"}]

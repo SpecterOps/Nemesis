@@ -6,6 +6,15 @@ import { useFileNavigation } from './navigation';
 
 // Sortable header component
 
+/**
+ * Latest triage entry of a finding (finding_triage_histories[0])
+ * @typedef {{ value: string, automated: boolean, explanation: string | null, confidence: number | null }} FindingTriage
+ */
+
+/**
+ * @param {{ isTriageMode: boolean, sortColumn: string, sortDirection: string,
+ *   onSort: (column: string, direction: string) => void }} props
+ */
 export const TableHeaders = ({ isTriageMode, sortColumn, sortDirection, onSort }) => (
     <div className="min-w-full">
         <div className="flex bg-gray-50 dark:bg-gray-800 border-b dark:border-gray-700">
@@ -83,7 +92,7 @@ export const TableHeaders = ({ isTriageMode, sortColumn, sortDirection, onSort }
  * @param {{
  *   finding: any, index: number, height: number, isTriageMode: boolean, isSelected: boolean,
  *   isChecked: boolean, onRowClick: (finding: any, index: number, e?: React.MouseEvent) => void,
- *   onTriage: (...args: any[]) => any,
+ *   onTriage: (findingId: number, value: string) => void,
  * }} props
  */
 const FindingRow = ({
@@ -99,7 +108,7 @@ const FindingRow = ({
     const navigateToFile = useFileNavigation();
     const latestTriage = finding.finding_triage_histories?.[0];
 
-    const renderSeverityBadge = (severity) => {
+    const renderSeverityBadge = (/** @type {number} */ severity) => {
         let classes = 'px-2.5 py-0.5 rounded-full text-xs font-medium ';
         if (severity >= 9) {
             classes += 'bg-purple-100 text-purple-800 dark:bg-purple-900/20 dark:text-purple-400';
@@ -115,7 +124,7 @@ const FindingRow = ({
         return <span className={classes}>{severity}</span>;
     };
 
-    const handleFileNavigation = (e) => {
+    const handleFileNavigation = (/** @type {React.MouseEvent} */ e) => {
         e.stopPropagation();
         navigateToFile(finding);
     };
@@ -147,7 +156,7 @@ const FindingRow = ({
                     alignOffset={-35}
                     avoidCollisions={true}
                     maxWidth="full"
-                    onClick={(e) => e.stopPropagation()}
+                    onClick={(/** @type {React.MouseEvent} */ e) => e.stopPropagation()}
                 >
                     <div className="overflow-hidden text-ellipsis whitespace-nowrap">
                         {finding.finding_name}
@@ -163,7 +172,7 @@ const FindingRow = ({
                     alignOffset={-35}
                     avoidCollisions={true}
                     maxWidth="full"
-                    onClick={(e) => e.stopPropagation()}
+                    onClick={(/** @type {React.MouseEvent} */ e) => e.stopPropagation()}
                 >
                     <div className="overflow-hidden text-ellipsis whitespace-nowrap">
                         {finding.category}
@@ -179,7 +188,7 @@ const FindingRow = ({
                     alignOffset={-35}
                     avoidCollisions={true}
                     maxWidth="full"
-                    onClick={(e) => e.stopPropagation()}
+                    onClick={(/** @type {React.MouseEvent} */ e) => e.stopPropagation()}
                 >
                     <div className="overflow-hidden text-ellipsis whitespace-nowrap">
                         {finding.origin_name}
@@ -195,7 +204,7 @@ const FindingRow = ({
                     alignOffset={-35}
                     avoidCollisions={true}
                     maxWidth="full"
-                    onClick={(e) => e.stopPropagation()}
+                    onClick={(/** @type {React.MouseEvent} */ e) => e.stopPropagation()}
                 >
                     <button
                         className="text-blue-600 dark:text-blue-400 hover:underline text-left block max-w-full"
@@ -219,6 +228,10 @@ const FindingRow = ({
 };
 export const TableRow = React.memo(FindingRow);
 
+/**
+ * @param {{ finding: { finding_id: number }, latestTriage: FindingTriage | undefined,
+ *   onTriage: (findingId: number, value: string) => void }} props
+ */
 const TriageActions = ({ finding, latestTriage, onTriage }) => (
     <div className="flex items-center justify-center w-full">
         <div className="grid grid-cols-4 gap-1">

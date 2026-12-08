@@ -44,13 +44,16 @@ Upload files or directories to Nemesis for processing.
 - `-r, --recursive`: Process subdirectories recursively
 - `-w, --workers`: Number of concurrent upload threads (default: 10)
 - `-j, --project`: Project to submit to (required): it must exist in Nemesis and the token must reach it
-- `-t, --token`: Nemesis API token (required; read from `NEMESIS_API_TOKEN`)
+- `-t, --token`: Nemesis API token (read from `NEMESIS_API_TOKEN`; default: the sign-in `nemesis login` kept for `--host`)
+- `-f, --file`: Submit one file instead of PATHS (works with `--container`)
 - `--agent-id`: Agent identifier for tracking uploads
 
 ### monitor
 Monitor a directory for new files and automatically submit them to Nemesis.
 
 **Key options:**
+- `-j, --project`: Project to submit to (required), checked once before monitoring starts
+- `-s, --source`: Where the files come from (e.g. `host://WS01`)
 - `--only-monitor`: Skip existing files, only watch for new ones
 - `-w, --workers`: Number of threads for initial submission
 
@@ -82,7 +85,7 @@ the containers are started. With `--wait` (or `wait = true` in `nemesis.toml`) i
 it changes. A service counts as ready when it is healthy, running without a healthcheck, or a one-shot
 init container that exited 0. It exits non-zero as soon as a service exits with an error, or after
 `--wait-timeout` seconds (default 600). This is not `docker compose up --wait`, which fails on the
-one-shot `scheduler-init` and `seaweedfs-init` containers even when they succeed.
+one-shot init containers (such as `scheduler-init`) even when they succeed.
 
 The checkout or deployment is `--project-dir` (or `$NEMESIS_PROJECT_DIR`), else the first found of: the current
 directory or a parent, the checkout the CLI is installed from (an editable install), and the default deployment
@@ -99,7 +102,7 @@ nemesis init                                   # ~/.local/share/nemesis (mode 07
 nemesis init --project-dir /opt/nemesis        # or anywhere else (also $NEMESIS_PROJECT_DIR)
 nemesis start prod --monitoring --llm          # the secrets (.env) and TLS certificate are generated on first start
 nemesis config show --secrets                  # the settings, and the generated password of the first administrator
-                                               # (NEMESIS_USER / NEMESIS_PASSWORD: sign in with it, then add users and projects under Access)
+                                               # (NEMESIS_USER / NEMESIS_PASSWORD: sign in with it, then add users and projects under Settings > Accounts and Settings > Projects)
 ```
 
 In a deployment:
@@ -198,9 +201,6 @@ The connectors read their YAML file (`-c`) the same way: `NEMESIS_MYTHIC__`, `NE
 `NEMESIS_MYTHIC__DB__PATH=/state`, `NEMESIS_OUTFLANK__NEMESIS__EXPIRATION_DAYS=30`; lists and tables as JSON), and
 `--ignore-cert-errors` overrides both. Connector state defaults to `$XDG_STATE_HOME/nemesis/connectors`
 (`~/.local/state/...`).
-
-[Settings in Three Places](https://specterops.github.io/Nemesis/configuration/) maps each `nemesis.toml` key and service setting to its
-`.env` (and environment variable) name and Helm value.
 
 ### Connector startup checks
 
@@ -372,6 +372,9 @@ Create one in the web interface under **Settings > API tokens**; for an unattend
 under **Settings > Accounts**, assign it to the project and create a token for it that is limited to that project.
 
 - `submit` and `monitor` take it with `-t/--token` or from `NEMESIS_API_TOKEN`.
+- Or sign in through the browser instead: `nemesis login -h HOST` keeps an access token and a refresh token for that
+  host, renewed as they run out, which `submit` and `monitor` use when no token is given. `nemesis logout -h HOST`
+  ends it. See [the CLI docs](../../docs/cli.md#authentication).
 - Connectors take it from `nemesis.credential.token` in their YAML file (or `NEMESIS_<CONNECTOR>__NEMESIS__CREDENTIAL__TOKEN`).
 
 A token acts as its owner: uploads are accepted only for projects that exist and that the owner (and the token) can reach.

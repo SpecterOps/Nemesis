@@ -100,7 +100,8 @@ amqp://{{ include "nemesis.urlEncode" .Values.credentials.rabbitmq.user }}:{{ in
 {{/*
 Common Dapr annotations for a service
 Usage: {{ include "nemesis.daprAnnotations" (dict "appId" "web-api" "appPort" "8000" "config" "dapr-config" "maxRequestSize" "1Gi") }}
-Pass "mountSecrets" false to keep the Dapr secrets file out of the sidecar.
+Pass "mountSecrets" false to keep the Dapr secrets file out of the sidecar, and "appTokenSecret" the Secret whose
+token the sidecar presents to its app (only web-api checks one).
 */}}
 {{- define "nemesis.daprAnnotations" -}}
 dapr.io/enabled: "true"
@@ -116,9 +117,11 @@ dapr.io/log-level: {{ .logLevel | default "info" | quote }}
 # Every call to the sidecar's API needs the token (apps get it as DAPR_API_TOKEN, see nemesis.daprApiTokenEnv),
 # and the API listens on loopback only
 dapr.io/api-token-secret: "nemesis-dapr-api-token"
-# The sidecar presents the same token on the calls it makes to the app (pub/sub deliveries, invocations), so an
-# app can tell its sidecar from anything else that reaches its port
-dapr.io/app-token-secret: "nemesis-dapr-api-token"
+{{- if .appTokenSecret }}
+# The sidecar presents this token on the calls it makes to the app (pub/sub deliveries, invocations), so the app can
+# tell its sidecar from anything else that reaches its port. Its own Secret: the other apps hold the API token
+dapr.io/app-token-secret: {{ .appTokenSecret | quote }}
+{{- end }}
 dapr.io/sidecar-listen-addresses: "[::1],127.0.0.1"
 # Secrets come from the local-file store; the built-in Kubernetes store would need an API token and RBAC
 dapr.io/disable-builtin-k8s-secret-store: "true"
@@ -159,19 +162,54 @@ Common environment variables for services that need DB access
 {{- end }}
 
 {{/*
-Common environment variables for services that need S3-compatible storage access
+The services with their own identity in the bundled SeaweedFS (files/seaweedfs-entrypoint.sh, which gives each only
+the actions it needs), as JSON
+*/}}
+{{- define "nemesis.s3Services" -}}
+{{- list "web-api" "file-enrichment" "document-conversion" "agents" "decompiler" "dotnet" "titus" "housekeeping" | toJson -}}
+{{- end }}
+
+{{/*
+nemesis-secrets' entries for each service's S3 keys, S3_ACCESS_KEY_<NAME> and S3_SECRET_KEY_<NAME>. The bundled
+SeaweedFS: the service's own identity, access key "<accessKey>-<service>" and secret key the SHA-256 (hex) of
+"<service>:<secretKey>" (the entrypoint derives the same), so no service holds the admin key or another service's.
+An external store: its own keys, the same for every service.
+*/}}
+{{- define "nemesis.s3ServiceKeys" -}}
+{{- $access := .Values.credentials.s3.accessKey -}}
+{{- $secret := include "nemesis.s3SecretKey" . -}}
+{{- range include "nemesis.s3Services" . | fromJsonArray }}
+{{- $suffix := . | upper | replace "-" "_" }}
+{{- if eq $.Values.storage.backend "seaweedfs" }}
+S3_ACCESS_KEY_{{ $suffix }}: {{ printf "%s-%s" $access . | quote }}
+S3_SECRET_KEY_{{ $suffix }}: {{ printf "%s:%s" . $secret | sha256sum | quote }}
+{{- else }}
+S3_ACCESS_KEY_{{ $suffix }}: {{ $access | quote }}
+S3_SECRET_KEY_{{ $suffix }}: {{ $secret | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+Environment variables for a service that uses the object store: its own S3 keys (the service's name in
+nemesis.s3Services). dict: context, service
 */}}
 {{- define "nemesis.s3Env" -}}
+{{- $suffix := .service | upper | replace "-" "_" -}}
+{{- if not (has .service (include "nemesis.s3Services" .context | fromJsonArray)) -}}
+{{- fail (printf "nemesis.s3Env: %q is not in nemesis.s3Services" .service) -}}
+{{- end -}}
+{{- with .context -}}
 - name: S3_ACCESS_KEY
   valueFrom:
     secretKeyRef:
       name: nemesis-secrets
-      key: S3_ACCESS_KEY
+      key: S3_ACCESS_KEY_{{ $suffix }}
 - name: S3_SECRET_KEY
   valueFrom:
     secretKeyRef:
       name: nemesis-secrets
-      key: S3_SECRET_KEY
+      key: S3_SECRET_KEY_{{ $suffix }}
 - name: STORAGE_BACKEND
   value: {{ .Values.storage.backend | quote }}
 - name: S3_ENDPOINT
@@ -187,6 +225,7 @@ Common environment variables for services that need S3-compatible storage access
     secretKeyRef:
       name: nemesis-egress-proxy
       key: storage-url
+{{- end }}
 {{- end }}
 {{- end }}
 
@@ -269,7 +308,7 @@ Usage: {{ include "nemesis.waitForPostgres" . | nindent 8 }}
 */}}
 {{- define "nemesis.waitForPostgres" -}}
 - name: wait-for-postgres
-  image: busybox:1.38.0
+  image: busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
   command: ['sh', '-c', 'until nc -z postgres 5432; do echo "Waiting for PostgreSQL..."; sleep 2; done']
 {{- end }}
 
@@ -279,7 +318,7 @@ Usage: {{ include "nemesis.waitForRabbitmq" . | nindent 8 }}
 */}}
 {{- define "nemesis.waitForRabbitmq" -}}
 - name: wait-for-rabbitmq
-  image: busybox:1.38.0
+  image: busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
   command: ['sh', '-c', 'until nc -z rabbitmq 5672; do echo "Waiting for RabbitMQ..."; sleep 2; done']
 {{- end }}
 
@@ -289,7 +328,7 @@ Usage: {{ include "nemesis.waitForPgbouncer" . | nindent 8 }}
 */}}
 {{- define "nemesis.waitForPgbouncer" -}}
 - name: wait-for-pgbouncer
-  image: busybox:1.38.0
+  image: busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
   command: ['sh', '-c', 'until nc -z pgbouncer 5432; do echo "Waiting for PgBouncer..."; sleep 2; done']
 {{- end }}
 
@@ -431,35 +470,6 @@ Every Dapr app except gotenberg, which renders attacker-influenced HTML and must
 
 
 {{/*
-Value of the cookie that admits the RabbitMQ UI's two pre-login calls (/api/version, /api/auth) and, together with
-the RabbitMQ account, the UI after its login. Derived from the Nemesis login and the RabbitMQ password, so it can't
-be computed from the RabbitMQ password alone (like infra/traefik/config/rabbitmq.yml for Docker Compose).
-*/}}
-{{- define "nemesis.rabbitmqUiGate" -}}
-{{ sha256sum (printf "nemesis-rabbitmq-ui:%s:%s" (include "nemesis.basicAuthUsers" .) (include "nemesis.rabbitmqPassword" .)) }}
-{{- end }}
-
-
-{{/*
-The Nemesis login (comma-separated user:hash entries): credentials.basicAuthUsers, else the users already in
-nemesis-basic-auth-secret (an upgrade keeps the installed login). There is no default login: fail otherwise.
-*/}}
-{{- define "nemesis.basicAuthUsers" -}}
-{{- $users := .Values.credentials.basicAuthUsers | default "" | trim -}}
-{{- if eq $users "" -}}
-{{- $existing := lookup "v1" "Secret" (include "nemesis.namespace" .) "nemesis-basic-auth-secret" -}}
-{{- if and $existing $existing.data (hasKey $existing.data "users") -}}
-{{- $users = index $existing.data "users" | b64dec | trim | splitList "\n" | join "," -}}
-{{- end -}}
-{{- end -}}
-{{- if eq $users "" -}}
-{{- fail "credentials.basicAuthUsers is required (the Nemesis login, user:apr1-hash; there is no default). k8s/scripts/deploy.sh generates one on first install, or set it to: printf 'n:%s' \"$(openssl passwd -apr1 'your-password')\"" -}}
-{{- end -}}
-{{- $users -}}
-{{- end }}
-
-
-{{/*
 A generated credential. dict: context, name (the key in the "secret" Secret, default nemesis-secrets), value (the
 value from values.yaml), length (default 48), publicDefaults (refused values).
 A set value is used as-is (a public default fails the render); otherwise the value already stored in the Secret is
@@ -503,6 +513,11 @@ every template gets the same value.
 {{- include "nemesis.generatedSecret" (dict "context" . "name" "RABBITMQ_PASSWORD" "value" .Values.credentials.rabbitmq.password "path" "credentials.rabbitmq.password" "publicDefaults" (list "Qwerty12345")) -}}
 {{- end }}
 
+{{/* Key RabbitMQ encrypts its management UI's login token with (credentials.rabbitmq.uiTokenKey; generated when empty) */}}
+{{- define "nemesis.rabbitmqUiTokenKey" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "name" "RABBITMQ_UI_TOKEN_KEY" "value" .Values.credentials.rabbitmq.uiTokenKey "path" "credentials.rabbitmq.uiTokenKey") -}}
+{{- end }}
+
 {{/* SeaweedFS (S3) secret key (credentials.s3.secretKey; generated when empty) */}}
 {{- define "nemesis.s3SecretKey" -}}
 {{- include "nemesis.generatedSecret" (dict "context" . "name" "S3_SECRET_KEY" "value" .Values.credentials.s3.secretKey "path" "credentials.s3.secretKey" "publicDefaults" (list "Qwerty12345")) -}}
@@ -538,6 +553,11 @@ every template gets the same value.
 {{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-dapr-api-token" "name" "token" "value" .Values.credentials.daprApiToken "path" "credentials.daprApiToken") -}}
 {{- end }}
 
+{{/* Token web-api's sidecar presents to web-api (credentials.daprAppApiToken), in the nemesis-dapr-app-token Secret */}}
+{{- define "nemesis.daprAppApiToken" -}}
+{{- include "nemesis.generatedSecret" (dict "context" . "secret" "nemesis-dapr-app-token" "name" "token" "value" .Values.credentials.daprAppApiToken "path" "credentials.daprAppApiToken") -}}
+{{- end }}
+
 {{/*
 DAPR_API_TOKEN for an app container: the Dapr SDKs send it to the sidecar, which refuses calls without it
 (dapr.io/api-token-secret in nemesis.daprAnnotations). Usage: under a container's env
@@ -570,14 +590,74 @@ secrets:
       defaultAccess: deny
 {{- end }}
 
-{{/* Secrets the shared libraries read through Dapr: Postgres (common.db) and S3 (common.storage) */}}
-{{- define "nemesis.daprDbAndStorageSecrets" -}}
-{{- list "POSTGRES_USER" "POSTGRES_PASSWORD" "POSTGRES_HOST" "POSTGRES_PORT" "POSTGRES_DB" "POSTGRES_PARAMETERS" "S3_ACCESS_KEY" "S3_SECRET_KEY" | toJson -}}
+{{/*
+Dapr service invocation: callee -> the apps that may call it, as JSON (grep /v1.0/invoke/ in projects/), by component
+name (the pods' name label). Each callee's Configuration denies every other caller (nemesis.daprAccessControl, by
+their app IDs: nemesis.daprAppIds), and its sidecar's NetworkPolicy admits only these on the internal gRPC port.
+Compose's infra/dapr/configuration/ files list the same.
+*/}}
+{{- define "nemesis.daprInvokeCallers" -}}
+{{- dict
+  "web-api" (list)
+  "file-enrichment" (list "web-api")
+  "document-conversion" (list)
+  "titus-scanner" (list)
+  "dotnet-service" (list)
+  "decompiler-service" (list "web-api")
+  "alerting" (list "web-api")
+  "housekeeping" (list "web-api")
+  "gotenberg" (list "web-api" "file-enrichment" "document-conversion" "agents")
+  "agents" (list "web-api" "alerting") | toJson -}}
+{{- end }}
+
+{{/* Each Dapr app's component name -> its Dapr app ID (the values' dapr.appId; gotenberg's is fixed), as JSON */}}
+{{- define "nemesis.daprAppIds" -}}
+{{- dict
+  "web-api" .Values.webApi.dapr.appId
+  "file-enrichment" .Values.fileEnrichment.dapr.appId
+  "document-conversion" .Values.documentConversion.dapr.appId
+  "titus-scanner" .Values.titusScanner.dapr.appId
+  "dotnet-service" .Values.dotnetService.dapr.appId
+  "decompiler-service" .Values.decompilerService.dapr.appId
+  "alerting" .Values.alerting.dapr.appId
+  "housekeeping" .Values.housekeeping.dapr.appId
+  "gotenberg" "gotenberg"
+  "agents" .Values.llm.agents.dapr.appId | toJson -}}
+{{- end }}
+
+{{/*
+A Dapr Configuration's access control: service invocation of the app is refused unless the caller's certificate
+(Sentry, mTLS) names the app ID of one in nemesis.daprInvokeCallers. Workflow and actor calls are not affected. A
+Configuration shared by several apps (dapr-config: titus-scanner, dotnet-service) takes the callers of all of them.
+Usage: under a Configuration's spec, {{- include "nemesis.daprAccessControl" (dict "context" . "apps" (list "web-api")) | nindent 2 }}
+*/}}
+{{- define "nemesis.daprAccessControl" -}}
+{{- $callers := include "nemesis.daprInvokeCallers" .context | fromJson -}}
+{{- $appIds := include "nemesis.daprAppIds" .context | fromJson -}}
+{{- $allowed := list -}}
+{{- range .apps }}{{ range (index $callers .) }}{{ $allowed = append $allowed (index $appIds .) }}{{ end }}{{ end -}}
+accessControl:
+  defaultAction: deny
+  trustDomain: public
+  {{- with $allowed | uniq | sortAlpha }}
+  policies:
+    {{- range . }}
+    - appId: {{ . }}
+      defaultAction: allow
+      trustDomain: public
+      namespace: {{ include "nemesis.namespace" $.context }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+
+{{/* Secrets the shared libraries read through Dapr: Postgres (common.db). The S3 keys are in each app's environment */}}
+{{- define "nemesis.daprDbSecrets" -}}
+{{- list "POSTGRES_USER" "POSTGRES_PASSWORD" "POSTGRES_HOST" "POSTGRES_PORT" "POSTGRES_DB" "POSTGRES_PARAMETERS" | toJson -}}
 {{- end }}
 
 {{/*
 Password of an egress proxy role (credentials.egressProxy.<role>Password; generated when empty), in the
-nemesis-egress-proxy Secret. dict: context, role (llm, alerting, titus, jupyter, symbols, sso,
+nemesis-egress-proxy Secret. dict: context, role (llm, alerting, titus, symbols, sso,
 connectors)
 */}}
 {{- define "nemesis.egressProxyPassword" -}}
@@ -597,7 +677,7 @@ Hosts never sent through the egress proxy: loopback (each app's Dapr sidecar, gR
 every Nemesis service
 */}}
 {{- define "nemesis.noProxy" -}}
-{{- $names := list "localhost" "127.0.0.1" "::1" ".svc" ".cluster.local" "egress-proxy" "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" "gotenberg" "frontend" "jupyter" "agents" "litellm" "phoenix" "hasura" "postgres" "pgbouncer" "rabbitmq" "seaweedfs" "otel-collector" "jaeger" "loki" "alloy" "grafana" "prometheus" "node-exporter" "postgres-exporter" -}}
+{{- $names := list "localhost" "127.0.0.1" "::1" ".svc" ".cluster.local" "egress-proxy" "web-api" "file-enrichment" "document-conversion" "titus-scanner" "dotnet-service" "decompiler-service" "alerting" "housekeeping" "gotenberg" "frontend" "agents" "litellm" "phoenix" "hasura" "postgres" "pgbouncer" "rabbitmq" "seaweedfs" "otel-collector" "tempo" "loki" "alloy" "grafana" "prometheus" "postgres-exporter" -}}
 {{- join "," $names -}}
 {{- end }}
 

@@ -1,4 +1,5 @@
-import { apiFetch, downloadFile, openTextInNewTab } from '@/utils/api';
+import { useFeatures } from '@/hooks/useFeatures';
+import { apiFetch, apiJson, downloadFile, httpError, openTextInNewTab } from '@/utils/api';
 import { getHasuraWsClient } from '@/utils/hasura';
 import MarkdownRenderer from '@/components/shared/MarkdownRenderer';
 import {
@@ -13,6 +14,9 @@ import { useUser } from '@/contexts/UserContext';
 import { cachedFetch } from '@/utils/fileCache';
 import { Archive, ArrowLeft, Database, Download, Eye, File, FileText, Image } from 'lucide-react';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
+import ErrorNotice from '@/components/shared/ErrorNotice';
+import { reportFailure } from '@/utils/failure';
+import { useDismissed } from '@/hooks/useDismissed';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { BlobFrame } from './blobUrl';
@@ -32,6 +36,8 @@ import SQLiteViewer from './SQLiteViewer';
 import ZipFileViewer from './ZipFileViewer';
 import { createEnrichmentTabs, enrichmentIdFromTab } from './enrichmentTabs';
 import { initialFileTab } from './initialFileTab';
+import { NO_RUNS, agentButtonLabel, agentRunStatus, offersAgentRun, startAgentRun } from './agentRuns';
+import { transformDisplayType } from './transformDisplay';
 import { EncodingSelect } from './StatusBar';
 import { searchReturnPath } from '@/utils/searchState';
 import { keyboardFocusedElement } from '@/utils/inputModality';
@@ -56,12 +62,46 @@ const DERIVED_TRANSFORMS_SELECTION = `
   }
 `;
 
-// Signature of the subscription payload, used to skip refetches when nothing relevant changed
+/**
+ * A transform row (its metadata is free-form JSON written by the producing module).
+ * @typedef {{display_type_in_dashboard?: string, display_title?: string, file_name?: string,
+ *   offer_as_download?: boolean, default_display?: boolean, [key: string]: any}} TransformMetadata
+ * @typedef {{transform_object_id: string, type: string, metadata: TransformMetadata}} Transform
+ */
+
+/**
+ * The files_enriched row the viewer loads (with the derived files' transforms merged into `transforms`). Only the
+ * fields read here are listed.
+ * @typedef {{object_id: string, source: string, project: string, path: string, file_name: string, size: number,
+ *   magic_type: string | null, mime_type: string | null, is_plaintext: boolean, is_container: boolean,
+ *   updated_at: string, transforms: Transform[],
+ *   enrichments: Array<{enrichment_id: number, module_name: string, created_at?: string}>,
+ *   findingsByObjectId_aggregate?: {aggregate?: {count: number} | null} | null,
+ *   [key: string]: any}} FileRecord
+ */
+
+/**
+ * A displayable transform's tab: its content (null until fetched) and how to show it.
+ * @typedef {{content: ArrayBuffer | null, type: string | undefined, fileName: string | undefined,
+ *   error?: import('@/utils/failure').Failure}} TransformTab
+ */
+
+/**
+ * An enrichment's result_data, loaded on demand.
+ * @typedef {{loading: true} | {json: string} | {error: import('@/utils/failure').Failure}} EnrichmentResult
+ */
+
+/**
+ * Signature of the subscription payload, used to skip refetches when nothing relevant changed.
+ * @param {string} updatedAt
+ * @param {Transform[] | null | undefined} transforms
+ */
 const transformsSignature = (updatedAt, transforms) =>
   `${updatedAt}|${(transforms || []).map(t => `${t.transform_object_id}:${t.type}`).sort().join(',')}`;
 
 const recordedViews = new Map();
 
+/** @param {ArrayBuffer} data @param {number} [maxSize] */
 const createHexView = (data, maxSize = MAX_VIEW_SIZE) => {
   const bytes = new Uint8Array(data.slice(0, maxSize));
   const hexRows = [];
@@ -81,6 +121,7 @@ const createHexView = (data, maxSize = MAX_VIEW_SIZE) => {
   return hexRows.join('\n');
 };
 
+/** @param {string | null | undefined} fileName @param {string | null | undefined} mimeType */
 const isZipFile = (fileName, mimeType) => {
   if (!fileName && !mimeType) return false;
 
@@ -92,11 +133,12 @@ const isZipFile = (fileName, mimeType) => {
     'application/vnd.android.package-archive'
   ];
 
-  const fileExt = fileName ? '.' + fileName.split('.').pop().toLowerCase() : '';
+  const fileExt = fileName ? '.' + (fileName.split('.').pop() ?? '').toLowerCase() : '';
 
-  return zipMimeTypes.includes(mimeType) || zipExtensions.includes(fileExt);
+  return zipMimeTypes.includes(mimeType ?? '') || zipExtensions.includes(fileExt);
 };
 
+/** @param {string | null | undefined} fileName @param {string | null | undefined} mimeType */
 const isSqliteFile = (fileName, mimeType) => {
   if (!fileName && !mimeType) return false;
 
@@ -108,13 +150,14 @@ const isSqliteFile = (fileName, mimeType) => {
     'application/sqlite3'
   ];
 
-  const fileExt = fileName ? '.' + fileName.split('.').pop().toLowerCase() : '';
+  const fileExt = fileName ? '.' + (fileName.split('.').pop() ?? '').toLowerCase() : '';
 
-  return sqliteMimeTypes.includes(mimeType) ||
+  return sqliteMimeTypes.includes(mimeType ?? '') ||
     sqliteExtensions.includes(fileExt) ||
     fileName === 'database';
 };
 
+/** @param {string | null | undefined} fileName @param {string | null} content */
 const isSCCMLogFile = (fileName, content) => {
   if (!content) return false;
   // Only look at the first line (content can be a 10MB preview; avoid splitting all of it)
@@ -123,9 +166,14 @@ const isSCCMLogFile = (fileName, content) => {
   return firstLine.includes('<![LOG[') && firstLine.includes(']LOG]!>');
 };
 
+/**
+ * The text encoding a UTF-8 or UTF-16 byte-order mark names, else UTF-8: always one TextDecoder supports.
+ * (A UTF-8 validity scan used to follow, but it read `buffer.length`, which an ArrayBuffer doesn't have, so it never
+ * ran; it also rejected 4-byte sequences, so it would have decoded emoji as ISO-8859-1.)
+ * @param {ArrayBuffer} buffer
+ * @returns {string}
+ */
 const detectEncodingFromBOM = (buffer) => {
-  if (!buffer || buffer.length < 2) return null;
-
   const bytes = new Uint8Array(buffer.slice(0, 4));
 
   // UTF-8 BOM: EF BB BF
@@ -143,62 +191,19 @@ const detectEncodingFromBOM = (buffer) => {
     return 'utf-16le';
   }
 
-  // UTF-32 BE BOM: 00 00 FE FF
-  if (bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0xFE && bytes[3] === 0xFF) {
-    return 'utf-32be';
-  }
-
-  // UTF-32 LE BOM: FF FE 00 00
-  if (bytes[0] === 0xFF && bytes[1] === 0xFE && bytes[2] === 0x00 && bytes[3] === 0x00) {
-    return 'utf-32le';
-  }
-
-  // No BOM found - try to detect based on content pattern
-  // Check for common UTF-8 patterns
-  let isLikelyUTF8 = true;
-  for (let i = 0; i < Math.min(buffer.length, 1024); i++) {
-    const byte = bytes[i];
-    // Check for invalid UTF-8 sequences
-    if (byte > 0x7F) { // non-ASCII
-      if (byte >= 0xC0 && byte <= 0xDF) { // 2-byte sequence
-        if (i + 1 >= buffer.length || (bytes[i + 1] & 0xC0) !== 0x80) {
-          isLikelyUTF8 = false;
-          break;
-        }
-        i += 1;
-      } else if (byte >= 0xE0 && byte <= 0xEF) { // 3-byte sequence
-        if (i + 2 >= buffer.length ||
-          (bytes[i + 1] & 0xC0) !== 0x80 ||
-          (bytes[i + 2] & 0xC0) !== 0x80) {
-          isLikelyUTF8 = false;
-          break;
-        }
-        i += 2;
-      } else {
-        isLikelyUTF8 = false;
-        break;
-      }
-    }
-  }
-
-  return isLikelyUTF8 ? 'utf-8' : 'iso-8859-1';
+  // No UTF-32: browsers' TextDecoder has no UTF-32 decoder (new TextDecoder('utf-32be') throws), so such a file
+  // decodes as UTF-8 (or, with an FF FE 00 00 mark, UTF-16 LE above) and shows its NUL bytes rather than failing.
+  return 'utf-8';
 };
 
-
-// Helper to determine if a transform should be shown as a tab
 // Height of every tab's content area (see the TabsContent below)
 const VIEWER_FRAME = 'h-[75vh] min-h-[480px] overflow-auto';
 
-const isDisplayableTransform = (transform) => {
-  return transform.metadata?.display_type_in_dashboard === 'monaco' ||
-    transform.metadata?.display_type_in_dashboard === 'pdf' ||
-    transform.metadata?.display_type_in_dashboard === 'markdown' ||
-    transform.metadata?.display_type_in_dashboard === 'image' ||
-    transform.metadata?.display_type_in_dashboard === 'csv' ||
-    transform.type === 'csv';
-};
+/** Whether a transform has a tab of its own. @param {Transform} transform */
+const isDisplayableTransform = (transform) => transformDisplayType(transform) !== null;
 
 // Helper to determine if a transform should be offered as a download
+/** @param {Transform} transform */
 const isDownloadableTransform = (transform) => {
   return transform.metadata?.offer_as_download === true;
 };
@@ -215,40 +220,64 @@ const displayableImageTypes = {
   ])
 };
 
+/** @param {string} fileName @param {string | null} mimeType */
 const isDisplayableImage = (fileName, mimeType) => {
-  const ext = fileName.split('.').pop()?.toLowerCase();
+  const ext = fileName.split('.').pop()?.toLowerCase() ?? '';
   return displayableImageTypes.extensions.has(ext) ||
-    displayableImageTypes.mimeTypes.has(mimeType);
+    displayableImageTypes.mimeTypes.has(mimeType ?? '');
 };
 
 const FileViewer = () => {
   // main File viewing functionality
-  const { objectId } = useParams();
+  // The route is /files/:objectId, so the parameter is always there
+  const objectId = /** @type {string} */ (useParams().objectId);
   const navigate = useNavigate();
   const location = useLocation();
-  const [fileData, setFileData] = useState(null);
-  const [pdfContent, setPdfContent] = useState(null);
-  const [textContent, setTextContent] = useState(null);
+  const [fileData, setFileData] = useState(/** @type {FileRecord | null} */ (null));
+  const [pdfContent, setPdfContent] = useState(/** @type {ArrayBuffer | null} */ (null));
+  const [textContent, setTextContent] = useState(/** @type {string | null} */ (null));
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const [currentLanguage, setCurrentLanguage] = useState('plaintext');
   const [isContentTruncated, setIsContentTruncated] = useState(false);
-  const fileContentRef = useRef(null);
-  const [transformData, setTransformData] = useState({});
+  const fileContentRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+  const [transformData, setTransformData] = useState(/** @type {Record<string, TransformTab>} */ ({}));
   const { username } = useUser();
   // Container extraction request: idle → running → started, or error (the button comes back to retry)
-  const [containerAnalysis, setContainerAnalysis] = useState(/** @type {{state: 'idle' | 'running' | 'started' | 'error', message?: string}} */ ({ state: 'idle' }));
+  const [containerAnalysis, setContainerAnalysis] = useState(/** @type {{state: 'idle' | 'running' | 'started' | 'error', failure?: import('@/utils/failure').Failure}} */ ({ state: 'idle' }));
   const containerAbortRef = useRef(/** @type {AbortController | null} */ (null));
   useEffect(() => () => containerAbortRef.current?.abort(), []);
-  const [summarizationStarted, setSummarizationStarted] = useState(false);
-  const [credentialAnalysisStarted, setCredentialAnalysisStarted] = useState(false);
-  const [dotnetAnalysisStarted, setDotnetAnalysisStarted] = useState(false);
-  const [translationStarted, setTranslationStarted] = useState(false);
+  // The LLM actions: a failed request offers its button again, to retry
+  const [agentRuns, setAgentRuns] = useState(NO_RUNS);
+  const { isDismissed, dismiss } = useDismissed();
+  // Re-read each minute, so a run left marked running (the AI service restarted mid-job) is offered again
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60 * 1000);
+    return () => clearInterval(timer);
+  }, []);
+  /** @param {import('./agentRuns').AgentName} agent */
+  const runOf = (agent) => agentRunStatus(agentRuns[agent], fileData?.transforms, agent, now, isDismissed);
+  // Dismissing a failure: the page's own refusal goes; one recorded on the file stays hidden for this session
+  /** @param {import('./agentRuns').AgentName} agent */
+  const dismissRun = (agent) => {
+    const run = runs[agent];
+    if (run.state === 'error') dismiss(run.runId);
+    setAgentRuns((current) => ({ ...current, [agent]: { state: 'idle' } }));
+  };
+  // Each action as the page shows it: this page's request, or the agents service's record of the job's run
+  const runs = {
+    text_summarizer: runOf('text_summarizer'),
+    llm_credential_analysis: runOf('llm_credential_analysis'),
+    dotnet_analysis: runOf('dotnet_analysis'),
+    translate: runOf('translate'),
+  };
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
   const [showSuccessDialog, setShowSuccessDialog] = useState(false);
   const [showTranslateDialog, setShowTranslateDialog] = useState(false);
   const [targetLanguage, setTargetLanguage] = useState('English');
-  const [isLiteLLMAvailable, setIsLiteLLMAvailable] = useState(false);
+  // The summarize, translate and analysis actions need the LLM services (--llm)
+  const [{ llm: isLiteLLMAvailable }] = useFeatures();
 
   // Determine where we came from
   const isFromSearch = location.state?.from === 'search';
@@ -268,96 +297,49 @@ const FileViewer = () => {
 
   const initialTabSet = useRef(false);
   const [tabInitialized, setTabInitialized] = useState(false);
-  const lastTransformsSignatureRef = useRef(null);
+  const lastTransformsSignatureRef = useRef(/** @type {string | null} */ (null));
 
 
-  // check if LiteLLM service is available
+  // Record that the user viewed this file, once it has loaded in the active project: a file of another project
+  // (FileInOtherProject offers to switch to it) can't be recorded there, Hasura refuses the insert
+  const loadedObjectId = fileData?.object_id;
   useEffect(() => {
-    const checkLiteLLMAvailability = async () => {
+    if (!username || !loadedObjectId || loadedObjectId !== objectId || recordedViews.has(objectId)) return;
+    recordedViews.set(objectId, true);
+    void (async () => {
       try {
-        const response = await apiFetch('/api/system/available-services');
-        if (response.ok) {
-          const data = await response.json();
-          setIsLiteLLMAvailable(data.services?.includes('/llm') || false);
-        }
-      } catch (error) {
-        console.error('Error checking LiteLLM availability:', error);
-      }
-    };
-
-    checkLiteLLMAvailability();
-  }, []);
-
-  // record that a user viewed this file
-  useEffect(() => {
-    const recordFileView = async (objectId) => {
-      // Check global map first
-      if (recordedViews.has(objectId)) {
-        return;
-      }
-
-      const mutation = {
-        query: `
-          mutation InsertFileView($object_id: uuid!) {
-            insert_files_view_history_one(object: {
-              object_id: $object_id,
-              automated: false
-            }) {
-              id
-              timestamp
-            }
-          }
-        `,
-        variables: {
-          object_id: objectId
-        }
-      };
-
-      try {
-        // Set the recorded flag before making the request
-        recordedViews.set(objectId, true);
-
         const response = await apiFetch('/hasura/v1/graphql', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(mutation)
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            query: `
+              mutation InsertFileView($object_id: uuid!) {
+                insert_files_view_history_one(object: { object_id: $object_id }) {
+                  id
+                }
+              }
+            `,
+            variables: { object_id: objectId },
+          }),
         });
-
-        if (!response.ok) throw new Error('Network response was not ok');
-
+        if (!response.ok) throw new Error(`Request failed (${response.status})`);
         const result = await response.json();
-        if (result.errors) {
-          const errorMessage = result.errors[0].message;
-
-          // Silently handle foreign key violations (file doesn't exist)
-          if (errorMessage.includes('foreign key constraint') && errorMessage.includes('fk_files_view_history_object_id')) {
-            return;
-          }
-
-          throw new Error(errorMessage);
-        }
-
-      } catch (err) {
-        // If there's an error, remove the flag so it can be retried
+        const failure = result.errors?.[0];
+        if (!failure) return;
         recordedViews.delete(objectId);
-
-        // Only log non-foreign-key errors
-        const errorMessage = err.message || '';
-        if (!errorMessage.includes('foreign key constraint')) {
-          console.error('Failed to record file view:', err);
-        }
+        // Not recordable here (the file is gone, or the role may not record views in this project): nothing to report
+        if (['permission-error', 'constraint-violation'].includes(failure.extensions?.code)) return;
+        console.error('Failed to record file view:', failure.message);
+      } catch (err) {
+        // Retried the next time the file is opened
+        recordedViews.delete(objectId);
+        console.error('Failed to record file view:', err);
       }
-    };
-
-    if (objectId && username) {
-      recordFileView(objectId);
-    }
-  }, [objectId, username]);
+    })();
+  }, [loadedObjectId, objectId, username]);
 
   useEffect(() => {
-    if (!objectId) return;
+    if (!objectId) return undefined;
     lastTransformsSignatureRef.current = null;
 
     const subscription = {
@@ -377,9 +359,10 @@ const FileViewer = () => {
       variables: { objectId }
     };
 
+    /** @type {(() => void) | undefined} */
     let unsubscribe;
 
-    (async () => {
+    try {
       unsubscribe = getHasuraWsClient().subscribe(
         subscription,
         {
@@ -398,7 +381,7 @@ const FileViewer = () => {
                 setFileData(prev => {
                   if (!prev) return prev;
                   const merged = mergeTransformMetadata(prev.transforms, updatedFile.transforms);
-                  return merged === prev.transforms ? prev : { ...prev, transforms: merged };
+                  return !merged || merged === prev.transforms ? prev : { ...prev, transforms: merged };
                 });
                 return;
               }
@@ -425,7 +408,9 @@ const FileViewer = () => {
 
                   if (response.ok) {
                     const result = await response.json();
+                    /** @type {Transform[]} */
                     const derivedTransforms = result.data?.derived_transforms || [];
+                    /** @type {Transform[]} */
                     const allTransforms = [...(updatedFile.transforms || []), ...derivedTransforms];
 
                     // Update fileData with merged transforms
@@ -446,7 +431,7 @@ const FileViewer = () => {
                           ...prev,
                           [transform.transform_object_id]: {
                             content: null,
-                            type: transform.metadata.display_type_in_dashboard,
+                            type: transformDisplayType(transform) ?? undefined,
                             fileName: transform.metadata.file_name
                           }
                         };
@@ -458,19 +443,21 @@ const FileViewer = () => {
                 }
               };
 
-              refetchData();
+              void refetchData();
             }
           },
-          error: (err) => {
-            console.error('Subscription error:', err);
-            setError('Error in real-time updates');
+          error: (/** @type {unknown} */ err) => {
+            setError(reportFailure(err, "Couldn't keep this file's details up to date"));
           },
           complete: () => {
             // console.log('Subscription completed');
           },
         },
       );
-    })();
+    } catch (err) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- only when subscribing throws at once
+      setError(reportFailure(err, "Couldn't keep this file's details up to date"));
+    }
 
     return () => {
       if (unsubscribe) {
@@ -483,9 +470,9 @@ const FileViewer = () => {
   const handleBackClick = () => {
     if (isFromFile) {
       // Opened from another file's linked-files list: return to that file
-      navigate(-1);
+      void navigate(-1);
     } else if (isFromSearch) {
-      navigate(searchReturnPath(location.state?.returnTo));
+      void navigate(searchReturnPath(location.state?.returnTo));
     } else if (isFromFindings) {
       // Go back to the previous page
       window.history.back();
@@ -499,7 +486,7 @@ const FileViewer = () => {
     } else {
       // Preserve the URL search params when navigating back to files
       const searchParams = new URLSearchParams(location.search);
-      navigate(`/files${searchParams.toString() ? '?' + searchParams.toString() : ''}`, {
+      void navigate(`/files${searchParams.toString() ? '?' + searchParams.toString() : ''}`, {
         state: {
           filters: location.state?.filters
         }
@@ -512,7 +499,12 @@ const FileViewer = () => {
   const hasPreviewableContent = Boolean(pdfContent || hasPreviewableImage || (fileData && fileData.mime_type === 'application/pdf'));
 
   // helper to get the file view tabs available
+  /**
+   * @returns {Array<{id: string, type: string, label: string, icon: import('react').ElementType,
+   *   displayType?: string, enrichmentId?: string}>}
+   */
   const getAvailableTabs = () => {
+    /** @type {ReturnType<typeof getAvailableTabs>} */
     const tabs = [];
 
     // Add preview tab if content is previewable
@@ -530,7 +522,8 @@ const FileViewer = () => {
       tabs.push({ id: 'sqlite-explorer', type: 'sqlite', label: 'SQLite Explorer', icon: Database });
     }
 
-    if (isSCCMLogFile(fileData.file_name, textContent)) {
+    // Also runs for keyboard shortcuts while the file is loading or failed to load (fileData null)
+    if (isSCCMLogFile(fileData?.file_name, textContent)) {
       tabs.push({ id: 'sccm-log', type: 'sccm-log', label: 'SCCM Log', icon: FileText });
     }
 
@@ -547,9 +540,9 @@ const FileViewer = () => {
             id: transform.transform_object_id,
             type: transform.type,
             label: transform.metadata.display_title || transform.type,
-            displayType: transform.metadata.display_type_in_dashboard,
-            icon: transform.metadata.display_type_in_dashboard === 'pdf' ? Eye :
-              transform.metadata.display_type_in_dashboard === 'image' ? Image : FileText
+            displayType: transformDisplayType(transform) ?? undefined,
+            icon: transformDisplayType(transform) === 'pdf' ? Eye :
+              transformDisplayType(transform) === 'image' ? Image : FileText
           });
         }
       });
@@ -581,7 +574,7 @@ const FileViewer = () => {
   };
 
   const shouldShowSummarizationButton = () => {
-    if (!isLiteLLMAvailable || summarizationStarted) return false;
+    if (!isLiteLLMAvailable || !offersAgentRun(runs.text_summarizer)) return false;
 
     // Check if a text_summary transform already exists
     const hasTextSummaryTransform = fileData?.transforms?.some(transform =>
@@ -599,7 +592,7 @@ const FileViewer = () => {
   };
 
   const shouldShowCredentialAnalysisButton = () => {
-    if (!isLiteLLMAvailable || credentialAnalysisStarted) return false;
+    if (!isLiteLLMAvailable || !offersAgentRun(runs.llm_credential_analysis)) return false;
 
     // Check if a llm_extracted_credentials transform already exists
     const hasExtractedCredentialTransform = fileData?.transforms?.some(transform =>
@@ -617,7 +610,7 @@ const FileViewer = () => {
   };
 
   const shouldShowDotNetAnalysisButton = () => {
-    if (!isLiteLLMAvailable || dotnetAnalysisStarted) return false;
+    if (!isLiteLLMAvailable || !offersAgentRun(runs.dotnet_analysis)) return false;
 
     // Check if a dotnet_analysis transform already exists
     const hasDotNetAnalysisTransform = fileData?.transforms?.some(transform =>
@@ -631,7 +624,7 @@ const FileViewer = () => {
   };
 
   const shouldShowTranslationButton = () => {
-    if (!isLiteLLMAvailable || translationStarted) return false;
+    if (!isLiteLLMAvailable || !offersAgentRun(runs.translate)) return false;
 
     // Check if a text_translation transform already exists
     const hasTranslationTransform = fileData?.transforms?.some(transform =>
@@ -651,20 +644,21 @@ const FileViewer = () => {
   // Start with hex as fallback
   const [activeTab, setActiveTab] = useState('hex');
 
-  const [transformsLoading, setTransformsLoading] = useState({});
-  const transformFetchedRef = useRef({});
-  const transformFullFetchedRef = useRef({});
-  const [enrichmentExpanded, setEnrichmentExpanded] = useState({});
+  const [transformsLoading, setTransformsLoading] = useState(/** @type {Record<string, boolean>} */ ({}));
+  const transformFetchedRef = useRef(/** @type {Record<string, boolean>} */ ({}));
+  const transformFullFetchedRef = useRef(/** @type {Record<string, boolean>} */ ({}));
+  const [enrichmentExpanded, setEnrichmentExpanded] = useState(/** @type {Record<string, boolean>} */ ({}));
   // Enrichment result_data is loaded per tab on demand (can be many MB for containers);
   // cached as { [enrichment_id]: { json: string } | { error } | { loading: true } }
-  const [enrichmentResults, setEnrichmentResults] = useState({});
-  const enrichmentFetchedRef = useRef({});
+  const [enrichmentResults, setEnrichmentResults] = useState(/** @type {Record<string, EnrichmentResult>} */ ({}));
+  const enrichmentFetchedRef = useRef(/** @type {Record<string, boolean>} */ ({}));
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a per-file cache, emptied when another file opens
     setEnrichmentResults({});
     enrichmentFetchedRef.current = {};
   }, [objectId]);
 
-  const fetchTransformContent = useCallback(async (tabId) => {
+  const fetchTransformContent = useCallback(async (/** @type {string} */ tabId) => {
     if (transformFetchedRef.current[tabId]) return;
     const transform = transformData[tabId];
     if (!transform || transform.content) return;
@@ -673,7 +667,7 @@ const FileViewer = () => {
     setTransformsLoading(prev => ({ ...prev, [tabId]: true }));
 
     const textBasedTypes = ['monaco', 'markdown', 'csv'];
-    const isTextBased = textBasedTypes.includes(transform.type) || transform.type === 'csv';
+    const isTextBased = textBasedTypes.includes(transform.type ?? '') || transform.type === 'csv';
     const url = isTextBased
       ? `/api/files/${tabId}?length=${MAX_VIEW_SIZE}`
       : `/api/files/${tabId}`;
@@ -684,21 +678,21 @@ const FileViewer = () => {
         const content = await response.arrayBuffer();
         setTransformData(prev => ({
           ...prev,
-          [tabId]: { ...prev[tabId], content }
+          [tabId]: { ...prev[tabId], content, error: undefined }
         }));
       } else {
-        console.error(`Failed to fetch transform content: ${response.status}`);
-        transformFetchedRef.current[tabId] = false; // Allow retry
+        throw await httpError(response);
       }
     } catch (err) {
-      console.error('Error fetching transform content:', err);
+      const error = reportFailure(err, "Couldn't load this tab's content");
+      setTransformData(prev => ({ ...prev, [tabId]: { ...prev[tabId], error } }));
       transformFetchedRef.current[tabId] = false; // Allow retry
     } finally {
       setTransformsLoading(prev => ({ ...prev, [tabId]: false }));
     }
   }, [transformData]);
 
-  const fetchFullTransformContent = useCallback(async (tabId) => {
+  const fetchFullTransformContent = useCallback(async (/** @type {string} */ tabId) => {
     if (transformFullFetchedRef.current[tabId]) return;
     transformFullFetchedRef.current[tabId] = true;
     setTransformsLoading(prev => ({ ...prev, [tabId]: true }));
@@ -709,21 +703,21 @@ const FileViewer = () => {
         const content = await response.arrayBuffer();
         setTransformData(prev => ({
           ...prev,
-          [tabId]: { ...prev[tabId], content }
+          [tabId]: { ...prev[tabId], content, error: undefined }
         }));
       } else {
-        console.error(`Failed to fetch full transform content: ${response.status}`);
-        transformFullFetchedRef.current[tabId] = false;
+        throw await httpError(response);
       }
     } catch (err) {
-      console.error('Error fetching full transform content:', err);
+      const error = reportFailure(err, "Couldn't load this tab's full content");
+      setTransformData(prev => ({ ...prev, [tabId]: { ...prev[tabId], error } }));
       transformFullFetchedRef.current[tabId] = false;
     } finally {
       setTransformsLoading(prev => ({ ...prev, [tabId]: false }));
     }
   }, []);
 
-  const fetchEnrichmentResult = useCallback(async (enrichmentId) => {
+  const fetchEnrichmentResult = useCallback(async (/** @type {string} */ enrichmentId) => {
     if (!objectId || !enrichmentId || enrichmentFetchedRef.current[enrichmentId]) return;
     enrichmentFetchedRef.current[enrichmentId] = true;
     setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { loading: true } }));
@@ -744,7 +738,7 @@ const FileViewer = () => {
           variables: { objectId, enrichmentId }
         })
       });
-      if (!response.ok) throw new Error(`Network response error: ${response.status}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       // Parsed losslessly: response.json() would round integers above 2^53 (FILETIMEs, LUIDs, inode numbers)
       const result = parseLossless(await response.text());
       if (result.errors) throw new Error(result.errors[0].message);
@@ -752,26 +746,26 @@ const FileViewer = () => {
       // Stringify once here instead of on every render
       setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { json: stringifyLossless(resultData, 2) } }));
     } catch (err) {
-      console.error('Error fetching enrichment result:', err);
       enrichmentFetchedRef.current[enrichmentId] = false;
-      setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { error: err.message } }));
+      const failure = reportFailure(err, "Couldn't load the enrichment's results");
+      setEnrichmentResults(prev => ({ ...prev, [enrichmentId]: { error: failure } }));
     }
   }, [objectId]);
 
-  const handleTabChange = useCallback((tabId) => {
+  const handleTabChange = useCallback((/** @type {string} */ tabId) => {
     setActiveTab(tabId);
     const enrichmentId = enrichmentIdFromTab(tabId);
-    if (enrichmentId) fetchEnrichmentResult(enrichmentId);
+    if (enrichmentId) void fetchEnrichmentResult(enrichmentId);
     if (['zip-explorer', 'sqlite-explorer'].includes(tabId) && !fullFileContent && !isFullFileLoading) {
-      fetchFullFile();
+      void fetchFullFile();
     }
     // Hex tab — fetch preview content (first 10MB) on activation
     if (tabId === 'hex' && !previewContent && !isPreviewLoading) {
-      fetchPreviewContent();
+      void fetchPreviewContent();
     }
     // Transform tabs — fetch content on activation
     if (transformData[tabId] && !transformData[tabId].content && !transformsLoading[tabId]) {
-      fetchTransformContent(tabId);
+      void fetchTransformContent(tabId);
     }
   }, [fullFileContent, isFullFileLoading, fetchFullFile, previewContent, isPreviewLoading, fetchPreviewContent, transformData, transformsLoading, fetchTransformContent, fetchEnrichmentResult]);
 
@@ -793,13 +787,14 @@ const FileViewer = () => {
   useEffect(() => {
     if (fullFileContent && isContentTruncated && fileData?.is_plaintext) {
       const decoder = new TextDecoder(textEncoding);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- the full file arrived: show all of it
       setTextContent(decoder.decode(fullFileContent));
       setIsContentTruncated(false);
     }
   }, [fullFileContent, isContentTruncated, textEncoding, fileData]);
 
   // Re-decode the text (full file if loaded, else the 10 MB preview) with the encoding picked in the status bar
-  const changeTextEncoding = useCallback((encoding) => {
+  const changeTextEncoding = useCallback((/** @type {string} */ encoding) => {
     setChosenEncoding(encoding);
     const source = !isContentTruncated && fullFileContent ? fullFileContent : previewContent?.slice(0, MAX_VIEW_SIZE);
     if (source) setTextContent(new TextDecoder(encoding).decode(source));
@@ -813,6 +808,7 @@ const FileViewer = () => {
 
       // Only a tab that is actually rendered can be picked (a download-only .zip transform has none)
       const initialTab = initialFileTab(tabs, fileData);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot pick once the file's tabs are known
       if (initialTab) setActiveTab(initialTab);
       initialTabSet.current = true;
       setTabInitialized(true);
@@ -828,23 +824,25 @@ const FileViewer = () => {
   useEffect(() => {
     if (!fileData || !tabInitialized) return;
     if (['zip-explorer', 'sqlite-explorer'].includes(activeTab) && !fullFileContent && !isFullFileLoading) {
-      fetchFullFile();
+      void fetchFullFile();
     }
     // Hex tab — fetch preview content (first 10MB) on activation
     if (activeTab === 'hex' && !previewContent && !isPreviewLoading) {
-      fetchPreviewContent();
+      void fetchPreviewContent();
     }
     // Auto-selected transform tabs (e.g. converted_pdf)
     if (transformData[activeTab] && !transformData[activeTab].content && !transformsLoading[activeTab]) {
-      fetchTransformContent(activeTab);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- starts the tab's fetch, which flags it as loading
+      void fetchTransformContent(activeTab);
     }
     const enrichmentId = enrichmentIdFromTab(activeTab);
-    if (enrichmentId) fetchEnrichmentResult(enrichmentId);
+    if (enrichmentId) void fetchEnrichmentResult(enrichmentId);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on tab/data changes only; keying on the loading flags would retry a failed fetch in a loop
   }, [activeTab, fileData, transformData, tabInitialized]);
 
   useEffect(() => {
     const fetchFileData = async () => {
+      let context = "Couldn't load the file";
       try {
         // Fetch file metadata
         const query = {
@@ -907,7 +905,7 @@ const FileViewer = () => {
         });
 
         if (!response.ok) {
-          throw new Error('Network response was not ok');
+          throw new Error(`HTTP ${response.status}`);
         }
 
         const result = await response.json();
@@ -915,15 +913,18 @@ const FileViewer = () => {
           throw new Error(result.errors[0].message);
         }
 
+        /** @type {FileRecord | undefined} */
         const file = result.data.files_enriched[0];
 
         // Check if file exists
         if (!file) {
-          throw new Error(`File not found: The file with UUID ${objectId} does not exist in the database`);
+          context = "Couldn't find this file";
+          throw new Error(`No file has the ID ${objectId}`);
         }
 
         // Merge transforms from derived files (like extracted_plaintext.txt)
         lastTransformsSignatureRef.current = transformsSignature(file.updated_at, file.transforms);
+        /** @type {Transform[]} */
         const derivedTransforms = result.data.derived_transforms || [];
         file.transforms = [...(file.transforms || []), ...derivedTransforms];
 
@@ -970,29 +971,31 @@ const FileViewer = () => {
         // Store transform metadata without fetching content — content is
         // lazy-loaded when the user clicks the tab.
         if (file.transforms) {
+          /** @type {Record<string, TransformTab>} */
           const newTransformData = {};
           file.transforms
             .filter(isDisplayableTransform)
             .forEach(transform => {
               newTransformData[transform.transform_object_id] = {
                 content: null,
-                type: transform.metadata.display_type_in_dashboard,
+                type: transformDisplayType(transform) ?? undefined,
                 fileName: transform.metadata.file_name
               };
             });
           setTransformData(newTransformData);
         }
       } catch (err) {
-        setError(err.message);
+        setError(reportFailure(err, context));
       } finally {
         setLoading(false);
       }
     };
 
-    fetchFileData();
+    void fetchFileData();
   }, [objectId, username, setPreviewContent, setFullFileContent]);
 
   // Render transform content based on type
+  /** @param {string} tabId */
   const renderTransformContent = (tabId) => {
     const transform = transformData[tabId];
     if (!transform) return null;
@@ -1001,20 +1004,24 @@ const FileViewer = () => {
       if (transformsLoading[tabId]) {
         return <LoadingState message="Loading content..." />;
       }
-      // Loading finished but content is null — show retry
+      // Loading finished but content is null — show why, with a retry
       return (
-        <div className="flex flex-col items-center justify-center py-12 text-gray-400">
-          <p className="mb-3">Failed to load content</p>
+        <ErrorNotice
+          variant="banner"
+          className="m-4"
+          message={transform.error?.message ?? "Couldn't load this tab's content."}
+          details={transform.error?.details}
+        >
           <button
-            className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors"
+            className="px-3 py-1 bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors"
             onClick={() => {
               transformFetchedRef.current[tabId] = false;
-              fetchTransformContent(tabId);
+              void fetchTransformContent(tabId);
             }}
           >
             Retry
           </button>
-        </div>
+        </ErrorNotice>
       );
     }
 
@@ -1037,10 +1044,10 @@ const FileViewer = () => {
       return (
         <MonacoContentViewer
           content={content}
-          language={getMonacoLanguage(transform.fileName)}
+          language={getMonacoLanguage(transform.fileName || '')}
           onLanguageChange={setCurrentLanguage}
           isTruncated={isTruncated}
-          onShowFullContent={() => fetchFullTransformContent(tabId)}
+          onShowFullContent={() => void fetchFullTransformContent(tabId)}
           isLoadingFullContent={!!transformsLoading[tabId]}
         />
       );
@@ -1063,7 +1070,7 @@ const FileViewer = () => {
           <PreviewImage
             key={tabId}
             objectId={tabId}
-            alt={transform.fileName}
+            alt={transform.fileName ?? ''}
             className="max-w-full max-h-full object-contain"
           />
         </div>
@@ -1081,7 +1088,7 @@ const FileViewer = () => {
           onLanguageChange={() => { }}
           showLanguageSelect={false}
           isTruncated={isTruncated}
-          onShowFullContent={() => fetchFullTransformContent(tabId)}
+          onShowFullContent={() => void fetchFullTransformContent(tabId)}
           isLoadingFullContent={!!transformsLoading[tabId]}
         />
       );
@@ -1100,27 +1107,28 @@ const FileViewer = () => {
   };
 
   // Render enrichment content as JSON
+  /** @param {string} tabId */
   const renderEnrichmentContent = (tabId) => {
     const enrichmentKey = enrichmentIdFromTab(tabId);
+    if (!enrichmentKey) return null;
     const enrichment = fileData?.enrichments?.find(e => String(e.enrichment_id) === enrichmentKey);
     if (!enrichment) return null;
 
     const loaded = enrichmentResults[enrichmentKey];
-    if (!loaded || loaded.loading) return <LoadingState message="Loading enrichment results..." />;
-    if (loaded.error) {
+    if (!loaded || 'loading' in loaded) return <LoadingState message="Loading enrichment results..." />;
+    if ('error' in loaded) {
       return (
-        <div className="p-4 text-center">
-          <p className="text-red-500 mb-2">Error loading enrichment: {loaded.error}</p>
+        <ErrorNotice variant="banner" className="m-4" message={loaded.error.message} details={loaded.error.details}>
           <button
             onClick={() => {
               enrichmentFetchedRef.current[enrichmentKey] = false;
-              fetchEnrichmentResult(enrichmentKey);
+              void fetchEnrichmentResult(enrichmentKey);
             }}
             className="text-blue-500 hover:underline"
           >
             Retry
           </button>
-        </div>
+        </ErrorNotice>
       );
     }
 
@@ -1140,14 +1148,14 @@ const FileViewer = () => {
   };
 
   // Helper for the common loading → error → content pattern used by tabs that load full files
+  /** @param {string} loadingMsg @param {() => import('react').ReactNode} renderContent */
   const renderFullFileContent = (loadingMsg, renderContent) => {
     if (isFullFileLoading) return <LoadingState message={loadingMsg} />;
     if (fullFileError) {
       return (
-        <div className="p-4 text-center">
-          <p className="text-red-500 mb-2">Error loading file: {fullFileError}</p>
-          <button onClick={fetchFullFile} className="text-blue-500 hover:underline">Retry</button>
-        </div>
+        <ErrorNotice variant="banner" className="m-4" message={fullFileError.message} details={fullFileError.details}>
+          <button onClick={() => void fetchFullFile()} className="text-blue-500 hover:underline">Retry</button>
+        </ErrorNotice>
       );
     }
     if (fullFileContent) return renderContent();
@@ -1163,6 +1171,8 @@ const FileViewer = () => {
 
   // Per-tab-type render functions — keeps the main render clean
   const renderPreviewTab = () => {
+    // Tabs render only once the file has loaded
+    if (!fileData) return null;
     if (hasPreviewableImage) {
       return (
         <div className="h-full w-full flex justify-center items-center bg-gray-100 dark:bg-gray-800 rounded-lg p-4">
@@ -1189,13 +1199,13 @@ const FileViewer = () => {
 
   const renderZipTab = () => renderFullFileContent('Loading ZIP file...', () => (
     <div className="h-full">
-      <ZipFileViewer fileBuffer={fullFileContent} fileName={fileData.file_name} />
+      <ZipFileViewer fileBuffer={fullFileContent} fileName={fileData?.file_name} />
     </div>
   ));
 
   const renderSqliteTab = () => renderFullFileContent('Loading SQLite database...', () => (
     <div className="h-full">
-      <SQLiteViewer fileBuffer={fullFileContent} fileName={fileData.file_name} />
+      <SQLiteViewer fileBuffer={fullFileContent} fileName={fileData?.file_name} />
     </div>
   ));
 
@@ -1212,7 +1222,7 @@ const FileViewer = () => {
           onLanguageChange={() => { }}
           showLanguageSelect={false}
           isTruncated={isContentTruncated}
-          onShowFullContent={handleShowFullContent}
+          onShowFullContent={() => void handleShowFullContent()}
           isLoadingFullContent={isFullFileLoading}
           statusItems={encodingSelect}
         />
@@ -1227,7 +1237,7 @@ const FileViewer = () => {
         language={currentLanguage}
         onLanguageChange={setCurrentLanguage}
         isTruncated={isContentTruncated}
-        onShowFullContent={handleShowFullContent}
+        onShowFullContent={() => void handleShowFullContent()}
         isLoadingFullContent={isFullFileLoading}
         statusItems={encodingSelect}
       />
@@ -1238,21 +1248,21 @@ const FileViewer = () => {
     if (isPreviewLoading) return <LoadingState message="Loading hex view..." />;
     if (previewError) {
       return (
-        <div className="p-4 text-center">
-          <p className="text-red-500 mb-2">Error loading hex view: {previewError}</p>
-          <button onClick={fetchPreviewContent} className="text-blue-500 hover:underline">Retry</button>
-        </div>
+        <ErrorNotice variant="banner" className="m-4" message={previewError.message} details={previewError.details}>
+          <button onClick={() => void fetchPreviewContent()} className="text-blue-500 hover:underline">Retry</button>
+        </ErrorNotice>
       );
     }
-    if (previewContent || fullFileContent) {
+    const hexSource = fullFileContent || previewContent;
+    if (hexSource) {
       return (
         <MonacoContentViewer
-          content={createHexView(fullFileContent || previewContent)}
+          content={createHexView(hexSource)}
           language="plaintext"
           onLanguageChange={() => { }}
           showLanguageSelect={false}
-          isTruncated={fileData?.size > MAX_VIEW_SIZE && !fullFileContent}
-          onShowFullContent={fetchFullFile}
+          isTruncated={(fileData?.size ?? 0) > MAX_VIEW_SIZE && !fullFileContent}
+          onShowFullContent={() => void fetchFullFile()}
           isLoadingFullContent={isFullFileLoading}
         />
       );
@@ -1260,12 +1270,13 @@ const FileViewer = () => {
     return <LoadingState message="Loading hex view..." />;
   };
 
+  /** @param {{id: string, type: string}} tab */
   const renderTabContent = (tab) => {
     switch (tab.id) {
       case 'preview': return renderPreviewTab();
       case 'zip-explorer': return renderZipTab();
       case 'sqlite-explorer': return renderSqliteTab();
-      case 'sccm-log': return <SCCMLogViewer fileContent={textContent} fileName={fileData.file_name} />;
+      case 'sccm-log': return <SCCMLogViewer fileContent={textContent} fileName={fileData?.file_name} />;
       case 'csv-explorer': return <CsvViewer content={getTextContent('No CSV content available')} />;
       case 'text': return renderTextTab();
       case 'hex': return renderHexTab();
@@ -1276,6 +1287,7 @@ const FileViewer = () => {
   };
 
   // ← to go back, ] / [ for the next / previous viewer tab, f to jump to findings
+  /** @param {KeyboardEvent} e */
   const handleGlobalKeyDown = (e) => {
     const findingsCount = fileData?.findingsByObjectId_aggregate?.aggregate?.count || 0;
     let contentInView = false;
@@ -1300,7 +1312,8 @@ const FileViewer = () => {
         handleBackClick();
         break;
       case 'findings':
-        navigate(`/findings?object_id=${fileData.object_id}`, { state: { fromFile: fileData.object_id } });
+        // Offered only when the loaded file has findings
+        if (fileData) void navigate(`/findings?object_id=${fileData.object_id}`, { state: { fromFile: fileData.object_id } });
         break;
       case 'tab':
         handleTabChange(action.id);
@@ -1321,13 +1334,14 @@ const FileViewer = () => {
     handleBackRef.current = handleBackClick;
   });
   useEffect(() => {
-    const listener = (e) => globalKeyDownRef.current(e);
+    const listener = (/** @type {KeyboardEvent} */ e) => globalKeyDownRef.current(e);
     window.addEventListener('keydown', listener);
     return () => window.removeEventListener('keydown', listener);
   }, []);
 
   // ← on a clicked viewer tab goes back to the list; it has to run before Radix's own ← handling (capture phase)
   useEffect(() => {
+    /** @param {KeyboardEvent} e */
     const onKeyDownCapture = (e) => {
       if (!clickedTabBack(e, { activeElement: document.activeElement, keyboardFocused: keyboardFocusedElement(), dialogOpen: isDialogOpen() })) return;
       e.preventDefault();
@@ -1338,22 +1352,29 @@ const FileViewer = () => {
     return () => window.removeEventListener('keydown', onKeyDownCapture, true);
   }, []);
 
+  const [downloadError, setDownloadError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const handleDownload = async () => {
-    // Handle the "Download" button action
-    const response = await apiFetch(`/api/files/${fileData.object_id}`);
-    const blob = await response.blob();
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileData.file_name;
-    document.body.appendChild(a);
-    a.click();
-    window.URL.revokeObjectURL(url);
-    document.body.removeChild(a);
+    if (!fileData) return;
+    setDownloadError(null);
+    try {
+      // Saved under the file's own name (the server would suggest its object ID)
+      const response = await apiFetch(`/api/files/${fileData.object_id}`);
+      if (!response.ok) throw await httpError(response);
+      const url = URL.createObjectURL(await response.blob());
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileData.file_name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (e) {
+      setDownloadError(reportFailure(e, "Couldn't download the file"));
+    }
   };
 
   const handleContainerAnalysis = async () => {
-    if (containerAnalysis.state === 'running') return;
+    if (!fileData || containerAnalysis.state === 'running') return;
     const controller = new AbortController();
     containerAbortRef.current = controller;
     setContainerAnalysis({ state: 'running' });
@@ -1364,109 +1385,44 @@ const FileViewer = () => {
         body: JSON.stringify({ object_id: fileData.object_id }),
         signal: controller.signal,
       });
-      if (!response.ok) {
-        let detail = `HTTP ${response.status}`;
-        try {
-          const body = await response.json();
-          if (typeof body?.detail === 'string') detail = body.detail;
-        } catch {
-          // Not JSON: keep the status
-        }
-        throw new Error(detail);
-      }
+      if (!response.ok) throw await httpError(response);
       setContainerAnalysis({ state: 'started' });
     } catch (error) {
       if (controller.signal.aborted) return;
-      console.error('Error triggering container analysis:', error);
-      setContainerAnalysis({ state: 'error', message: error.message || 'Request failed' });
+      setContainerAnalysis({ state: 'error', failure: reportFailure(error, "Couldn't start the container extraction") });
     }
+  };
+
+  /**
+   * Ask the agents service to start AGENT's job; while asking, its button is disabled, and a refusal brings the
+   * button back with the reason (clicking it again retries).
+   * @param {import('./agentRuns').AgentName} agent
+   * @param {Record<string, unknown>} body
+   * @returns {Promise<boolean>} whether the job started
+   */
+  const runAgent = async (agent, body) => {
+    if (agentRuns[agent].state === 'running') return false;
+    setAgentRuns((runs) => ({ ...runs, [agent]: { state: 'running' } }));
+    const run = await startAgentRun(agent, body, apiJson);
+    if (run.state === 'error') console.error(`Starting ${agent} failed:`, run.message, run.details ?? '');
+    setAgentRuns((runs) => ({ ...runs, [agent]: run }));
+    return run.state === 'started';
+  };
+
+  /** The text the LLM reads: the extracted_text transform's object if there is one, else the (plaintext) file. */
+  const textObjectId = () => {
+    const extractedTextTransform = fileData?.transforms?.find(transform => transform.type === 'extracted_text');
+    return extractedTextTransform ? extractedTextTransform.transform_object_id : fileData?.object_id;
   };
 
   const handleSummarization = async () => {
-    try {
-      setSummarizationStarted(true);
-
-      // Determine which object_id to send
-      let objectIdToSummarize;
-
-      // If the file has an extracted_text transform, use that transform's object_id
-      const extractedTextTransform = fileData?.transforms?.find(transform =>
-        transform.type === 'extracted_text'
-      );
-
-      if (extractedTextTransform) {
-        objectIdToSummarize = extractedTextTransform.transform_object_id;
-      } else {
-        // Otherwise use the file's object_id (for plaintext files)
-        objectIdToSummarize = fileData.object_id;
-      }
-
-      // Fire-and-forget: don't await the response since analysis runs in background
-      apiFetch(`/api/agents/text_summarizer`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          object_id: objectIdToSummarize
-        })
-      }).then(response => {
-        if (!response.ok) {
-          console.error('Text summarization request failed:', response.status);
-        } else {
-          console.log('Text summarization started successfully');
-        }
-      }).catch(error => {
-        console.error('Error triggering text summarization:', error);
-      });
-    } catch (error) {
-      console.error('Error triggering text summarization:', error);
-      // Still keeping the button hidden as the request was made
-    }
+    if (!fileData) return;
+    await runAgent('text_summarizer', { object_id: textObjectId() });
   };
 
   const handleCredentialAnalysis = async () => {
-    try {
-      setCredentialAnalysisStarted(true);
-
-      // Determine which object_id to send
-      let objectIdToAnalyze;
-
-      // If the file has an extracted_text transform, use that transform's object_id
-      const extractedTextTransform = fileData?.transforms?.find(transform =>
-        transform.type === 'extracted_text'
-      );
-
-      if (extractedTextTransform) {
-        objectIdToAnalyze = extractedTextTransform.transform_object_id;
-      } else {
-        // Otherwise use the file's object_id (for plaintext files)
-        objectIdToAnalyze = fileData.object_id;
-      }
-      console.error("objectIdToAnalyze", objectIdToAnalyze);
-
-      // Fire-and-forget: don't await the response since analysis runs in background
-      apiFetch(`/api/agents/llm_credential_analysis`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          object_id: objectIdToAnalyze
-        })
-      }).then(response => {
-        if (!response.ok) {
-          console.error('LLM credential analysis request failed:', response.status);
-        } else {
-          console.log('LLM credential analysis started successfully');
-        }
-      }).catch(error => {
-        console.error('Error triggering LLM credential analysis:', error);
-      });
-    } catch (error) {
-      console.error('Error triggering LLM credential analysis:', error);
-      // Still keeping the button hidden as the request was made
-    }
+    if (!fileData) return;
+    await runAgent('llm_credential_analysis', { object_id: textObjectId() });
   };
 
   const handleDotNetAnalysis = () => {
@@ -1476,35 +1432,8 @@ const FileViewer = () => {
 
   const handleConfirmAnalysis = async () => {
     setShowConfirmDialog(false);
-
-    try {
-      setDotnetAnalysisStarted(true);
-
-      // Show success message immediately
-      setShowSuccessDialog(true);
-
-      // Fire-and-forget: don't await the response since analysis runs in background
-      apiFetch(`/api/agents/dotnet_analysis`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          object_id: fileData.object_id
-        })
-      }).then(response => {
-        if (!response.ok) {
-          console.error('.NET analysis request failed:', response.status);
-        } else {
-          console.log('.NET analysis started successfully');
-        }
-      }).catch(error => {
-        console.error('Error triggering .NET analysis:', error);
-      });
-
-    } catch (error) {
-      console.error('Error triggering .NET analysis:', error);
-    }
+    if (!fileData) return;
+    if (await runAgent('dotnet_analysis', { object_id: fileData.object_id })) setShowSuccessDialog(true);
   };
 
   const handleCancelAnalysis = () => {
@@ -1518,37 +1447,9 @@ const FileViewer = () => {
 
   const handleConfirmTranslation = async () => {
     setShowTranslateDialog(false);
-
-    try {
-      setTranslationStarted(true);
-
-      // Always use the original file's object_id
-      // The backend will figure out where to read the text from
-      const objectIdToTranslate = fileData.object_id;
-
-      // Fire-and-forget: don't await the response since translation runs in background
-      apiFetch(`/api/agents/translate`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          object_id: objectIdToTranslate,
-          target_language: targetLanguage
-        })
-      }).then(response => {
-        if (!response.ok) {
-          console.error('Translation request failed:', response.status);
-        } else {
-          console.log('Translation started successfully');
-        }
-      }).catch(error => {
-        console.error('Error triggering translation:', error);
-      });
-
-    } catch (error) {
-      console.error('Error triggering translation:', error);
-    }
+    if (!fileData) return;
+    // Always the original file's object_id: the backend finds the text to translate
+    await runAgent('translate', { object_id: fileData.object_id, target_language: targetLanguage });
   };
 
   const handleCancelTranslation = () => {
@@ -1567,9 +1468,7 @@ const FileViewer = () => {
   if (error) {
     return (
       <FileInOtherProject objectId={objectId}>
-        <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg">
-          <p className="text-red-600 dark:text-red-400">Error loading file: {error}</p>
-        </div>
+        <ErrorNotice variant="banner" message={error.message} details={error.details} />
       </FileInOtherProject>
     );
   }
@@ -1633,14 +1532,14 @@ const FileViewer = () => {
             <div className="flex flex-wrap items-center gap-3 py-3">
               <CardTitle className="text-gray-900 dark:text-gray-100">File Content</CardTitle>
               <button
-                onClick={handleDownload}
+                onClick={() => void handleDownload()}
                 className="flex items-center space-x-2 px-2 py-1 bg-blue-600 dark:bg-blue-500 text-white rounded-lg hover:bg-blue-700 dark:hover:bg-blue-600 transition-colors"
               >
                 <Download className="w-4 h-4" />
                 <span>Download</span>
               </button>
               <button
-                onClick={() => navigate(`/findings?object_id=${fileData.object_id}`, { state: { fromFile: fileData.object_id } })}
+                onClick={() => void navigate(`/findings?object_id=${fileData.object_id}`, { state: { fromFile: fileData.object_id } })}
                 className={`${(fileData.findingsByObjectId_aggregate?.aggregate?.count || 0) > 0
                   ? 'bg-red-600 hover:bg-red-700'
                   : 'bg-gray-600 hover:bg-gray-700'
@@ -1652,7 +1551,7 @@ const FileViewer = () => {
               {shouldShowContainerAnalysisButton() && (
                 <button
                   type="button"
-                  onClick={handleContainerAnalysis}
+                  onClick={() => void handleContainerAnalysis()}
                   disabled={containerAnalysis.state === 'running'}
                   aria-busy={containerAnalysis.state === 'running'}
                   className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
@@ -1660,45 +1559,77 @@ const FileViewer = () => {
                   {containerAnalysis.state === 'running' ? 'Starting container extraction…' : 'Extract/Process Container Contents'}
                 </button>
               )}
+              {downloadError && <ErrorNotice className="basis-full" message={downloadError.message} details={downloadError.details} onDismiss={() => setDownloadError(null)} />}
               {containerAnalysis.state === 'started' && (
                 <span role="status" className="text-sm text-green-700 dark:text-green-400">Container extraction started</span>
               )}
-              {containerAnalysis.state === 'error' && (
-                <span role="alert" className="text-sm text-red-600 dark:text-red-400">
-                  Container extraction failed: {containerAnalysis.message}
-                </span>
+              {containerAnalysis.failure && (
+                <ErrorNotice className="basis-full" message={containerAnalysis.failure.message} details={containerAnalysis.failure.details} onDismiss={() => setContainerAnalysis({ state: 'idle' })} />
               )}
               {shouldShowSummarizationButton() && (
                 <button
-                  onClick={handleSummarization}
-                  className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
+                  type="button"
+                  onClick={() => void handleSummarization()}
+                  disabled={runs.text_summarizer.state === 'running'}
+                  aria-busy={runs.text_summarizer.state === 'running'}
+                  className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
                 >
-                  Summarize Document Text (via LLM)
+                  {agentButtonLabel(runs.text_summarizer, 'Summarize Document Text (via LLM)')}
                 </button>
               )}
               {shouldShowCredentialAnalysisButton() && (
                 <button
-                  onClick={handleCredentialAnalysis}
-                  className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
+                  type="button"
+                  onClick={() => void handleCredentialAnalysis()}
+                  disabled={runs.llm_credential_analysis.state === 'running'}
+                  aria-busy={runs.llm_credential_analysis.state === 'running'}
+                  className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
                 >
-                  Extract Credentials (via LLM)
+                  {agentButtonLabel(runs.llm_credential_analysis, 'Extract Credentials (via LLM)')}
                 </button>
               )}
               {shouldShowDotNetAnalysisButton() && (
                 <button
+                  type="button"
                   onClick={handleDotNetAnalysis}
-                  className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
+                  disabled={runs.dotnet_analysis.state === 'running'}
+                  aria-busy={runs.dotnet_analysis.state === 'running'}
+                  className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
                 >
-                  Analyze .NET Assembly (via LLM)
+                  {agentButtonLabel(runs.dotnet_analysis, 'Analyze .NET Assembly (via LLM)')}
                 </button>
               )}
               {shouldShowTranslationButton() && (
                 <button
+                  type="button"
                   onClick={handleTranslation}
-                  className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
+                  disabled={runs.translate.state === 'running'}
+                  aria-busy={runs.translate.state === 'running'}
+                  className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
                 >
-                  Translate Document (via LLM)
+                  {agentButtonLabel(runs.translate, 'Translate Document (via LLM)')}
                 </button>
+              )}
+              {runs.text_summarizer.state === 'started' && (
+                <span role="status" className="text-sm text-green-700 dark:text-green-400">Summarization started: results appear here when done</span>
+              )}
+              {runs.text_summarizer.state === 'error' && (
+                <ErrorNotice className="basis-full" message={runs.text_summarizer.message} details={runs.text_summarizer.details} onDismiss={() => dismissRun('text_summarizer')} />
+              )}
+              {runs.llm_credential_analysis.state === 'started' && (
+                <span role="status" className="text-sm text-green-700 dark:text-green-400">Credential extraction started: results appear here when done</span>
+              )}
+              {runs.llm_credential_analysis.state === 'error' && (
+                <ErrorNotice className="basis-full" message={runs.llm_credential_analysis.message} details={runs.llm_credential_analysis.details} onDismiss={() => dismissRun('llm_credential_analysis')} />
+              )}
+              {runs.dotnet_analysis.state === 'error' && (
+                <ErrorNotice className="basis-full" message={runs.dotnet_analysis.message} details={runs.dotnet_analysis.details} onDismiss={() => dismissRun('dotnet_analysis')} />
+              )}
+              {runs.translate.state === 'started' && (
+                <span role="status" className="text-sm text-green-700 dark:text-green-400">Translation started: results appear here when done</span>
+              )}
+              {runs.translate.state === 'error' && (
+                <ErrorNotice className="basis-full" message={runs.translate.message} details={runs.translate.details} onDismiss={() => dismissRun('translate')} />
               )}
             </div>
           </CardHeader>
@@ -1723,7 +1654,7 @@ const FileViewer = () => {
 
                 <div className="ml-2 border-l border-gray-200 dark:border-gray-700 pl-2 flex flex-wrap gap-2">
                   <button
-                    onClick={() => openTextInNewTab(`/api/files/${fileData?.object_id}?raw=True`).catch((e) => console.error('Could not show the raw file:', e))}
+                    onClick={() => void openTextInNewTab(`/api/files/${fileData?.object_id}?raw=True`).catch((e) => setDownloadError(reportFailure(e, "Couldn't show the raw file")))}
                     className="inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 h-9 text-sm font-medium text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
                   >
                     <Eye className="w-4 h-4 mr-2" />
@@ -1744,10 +1675,11 @@ const FileViewer = () => {
                             window.location.href = `/files/${transform.transform_object_id}`;
                           } else {
                             // Download other file types
+                            const name = transform.metadata.file_name;
                             downloadFile(
-                              `/api/files/${transform.transform_object_id}?name=${encodeURIComponent(transform.metadata.file_name)}`,
-                              transform.metadata.file_name,
-                            ).catch((e) => console.error('Download failed:', e));
+                              `/api/files/${transform.transform_object_id}${name ? `?name=${encodeURIComponent(name)}` : ''}`,
+                              name,
+                            ).catch((e) => setDownloadError(reportFailure(e, "Couldn't download the file")));
                           }
                         }}
                         className="inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 h-9 text-sm font-medium text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
@@ -1761,6 +1693,7 @@ const FileViewer = () => {
               </TabsList>
 
               {/* Render tab content */}
+              {/* eslint-disable-next-line react-hooks/refs -- the fetched-in-full flags only pick the truncation notice; each fetch also sets state, so this re-renders */}
               {getAvailableTabs().map(tab => (
                 <TabsContent key={tab.id} value={tab.id} className="mt-2">
                   {/* Same height for every viewer so switching tabs doesn't make the page jump; each viewer
@@ -1800,7 +1733,7 @@ const FileViewer = () => {
               No
             </button>
             <button
-              onClick={handleConfirmAnalysis}
+              onClick={() => void handleConfirmAnalysis()}
               className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
             >
               Yes
@@ -1851,7 +1784,7 @@ const FileViewer = () => {
               Cancel
             </button>
             <button
-              onClick={handleConfirmTranslation}
+              onClick={() => void handleConfirmTranslation()}
               className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
             >
               Translate

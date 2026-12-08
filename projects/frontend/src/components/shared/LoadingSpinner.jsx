@@ -1,4 +1,5 @@
 
+/** @param {{ size?: 'small' | 'medium' | 'large', className?: string }} props */
 const LoadingSpinner = ({ size = 'medium', className = '' }) => {
   const sizeClasses = {
     small: 'w-4 h-4 border-2',
@@ -45,6 +46,7 @@ export const LoadingState = ({ message = 'Loading content...' }) => {
 };
 
 // Optional Loading Button component
+/** @param {React.ButtonHTMLAttributes<HTMLButtonElement> & { loading?: boolean }} props */
 export const LoadingButton = ({
   loading,
   children,

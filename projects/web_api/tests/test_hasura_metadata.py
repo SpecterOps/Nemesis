@@ -26,12 +26,14 @@ PROJECTS = "X-Hasura-Projects"
 # The row's project is one of the caller's (the view auth.project_access), and one this request may see (the active
 # project, when the web interface names one: the auth hook narrows X-Hasura-Projects to it)...
 ACCESS = {"project_access": {"user_id": {"_eq": USER_ID}}, "project": {"_in": PROJECTS}}
-# ...reached from the row: directly, through its file, its finding's file, or (a workflow) its submitted file
+# ...reached from the row: directly, through its file, its finding's file, or (a workflow) its file: the submitted one
+# (files; an upload has no files_enriched row until its workflow starts) or the processed one (files_enriched; a file
+# extracted from another has no files row)
 SCOPES = {
     "project": ACCESS,
     "file": {"files_enriched": ACCESS},
     "finding": {"finding": {"files_enriched": ACCESS}},
-    "workflow": {"file": ACCESS},
+    "workflow": {"_or": [{"file": ACCESS}, {"file_enriched": ACCESS}]},
     "global": None,  # not a project's data: only the permission is tested
 }
 
@@ -75,8 +77,10 @@ TABLES: dict[str, tuple[str, dict[str, Permission]]] = {
 }
 # The views the filters read: tracked so that filters can name them, with no permission for anyone
 RULE_VIEWS = {"auth.project_access", "auth.user_permissions"}
-# Tables with a column saying who did it: Hasura fills it in from the session, the client can't
+# Tables with a column saying who did it: Hasura fills it in from the session, the client can't. Their `automated`
+# column (the agents did it) is always false through GraphQL: only the services write automated rows.
 USERNAME_TABLES = {"public.files_feedback", "public.files_view_history", "public.findings_triage_history"}
+USER_PRESETS = {"username": USER_NAME, "automated": False}
 # Columns that say which file, finding or project a row belongs to: never changeable through an update
 OWNERSHIP_COLUMNS = {"project", "object_id", "finding_id", "source"}
 OPERATIONS = ("select", "insert", "update", "delete")
@@ -179,7 +183,8 @@ def test_writes_cannot_name_another_user_or_move_a_row(name):
             assert isinstance(body["columns"], list), f"{name} {operation}: list the writable columns"
             assert "username" not in body["columns"], f"{name} {operation}: username comes from the session"
             if name in USERNAME_TABLES:
-                assert body.get("set") == {"username": USER_NAME}, f"{name} {operation}"
+                assert body.get("set") == USER_PRESETS, f"{name} {operation}"
+                assert "automated" not in body["columns"], f"{name} {operation}: a person can't pass as an agent"
             else:
                 assert "set" not in body
             if operation == "update":
@@ -227,5 +232,5 @@ def test_hasura_asks_web_api_who_the_caller_is_and_has_no_anonymous_role():
     assert compose["HASURA_GRAPHQL_AUTH_HOOK_MODE"] == "GET"
     assert "HASURA_GRAPHQL_UNAUTHORIZED_ROLE" not in compose
     helm = (REPO / "k8s/helm/nemesis/templates/infra/hasura.yaml").read_text()
-    assert 'value: "http://web-api:8000/auth/hasura"' in helm
+    assert 'value: "http://web-api:{{ .Values.webApi.port }}/auth/hasura"' in helm
     assert "HASURA_GRAPHQL_UNAUTHORIZED_ROLE" not in helm

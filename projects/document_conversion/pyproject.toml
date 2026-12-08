@@ -1,6 +1,6 @@
 [project]
 name = "document_conversion"
-version = "0.1.0"
+version = "2.2.3"
 description = "Document conversion service service that runs Tika, calls Gotenberg, and extracts strings"
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
@@ -19,7 +19,6 @@ dependencies = [
     "psycopg[pool]>=3.2.9,<4.0.0",
     "pydantic>=2.10.4,<3.0.0",
     "pymupdf>=1.26.6,<2.0.0",
-    "pytest>=9.2.0",
     "requests>=2.32.3,<3.0.0",
     "structlog>=25.1.0,<26.0.0",
     "typing-extensions>=4.12.2,<5.0.0",
@@ -66,6 +65,10 @@ python-platform = "linux"
 
 [tool.ty.src]
 include = ["document_conversion"]
+
+[tool.ty.terminal]
+# Warnings fail the check too: the pre-push hook and tools/lint.sh block on them
+error-on-warning = true
 
 [tool.uv.sources]
 common = { path = "../../libs/common", editable = true }

@@ -26,6 +26,7 @@ const Tooltip = ({
     return children;
   }
 
+  /** @type {Record<string, string>} */
   const maxWidthClasses = {
     xs: 'max-w-xs',
     sm: 'max-w-sm',

@@ -1,7 +1,7 @@
 # enrichment_modules/ccache/analyzer.py
 import tempfile
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, ClassVar
 from uuid import UUID
 
 import yara_x
@@ -23,10 +23,10 @@ class CcacheAnalyzer(EnrichmentModule):
     """
 
     name: str = "ccache_analyzer"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     # Encryption types mapping for readable output
-    ENCRYPTION_TYPES = {
+    ENCRYPTION_TYPES: ClassVar[dict[int, str]] = {
         1: "DES-CBC-CRC",
         2: "DES-CBC-MD4",
         3: "DES-CBC-MD5",
@@ -39,7 +39,7 @@ class CcacheAnalyzer(EnrichmentModule):
     }
 
     # Ticket flags
-    TICKET_FLAGS = {
+    TICKET_FLAGS: ClassVar[dict[int, str]] = {
         0x40000000: "forwardable",
         0x20000000: "forwarded",
         0x10000000: "proxiable",

@@ -1,4 +1,6 @@
-import { apiFetch } from '@/utils/api';
+import { apiFetch, httpError } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useCallback, useEffect, useState, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { containsLike } from '@/utils/likePattern';
@@ -17,11 +19,12 @@ import {
 } from 'lucide-react';
 
 // Custom tooltip component
+/** @param {{children: React.ReactNode, content: React.ReactNode}} props */
 const CustomTooltip = ({ children, content }) => {
   const [isVisible, setIsVisible] = useState(false);
   const [position, setPosition] = useState('top');
-  const tooltipRef = useRef(null);
-  const containerRef = useRef(null);
+  const tooltipRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+  const containerRef = useRef(/** @type {HTMLDivElement | null} */ (null));
 
   const updatePosition = useCallback(() => {
     if (containerRef.current && tooltipRef.current) {
@@ -86,12 +89,16 @@ const CustomTooltip = ({ children, content }) => {
 };
 
 // Progress circle component
+/**
+ * @param {{percentage: number, size?: number, strokeWidth?: number, label: string, tooltip?: React.ReactNode}} props
+ */
 const ProgressCircle = ({ percentage, size = 60, strokeWidth = 6, label, tooltip }) => {
   const radius = (size - strokeWidth) / 2;
   const circumference = radius * 2 * Math.PI;
   const strokeDasharray = circumference;
   const strokeDashoffset = circumference - (percentage / 100) * circumference;
 
+  /** @param {number} percentage */
   const getColor = (percentage) => {
     if (percentage === 100) return '#10B981'; // green
     if (percentage >= 75) return '#3B82F6'; // blue
@@ -147,7 +154,9 @@ const ProgressCircle = ({ percentage, size = 60, strokeWidth = 6, label, tooltip
 };
 
 // Status badge component
+/** @param {{status: string}} props */
 const StatusBadge = ({ status }) => {
+  /** @param {string} status */
   const getStatusConfig = (status) => {
     switch (status) {
       case 'completed':
@@ -179,7 +188,9 @@ const StatusBadge = ({ status }) => {
 };
 
 // Container card component
+/** @param {{container: ContainerRow}} props */
 const ContainerCard = ({ container }) => {
+  /** @param {number} bytes */
   const formatBytes = (bytes) => {
     if (bytes === 0) return '0 B';
     const k = 1024;
@@ -188,6 +199,7 @@ const ContainerCard = ({ container }) => {
     return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
   };
 
+  /** @param {string | null | undefined} dateString */
   const formatDate = (dateString) => {
     if (!dateString) return 'N/A';
     return new Date(dateString).toLocaleString();
@@ -333,6 +345,10 @@ const ContainerCard = ({ container }) => {
 };
 
 // Filter and sort controls
+/**
+ * @param {{filters: ContainerFilters, onFilterChange: (key: keyof ContainerFilters | 'reset', value: string | null) => void,
+ *   sortBy: string, sortOrder: string, onSortChange: (sortBy: string, sortOrder: string) => void}} props
+ */
 const FilterControls = ({ filters, onFilterChange, sortBy, sortOrder, onSortChange }) => {
   const [showFilters, setShowFilters] = useState(false);
 
@@ -471,17 +487,29 @@ const FilterControls = ({ filters, onFilterChange, sortBy, sortOrder, onSortChan
   );
 };
 
+/**
+ * A container_processing row as the GetContainers query selects it (only container_id is read here; the card
+ * renders the rest).
+ * @typedef {{container_id: string} & Record<string, any>} ContainerRow
+ */
+/**
+ * Filter text per field; a cleared filter is undefined.
+ * @typedef {Record<'original_filename' | 'agent_id' | 'source' | 'status' | 'container_id', string | undefined>} ContainerFilters
+ */
+
 // Main Containers component
 const Containers = () => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const [containers, setContainers] = useState([]);
+  const [containers, setContainers] = useState(/** @type {ContainerRow[]} */ ([]));
   const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [lastUpdated, setLastUpdated] = useState(null);
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
+  const [lastUpdated, setLastUpdated] = useState(/** @type {Date | null} */ (null));
   const [hasMore, setHasMore] = useState(true);
   const [page, setPage] = useState(0);
-  const [stats, setStats] = useState(null);
-  const scrollContainerRef = useRef(null);
+  const [stats, setStats] = useState(
+    /** @type {{total: number, completed: number, processing: number, failed: number} | null} */ (null),
+  );
+  const scrollContainerRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   // Latest loaded page, read by the polling refresh without re-creating fetchContainers
   const pageRef = useRef(0);
   useEffect(() => {
@@ -489,7 +517,7 @@ const Containers = () => {
   }, [page]);
 
   // Filter and sort state initialized from URL parameters
-  const [filters, setFilters] = useState(() => ({
+  const [filters, setFilters] = useState(/** @returns {ContainerFilters} */ () => ({
     original_filename: searchParams.get('filename') || '',
     agent_id: searchParams.get('agent_id') || '',
     source: searchParams.get('source') || '',
@@ -509,12 +537,14 @@ const Containers = () => {
     try {
       // Build filter variables instead of inline conditions
       const limit = refreshLoaded ? (pageRef.current + 1) * PAGE_SIZE : PAGE_SIZE;
+      /** @type {{limit: number, offset: number} & Record<string, unknown>} */
       const variables = {
         limit,
         offset: refreshLoaded ? 0 : pageNum * PAGE_SIZE
       };
 
       // Build where conditions as GraphQL variables
+      /** @type {object[]} */
       const whereConditions = [];
 
       if (filters.original_filename) {
@@ -545,6 +575,7 @@ const Containers = () => {
       }
 
       // Summary counts are server-side aggregates over all matching containers (not just loaded ones)
+      /** @param {string[]} statuses */
       const withStatus = (statuses) => ({ _and: [...whereConditions, { status: { _in: statuses } }] });
       variables.where_completed = withStatus(['completed', 'workflows_complete']);
       variables.where_processing = withStatus(['processing', 'extracting', 'extracted']);
@@ -600,13 +631,12 @@ const Containers = () => {
       });
 
       if (!response.ok) {
-        throw new Error(`Network response error: ${response.status}`);
+        throw await httpError(response);
       }
 
       const result = await response.json();
 
       if (result.errors) {
-        console.error('GraphQL errors:', result.errors);
         throw new Error(result.errors[0].message);
       }
 
@@ -628,8 +658,7 @@ const Containers = () => {
       setLastUpdated(new Date());
       setError(null);
     } catch (err) {
-      console.error('Error fetching containers:', err);
-      setError(err.message);
+      setError(reportFailure(err, "Couldn't load the containers"));
     } finally {
       setIsLoading(false);
     }
@@ -637,7 +666,9 @@ const Containers = () => {
 
 
   // Handle filter changes
-  const handleFilterChange = useCallback((key, value) => {
+  const handleFilterChange = useCallback((
+    /** @type {keyof ContainerFilters | 'reset'} */ key, /** @type {string | null} */ value,
+  ) => {
     if (key === 'reset') {
       setFilters({ original_filename: '', agent_id: '', source: '', status: '', container_id: '' });
     } else {
@@ -650,7 +681,7 @@ const Containers = () => {
   }, []);
 
   // Handle sort changes
-  const handleSortChange = useCallback((newSortBy, newSortOrder) => {
+  const handleSortChange = useCallback((/** @type {string} */ newSortBy, /** @type {string} */ newSortOrder) => {
     setSortBy(newSortBy);
     setSortOrder(newSortOrder);
     setPage(0);
@@ -680,7 +711,7 @@ const Containers = () => {
     if (sortOrder !== 'desc') {
       params.set('sort_order', sortOrder);
     }
-    
+
     // Use replace: true to avoid adding to browser history for every filter change
     setSearchParams(params, { replace: true });
   }, [filters, sortBy, sortOrder, setSearchParams]);
@@ -701,7 +732,7 @@ const Containers = () => {
     };
     const urlSortBy = searchParams.get('sort_by') || 'submitted_at';
     const urlSortOrder = searchParams.get('sort_order') || 'desc';
-    const filtersDiffer = Object.keys(urlFilters).some((k) => (filters[k] || '') !== urlFilters[k]);
+    const filtersDiffer = /** @type {(keyof ContainerFilters)[]} */ (Object.keys(urlFilters)).some((k) => (filters[k] || '') !== urlFilters[k]);
     if (filtersDiffer || urlSortBy !== sortBy || urlSortOrder !== sortOrder) {
       setFilters(urlFilters);
       setSortBy(urlSortBy);
@@ -720,7 +751,7 @@ const Containers = () => {
     if (scrollPercentage > 0.8) {
       const nextPage = page + 1;
       setPage(nextPage);
-      fetchContainers(nextPage, false);
+      void fetchContainers(nextPage, false);
     }
   }, [isLoading, hasMore, page, fetchContainers]);
 
@@ -728,10 +759,10 @@ const Containers = () => {
   // (page is reset to 0 by every handler that changes filters/sort, which is what re-creates fetchContainers)
   useEffect(() => {
     pageRef.current = 0;
-    fetchContainers(0, true);
+    void fetchContainers(0, true);
 
     const intervalId = setInterval(() => {
-      if (!document.hidden) fetchContainers(0, false, true);
+      if (!document.hidden) void fetchContainers(0, false, true);
     }, POLL_INTERVAL);
 
     return () => clearInterval(intervalId);
@@ -740,17 +771,16 @@ const Containers = () => {
   // Scroll event listener
   useEffect(() => {
     const scrollContainer = scrollContainerRef.current;
-    if (scrollContainer) {
-      scrollContainer.addEventListener('scroll', handleScroll);
-      return () => scrollContainer.removeEventListener('scroll', handleScroll);
-    }
+    if (!scrollContainer) return undefined;
+    scrollContainer.addEventListener('scroll', handleScroll);
+    return () => scrollContainer.removeEventListener('scroll', handleScroll);
   }, [handleScroll]);
 
   // Visibility change handler
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (!document.hidden) {
-        fetchContainers(0, false, true);
+        void fetchContainers(0, false, true);
       }
     };
 
@@ -760,13 +790,7 @@ const Containers = () => {
 
   if (error) {
     return (
-      <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2 transition-colors">
-        <AlertTriangle className="w-5 h-5 text-red-500 dark:text-red-400" />
-        <div className="flex flex-col">
-          <span className="text-red-600 dark:text-red-400">Error loading containers: {error}</span>
-          <span className="text-sm text-red-500 dark:text-red-400">Check browser console for details</span>
-        </div>
-      </div>
+      <ErrorNotice variant="banner" message={error.message} details={error.details} />
     );
   }
 

@@ -156,7 +156,7 @@ def test_a_result_without_data_has_no_block():
 def test_data_over_the_budget_is_cut_inside_the_block_with_the_hint():
     out = render({"n": 1}, "z" * 5000, budget=1000, hint="use offset=900")
     assert len(out) <= 1000
-    name, inner = block_of(out)
+    _name, inner = block_of(out)
     assert "use offset=900" in inner
     assert "note: Output limit reached" in out
 

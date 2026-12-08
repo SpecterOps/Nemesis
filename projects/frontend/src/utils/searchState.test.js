@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import { emptySearchFilters, hasSearchFilters, readSearchFilters, searchReturnPath, writeSearchParams } from './searchState.js';
 
 test('query and filters round-trip through the URL', () => {

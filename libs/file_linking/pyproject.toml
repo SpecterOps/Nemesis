@@ -1,6 +1,6 @@
 [project]
 name = "file_linking"
-version = "0.1.0"
+version = "2.2.3"
 description = "Modules Nemesis uses to handle file links and listings"
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
@@ -11,7 +11,6 @@ dependencies = [
     "common",
     "dapr==1.19.0",
     "psycopg[binary]>=3.0.0,<4.0.0",
-    "pytest>=9.2.0",
     "pyyaml>=6.0.3,<7.0.0",
     "structlog>=20.0.0,<30.0.0",
 ]
@@ -54,6 +53,10 @@ python-platform = "linux"
 
 [tool.ty.src]
 include = ["file_linking"]
+
+[tool.ty.terminal]
+# Warnings fail the check too: the pre-push hook and tools/lint.sh block on them
+error-on-warning = true
 
 [tool.uv.sources]
 common = { path = "../common", editable = true }

@@ -92,12 +92,19 @@ def world():
         "disabled": user("disabled", OPERATOR, disabled=True),
         "outsider": user("outsider", OPERATOR),
     }
-    # A custom role that manages projects without reaching all of them
+    # A role that manages projects without reaching all of them. No role can be created so (projects:Manage requires
+    # projects:AccessAll), so it is written directly: the functions must still keep to the caller's projects.
     lead_role = f"rls-lead-{tag}"
     with owner.transaction():
-        service.create_role(owner, make_principal(*Permission), lead_role, "", ["files:Read", "projects:Manage"])
+        (lead_role_id,) = owner.execute(
+            "INSERT INTO auth.roles (name, description) VALUES (%s, '') RETURNING id", (lead_role,)
+        ).fetchone()
+        for permission in ("files:Read", "projects:Manage"):
+            owner.execute(
+                "INSERT INTO auth.role_permissions (role_id, permission) VALUES (%s, %s)", (lead_role_id, permission)
+            )
     users["lead"] = user("lead", lead_role)
-    objects = {}
+    objects, children = {}, {}
     for project in (alpha, beta):
         owner.execute("INSERT INTO projects (name) VALUES (%s)", (project,))
         oid, wf = uuid.uuid4(), f"wf-{uuid.uuid4().hex}"
@@ -136,6 +143,20 @@ def world():
         owner.execute("INSERT INTO files_view_history (object_id, username) VALUES (%s, 'x')", (oid,))
         owner.execute("INSERT INTO plaintext_content (object_id, chunk_number, content) VALUES (%s, 0, 'x')", (oid,))
         owner.execute("INSERT INTO workflows (wf_id, object_id, status) VALUES (%s, %s, 'COMPLETED')", (wf, oid))
+        # A file extracted from the one above: a files_enriched row but no files row, and its own workflow
+        child = uuid.uuid4()
+        children[project] = child
+        owner.execute(
+            "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, expiration, path, file_name, "
+            "size, magic_type, mime_type, is_plaintext, is_container, hashes, originating_object_id, nesting_level) "
+            "VALUES (%s, %s, %s, %s, now(), now() + interval '1 day', '/f/c', 'c', 1, 'data', 'text/plain', true, "
+            "false, '{}', %s, 1)",
+            (child, *base[1:], oid),
+        )
+        owner.execute(
+            "INSERT INTO workflows (wf_id, object_id, status) VALUES (%s, %s, 'COMPLETED')",
+            (f"wf-{uuid.uuid4().hex}", child),
+        )
         for table in ("logins", "cookies", "history", "downloads"):
             owner.execute(
                 f"INSERT INTO chromium.{table} (source, project) VALUES (%s, %s)", (f"host://{project}", project)
@@ -157,12 +178,15 @@ def world():
 
     api = psycopg.connect(API_URL)
     try:
-        yield {"owner": owner, "api": api, "alpha": alpha, "beta": beta, "users": users, "objects": objects, "tag": tag}
+        yield {
+            "owner": owner, "api": api, "alpha": alpha, "beta": beta, "users": users, "objects": objects,
+            "children": children, "tag": tag,
+        }  # fmt: skip
     finally:
         api.close()
         for project in (alpha, beta):
             # files_enriched cascades to everything that describes a file
-            owner.execute("DELETE FROM workflows WHERE object_id = %s", (objects[project],))
+            owner.execute("DELETE FROM workflows WHERE object_id IN (%s, %s)", (objects[project], children[project]))
             for table in ("file_listings", "file_linkings", "files_enriched", "files", "container_processing", "chromium.logins", "chromium.cookies",
                           "chromium.history", "chromium.downloads", "dpapi.masterkeys"):  # fmt: skip
                 owner.execute(f"DELETE FROM {table} WHERE project = %s", (project,))
@@ -183,7 +207,8 @@ def visible_projects(world, principal, table):
         "files_feedback": "SELECT fe.project FROM files_feedback t JOIN files_enriched fe USING (object_id)",
         "files_view_history": "SELECT fe.project FROM files_view_history t JOIN files_enriched fe USING (object_id)",
         "plaintext_content": "SELECT fe.project FROM plaintext_content t JOIN files_enriched fe USING (object_id)",
-        "workflows": "SELECT f.project FROM workflows t JOIN files f USING (object_id)",
+        "workflows": "SELECT coalesce(f.project, fe.project) AS project FROM workflows t "
+        "LEFT JOIN files f USING (object_id) LEFT JOIN files_enriched fe USING (object_id)",
         "findings_triage_history": "SELECT fe.project FROM findings_triage_history t JOIN findings f USING "
         "(finding_id) JOIN files_enriched fe ON fe.object_id = f.object_id",
     }
@@ -191,6 +216,16 @@ def visible_projects(world, principal, table):
     with ScopedPool(OnePool(world["api"]), principal).connection() as conn:
         rows = conn.execute(f"SELECT DISTINCT project FROM ({sql}) q WHERE project LIKE %s", (f"rls-%-{tag}",))
         return {row[0] for row in rows.fetchall()}
+
+
+def test_the_workflow_of_an_extracted_file_is_visible_to_its_project_only(world):
+    """An extracted file has a files_enriched row but no files row: its workflow is still its project's."""
+    with ScopedPool(OnePool(world["api"]), as_user(world, "operator")).connection() as conn:
+        rows = conn.execute(
+            "SELECT object_id FROM workflows WHERE object_id IN (%s, %s)", (world["children"][world["alpha"]],
+                                                                             world["children"][world["beta"]])
+        ).fetchall()  # fmt: skip
+    assert [row[0] for row in rows] == [world["children"][world["alpha"]]]
 
 
 def as_user(world, name, **overrides):
@@ -448,30 +483,45 @@ def test_a_project_lead_manages_only_the_projects_they_are_assigned_to(world):
     assert status_of(world, lambda c: projects.remove_member(c, lead(world), alpha, someone)) == 404
 
 
-def test_a_project_lead_is_assigned_to_the_project_they_create(world):
-    name = f"rls-new-{world['tag']}"
-    created = manage(world, lambda c: projects.create_project(c, lead(world), name, "made by the lead"))
-    assert created["members"] == 1 and created["description"] == "made by the lead"
-    try:
-        listed = {p["name"] for p in manage(world, lambda c: projects.list_projects(c, lead(world)))}
-        assert listed == {world["alpha"], name}
-        # Names that differ only by case are one project
-        assert status_of(world, lambda c: projects.create_project(c, lead(world), name.upper(), "")) == 409
-        archived = manage(world, lambda c: projects.update_project(c, lead(world), name, None, True))
-        assert archived["archived"] is True and archived["description"] == "made by the lead"
-    finally:
-        manage(world, lambda c: projects.delete_project(c, lead(world), name))
-    assert name not in {p["name"] for p in manage(world, lambda c: projects.list_projects(c, lead(world)))}
+def test_a_project_lead_cannot_create_projects_or_learn_the_names_of_others(world):
+    """A taken name would answer 409: a caller who doesn't see every project is refused before the name is tried."""
+    assert status_of(world, lambda c: projects.create_project(c, lead(world), world["beta"], "")) == 403
+    assert status_of(world, lambda c: projects.create_project(c, lead(world), f"rls-new-{world['tag']}", "")) == 403
+
+
+def test_projects_manage_cannot_be_given_without_access_to_every_project(world):
+    with pytest.raises(HTTPException) as e, world["owner"].transaction():
+        service.create_role(
+            world["owner"], make_principal(*Permission), f"rls-x-{world['tag']}", "", ["files:Read", "projects:Manage"]
+        )
+    assert e.value.status_code == 422 and "projects:AccessAll" in e.value.detail
 
 
 def test_a_manager_creates_a_project_without_becoming_a_member(world):
     name = f"rls-mgr-{world['tag']}"
-    manager = as_user(world, "manager", permissions=frozenset({"projects:Manage", "projects:AccessAll"}))
+    manager = as_user(
+        world,
+        "manager",
+        permissions=frozenset({"projects:Manage", "projects:AccessAll"}),
+        active_project=world["alpha"],
+    )
     try:
         assert manage(world, lambda c: projects.create_project(c, manager, name, ""))["members"] == 0
         assert name in {p["name"] for p in manage(world, lambda c: projects.list_projects(c, manager))}
     finally:
         manage(world, lambda c: projects.delete_project(c, manager, name))
+
+
+def test_project_management_ignores_the_active_view_but_keeps_token_limits(world):
+    alpha, beta = world["alpha"], world["beta"]
+    manager = as_user(world, "manager", active_project=alpha)
+    assert {alpha, beta} <= {p["name"] for p in manage(world, lambda c: projects.list_projects(c, manager))}
+    assert manage(world, lambda c: projects.update_project(c, manager, beta, None, False))["name"] == beta
+
+    token = as_user(world, "manager", active_project=beta, credential=TokenKind.API, token_projects=(alpha,))
+    assert [p["name"] for p in manage(world, lambda c: projects.list_projects(c, token))] == [alpha]
+    assert status_of(world, lambda c: projects.update_project(c, token, beta, "denied", None)) == 404
+    assert status_of(world, lambda c: projects.create_project(c, token, "denied", "")) == 403
 
 
 def test_a_project_with_data_is_archived_not_deleted(world):
@@ -620,7 +670,7 @@ def test_a_connection_is_stored_sealed_used_by_its_owner_only_and_gone_with_the_
     with owner.transaction():
         connector = connectors.create_connector(
             owner, users["admin"], name=name, kind="static_bearer", url="https://mcp.example.test/mcp",
-            description="", enabled=True, client_id=None, client_secret=None,
+            description="", enabled=True, client_id=None, client_secret=None, issuer=None,
         )  # fmt: skip
         connectors.connect_with_token(owner, users["operator"], connector["id"], "operator-token")
     cid = connector["id"]
@@ -654,7 +704,7 @@ def test_a_connection_is_stored_sealed_used_by_its_owner_only_and_gone_with_the_
     with pytest.raises(HTTPException) as raised, owner.transaction():
         connectors.create_connector(
             owner, users["admin"], name=name, kind="static_bearer", url="https://x.example.test", description="",
-            enabled=True, client_id=None, client_secret=None,
+            enabled=True, client_id=None, client_secret=None, issuer=None,
         )  # fmt: skip
     assert raised.value.status_code == 409
 

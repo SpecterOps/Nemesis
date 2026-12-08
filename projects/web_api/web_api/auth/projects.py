@@ -6,6 +6,7 @@ it is the same answer here: a caller manages only the projects they can see, and
 theirs is "not found".
 """
 
+from dataclasses import replace
 from typing import Any
 from uuid import UUID
 
@@ -27,9 +28,14 @@ def _project_row(row: tuple) -> dict[str, Any]:
     return {"name": row[0], "description": row[1], "archived": row[2], "created_at": row[3], "members": row[4]}
 
 
+def _set_management_scope(conn: Any, principal: Principal) -> None:
+    # The project picker and administration span the caller's projects. The token's own limit still applies.
+    set_caller(conn, replace(principal, active_project=None))
+
+
 def list_projects(conn: Any, principal: Principal) -> list[dict[str, Any]]:
     """The projects the caller can reach, active ones first."""
-    set_caller(conn, principal)
+    _set_management_scope(conn, principal)
     with conn.cursor() as cur:
         cur.execute(_PROJECT_SELECT + " ORDER BY p.archived, lower(p.name)")
         return [_project_row(row) for row in cur.fetchall()]
@@ -47,24 +53,23 @@ def create_project(conn: Any, principal: Principal, name: str, description: str)
     if principal.token_projects is not None:
         # The new project isn't in the token's list, so the token couldn't use or manage what it made
         raise HTTPException(status_code=403, detail="An API token limited to some projects can't create projects")
-    set_caller(conn, principal)
+    if not principal.has(Permission.PROJECTS_ACCESS_ALL):
+        # Names are unique across all projects: "already exists" would tell a caller who sees only some of them the
+        # names of the others. (Roles can't hold projects:Manage without projects:AccessAll; this keeps it so here.)
+        raise HTTPException(status_code=403, detail="Creating projects needs projects:AccessAll")
+    _set_management_scope(conn, principal)
     with conn.cursor() as cur:
         try:
             cur.execute("INSERT INTO projects (name, description) VALUES (%s, %s)", (name, description))
         except UniqueViolation as e:
             raise HTTPException(status_code=409, detail="A project with that name already exists") from e
-        if not principal.has(Permission.PROJECTS_ACCESS_ALL):
-            # Without access to every project, its creator would lose sight of it at once
-            cur.execute(
-                "INSERT INTO auth.project_members (project, user_id) VALUES (%s, %s)", (name, principal.user_id)
-            )
         return _get_project(cur, name)
 
 
 def update_project(
     conn: Any, principal: Principal, name: str, description: str | None, archived: bool | None
 ) -> dict[str, Any]:
-    set_caller(conn, principal)
+    _set_management_scope(conn, principal)
     with conn.cursor() as cur:
         _get_project(cur, name)
         cur.execute(
@@ -77,7 +82,7 @@ def update_project(
 
 def delete_project(conn: Any, principal: Principal, name: str) -> None:
     """Remove a project that never received data. One that did is archived instead: its data stays readable."""
-    set_caller(conn, principal)
+    _set_management_scope(conn, principal)
     with conn.cursor() as cur:
         _get_project(cur, name)
         try:
@@ -120,7 +125,7 @@ def list_people(conn: Any) -> list[dict[str, Any]]:
 
 def list_members(conn: Any, principal: Principal, name: str) -> list[dict[str, Any]]:
     """The people assigned to the project. (Holders of projects:AccessAll reach it without being listed here.)"""
-    set_caller(conn, principal)
+    _set_management_scope(conn, principal)
     with conn.cursor() as cur:
         _get_project(cur, name)
         cur.execute(
@@ -132,7 +137,7 @@ def list_members(conn: Any, principal: Principal, name: str) -> list[dict[str, A
 
 
 def add_member(conn: Any, principal: Principal, name: str, user_id: UUID) -> None:
-    set_caller(conn, principal)
+    _set_management_scope(conn, principal)
     with conn.cursor() as cur:
         _get_project(cur, name)
         try:
@@ -145,7 +150,7 @@ def add_member(conn: Any, principal: Principal, name: str, user_id: UUID) -> Non
 
 
 def remove_member(conn: Any, principal: Principal, name: str, user_id: UUID) -> None:
-    set_caller(conn, principal)
+    _set_management_scope(conn, principal)
     with conn.cursor() as cur:
         _get_project(cur, name)
         cur.execute("DELETE FROM auth.project_members WHERE project = %s AND user_id = %s", (name, user_id))

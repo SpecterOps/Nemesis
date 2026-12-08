@@ -101,7 +101,7 @@ def _child_folders(cur, project: str, source: str, folder: str, max_folders: int
             WHERE w.parent IS NOT NULL AND w.n < %(max_steps)s
         )
         SELECT {child_expr.format(p="parent")} FROM walk WHERE parent IS NOT NULL
-        """,
+        """,  # noqa: S608  # LiteralString clauses; values are parameters
         params,
     )
     rows = cur.fetchall()
@@ -143,7 +143,7 @@ def list_children(
                     names = [name for name in names if needle in name.lower()]
                 folders = [{"name": name, "path": f"{folder}/{name}" if folder else name} for name in names]
 
-            cur.execute(f"SELECT COUNT(*) FROM file_listings WHERE {where}", params)
+            cur.execute(f"SELECT COUNT(*) FROM file_listings WHERE {where}", params)  # noqa: S608  # LiteralString clauses; values are parameters
             count_row = cur.fetchone()
             total_files = count_row[0] if count_row else 0
 
@@ -157,7 +157,7 @@ def list_children(
                 WHERE {page_where}
                 ORDER BY path
                 LIMIT %(limit)s
-                """,
+                """,  # noqa: S608  # LiteralString clauses; values are parameters
                 params,
             )
             rows = cur.fetchall()
@@ -213,12 +213,12 @@ def list_collection_paths(
 
     with pool.connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(f"SELECT COUNT(*) FROM file_listings WHERE {where}", params)
+            cur.execute(f"SELECT COUNT(*) FROM file_listings WHERE {where}", params)  # noqa: S608  # LiteralString clauses; values are parameters
             count_row = cur.fetchone()
             total = count_row[0] if count_row else 0
 
             cur.execute(
-                f"SELECT path FROM file_listings WHERE {where} ORDER BY path LIMIT %(limit)s OFFSET %(offset)s",
+                f"SELECT path FROM file_listings WHERE {where} ORDER BY path LIMIT %(limit)s OFFSET %(offset)s",  # noqa: S608  # LiteralString clauses; values are parameters
                 params,
             )
             paths = [row[0] for row in cur.fetchall()]

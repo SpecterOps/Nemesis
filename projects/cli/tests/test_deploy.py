@@ -140,7 +140,8 @@ def test_real_bundle_covers_every_bind_mount_in_compose_yaml():
     for source in bundle.mount_sources((REPO / "compose.yaml").read_text()):
         pattern = re.sub(r"\$\{[^}]*\}", "*", source)
         covered = (
-            source in dirs
+            any(source.startswith(d + "/") for d in bundle.GENERATED_DIRS)
+            or source in dirs
             or any(Path(name).match(pattern) or name == source for name in files)
             or any(name.startswith(source + "/") for name in files)
         )
@@ -151,6 +152,8 @@ def test_real_bundle_covers_every_bind_mount_in_compose_yaml():
     # Entrypoint scripts stay executable; generated secrets never get in
     assert manifest["files"]["infra/seaweedfs/entrypoint.sh"]["mode"] == 0o755
     assert not [name for name in files if re.search(r"\.(key|pem)$|server\.crt$|(^|/)\.env$", name)]
+    # The Dapr PKI is made on the deployment host, not shipped (nor created as empty directories)
+    assert not [name for name in [*files, *dirs] if name.startswith("infra/dapr/pki")]
 
 
 # --- the image tag ---
@@ -404,7 +407,7 @@ def test_start_in_a_deployment_pins_images_and_skips_checkout_steps(release_depl
     assert controller.from_bundle
     controller.start(settings_deployment(release_deployment, enrichment_replicas=1))
     (argv, env), *_ = compose_calls(recorded)
-    assert argv == ["docker", "compose", "--profile", "seaweedfs", "-f", "compose.yaml", "up", "-d"]
+    assert argv == ["docker", "compose", "--profile", "seaweedfs", "-f", "compose.yaml", "up", "-d", "--remove-orphans"]
     assert env["NEMESIS_IMAGE_TAG"] == "v2.2.3"
     assert not any("generate-version.sh" in argv[0] for argv, _ in recorded)
     assert "Images: :v2.2.3" in messages
@@ -415,7 +418,7 @@ def test_stop_in_a_deployment_uses_the_same_images(release_deployment, monkeypat
     controller, recorded, _ = deployment_controller(release_deployment, monkeypatch)
     controller.stop(settings_deployment(release_deployment))
     (argv, env), *_ = compose_calls(recorded)
-    assert argv[-1] == "down" and env["NEMESIS_IMAGE_TAG"] == "v2.2.3"
+    assert argv[-2:] == ["down", "--remove-orphans"] and env["NEMESIS_IMAGE_TAG"] == "v2.2.3"
 
 
 @pytest.mark.parametrize("action", ["start", "stop", "clean"])

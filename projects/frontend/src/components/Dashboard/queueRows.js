@@ -18,7 +18,8 @@ export const QUEUE_LABELS = [
  *   consumers: number, error: string | null}} QueueRow
  */
 
-const count = (v) => (Number.isFinite(v) && v >= 0 ? v : 0);
+/** @param {unknown} v @returns {number} */
+const count = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
 
 /**
  * Every topic the API reported. A queue that doesn't exist yet or couldn't be read is marked as such instead of

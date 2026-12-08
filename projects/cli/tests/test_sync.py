@@ -137,7 +137,7 @@ class TestSyncServiceInitializeMythic:
         cfg.networking.timeout_sec = 17
         cfg.networking.validate_https_certs = True
 
-        svc, client, session_ctor, session, mythic_api, result = await self._initialize(cfg)
+        _svc, client, session_ctor, session, mythic_api, result = await self._initialize(cfg)
 
         assert result is True
         assert client.current_operation_id == 42

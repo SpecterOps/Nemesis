@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from common.auth.permissions import Permission
+from common.auth.permissions import REQUIRES_ALL_PROJECTS, Permission
 from common.auth.tokens import TokenKind
 
 
@@ -30,6 +30,9 @@ class Principal:
     active_project: str | None = None
 
     def has(self, permission: Permission) -> bool:
+        if permission in REQUIRES_ALL_PROJECTS and self.token_projects is not None:
+            # It reaches every project: a token limited to some must not use it
+            return False
         return permission.value in self.permissions
 
     @property
@@ -50,9 +53,15 @@ class Principal:
 
 @dataclass(frozen=True)
 class ExternalIdentity:
-    """Who an identity provider's access token says is calling, once the token has been verified."""
+    """Who an identity provider's access token says is calling, once the token has been verified.
+
+    When the provider decides roles (OIDC_GROUP_ROLE_MAP), `role_from_provider` is set and `role` is the role the
+    token's groups give (None: none of the mapped groups, so no role), applied as a sign-in would.
+    """
 
     issuer: str
     subject: str
     token_sha256: str
     expires_at: datetime
+    role_from_provider: bool = False
+    role: str | None = None

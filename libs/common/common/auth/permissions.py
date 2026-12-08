@@ -24,6 +24,8 @@ class Permission(StrEnum):
     SETTINGS_MANAGE = "settings:Manage"  # alert settings, agent prompts, symbol stores
     SYSTEM_READ = "system:Read"  # queues, workflows, storage and service status
     SYSTEM_CLEANUP = "system:Cleanup"  # deletes data
+    # The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura's console): they see every project's data
+    SYSTEM_OPERATE = "system:Operate"
     PROJECTS_MANAGE = "projects:Manage"  # create projects, assign members
     PROJECTS_ACCESS_ALL = "projects:AccessAll"  # every project, without being a member
     USERS_MANAGE = "users:Manage"
@@ -33,9 +35,39 @@ class Permission(StrEnum):
     MCP_RUN_SQL = "mcp:RunSql"  # the MCP server's read-only SQL tool (docs/mcp.md)
 
 
-# Permissions that read data without a project filter: a role may only hold them together with PROJECTS_ACCESS_ALL.
-# mcp:RunSql: the SQL tool reads every project until it can be confined to the caller's (docs/mcp.md).
-REQUIRES_ALL_PROJECTS = frozenset({Permission.CHATBOT_USE, Permission.MCP_RUN_SQL})
+# Permissions that reach every project's data, whatever the caller's memberships: a role may only hold them together
+# with PROJECTS_ACCESS_ALL, and an API token limited to some projects can't use them.
+# - chatbot:Use and system:Operate read data without a project filter.
+# - system:Cleanup deletes data of every project.
+# - users:Manage sets passwords and issues service-account tokens for accounts in any project.
+# - projects:Manage creates projects, whose names are unique across every project: a creator who couldn't see them
+#   all would learn the names of projects that aren't theirs from the refusals.
+# - mcp:RunSql: the MCP server's SQL tool reads every project until it can be confined to the caller's (docs/mcp.md).
+REQUIRES_ALL_PROJECTS = frozenset(
+    {
+        Permission.CHATBOT_USE,
+        Permission.SYSTEM_OPERATE,
+        Permission.SYSTEM_CLEANUP,
+        Permission.USERS_MANAGE,
+        Permission.PROJECTS_MANAGE,
+        Permission.MCP_RUN_SQL,
+    }
+)
+
+# What each permission needs next to it in a role. The chatbot's tools read files, findings and decrypted credentials,
+# so it is only for those who may read all three.
+REQUIRES: dict[Permission, frozenset[Permission]] = {
+    p: frozenset({Permission.PROJECTS_ACCESS_ALL}) for p in REQUIRES_ALL_PROJECTS
+} | {
+    Permission.CHATBOT_USE: frozenset(
+        {
+            Permission.PROJECTS_ACCESS_ALL,
+            Permission.FILES_READ,
+            Permission.FINDINGS_READ,
+            Permission.CREDENTIALS_READ,
+        }
+    )
+}
 
 
 @dataclass(frozen=True)
@@ -86,9 +118,8 @@ def validate_permissions(names: list[str] | set[str] | frozenset[str]) -> frozen
     if unknown:
         raise ValueError(f"Unknown permission(s): {', '.join(unknown)}")
     permissions = frozenset(Permission(name) for name in names)
-    unscoped = sorted(p.value for p in permissions & REQUIRES_ALL_PROJECTS)
-    if unscoped and Permission.PROJECTS_ACCESS_ALL not in permissions:
-        raise ValueError(
-            f"{', '.join(unscoped)} is not limited to a project: it requires {Permission.PROJECTS_ACCESS_ALL.value}"
-        )
+    for permission in sorted(permissions & REQUIRES.keys()):
+        missing = sorted(p.value for p in REQUIRES[permission] - permissions)
+        if missing:
+            raise ValueError(f"{permission.value} requires {', '.join(missing)}")
     return permissions

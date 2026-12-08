@@ -1,7 +1,7 @@
 // Unit tests for the list paging helpers and the Files/Findings query builders.
-// Run with: node --test src/hooks/pagedList.test.js   (no browser, no network)
+// Run with: npx vitest run src/hooks/pagedList.test.js   (no browser, no network)
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from 'vitest';
 import { buildFilesOrderBy, buildFilesWhere, wildcardToIlike } from '../components/FileList/fileQuery.js';
 import {
   ALL_CATEGORIES, ALL_SEVERITIES, buildFindingsOrderBy, buildFindingsWhere, escapeLike, matchesAfterHumanTriage,
@@ -13,6 +13,7 @@ import {
 
 // The tests stub the browser globals that hasuraRequest uses
 const g = /** @type {any} */ (globalThis);
+/** @typedef {{ body: string }} StubInit what the stubbed fetch gets: hasuraRequest always sends a JSON body */
 
 const defaults = {
   categories: ALL_CATEGORIES, severities: ALL_SEVERITIES, search: '', triageState: 'all', triageSource: 'all', objectId: '',
@@ -73,14 +74,15 @@ test('isEditableTarget ignores inputs, textareas, selects and contenteditable', 
   assert.equal(isEditableTarget({ tagName: 'BODY' }), false);
   assert.equal(isEditableTarget(null), false);
   // Monaco's focused EditContext <div> sits inside .monaco-editor
-  assert.equal(isEditableTarget({ tagName: 'DIV', closest: (sel) => (sel === '.monaco-editor' ? {} : null) }), true);
+  assert.equal(isEditableTarget({ tagName: 'DIV', closest: (/** @type {string} */ sel) => (sel === '.monaco-editor' ? {} : null) }), true);
   assert.equal(isEditableTarget({ tagName: 'DIV', closest: () => null }), false);
 });
 
 test('fetchPage reads back-half pages in reverse order from the end', async () => {
+  /** @type {Record<string, unknown>[]} */
   const calls = [];
   g.window = {};
-  g.fetch = async (url, opts) => {
+  g.fetch = async (/** @type {string} */ url, /** @type {StubInit} */ opts) => {
     const body = JSON.parse(opts.body);
     calls.push(body.variables);
     const rows = Array.from({ length: body.variables.limit }, (_, i) => ({ id: body.variables.offset + i }));
@@ -109,7 +111,7 @@ test('findings where: defaults are unfiltered, each filter maps to a server cond
   assert.deepEqual(buildFindingsWhere({ ...defaults, categories: ['pii'] }), { category: { _in: ['pii'] } });
   assert.deepEqual(buildFindingsWhere({ ...defaults, severities: ['critical'] }), { severity: { _gte: 9 } });
   assert.deepEqual(buildFindingsWhere({ ...defaults, severities: ['low', 'informational'] }), { _or: [{ severity: { _gte: 2, _lte: 3 } }, { severity: { _lte: 1 } }] });
-  const search = buildFindingsWhere({ ...defaults, search: 'C:\\a_b%' });
+  const search = /** @type {{ _or: Record<string, { _ilike: string }>[] }} */ (buildFindingsWhere({ ...defaults, search: 'C:\\a_b%' }));
   assert.equal(search._or[0].finding_name._ilike, '%C:\\\\a\\_b\\%%');
   assert.deepEqual(search._or[3], { file_path: { _ilike: '%C:\\\\a\\_b\\%%' } });
   assert.deepEqual(buildFindingsWhere({ ...defaults, triageState: 'untriaged' }), { triage_id: { _is_null: true } });
@@ -160,7 +162,7 @@ test('escapeLike / wildcardToIlike keep Windows paths literal', () => {
 test('files where: filters map to server conditions', () => {
   const base = { fileType: 'all', source: '', path: '', objectId: '', tag: '', viewState: 'all', onlyWithFindings: false, username: 'u' };
   assert.ok(buildFilesWhere(base)._or, 'base condition only');
-  const w = buildFilesWhere({ ...base, path: 'dir1', tag: 't', viewState: 'unviewed_by_me', onlyWithFindings: true, fileType: 'plaintext', source: 'HOST*' });
+  const w = /** @type {AndExp} */ (buildFilesWhere({ ...base, path: 'dir1', tag: 't', viewState: 'unviewed_by_me', onlyWithFindings: true, fileType: 'plaintext', source: 'HOST*' }));
   const conds = w._and.slice(1);
   assert.deepEqual(conds, [
     { findings_count: { _gt: 0 } },
@@ -170,8 +172,9 @@ test('files where: filters map to server conditions', () => {
     { file_tags: { _contains: ['t'] } },
     { _not: { files_view_histories: { username: { _eq: 'u' } } } },
   ]);
-  assert.deepEqual(buildFilesWhere({ ...base, viewState: 'unviewed' })._and[1], { _not: { files_view_histories: {} } });
-  assert.deepEqual(buildFilesWhere({ ...base, objectId: 'nope' })._and[1], { object_id: { _is_null: true } });
+  /** @typedef {{ _and: unknown[] }} AndExp */
+  assert.deepEqual(/** @type {AndExp} */ (buildFilesWhere({ ...base, viewState: 'unviewed' }))._and[1], { _not: { files_view_histories: {} } });
+  assert.deepEqual(/** @type {AndExp} */ (buildFilesWhere({ ...base, objectId: 'nope' }))._and[1], { object_id: { _is_null: true } });
 });
 
 test('files order_by: every sortable column, stable tie-breaker', () => {
@@ -184,14 +187,16 @@ test('forEachIdChunk walks every matching id by keyset, even when rows stop matc
   g.window = {};
   // 7 matching ids; processing a chunk removes those rows from the result (like triaging untriaged rows)
   let matching = [3, 5, 8, 9, 12, 15, 20];
+  /** @type {unknown[]} */
   const wheres = [];
-  g.fetch = async (url, opts) => {
+  g.fetch = async (/** @type {string} */ url, /** @type {StubInit} */ opts) => {
     const { variables } = JSON.parse(opts.body);
     wheres.push(variables.where);
     const after = variables.where._and ? variables.where._and[1].finding_id._gt : -Infinity;
     const ids = matching.filter((id) => id > after).slice(0, variables.limit);
     return { ok: true, json: async () => ({ data: { findings: ids.map((finding_id) => ({ finding_id })) } }) };
   };
+  /** @type {unknown[][]} */
   const seen = [];
   const n = await forEachIdChunk({
     table: 'findings', idField: 'finding_id', where: { category: { _eq: 'pii' } }, chunkSize: 3,
@@ -207,13 +212,14 @@ test('forEachIdChunk: no matches, exact multiple of the chunk size, and errors',
   g.window = {};
   const all = [1, 2, 3, 4];
   let calls = 0;
-  g.fetch = async (url, opts) => {
+  g.fetch = async (/** @type {string} */ url, /** @type {StubInit} */ opts) => {
     calls++;
     const { variables } = JSON.parse(opts.body);
     const after = variables.where._and ? variables.where._and[1].id._gt : -Infinity;
     const ids = all.filter((id) => id > after).slice(0, variables.limit);
     return { ok: true, json: async () => ({ data: { t: ids.map((id) => ({ id })) } }) };
   };
+  /** @type {unknown[][]} */
   const chunks = [];
   assert.equal(await forEachIdChunk({ table: 't', idField: 'id', where: {}, chunkSize: 2, onChunk: async (ids) => chunks.push(ids) }), 4);
   assert.deepEqual(chunks, [[1, 2], [3, 4]]);
@@ -232,6 +238,7 @@ test('forEachIdChunk: no matches, exact multiple of the chunk size, and errors',
 });
 
 test('triageRowClasses: checked rows are filled, the active row gets a ring, never two backgrounds', () => {
+  /** @param {Parameters<typeof triageRowClasses>} args */
   const classes = (...args) => triageRowClasses(...args).split(/\s+/).filter(Boolean);
   assert.deepEqual(classes(false, true, true), []);
   assert.deepEqual(classes(true, false, false), []);

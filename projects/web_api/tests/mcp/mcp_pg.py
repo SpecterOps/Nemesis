@@ -36,7 +36,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 from urllib.parse import unquote, urlsplit
 
 import psycopg
@@ -541,7 +541,7 @@ def table_rows(text: str) -> list[dict[str, Any]]:
 class Recording(psycopg.Cursor):
     """A cursor that remembers every statement it runs (with its parameters), for the grant and EXPLAIN checks."""
 
-    log: list[tuple[str, Any]] = []
+    log: ClassVar[list[tuple[str, Any]]] = []
 
     def execute(self, query, params=None, **kwargs):
         Recording.log.append((query if isinstance(query, str) else str(query), params))

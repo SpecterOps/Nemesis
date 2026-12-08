@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import { createEnrichmentTabs, enrichmentIdFromTab } from './enrichmentTabs.js';
 
 test('each enrichment row gets its own tab id, even for a repeated module', () => {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import { csvColumns, padRow } from './csvTable.js';
 
 test('columns come from the header row, widened to the longest row', () => {

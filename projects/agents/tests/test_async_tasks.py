@@ -177,7 +177,7 @@ def test_text_task_reports_a_storage_failure(monkeypatch, test_model):
     monkeypatch.setattr(summarizer, "read_text_content", AsyncMock(return_value="hello"))
     monkeypatch.setattr(summarizer, "store_markdown_transform", AsyncMock(side_effect=RuntimeError("s3 down")))
     result = asyncio.run(_task(summarizer.TextSummarizer, _storage()).execute(None, {"object_id": str(uuid.uuid4())}))
-    assert result == {"success": False, "error": "s3 down"}
+    assert result == {"success": False, "error": "The summarization failed.", "details": "RuntimeError: s3 down"}
 
 
 def test_text_task_without_model(monkeypatch):

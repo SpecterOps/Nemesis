@@ -24,8 +24,17 @@ spec:
           - POSTGRES_PORT
           - POSTGRES_DB
           - POSTGRES_PARAMETERS
-          - S3_ACCESS_KEY
-          - S3_SECRET_KEY
+  # Service invocation of file-enrichment is refused unless the caller's certificate (Sentry, mTLS) names one of these
+  # app IDs (k8s/helm/nemesis/templates/_helpers.tpl nemesis.daprInvokeCallers lists the same). Workflow and
+  # actor calls are not affected.
+  accessControl:
+    defaultAction: deny
+    trustDomain: public
+    policies:
+      - appId: web-api
+        defaultAction: allow
+        trustDomain: public
+        namespace: default
   # Workflow activities and timers are driven in the sidecar instead of through scheduler reminders.
   # Don't set scheduler-enforced limits (globalMaxConcurrent*, workflowConcurrencyLimits, activityConcurrencyLimits):
   # Dapr turns the fast path off when any is set. Per-host limits live in the Python SDK

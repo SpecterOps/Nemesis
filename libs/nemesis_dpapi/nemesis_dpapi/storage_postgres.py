@@ -98,7 +98,7 @@ class PostgresMasterKeyRepository:
                          {t}.backup_key_guid = EXCLUDED.backup_key_guid)
                     AND ({t}.masterkey_type = 'unknown' OR EXCLUDED.masterkey_type = 'unknown' OR
                          {t}.masterkey_type = EXCLUDED.masterkey_type)
-                """,
+                """,  # noqa: S608  # constant table names; values are parameters
                 project,
                 str(masterkey.guid),
                 masterkey.encrypted_key_usercred,
@@ -136,7 +136,9 @@ class PostgresMasterKeyRepository:
             # If guid is provided, return single masterkey as a list
             if guid is not None:
                 row = await conn.fetchrow(
-                    f"SELECT * FROM {MASTKEYS_TABLE} WHERE project = $1 AND guid = $2", project, str(guid)
+                    f"SELECT * FROM {MASTKEYS_TABLE} WHERE project = $1 AND guid = $2",  # noqa: S608
+                    project,
+                    str(guid),
                 )
                 return [_row_to_masterkey(row)] if row else []
 
@@ -153,7 +155,7 @@ class PostgresMasterKeyRepository:
                 conditions.append(f"masterkey_type = ANY(${len(params) + 1})")
                 params.append([t.value for t in masterkey_type])
 
-            rows = await conn.fetch(f"SELECT * FROM {MASTKEYS_TABLE} WHERE " + " AND ".join(conditions), *params)
+            rows = await conn.fetch(f"SELECT * FROM {MASTKEYS_TABLE} WHERE " + " AND ".join(conditions), *params)  # noqa: S608  # constant table names; values are parameters
             masterkeys = [_row_to_masterkey(row) for row in rows]
 
             # Apply decryption filter in Python (could be optimized to SQL)
@@ -170,7 +172,9 @@ class PostgresMasterKeyRepository:
         """Delete a project's masterkey by GUID."""
         async with self.pool.acquire() as conn:
             result = await conn.execute(
-                f"DELETE FROM {MASTKEYS_TABLE} WHERE project = $1 AND guid = $2", project, str(guid)
+                f"DELETE FROM {MASTKEYS_TABLE} WHERE project = $1 AND guid = $2",  # noqa: S608
+                project,
+                str(guid),
             )
             if result == "DELETE 0":
                 raise StorageError(f"Masterkey {guid} not found in project {project!r}")
@@ -208,7 +212,7 @@ class PostgresDomainBackupKeyRepository:
                     AND ({t}.domain_controller IS NULL OR EXCLUDED.domain_controller IS NULL OR
                          {t}.domain_controller = EXCLUDED.domain_controller)
                 RETURNING id
-                """,
+                """,  # noqa: S608  # constant table names; values are parameters
                 project,
                 str(key.guid),
                 key.key_data,
@@ -217,7 +221,7 @@ class PostgresDomainBackupKeyRepository:
             if row is None:
                 # The WHERE refused the update: the stored record holds different values
                 existing = await conn.fetchrow(
-                    f"SELECT key_data, domain_controller FROM {t} WHERE project = $1 AND guid = $2",
+                    f"SELECT key_data, domain_controller FROM {t} WHERE project = $1 AND guid = $2",  # noqa: S608  # constant table names; values are parameters
                     project,
                     str(key.guid),
                 )
@@ -242,18 +246,22 @@ class PostgresDomainBackupKeyRepository:
         async with self.pool.acquire() as conn:
             if guid is not None:
                 row = await conn.fetchrow(
-                    f"SELECT * FROM {BACKUPKEYS_TABLE} WHERE project = $1 AND guid = $2", project, str(guid)
+                    f"SELECT * FROM {BACKUPKEYS_TABLE} WHERE project = $1 AND guid = $2",  # noqa: S608
+                    project,
+                    str(guid),
                 )
                 return [_row_to_backup_key(row)] if row else []
 
-            rows = await conn.fetch(f"SELECT * FROM {BACKUPKEYS_TABLE} WHERE project = $1", project)
+            rows = await conn.fetch(f"SELECT * FROM {BACKUPKEYS_TABLE} WHERE project = $1", project)  # noqa: S608  # constant table names; values are parameters
             return [_row_to_backup_key(row) for row in rows]
 
     async def delete_backup_key(self, guid: UUID, *, project: str) -> None:
         """Delete a project's backup key by GUID."""
         async with self.pool.acquire() as conn:
             result = await conn.execute(
-                f"DELETE FROM {BACKUPKEYS_TABLE} WHERE project = $1 AND guid = $2", project, str(guid)
+                f"DELETE FROM {BACKUPKEYS_TABLE} WHERE project = $1 AND guid = $2",  # noqa: S608
+                project,
+                str(guid),
             )
             if result == "DELETE 0":
                 raise StorageError(f"Domain backup key {guid} not found in project {project!r}")
@@ -273,7 +281,7 @@ class PostgresDpapiSystemCredentialRepository:
                 INSERT INTO {SYSTEMCREDS_TABLE} (project, user_key, machine_key)
                 VALUES ($1, $2, $3)
                 ON CONFLICT (project, user_key, machine_key) DO NOTHING
-                """,
+                """,  # noqa: S608  # constant table names; values are parameters
                 project,
                 cred.user_key,
                 cred.machine_key,
@@ -282,10 +290,10 @@ class PostgresDpapiSystemCredentialRepository:
     async def get_all_credentials(self, *, project: str) -> list[DpapiSystemCredential]:
         """Retrieve all of a project's DPAPI system credentials."""
         async with self.pool.acquire() as conn:
-            rows = await conn.fetch(f"SELECT * FROM {SYSTEMCREDS_TABLE} WHERE project = $1", project)
+            rows = await conn.fetch(f"SELECT * FROM {SYSTEMCREDS_TABLE} WHERE project = $1", project)  # noqa: S608  # constant table names; values are parameters
             return [DpapiSystemCredential(user_key=row["user_key"], machine_key=row["machine_key"]) for row in rows]
 
     async def delete_all_credentials(self, *, project: str) -> None:
         """Delete all of a project's DPAPI system credentials."""
         async with self.pool.acquire() as conn:
-            await conn.execute(f"DELETE FROM {SYSTEMCREDS_TABLE} WHERE project = $1", project)
+            await conn.execute(f"DELETE FROM {SYSTEMCREDS_TABLE} WHERE project = $1", project)  # noqa: S608  # constant table names; values are parameters

@@ -135,16 +135,16 @@ def test_bad_project_dir_is_rejected(tmp_path, checkout):
 @pytest.mark.parametrize(
     ("action", "deployment", "expected_env", "expected_argv"),
     [
-        ("start", Deployment("prod"), {}, ["--profile", "seaweedfs", "-f", "compose.yaml", "up", "-d"]),
-        ("start", Deployment("prod", build=True), {}, ["--profile", "seaweedfs", "-f", "compose.yaml", "-f", "compose.prod.build.yaml", "up", "--build", "-d"]),
-        ("start", Deployment("dev"), {}, ["--profile", "seaweedfs", "up", "--build", "-d"]),
+        ("start", Deployment("prod"), {}, ["--profile", "seaweedfs", "--profile", "pii", "--profile", "ocr", "-f", "compose.yaml", "up", "-d", "--remove-orphans"]),
+        ("start", Deployment("prod", build=True), {}, ["--profile", "seaweedfs", "--profile", "pii", "--profile", "ocr", "-f", "compose.yaml", "-f", "compose.prod.build.yaml", "up", "--build", "-d", "--remove-orphans"]),
+        ("start", Deployment("dev"), {}, ["--profile", "seaweedfs", "--profile", "pii", "--profile", "ocr", "up", "--build", "-d", "--remove-orphans"]),
         (
             "stop",
             Deployment("prod", frozenset({"llm", "monitoring"}), settings_env={"PHOENIX_ENABLED": "false"}),
-            {"NEMESIS_MONITORING": "enabled", "PHOENIX_ENABLED": "false"},
-            ["--profile", "monitoring", "--profile", "llm", "--profile", "seaweedfs", "-f", "compose.yaml", "down"],
+            {"NEMESIS_MONITORING": "enabled", "NEMESIS_LLM": "enabled", "PHOENIX_ENABLED": "false"},
+            ["--profile", "monitoring", "--profile", "llm", "--profile", "seaweedfs", "--profile", "pii", "--profile", "ocr", "-f", "compose.yaml", "down", "--remove-orphans"],
         ),
-        ("clean", Deployment("dev", frozenset({"jupyter"})), {}, ["--profile", "jupyter", "--profile", "seaweedfs", "down", "--volumes"]),
+        ("clean", Deployment("dev", frozenset({"llm"})), {"NEMESIS_LLM": "enabled"}, ["--profile", "llm", "--profile", "seaweedfs", "--profile", "pii", "--profile", "ocr", "down", "--volumes", "--remove-orphans"]),
     ],
 )  # fmt: skip
 def test_compose_command(action, deployment, expected_env, expected_argv):
@@ -158,37 +158,53 @@ def test_compose_command(action, deployment, expected_env, expected_argv):
 
 def test_stop_uses_config_profiles_and_flags_override(checkout, calls, monkeypatch):
     monkeypatch.chdir(checkout)
-    write_toml(checkout / "nemesis.toml", '[deploy]\nenvironment = "prod"\nprofiles = ["monitoring", "jupyter"]\n')
-    result = invoke("stop", "--no-jupyter", "--llm")
+    write_toml(checkout / "nemesis.toml", '[deploy]\nenvironment = "prod"\nprofiles = ["monitoring"]\n')
+    result = invoke("stop", "--no-monitoring", "--llm")
     assert result.exit_code == 0, result.output
     argv, env = calls[-1]
     assert argv == [
         "docker",
         "compose",
         "--profile",
-        "monitoring",
-        "--profile",
         "llm",
         "--profile",
         "seaweedfs",
+        "--profile",
+        "pii",
+        "--profile",
+        "ocr",
         "-f",
         "compose.yaml",
         "down",
+        "--remove-orphans",
     ]
-    assert env["NEMESIS_MONITORING"] == "enabled"
+    assert "NEMESIS_MONITORING" not in env
+    assert env["NEMESIS_LLM"] == "enabled"
 
 
 def test_cli_environment_overrides_config(checkout, calls):
     write_toml(checkout / "nemesis.toml", '[deploy]\nenvironment = "prod"\n')
     result = invoke("clean", "dev", "--project-dir", str(checkout))
     assert result.exit_code == 0, result.output
-    assert calls[-1][0] == ["docker", "compose", "--profile", "seaweedfs", "down", "--volumes"]
+    assert calls[-1][0] == [
+        "docker",
+        "compose",
+        "--profile",
+        "seaweedfs",
+        "--profile",
+        "pii",
+        "--profile",
+        "ocr",
+        "down",
+        "--volumes",
+        "--remove-orphans",
+    ]
 
 
 def test_environment_defaults_to_prod(checkout, calls):
     result = invoke("stop", "--project-dir", str(checkout))
     assert result.exit_code == 0, result.output
-    assert calls[-1][0][-3:] == ["-f", "compose.yaml", "down"]
+    assert calls[-1][0][-4:] == ["-f", "compose.yaml", "down", "--remove-orphans"]
 
 
 def test_build_rejected_for_stop_and_clean(checkout, calls):
@@ -227,13 +243,31 @@ def test_start_uses_config_build_and_phoenix(checkout, calls):
     write_toml(checkout / "nemesis.toml", '[deploy]\nbuild = true\nprofiles = ["llm"]\nphoenix_enabled = false\n')
     result = invoke("start", "prod", "--project-dir", str(checkout))
     assert result.exit_code == 0, result.output
-    assert calls[1][0] == ["docker", "compose", "-f", "compose.base.yaml", "build"]
+    # No separate base-image build: compose builds the python base images the build files include
+    assert not any("compose.base.yaml" in argv for argv, _ in calls)
     argv, env = calls[-1]
-    assert argv[-3:] == ["up", "--build", "-d"] and "compose.prod.build.yaml" in argv
+    assert argv[-4:] == ["up", "--build", "-d", "--remove-orphans"] and "compose.prod.build.yaml" in argv
     assert env["PHOENIX_ENABLED"] == "false"
     # version.json reaches the frontend image as a build arg; nothing is copied into the source tree
     assert env["NEMESIS_VERSION_JSON"] == "{}"
     assert not (checkout / "projects" / "frontend" / "public" / "version.json").exists()
+
+
+@pytest.mark.parametrize(("url", "ok"), [("https://h:7443", False), ("https://h:7443/", True)])
+def test_start_checks_a_nemesis_url_from_the_environment(checkout, calls, monkeypatch, url, ok):
+    """nemesis.toml's access.url gets its "/" added; a NEMESIS_URL in the environment wins and must have one, as
+    compose builds GF_SERVER_ROOT_URL as ${NEMESIS_URL}grafana."""
+    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\n')
+    (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
+    monkeypatch.setenv("NEMESIS_URL", url)
+    result = invoke("start", "prod", "--project-dir", str(checkout))
+    if ok:
+        assert result.exit_code == 0, result.output
+        assert calls[-1][1]["NEMESIS_URL"] == url
+    else:
+        assert result.exit_code == 1
+        assert "NEMESIS_URL must end in '/', got 'https://h:7443'" in result.output
+        assert not any("up" in argv for argv, _ in calls)
 
 
 def test_dev_start_writes_version_json_only_at_the_repo_root(checkout, calls):
@@ -264,21 +298,39 @@ def test_dry_run_runs_nothing_and_writes_nothing(checkout, calls):
 def test_status_and_logs(checkout, calls):
     # stop/status/logs supply throwaway values for the settings compose.yaml requires
     (checkout / "compose.yaml").write_text("x: ${HASURA_ADMIN_SECRET:?must be set}\n")
-    assert invoke("status", "prod", "--jupyter", "--project-dir", str(checkout)).exit_code == 0
+    assert invoke("status", "prod", "--llm", "--project-dir", str(checkout)).exit_code == 0
     assert calls[-1][0] == [
         "docker",
         "compose",
         "--profile",
-        "jupyter",
+        "llm",
         "--profile",
         "seaweedfs",
+        "--profile",
+        "pii",
+        "--profile",
+        "ocr",
         "-f",
         "compose.yaml",
         "ps",
     ]
     result = invoke("logs", "-e", "dev", "-f", "-n", "50", "web-api", "--project-dir", str(checkout))
     assert result.exit_code == 0, result.output
-    assert calls[-1][0] == ["docker", "compose", "--profile", "seaweedfs", "logs", "-f", "--tail", "50", "web-api"]
+    assert calls[-1][0] == [
+        "docker",
+        "compose",
+        "--profile",
+        "seaweedfs",
+        "--profile",
+        "pii",
+        "--profile",
+        "ocr",
+        "logs",
+        "-f",
+        "--tail",
+        "50",
+        "web-api",
+    ]
     assert calls[-1][1]["HASURA_ADMIN_SECRET"] == "unused-by-compose-down"
 
 
@@ -318,13 +370,13 @@ def test_egress_config_parsed(tmp_path):
         write_toml(
             tmp_path / "n.toml",
             '[egress]\nllm = ["bedrock-runtime.us-east-1.amazonaws.com", "API.OpenAI.com"]\n'
-            'alerting = ["*.webhook.office.com"]\njupyter = []\nports = [443]\n',
+            'alerting = ["*.webhook.office.com"]\ntitus = []\nports = [443]\n',
         )
     )
     assert cfg.egress_allow == {
         "llm": ["bedrock-runtime.us-east-1.amazonaws.com", "api.openai.com"],
         "alerting": ["*.webhook.office.com"],
-        "jupyter": [],
+        "titus": [],
     }
     assert cfg.egress_ports == [443]
 
@@ -394,7 +446,9 @@ def test_start_passes_egress_allowlists_to_compose(checkout, calls, monkeypatch)
         shown.output,
         re.M,
     )
-    assert re.search(r"^egress\.jupyter += pypi\.org, files\.pythonhosted\.org$", shown.output, re.M)  # the default
+    assert re.search(
+        r"^egress\.symbols += msdl\.microsoft\.com, ~\^vsblobprodscussu\S*\$$", shown.output, re.M
+    )  # the default
 
 
 def test_example_config_egress_section_lists_every_default(checkout):
@@ -404,7 +458,6 @@ def test_example_config_egress_section_lists_every_default(checkout):
         "llm": [],
         "alerting": [],
         "titus": [],
-        "jupyter": ["pypi.org", "files.pythonhosted.org"],
         "symbols": ["msdl.microsoft.com", MICROSOFT_SYMBOL_SHARDS],
         "sso": [],
         "connectors": [],
@@ -504,3 +557,26 @@ def test_regex_destinations_are_kept_as_written(tmp_path):
     # Host names are lowercased; a regex isn't (its classes and escapes would change)
     assert cfg.egress_allow["symbols"] == ["sym.corp.example", r"~^cdn[0-9]+\.Corp\.example$"]
     assert egress_environment(cfg, {})["EGRESS_PROXY_SYMBOLS_ALLOW"] == r"sym.corp.example,~^cdn[0-9]+\.Corp\.example$"
+
+
+def test_dev_start_watches_for_dependency_changes(checkout, calls, spawned):
+    """After `up`, `docker compose watch --no-up` in the background with the same profiles; prod has none."""
+    (checkout / ".env").write_text('HASURA_ADMIN_SECRET="x"\nLITELLM_SALT_KEY="y"\nLITELLM_ADMIN_PASSWORD="z"\n')
+    (checkout / "projects" / "frontend" / "public").mkdir(parents=True)
+    result = invoke("start", "dev", "--llm", "--project-dir", str(checkout))
+    assert result.exit_code == 0, result.output
+    [(argv, env)] = spawned
+    assert argv == ["docker", "compose", "--profile", "llm", "--profile", "seaweedfs", "watch", "--no-up"]
+    assert env["NEMESIS_LLM"] == "enabled" and env["NEMESIS_VERSION_JSON"] == "{}"
+    assert "Watching for dependency changes in the background" in result.output
+    spawned.clear()
+    assert invoke("start", "prod", "--project-dir", str(checkout)).exit_code == 0
+    assert spawned == []
+
+
+def test_dry_run_shows_the_watcher_without_starting_it(checkout, calls, spawned):
+    (checkout / ".env").write_text('HASURA_ADMIN_SECRET=""\n')
+    result = invoke("start", "dev", "--dry-run", "--project-dir", str(checkout))
+    assert result.exit_code == 0, result.output
+    assert spawned == []
+    assert "docker compose --profile seaweedfs watch --no-up &" in result.output

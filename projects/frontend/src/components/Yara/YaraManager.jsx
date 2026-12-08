@@ -1,5 +1,7 @@
 // src/components/Yara/YaraManager.jsx
-import { apiFetch } from '@/utils/api';
+import { apiFetch, httpError, readError } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import '@/utils/monacoSetup';
 import { useTheme } from '@/components/ThemeProvider';
 import { useUser } from '@/contexts/UserContext';
@@ -16,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+/** @param {{ children: import('react').ReactNode, content: import('react').ReactNode, position?: 'top' | 'bottom' }} props */
 const Tooltip = ({ children, content, position = 'top' }) => {
   const [isVisible, setIsVisible] = useState(false);
   return (
@@ -37,9 +40,10 @@ const Tooltip = ({ children, content, position = 'top' }) => {
 
 // Editor modal: closes on Escape, the X button or a click outside it. With unsaved edits those ask
 // first (an inline "discard?" bar), so a stray click or keypress can't throw work away.
+/** @param {{ isOpen: boolean, onClose: () => void, isDirty?: boolean, children: import('react').ReactNode }} props */
 const Modal = ({ isOpen, onClose, isDirty = false, children }) => {
   const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const keepEditingRef = useRef(null);
+  const keepEditingRef = useRef(/** @type {HTMLButtonElement | null} */ (null));
   const [wasOpen, setWasOpen] = useState(isOpen);
   if (wasOpen !== isOpen) {
     setWasOpen(isOpen);
@@ -53,7 +57,7 @@ const Modal = ({ isOpen, onClose, isDirty = false, children }) => {
 
   useEffect(() => {
     if (!isOpen) return undefined;
-    const handleEsc = (e) => {
+    const handleEsc = (/** @type {KeyboardEvent} */ e) => {
       if (e.key !== 'Escape') return;
       // Let Monaco close its own popups (suggestions, find widget) first
       if (e.target instanceof Element && e.target.closest('.monaco-editor')
@@ -108,13 +112,18 @@ const Modal = ({ isOpen, onClose, isDirty = false, children }) => {
 
 const RULES_PAGE_SIZE = 100;
 
+/**
+ * A yara_rules row as the list query returns it (the rule body is loaded on demand)
+ * @typedef {{ name: string, source: string | null, enabled: boolean, alert_enabled: boolean, created_at: string, updated_at: string }} YaraRule
+ */
+
 const YaraRulesManager = () => {
   const { isDark } = useTheme();
   const { username } = useUser();
-  const [rules, setRules] = useState([]);
+  const [rules, setRules] = useState(/** @type {YaraRule[]} */ ([]));
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [operationError, setOperationError] = useState(null);
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
+  const [operationError, setOperationError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
 
   // Filter states
   const [nameFilter, setNameFilter] = useState('');
@@ -124,7 +133,8 @@ const YaraRulesManager = () => {
   const [page, setPage] = useState(0);
 
   // Editor states
-  const [selectedRule, setSelectedRule] = useState(null);
+  // The rule open in the editor, with its body; null when creating a rule or with the editor closed
+  const [selectedRule, setSelectedRule] = useState(/** @type {(YaraRule & { content: string }) | null} */ (null));
   const [editedContent, setEditedContent] = useState('');
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [isNewRule, setIsNewRule] = useState(false);
@@ -132,8 +142,8 @@ const YaraRulesManager = () => {
   const [needsReload, setNeedsReload] = useState(false);
   const [isReloading, setIsReloading] = useState(false);
   const [showReloadAlert, setShowReloadAlert] = useState(false);
-  const [isBulkRunning, setIsBulkRunning] = useState(false);
 
+  /** @param {string} content @returns {string | null} */
   const extractRuleName = (content) => {
     const ruleRegex = /(?:private\s+)?rule\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:\/\/[^\n]*)?[\s\n]*{/;
     const match = content.match(ruleRegex);
@@ -168,7 +178,7 @@ const YaraRulesManager = () => {
         });
 
         if (!response.ok) {
-          throw new Error(`Network response error: ${response.status}`);
+          throw await httpError(response);
         }
 
         const result = await response.json();
@@ -178,14 +188,13 @@ const YaraRulesManager = () => {
 
         setRules(result.data.yara_rules);
       } catch (err) {
-        console.error('Error fetching rules:', err);
-        setError(err.message);
+        setError(reportFailure(err, "Couldn't load the Yara rules"));
       } finally {
         setLoading(false);
       }
     };
 
-    fetchRules();
+    void fetchRules();
   }, []);
 
   // Filter and sort rules
@@ -193,7 +202,7 @@ const YaraRulesManager = () => {
     return rules
       .filter(rule => {
         if (nameFilter && !rule.name.toLowerCase().includes(nameFilter.toLowerCase())) return false;
-        if (sourceFilter && !rule.source.toLowerCase().includes(sourceFilter.toLowerCase())) return false;
+        if (sourceFilter && !(rule.source ?? '').toLowerCase().includes(sourceFilter.toLowerCase())) return false;
         if (enabledFilter === 'enabled' && !rule.enabled) return false;
         if (enabledFilter === 'disabled' && rule.enabled) return false;
         return true;
@@ -212,6 +221,7 @@ const YaraRulesManager = () => {
   const pageRules = filteredRules.slice(currentPage * RULES_PAGE_SIZE, (currentPage + 1) * RULES_PAGE_SIZE);
 
   // Load a rule's body on demand and open it in the editor
+  /** @param {YaraRule} rule */
   const openRuleEditor = async (rule) => {
     try {
       const response = await apiFetch('/hasura/v1/graphql', {
@@ -228,7 +238,7 @@ const YaraRulesManager = () => {
           variables: { name: rule.name }
         })
       });
-      if (!response.ok) throw new Error(`Network response error: ${response.status}`);
+      if (!response.ok) throw await httpError(response);
       const result = await response.json();
       if (result.errors) throw new Error(result.errors[0].message);
       const content = result.data.yara_rules_by_pk?.content ?? '';
@@ -237,11 +247,12 @@ const YaraRulesManager = () => {
       setIsEditorOpen(true);
       setIsNewRule(false);
     } catch (err) {
-      setOperationError(`Failed to load rule: ${err.message}`);
+      setOperationError(reportFailure(err, "Couldn't load the rule"));
     }
   };
 
   // Handle rule updates
+  /** @param {YaraRule} rule @param {string} newContent */
   const updateRule = async (rule, newContent) => {
     try {
       const mutation = {
@@ -269,7 +280,7 @@ const YaraRulesManager = () => {
         body: JSON.stringify(mutation)
       });
 
-      if (!response.ok) throw new Error('Network error');
+      if (!response.ok) throw await httpError(response);
 
       const result = await response.json();
       if (result.errors) throw new Error(result.errors[0].message);
@@ -282,7 +293,7 @@ const YaraRulesManager = () => {
       setShowReloadAlert(true);
       setIsEditorOpen(false);
     } catch (err) {
-      setOperationError(`Failed to update rule: ${err.message}`);
+      setOperationError(reportFailure(err, "Couldn't save the rule"));
     }
   };
 
@@ -335,12 +346,13 @@ const YaraRulesManager = () => {
         body: JSON.stringify(mutation)
       });
 
-      if (!response.ok) throw new Error('Network error');
+      if (!response.ok) throw await httpError(response);
 
       const result = await response.json();
       if (result.errors) throw new Error(result.errors[0].message);
 
       // Update local state
+      /** @type {YaraRule & { content?: string }} */
       const createdRule = { ...result.data.insert_yara_rules_one };
       delete createdRule.content;
       setRules([...rules, createdRule]);
@@ -351,11 +363,12 @@ const YaraRulesManager = () => {
       setNewRuleSource('');
       setEditedContent('');
     } catch (err) {
-      setOperationError(`Failed to create rule: ${err.message}`);
+      setOperationError(reportFailure(err, "Couldn't create the rule"));
     }
   };
 
   // Handle toggling rule enabled state
+  /** @param {YaraRule} rule */
   const toggleRuleEnabled = async (rule) => {
     try {
       const mutation = {
@@ -383,7 +396,7 @@ const YaraRulesManager = () => {
         body: JSON.stringify(mutation)
       });
 
-      if (!response.ok) throw new Error('Network error');
+      if (!response.ok) throw await httpError(response);
 
       const result = await response.json();
       if (result.errors) throw new Error(result.errors[0].message);
@@ -395,7 +408,7 @@ const YaraRulesManager = () => {
       setNeedsReload(true);
       setShowReloadAlert(true);
     } catch (err) {
-      setOperationError(`Failed to toggle rule: ${err.message}`);
+      setOperationError(reportFailure(err, "Couldn't change whether the rule is enabled"));
     }
   };
 
@@ -404,7 +417,11 @@ const YaraRulesManager = () => {
     try {
       setIsReloading(true);
       setShowReloadAlert(false);
-      await apiFetch('/api/system/yara/reload', { method: 'POST' });
+      const response = await apiFetch('/api/system/yara/reload', { method: 'POST' });
+      if (!response.ok) {
+        const { message, details } = await readError(response);
+        throw Object.assign(new Error(message), { status: response.status, details });
+      }
       setNeedsReload(false);
 
       // Show reload notification for 20 seconds
@@ -412,42 +429,14 @@ const YaraRulesManager = () => {
         setIsReloading(false);
       }, 20000);
     } catch (err) {
-      setOperationError(`Failed to reload Yara engine: ${err.message}`);
+      setOperationError(reportFailure(err, 'Reloading the Yara engine failed'));
       setIsReloading(false);
-    }
-  };
-
-  // Add bulk re-run handler
-  // eslint-disable-next-line no-unused-vars -- button is temporarily disabled (commented out below); kept for re-enable
-  const handleBulkRerun = async () => {
-    try {
-      setIsBulkRunning(true);
-      const response = await apiFetch('/api/enrichments/yara/bulk', { method: 'POST' });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`Server returned ${response.status}: ${errorText || response.statusText}`);
-      }
-
-      // Show bulk re-run notification for 20 seconds
-      setTimeout(() => {
-        setIsBulkRunning(false);
-      }, 20000);
-    } catch (err) {
-      setOperationError(`Failed to trigger bulk Yara re-run: ${err.message}`);
-      setIsBulkRunning(false);
     }
   };
 
   if (error) {
     return (
-      <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2">
-        <AlertTriangle className="w-5 h-5 text-red-500 dark:text-red-400" />
-        <div className="flex flex-col">
-          <span className="text-red-600 dark:text-red-400">Error: {error}</span>
-          <span className="text-sm text-red-500 dark:text-red-400">Please try again or check console for details</span>
-        </div>
-      </div>
+      <ErrorNotice variant="banner" message={error.message} details={error.details} />
     );
   }
 
@@ -473,7 +462,7 @@ const YaraRulesManager = () => {
               </button>
               <Tooltip content="Signal the Nemesis Yara engine to reload the modified rule set" position="bottom">
                 <button
-                  onClick={handleReload}
+                  onClick={() => void handleReload()}
                   disabled={!needsReload || isReloading}
                   className={`flex items-center space-x-2 px-4 py-2 rounded-lg transition-colors ${needsReload
                     ? 'bg-green-600 text-white hover:bg-green-700'
@@ -484,39 +473,14 @@ const YaraRulesManager = () => {
                   <span>Reload Yara Engine</span>
                 </button>
               </Tooltip>
-              {/* Temporarily disabled - will re-enable later */}
-              {/* <Tooltip content="Trigger a bulk re-run of all Yara rules against all files in the system" position="bottom">
-                <button
-                  onClick={handleBulkRerun}
-                  disabled={isBulkRunning}
-                  className={`flex items-center space-x-2 px-4 py-2 rounded-lg transition-colors ${isBulkRunning
-                    ? 'bg-gray-300 text-gray-500 cursor-not-allowed dark:bg-gray-700 dark:text-gray-400'
-                    : 'bg-orange-600 text-white hover:bg-orange-700'
-                    }`}
-                >
-                  <Clock className="w-4 h-4" />
-                  <span>Re-run Yara Rules</span>
-                </button>
-              </Tooltip> */}
             </div>
           </div>
 
           {/* Alert Messages */}
           {operationError && (
-            <div className="mt-4 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg flex items-center justify-between">
-              <div className="flex items-center space-x-2">
-                <AlertTriangle className="w-5 h-5 text-red-600 dark:text-red-400" />
-                <span className="text-red-800 dark:text-red-300 font-medium">
-                  {operationError}
-                </span>
-              </div>
-              <button
-                onClick={() => setOperationError(null)}
-                className="text-red-600 dark:text-red-400 hover:text-red-800 dark:hover:text-red-200"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+            <ErrorNotice variant="banner" className="mt-4" message={operationError.message} details={operationError.details}>
+              <button type="button" onClick={() => setOperationError(null)} className="underline">Dismiss</button>
+            </ErrorNotice>
           )}
 
           {showReloadAlert && needsReload && !isReloading && (
@@ -533,15 +497,6 @@ const YaraRulesManager = () => {
               <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-blue-600 dark:border-blue-400"></div>
               <span className="text-blue-800 dark:text-blue-300 font-medium">
                 Yara Engine is Reloading...
-              </span>
-            </div>
-          )}
-
-          {isBulkRunning && (
-            <div className="mt-4 p-3 bg-orange-50 dark:bg-orange-900/20 border border-orange-200 dark:border-orange-800 rounded-lg flex items-center space-x-2">
-              <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-orange-600 dark:border-orange-400"></div>
-              <span className="text-orange-800 dark:text-orange-300 font-medium">
-                Re-running Yara Rules...
               </span>
             </div>
           )}
@@ -640,7 +595,7 @@ const YaraRulesManager = () => {
                     >
                       <td className="px-3 py-1.5">
                         <button
-                          onClick={() => toggleRuleEnabled(rule)}
+                          onClick={() => void toggleRuleEnabled(rule)}
                           className={`p-1 rounded-full ${rule.enabled
                             ? 'bg-green-100 dark:bg-green-900/20 text-green-600 dark:text-green-400'
                             : 'bg-red-100 dark:bg-red-900/20 text-red-600 dark:text-red-400'
@@ -664,7 +619,7 @@ const YaraRulesManager = () => {
                       <td className="px-3 py-1.5">
                         <Tooltip content="Edit Rule">
                           <button
-                            onClick={() => openRuleEditor(rule)}
+                            onClick={() => void openRuleEditor(rule)}
                             className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded"
                           >
                             <Edit className="w-4 h-4 text-blue-600 dark:text-blue-400" />
@@ -757,7 +712,7 @@ const YaraRulesManager = () => {
                 language="yara"
                 theme={isDark ? "vs-dark" : "light"}
                 value={editedContent}
-                onChange={setEditedContent}
+                onChange={(value) => setEditedContent(value ?? '')}
                 options={{
                   minimap: { enabled: true },
                   scrollBeyondLastLine: false,
@@ -793,9 +748,9 @@ const YaraRulesManager = () => {
               <button
                 onClick={() => {
                   if (isNewRule) {
-                    createRule();
-                  } else {
-                    updateRule(selectedRule, editedContent);
+                    void createRule();
+                  } else if (selectedRule) {
+                    void updateRule(selectedRule, editedContent);
                   }
                 }}
                 className="flex items-center space-x-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"

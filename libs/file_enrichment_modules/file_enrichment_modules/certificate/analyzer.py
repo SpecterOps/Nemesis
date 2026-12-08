@@ -2,6 +2,7 @@
 import os
 import tempfile
 from pathlib import Path
+from typing import ClassVar
 from uuid import UUID
 
 from common.logger import get_logger
@@ -33,7 +34,7 @@ def _password_label(password: str | None) -> str:
 
 class CertificateAnalyzer(EnrichmentModule):
     name: str = "certificate_analyzer"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     # Valid certificate file extensions
     valid_extensions = frozenset({".pem", ".crt", ".cer", ".der", ".p7b", ".p7c", ".pfx", ".p12"})

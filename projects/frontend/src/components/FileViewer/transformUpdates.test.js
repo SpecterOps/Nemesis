@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import { mergeTransformMetadata } from './transformUpdates.js';
 
+/** @param {string} id @param {Record<string, unknown>} metadata @param {string} [type] */
 const t = (id, metadata, type = 'decompilation') => ({ transform_object_id: id, type, metadata });
 
 test('metadata changed in place is merged', () => {
   const current = [t('p', { status: 'queued' }), t('src', { file_name: 'a.c' }, 'decompiled_source')];
   const merged = mergeTransformMetadata(current, [t('p', { status: 'running', progress: { phase: 'decompiling' } }), current[1]]);
   assert.notEqual(merged, current);
+  assert.ok(merged);
   assert.deepEqual(merged[0].metadata, { status: 'running', progress: { phase: 'decompiling' } });
   assert.equal(merged[1], current[1]); // unchanged transforms keep their identity
 });
@@ -22,6 +24,7 @@ test("transforms the update doesn't carry (a derived file's) are kept", () => {
   const derived = t('d', { file_name: 'plain.txt' }, 'extracted_text');
   const current = [t('p', { status: 'queued' }), derived];
   const merged = mergeTransformMetadata(current, [t('p', { status: 'running' })]);
+  assert.ok(merged);
   assert.equal(merged[1], derived);
 });
 

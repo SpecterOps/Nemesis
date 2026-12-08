@@ -1,0 +1,34 @@
+# Traces from the OpenTelemetry collector (infra/otel-collector), searched from Grafana (Explore, Tempo data source).
+# Monolithic mode (-target=all, the default): one process, no Kafka, blocks on the local disk.
+# Reference: https://grafana.com/docs/tempo/latest/configuration/
+stream_over_http_enabled: true
+
+server:
+  http_listen_port: 3200
+  log_level: warn
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: "0.0.0.0:4317"
+
+storage:
+  trace:
+    backend: local
+    wal:
+      path: /var/tempo/wal
+    local:
+      path: /var/tempo/blocks
+
+backend_scheduler:
+  local_work_path: /var/tempo/work
+
+# The backend worker runs the retention jobs, so the retention it reads is the one honoured
+backend_worker:
+  compaction:
+    block_retention: 72h # how long traces are kept
+
+usage_report:
+  reporting_enabled: false

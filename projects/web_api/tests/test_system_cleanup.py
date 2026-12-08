@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 import web_api.main as main
+from auth_helpers import ADMIN, signed_in_as
 from pydantic import ValidationError
 from web_api.models.requests import CleanupRequest
 
@@ -208,3 +209,14 @@ class TestCleanupRequest:
     def test_rejects_non_iso_or_naive(self, value):
         with pytest.raises(ValidationError):
             CleanupRequest(expiration=value)
+
+
+def test_a_token_limited_to_some_projects_cant_wipe_every_project(test_client, services):
+    dapr, purge, reset = services
+    limited = ADMIN.__class__(**{**ADMIN.__dict__, "token_projects": ("alpha",)})
+    with signed_in_as(limited):
+        response = test_client.post("/system/cleanup", json={"expiration": "all"})
+    assert response.status_code == 403
+    dapr.assert_not_called()
+    purge.assert_not_called()
+    reset.assert_not_called()

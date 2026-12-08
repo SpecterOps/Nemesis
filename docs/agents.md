@@ -20,6 +20,8 @@ Nemesis currently has the following agents:
 
 In order to enable any LLM-powered agents, you first need to configure one or more models in `./infra/litellm/config.yaml` . You can use any model provider that LiteLLM supports (more details [here](https://docs.litellm.ai/docs/proxy/configs)) - **ensure that at a minimum you have a model called "default"**. In the `agents` section of `./compose.yaml` you can adjust the MAX_BUDGET (default $100) and BUDGET_DURATION (default 30d) enrivonment variables as wanted. Then launch the "llm" profile for Nemesis by supplying `--llm` to the `./tools/nemesis-ctl.sh` script.
 
+Without `--llm` (Helm: `llm.enabled: false`) none of this is deployed, and Nemesis acts as if it didn't exist: the web interface hides the chatbot, the file viewer's summarize, translate and analysis actions, the reports' AI risk assessment, the LLM triage options of the alert settings, the automated triage filter of the findings, and the Agents, Connectors and Connections settings; web-api answers 404 to their routes, and findings alert at once instead of waiting for LLM triage. Nothing calls or waits on the agents service. (`nemesis-ctl` and the chart tell the services with `NEMESIS_LLM=enabled` or `disabled`.)
+
 ***Note:*** service keys/tokens/etc. should be configured in `nemesis.toml`'s `[secrets]` table (with the `nemesis` CLI, e.g. `aws_access_key_id` and `aws_secret_access_key` for Bedrock) or your `.env` file (with `tools/nemesis-ctl.sh`), and can be used in `./infra/litellm/config.yaml` as demonstrated in the current config file.
 
 ***Note:*** LiteLLM reaches its model providers only through the [egress proxy](network.md#the-egress-proxy), which allows no destination for it by default: add each provider's API host to `nemesis.toml`'s `[egress] llm` list (or `EGRESS_PROXY_LLM_ALLOW` in `.env` with `tools/nemesis-ctl.sh`) (for the default Bedrock model, `bedrock-runtime.us-east-1.amazonaws.com`; for OpenAI, `api.openai.com`). Until then LiteLLM (and the agents, which wait for it) stays unhealthy.
@@ -108,10 +110,10 @@ When Arize Phoenix is deployed, the Nemesis frontend will dynamically display li
 
 If the lm profile is used and LiteLLM is deployed, the Nemesis frontend will dynamically display links to the LiteLLM in the Help menu as well. Clicking on the link you can log in with `admin` and the LiteLLM master key: `sk-` followed by `LITELLM_ADMIN_PASSWORD` (generated on the first start: `nemesis config show --secrets` prints it, or read it from `.env`), or on Kubernetes `kubectl get secret nemesis-secrets -n <namespace> -o jsonpath='{.data.LITELLM_MASTER_KEY}' | base64 -d`. This interface can give you additional breakdowns for tokens and costs.
 
-The `/llm` route is behind the [infrastructure login](authentication.md#the-infrastructure-login) (HTTP basic auth at the proxy), and that login uses the `Authorization` header. LiteLLM is therefore configured (`litellm_key_header_name` in `infra/litellm/config.yml`) to read API keys from the `x-litellm-api-key` header instead. To call the LiteLLM API through Nemesis, send both:
+The `/llm` route is one of the [operations tools](authentication.md#the-operations-tools): it opens for users with `system:Operate`, and a script proves that with its Nemesis API token in the `Authorization` header. LiteLLM is therefore configured (`litellm_key_header_name` in `infra/litellm/config.yml`) to read its own API keys from the `x-litellm-api-key` header instead. To call the LiteLLM API through Nemesis, send both:
 
 ```bash
-curl -u '<nemesis user>:<password>' -H "x-litellm-api-key: Bearer sk-..." https://<nemesis>/llm/models
+curl -H "Authorization: Bearer $NEMESIS_API_TOKEN" -H "x-litellm-api-key: Bearer sk-..." https://<nemesis>/llm/models
 ```
 
 Right after logging in, the LiteLLM UI sends a few requests (`/user/available_users`, `/health/license`, `/api/plugins`) before it switches to that header, so they fail and it may show a "Failed to load users" message. The rest of the UI works normally.

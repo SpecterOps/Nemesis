@@ -1,0 +1,68 @@
+name: Release
+
+# Cuts a release from main: tools/version.py picks the next SemVer from CHANGELOG.md's Unreleased section (Removed or
+# BREAKING: major; Added, Changed or Deprecated: minor; only Fixed or Security: patch) unless a bump is chosen, writes
+# it into VERSION and every manifest, dates the changelog, commits, tags vX.Y.Z, publishes a GitHub release with the
+# changelog's notes and builds the release-tagged images.
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump (auto follows CHANGELOG.md's Unreleased section)
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write # push the release commit and tag, create the release
+      actions: write # start the image build for the tag
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          fetch-depth: 0
+
+      - name: Bump the version
+        id: version
+        run: |
+          python3 tools/version.py check
+          VERSION="$(python3 tools/version.py release --bump "${{ inputs.bump }}")"
+          python3 tools/version.py check
+          if git rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null; then
+            echo "::error::Tag v$VERSION already exists"
+            exit 1
+          fi
+          python3 tools/version.py notes "$VERSION" > "$RUNNER_TEMP/notes.md"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          git diff --stat
+
+      - name: Commit, tag and push
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Release v$VERSION"
+          git tag -a "v$VERSION" -m "Nemesis v$VERSION"
+          git push --atomic origin HEAD:main "v$VERSION"
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: gh release create "v$VERSION" --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
+
+      # A tag pushed with the workflow's token starts no workflows, so the image build is started here
+      - name: Build the release images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: gh workflow run docker-build.yml --ref "v$VERSION"

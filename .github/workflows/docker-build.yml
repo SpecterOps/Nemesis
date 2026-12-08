@@ -7,6 +7,11 @@ on:
     paths:
       - 'libs/**'
       - 'projects/**'
+      - 'infra/docker/python_base/**'
+      - 'infra/docker/pii_model/**'
+      - 'infra/docker/ocr_languages/**'
+      - 'docker-bake.hcl'
+      - '.github/workflows/docker-build.yml'
 
     # Release tags: images tagged with the release (e.g. v2.2.3), which a deployment made by `nemesis init` pins to
     # (paths are not checked for tag pushes)
@@ -27,40 +32,20 @@ jobs:
     strategy:
       matrix:
         runner: [ubuntu-22.04, ubuntu-22.04-arm]
+        # docker-bake.hcl targets (each one's Dockerfile and context are there)
         service:
-          - name: agents
-            context: .
-            dockerfile: ./projects/agents/Dockerfile
-          - name: alerting
-            context: .
-            dockerfile: ./projects/alerting/Dockerfile
-          - name: cli
-            context: .
-            dockerfile: ./projects/cli/Dockerfile
-          - name: decompiler-service
-            context: .
-            dockerfile: ./projects/decompiler_service/Dockerfile
-          - name: document-conversion
-            context: .
-            dockerfile: ./projects/document_conversion/Dockerfile
-          - name: dotnet-service
-            context: .
-            dockerfile: ./projects/dotnet_service/Dockerfile
-          - name: file-enrichment
-            context: .
-            dockerfile: ./projects/file_enrichment/Dockerfile
-          - name: frontend
-            context: ./projects/frontend
-            dockerfile: ./projects/frontend/Dockerfile
-          - name: housekeeping
-            context: .
-            dockerfile: ./projects/housekeeping/Dockerfile
-          - name: jupyter
-            context: .
-            dockerfile: ./projects/jupyter/Dockerfile
-          - name: web-api
-            context: .
-            dockerfile: ./projects/web_api/Dockerfile
+          - agents
+          - alerting
+          - cli
+          - decompiler-service
+          - document-conversion
+          - dotnet-service
+          - file-enrichment
+          - frontend
+          - housekeeping
+          - pii-model
+          - ocr-languages
+          - web-api
 
     steps:
       - name: Checkout repository
@@ -98,11 +83,11 @@ jobs:
             echo "ARCH=arm64" >> $GITHUB_ENV
           fi
 
-      - name: Extract metadata for ${{ matrix.service.name }} image
+      - name: Extract metadata for ${{ matrix.service }} image
         id: meta
         uses: docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf # v6
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.service.name }}
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.service }}
           tags: |
             type=sha,format=short,suffix=-${{ env.ARCH }}
             type=ref,event=branch,suffix=-${{ env.ARCH }}
@@ -110,25 +95,22 @@ jobs:
             type=raw,value=latest-${{ env.ARCH }},enable={{is_default_branch}}
             type=raw,value=${{ github.ref_name }}-${{ env.ARCH }}
 
-      - name: Build and push ${{ matrix.service.name }} image
-        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7
+      - name: Build and push ${{ matrix.service }} image
+        # docker-bake.hcl: the python services build against the python base images of this same commit.
+        # Layers are zstd-compressed: smaller pulls that unpack faster (Docker 23+, containerd 1.5+).
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7
         with:
-          context: ${{ matrix.service.context }}
-          file: ${{ matrix.service.dockerfile }}
+          files: |
+            ./docker-bake.hcl
+            cwd://${{ steps.meta.outputs.bake-file }}
+          targets: ${{ matrix.service }}
           push: true
-          platforms: ${{ env.PLATFORM }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            VERSION_JSON=${{ env.VERSION_JSON }}
-            PYTHON_BASE_DEV_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/python-base-dev:latest
-            PYTHON_BASE_PROD_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/python-base-prod:latest
-            INSPECT_ASSEMBLY_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/inspect-assembly:latest
-          cache-from: |
-            type=gha,scope=${{ matrix.service.name }}-${{ env.ARCH }}-${{ github.ref_name }}
-            type=gha,scope=${{ matrix.service.name }}-${{ env.ARCH }}-main
-          cache-to: |
-            type=gha,mode=min,scope=${{ matrix.service.name }}-${{ env.ARCH }}-${{ github.ref_name }}
+          set: |
+            *.platform=${{ env.PLATFORM }}
+            *.output=type=image,push=true,compression=zstd,compression-level=9,force-compression=true
+            *.cache-from=type=gha,scope=${{ matrix.service }}-${{ env.ARCH }}-${{ github.ref_name }}
+            *.cache-from+=type=gha,scope=${{ matrix.service }}-${{ env.ARCH }}-main
+            *.cache-to=type=gha,mode=min,scope=${{ matrix.service }}-${{ env.ARCH }}-${{ github.ref_name }}
 
   # Create multi-arch manifest
   create-manifest:
@@ -145,12 +127,13 @@ jobs:
           - decompiler-service
           - file-enrichment
           - frontend
-          - jupyter
           - alerting
           - agents
           - cli
           - housekeeping
           - document-conversion
+          - pii-model
+          - ocr-languages
 
     steps:
       - name: Log in to the Container registry

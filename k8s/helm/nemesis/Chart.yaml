@@ -2,8 +2,8 @@ apiVersion: v2
 name: nemesis
 description: Nemesis - Centralized data processing platform for offensive security assessments
 type: application
-version: 0.1.0
-appVersion: "2.0.0"
+version: 2.2.3
+appVersion: "2.2.3"
 keywords:
   - nemesis
   - security

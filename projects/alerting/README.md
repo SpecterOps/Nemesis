@@ -46,4 +46,3 @@ Supports all Apprise-compatible services including:
 - Email (SMTP)
 - Webhooks
 - And many more...
-

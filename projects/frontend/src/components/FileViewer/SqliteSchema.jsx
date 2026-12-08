@@ -1,4 +1,6 @@
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { copyText } from '@/utils/clipboard';
+import { reportFailure } from '@/utils/failure';
 import { Check, Copy, Eye, Table } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import DataTable from './DataTable';
@@ -8,7 +10,7 @@ const COLUMN_HEADERS = ['#', 'Name', 'Type', 'Not null', 'Default', 'Primary key
 
 /**
  * Every table and view in the database with its columns (PRAGMA table_info), indexes, triggers and CREATE SQL.
- * @param {any} db sql.js Database
+ * @param {import('sql.js').Database} db
  * @returns {Array<{type: string, name: string, sql: string, columns: unknown[][], indexes: Array<{name: string, sql: string}>,
  *   triggers: Array<{name: string, sql: string}>}>}
  */
@@ -17,6 +19,7 @@ export const loadSchema = (db) => {
     `SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'
      ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'view' THEN 1 ELSE 2 END, name`,
   )[0]?.values ?? [];
+  /** @param {string} type @param {import('sql.js').SqlValue} tbl */
   const children = (type, tbl) => objects
     .filter(([t, , owner, sql]) => t === type && owner === tbl && sql)
     .map(([, name, , sql]) => ({ name: String(name), sql: String(sql) }));
@@ -28,7 +31,7 @@ export const loadSchema = (db) => {
       sql: String(sql ?? ''),
       columns: (db.exec(`PRAGMA table_info(${quoteIdent(String(name))})`)[0]?.values ?? [])
         .map(([cid, colName, colType, notnull, dflt, pk]) => [
-          cid, colName, colType || '', notnull ? 'yes' : '', dflt, pk ? `yes${Number(pk) > 1 ? ` (${pk})` : ''}` : '',
+          cid, colName, colType || '', notnull ? 'yes' : '', dflt, pk ? `yes${Number(pk) > 1 ? ` (${Number(pk)})` : ''}` : '',
         ]),
       indexes: children('index', name),
       triggers: children('trigger', name),
@@ -46,7 +49,7 @@ const CopyButton = ({ text, label }) => {
   return (
     <button
       type="button"
-      onClick={async () => { if (await copyText(text)) setCopied(true); }}
+      onClick={() => { void copyText(text).then((ok) => { if (ok) setCopied(true); }); }}
       className="inline-flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 hover:text-blue-600 dark:hover:text-blue-400"
     >
       {copied ? <Check className="w-3.5 h-3.5 text-green-600" /> : <Copy className="w-3.5 h-3.5" />}
@@ -65,14 +68,16 @@ const SqlBlock = ({ sql, label = 'Copy SQL' }) => (
 
 /**
  * The database schema: every table and view, or only `focus` (picked from the table list).
- * @param {{db: any, focus: string | null, onShowAll: () => void, onOpenData: (name: string) => void}} props
+ * @param {{db: import('sql.js').Database | null, focus: string | null, onShowAll: () => void, onOpenData: (name: string) => void}} props
  */
 const SqliteSchema = ({ db, focus, onShowAll, onOpenData }) => {
   const schema = useMemo(() => {
+    // The viewer opens the database before showing this view
+    if (!db) return { objects: /** @type {ReturnType<typeof loadSchema>} */ ([]), error: null };
     try {
       return { objects: loadSchema(db), error: null };
     } catch (err) {
-      return { objects: [], error: `Failed to read the schema: ${err.message}` };
+      return { objects: /** @type {ReturnType<typeof loadSchema>} */ ([]), error: reportFailure(err, "Couldn't read the database schema") };
     }
   }, [db]);
   const shown = focus ? schema.objects.filter(o => o.name === focus) : schema.objects;
@@ -84,7 +89,7 @@ const SqliteSchema = ({ db, focus, onShowAll, onOpenData }) => {
 
   return (
     <div className="h-full overflow-auto bg-white dark:bg-gray-800 p-4 space-y-6">
-      {schema.error && <p className="text-sm text-red-600 dark:text-red-400">{schema.error}</p>}
+      {schema.error && <ErrorNotice message={schema.error.message} details={schema.error.details} />}
       <div className="flex items-center gap-4 text-sm">
         {focus ? (
           <button type="button" onClick={onShowAll} className="text-blue-600 dark:text-blue-400 hover:underline">

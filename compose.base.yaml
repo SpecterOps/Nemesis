@@ -1,15 +1,21 @@
-# Only the base images are defined here
-# Base images are the images that are used by other images
-# and only needed to be built once
+# The python base images every python service builds from (infra/docker/python_base).
+# compose.override.yaml (dev) and compose.prod.build.yaml (local prod builds) include this file and hand the images to
+# the services as build contexts, so `docker compose up --build` builds them as needed: nothing to build first.
+# The build-only profile keeps them from ever running as containers.
+# Plain `docker build` of a service (k8s/scripts) needs them as images first:
+#   docker compose -f compose.base.yaml build python-base-dev python-base-prod
 
-name: nemesis
 services:
   python-base-dev:
+    profiles: ["build-only"]
+    image: nemesis-python-base-dev
     build:
       context: ./infra/docker/python_base
       dockerfile: dev.Dockerfile
 
   python-base-prod:
+    profiles: ["build-only"]
+    image: nemesis-python-base-prod
     build:
       context: ./infra/docker/python_base
       dockerfile: prod.Dockerfile

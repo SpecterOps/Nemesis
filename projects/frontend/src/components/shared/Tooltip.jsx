@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 
+/** @param {{ children: React.ReactNode, content: React.ReactNode }} props */
 const Tooltip = ({ children, content }) => {
   const [isVisible, setIsVisible] = useState(false);
   const [position, setPosition] = useState('right');
-  const tooltipRef = useRef(null);
-  const containerRef = useRef(null);
+  const tooltipRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+  const containerRef = useRef(/** @type {HTMLDivElement | null} */ (null));
 
   const calculatePosition = () => {
     if (!tooltipRef.current || !containerRef.current) return;
@@ -37,11 +38,10 @@ const Tooltip = ({ children, content }) => {
   };
 
   useEffect(() => {
-    if (isVisible) {
-      calculatePosition();
-      window.addEventListener('resize', calculatePosition);
-      return () => window.removeEventListener('resize', calculatePosition);
-    }
+    if (!isVisible) return undefined;
+    calculatePosition();
+    window.addEventListener('resize', calculatePosition);
+    return () => window.removeEventListener('resize', calculatePosition);
   }, [isVisible]);
 
   const getTooltipStyles = () => {

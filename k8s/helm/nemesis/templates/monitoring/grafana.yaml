@@ -13,28 +13,33 @@ data:
     datasources:
       - name: prometheus
         type: prometheus
+        uid: prometheus # the dashboards and the UI's Help menu (Explore links) refer to it by uid
         url: http://prometheus:9090/prometheus/
         isDefault: true
         editable: true
+  tempo.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Tempo
+        type: tempo
+        uid: tempo
+        access: proxy
+        url: http://tempo:{{ .Values.monitoring.tempo.port }}
+        editable: true
+        jsonData:
+          nodeGraph:
+            enabled: true
+          streamingEnabled:
+            search: true
   loki.yaml: |
     apiVersion: 1
     datasources:
       - name: Loki
         type: loki
+        uid: loki
         url: http://loki:3100
         jsonData:
           maxLines: 1000
-  postgres.yaml: |
-    apiVersion: 1
-    datasources:
-      - name: Postgres
-        type: postgres
-        url: {{ include "nemesis.postgresUrl" (dict "context" . "host" "postgres" "database" .Values.postgres.database "parameters" true) | toJson }}
-        jsonData:
-          maxOpenConns: 100
-          maxIdleConns: 100
-          connMaxLifetime: 14400
-          postgresVersion: 1000
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -115,14 +120,23 @@ spec:
               value: {{ .Values.monitoring.grafana.env.anonymousEnabled | quote }}
             - name: GF_AUTH_ANONYMOUS_ORG_ROLE
               value: {{ .Values.monitoring.grafana.env.anonymousOrgRole | quote }}
-            - name: GF_SERVER_DOMAIN
-              value: {{ .Values.nemesis.url | quote }}
+            # No Grafana accounts at all: without these, Grafana's default admin/admin login would make anyone past
+            # the operations sign-in (or any pod that reaches Grafana) a Grafana server admin
+            - name: GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION
+              value: "true"
+            - name: GF_AUTH_DISABLE_LOGIN_FORM
+              value: "true"
+            - name: GF_AUTH_DISABLE_LOGIN
+              value: "true"
+            - name: GF_AUTH_BASIC_ENABLED
+              value: "false"
+            # Offline: no plugin installs or updates from grafana.com at startup (the data sources used are bundled)
+            - name: GF_PLUGINS_PREINSTALL_DISABLED
+              value: "true"
             - name: GF_SERVER_ROOT_URL
-              value: "{{ .Values.nemesis.url }}grafana"
+              value: "{{ trimSuffix "/" .Values.nemesis.url }}/grafana"
             - name: GF_SERVER_SERVE_FROM_SUB_PATH
               value: "true"
-            - name: POSTGRES_CONNECTION_STRING
-              value: {{ include "nemesis.postgresUrl" (dict "context" . "host" "postgres" "database" .Values.postgres.database "parameters" true) | quote }}
           volumeMounts:
             - name: datasources
               mountPath: /etc/grafana/provisioning/datasources

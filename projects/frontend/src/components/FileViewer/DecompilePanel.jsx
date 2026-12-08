@@ -1,4 +1,7 @@
-import { apiFetch } from '@/utils/api';
+import { apiFetch, httpError } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
+import { useDismissed } from '@/hooks/useDismissed';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useEffect, useState } from 'react';
 import DecompileDialog from './DecompileDialog';
 import {
@@ -16,6 +19,9 @@ import {
 } from './decompilation.js';
 
 // How often a run in progress is re-checked for going stale (its updates re-render the panel anyway)
+/** @typedef {import('./decompilation.js').Decompiler} Decompiler */
+/** @typedef {import('@/utils/failure').Failure} Failure */
+
 const STALE_CHECK_MS = 15 * 1000;
 
 const readRemembered = () => {
@@ -30,30 +36,41 @@ const readRemembered = () => {
 // resolve its PDB from the symbol stores); the run is then followed through the file's transforms: queued, running
 // with its progress (seen by everyone with the file open, and after a reload), then its outcome (the zip, opened by
 // its View button).
+/** @param {{fileData: import('./FileViewer.jsx').FileRecord}} props */
 const DecompilePanel = ({ fileData }) => {
   const format = binaryFormat(fileData?.magic_type);
-  const [decompilers, setDecompilers] = useState(null);
+  const [decompilers, setDecompilers] = useState(/** @type {Decompiler[] | null} */ (null));
+  // Why the decompilers couldn't be listed (the Decompile button can't be offered then)
+  const [listError, setListError] = useState(/** @type {Failure | null} */ (null));
   // The decompiler whose run the panel follows: the last one used here, else the preferred one
-  const [selected, setSelected] = useState(null);
+  const [selected, setSelected] = useState(/** @type {string | null} */ (null));
   const [dialogOpen, setDialogOpen] = useState(false);
+  const { isDismissed, dismiss } = useDismissed();
   // undefined: nothing requested in this view; otherwise runKey() when the request was made
-  const [requestedFrom, setRequestedFrom] = useState(undefined);
+  const [requestedFrom, setRequestedFrom] = useState(/** @type {string | null | undefined} */ (undefined));
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     if (!format) return undefined;
     let cancelled = false;
-    apiFetch('/api/decompilers')
-      .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
-      .then((body) => {
-        if (cancelled) return;
-        const usable = usableDecompilers(body.decompilers, format);
-        setDecompilers(usable);
-        setSelected(initialDecompiler(usable, readRemembered()));
-      })
-      .catch(() => {
-        if (!cancelled) setDecompilers([]);
-      });
+    void (async () => {
+      try {
+        const response = await apiFetch('/api/decompilers');
+        if (response.ok) {
+          /** @type {{ decompilers?: Decompiler[] }} */
+          const body = await response.json();
+          if (cancelled) return;
+          const usable = usableDecompilers(body.decompilers, format);
+          setDecompilers(usable);
+          setSelected(initialDecompiler(usable, readRemembered()));
+          return;
+        }
+        throw await httpError(response);
+      } catch (error) {
+        const failure = reportFailure(error, "Decompiling isn't available right now");
+        if (!cancelled) setListError(failure);
+      }
+    })();
     return () => {
       cancelled = true;
     };
@@ -69,14 +86,21 @@ const DecompilePanel = ({ fileData }) => {
     return () => clearInterval(timer);
   }, [inProgress]);
 
+  if (format && listError) return <ErrorNotice className="basis-full" message={listError.message} details={listError.details} />;
   if (!format || !decompilers || decompilers.length === 0) return null;
 
   const pending = selected !== null && isPending(requestedFrom, transforms, selected);
+  // The failed run shown, by its record: dismissed for this session, until the next run fails
+  const failedRun = status.state === 'failed' && selected ? runKey(transforms, selected) : null;
   const busy = pending || inProgress;
   const selectedInfo = decompilers.find((d) => d.name === selected) || null;
   const anyAvailable = decompilers.some((d) => d.available);
 
-  // POST /decompile; resolves to an error message for the dialog, or null once the run is queued
+  // POST /decompile; resolves to a failure for the dialog (also logged), or null once the run is queued
+  /**
+   * @param {{decompiler: string, options: Record<string, string>, resolveSymbols: boolean}} request
+   * @returns {Promise<Failure | null>}
+   */
   const startDecompilation = async ({ decompiler, options, resolveSymbols }) => {
     const before = runKey(transforms, decompiler);
     try {
@@ -90,18 +114,9 @@ const DecompilePanel = ({ fileData }) => {
           options,
         }),
       });
-      if (!response.ok) {
-        let detail = `HTTP ${response.status}`;
-        try {
-          const body = await response.json();
-          if (typeof body?.detail === 'string') detail = body.detail;
-        } catch {
-          // Not JSON: keep the status
-        }
-        return detail;
-      }
+      if (!response.ok) throw await httpError(response);
     } catch (error) {
-      return error instanceof Error ? error.message : 'Request failed';
+      return reportFailure(error, `The decompilation with ${decompiler} didn't start`);
     }
     setSelected(decompiler);
     setNow(Date.now());
@@ -151,10 +166,13 @@ const DecompilePanel = ({ fileData }) => {
           Decompiled{selectedInfo ? ` with ${selectedInfo.display_name}` : ''}{detail ? ` (${detail})` : ''}
         </span>
       )}
-      {!pending && status.state === 'failed' && (
-        <span role="alert" className="text-sm text-red-600 dark:text-red-400">
-          Decompilation failed: {status.error || 'see the decompilation log'}
-        </span>
+      {!pending && status.state === 'failed' && !isDismissed(failedRun) && (
+        <ErrorNotice
+          className="basis-full"
+          message={`Decompiling${selectedInfo ? ` with ${selectedInfo.display_name}` : ''} failed. Its log is in the "Decompilation failed" tab.`}
+          details={status.error}
+          onDismiss={() => dismiss(failedRun)}
+        />
       )}
       {dialogOpen && (
         <DecompileDialog

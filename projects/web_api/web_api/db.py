@@ -9,7 +9,10 @@ Two pools, for two kinds of work:
   caller's data to protect: accounts and sessions, startup, health checks, cleanup, the container monitor.
 """
 
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import replace
+from typing import Any
 
 from common.auth.deps import caller
 from common.auth.scoped import ScopedPool, scoped_connection_str
@@ -18,6 +21,11 @@ from psycopg import Connection
 from psycopg.rows import TupleRow
 from psycopg_pool import ConnectionPool
 from web_api.settings import get_settings
+
+# Takes a connection for one transaction (committed when the `with` block ends, rolled back on an exception), as
+# get_db_pool().connection does. Code that also calls other servers takes one only around its database work: a
+# connection held across a slow or unreachable server would be one fewer for every other request.
+Connect = Callable[[], AbstractContextManager[Any]]
 
 _db_pool: ConnectionPool[Connection[TupleRow]] | None = None
 _scoped_pool: ConnectionPool[Connection[TupleRow]] | None = None

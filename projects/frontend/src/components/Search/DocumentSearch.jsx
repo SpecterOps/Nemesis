@@ -1,5 +1,7 @@
 import { apiFetch } from '@/utils/api';
-import { AlertTriangle, ChevronDown, FileText, Filter, Loader2, Search } from 'lucide-react';
+import { reportFailure } from '@/utils/failure';
+import ErrorNotice from '@/components/shared/ErrorNotice';
+import { ChevronDown, FileText, Filter, Loader2, Search } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { wildcardToLike } from '@/utils/likePattern';
@@ -8,6 +10,18 @@ import { hasSearchFilters, readSearchFilters, writeSearchParams } from '@/utils/
 // Bounds on what one search result renders, whatever the size of the matched chunk
 const MAX_SNIPPET_LINE_CHARS = 400;
 const MAX_LISTED_LINE_NUMBERS = 20;
+
+/**
+ * One search hit as the results list renders it.
+ * @typedef {{object_id: string, file_name: string, file_path: string, content_preview: string, file_type: string,
+ *   agent_id: string | null, source: string | null, matched_lines: number[], total_matches: number,
+ *   timestamp: string}} SearchResult
+ */
+/**
+ * One search_documents row (a matched chunk) as Hasura returns it.
+ * @typedef {{object_id: string, chunk_number: number, content: string | null, file_name: string, path: string,
+ *   extension: string | null, agent_id: string | null, source: string | null, timestamp: string}} SearchDocumentRow
+ */
 
 const DocumentSearch = () => {
   const navigate = useNavigate();
@@ -18,9 +32,9 @@ const DocumentSearch = () => {
   const [debouncedQuery, setDebouncedQuery] = useState(searchQuery);
   const [debouncedFilters, setDebouncedFilters] = useState(filters);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(() => hasSearchFilters(filters));
-  const [searchResults, setSearchResults] = useState([]);
+  const [searchResults, setSearchResults] = useState(/** @type {SearchResult[]} */ ([]));
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   // The URL this page last wrote, to tell its own updates from back/forward navigation
   const writtenParams = useRef(searchParams.toString());
 
@@ -52,14 +66,15 @@ const DocumentSearch = () => {
     setDebouncedFilters(nextFilters);
   }, [searchParams]);
 
-  const convertWildcardToLike = (pattern) => {
+  const convertWildcardToLike = (/** @type {string} */ pattern) => {
     if (!pattern) return '%';
 
     return wildcardToLike(pattern);
   };
 
 
-  const getSearchTerms = (query) => {
+  const getSearchTerms = (/** @type {string} */ query) => {
+    /** @type {string[]} */
     const terms = [];
     let currentTerm = '';
     let inQuotes = false;
@@ -90,12 +105,13 @@ const DocumentSearch = () => {
     return terms.filter(term => term.length > 0);
   };
 
-  const formatSearchQuery = (query) => {
+  const formatSearchQuery = (/** @type {string} */ query) => {
     return query.trim().replace(/\s+/g, ' ');
   };
 
-  const getContextSnippet = (content, searchTerms) => {
+  const getContextSnippet = (/** @type {string} */ content, /** @type {string[]} */ searchTerms) => {
     const lines = content.split('\n');
+    /** @type {Set<number>} */
     const matchedLines = new Set();
     const contextLines = 2;
     const maxTotalLines = 10;
@@ -118,7 +134,9 @@ const DocumentSearch = () => {
     let sortedLines = Array.from(matchedLines).sort((a, b) => a - b);
     let totalMatchGroups = Math.ceil(maxTotalLines / (2 * contextLines + 1));
     if (sortedLines.length > maxTotalLines) {
+      /** @type {number[][]} */
       let groups = [];
+      /** @type {number[]} */
       let currentGroup = [];
 
       for (let i = 0; i < sortedLines.length; i++) {
@@ -140,7 +158,7 @@ const DocumentSearch = () => {
     sortedLines = sortedLines.slice(0, maxTotalLines);
 
     // Very long lines (minified files, binary-ish text) are clipped around the first match
-    const clipLine = (line) => {
+    const clipLine = (/** @type {string} */ line) => {
       if (line.length <= MAX_SNIPPET_LINE_CHARS) return line;
       const lower = line.toLowerCase();
       const hit = searchTerms
@@ -252,7 +270,7 @@ const DocumentSearch = () => {
         });
 
         if (!response.ok) {
-          throw new Error('Network response was not ok');
+          throw new Error(`Network response error: ${response.status}`);
         }
 
         const data = await response.json();
@@ -261,15 +279,15 @@ const DocumentSearch = () => {
         }
 
         const searchTerms = getSearchTerms(debouncedQuery);
-        const processedResults = data.data.search_documents.map(result => {
-          const { snippet, matchedLineNumbers, totalMatches } = getContextSnippet(result.content, searchTerms);
+        const processedResults = data.data.search_documents.map((/** @type {SearchDocumentRow} */ result) => {
+          const { snippet, matchedLineNumbers, totalMatches } = getContextSnippet(result.content ?? '', searchTerms);
 
           return {
             object_id: result.object_id,
             file_name: result.file_name,
             file_path: result.path,
             content_preview: snippet,
-            file_type: result.extension.toUpperCase(),
+            file_type: (result.extension ?? '').toUpperCase(),
             agent_id: result.agent_id,
             source: result.source,
             matched_lines: matchedLineNumbers,
@@ -280,20 +298,20 @@ const DocumentSearch = () => {
 
         setSearchResults(processedResults);
       } catch (err) {
-        setError(err.message);
-        console.error('Search error:', err);
+        setError(reportFailure(err, 'Search failed'));
       } finally {
         setLoading(false);
       }
     };
 
-    performSearch();
+    void performSearch();
   }, [debouncedQuery, debouncedFilters]);
 
-  const highlightMatchedText = (text, query) => {
+  const highlightMatchedText = (/** @type {string} */ text, /** @type {string} */ query) => {
     if (!query.trim()) return text;
 
     const searchTerms = getSearchTerms(query);
+    /** @type {import('react').ReactNode[]} */
     const parts = [];
 
     const patterns = searchTerms.map(term => {
@@ -309,6 +327,7 @@ const DocumentSearch = () => {
     text.split(regex).forEach((part, i) => {
       if (searchTerms.some(term => part.toLowerCase() === term.toLowerCase())) {
         parts.push(
+          // eslint-disable-next-line react/no-array-index-key -- pieces of one string, always rebuilt together: the position is their identity
           <span key={i} className="bg-teal-300 dark:bg-green-700 bg-opacity-70">{part}</span>
 
         );
@@ -408,10 +427,7 @@ const DocumentSearch = () => {
       )}
 
       {error && (
-        <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg flex items-center gap-2 transition-colors">
-          <AlertTriangle className="h-4 w-4 text-red-500 dark:text-red-400" />
-          <span className="text-red-700 dark:text-red-400">{error}</span>
-        </div>
+        <ErrorNotice variant="banner" className="mb-6" message={error.message} details={error.details} />
       )}
 
       {loading && (
@@ -431,7 +447,7 @@ const DocumentSearch = () => {
                     <h3 className="text-lg font-medium text-blue-600 dark:text-blue-400 min-w-0 break-all">
                       <button
                         type="button"
-                        onClick={() => navigate(`/files/${result.object_id}`, {
+                        onClick={() => void navigate(`/files/${result.object_id}`, {
                           state: { from: 'search', returnTo: `/search${searchParams.toString() ? `?${searchParams}` : ''}` }
                         })}
                         className="text-left cursor-pointer hover:underline"

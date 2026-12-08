@@ -31,7 +31,7 @@ EDGE = {"traefik", "egress-proxy"}  # the only containers on the routed network
 PARSERS = {"file-enrichment", "document-conversion", "titus-scanner", "dotnet-service"}
 PROXY_VARS = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
 # Containers allowed to use the egress proxy, and their role (the proxy user in their HTTPS_PROXY URL)
-PROXY_CLIENTS = {"litellm": "llm", "alerting": "alerting", "jupyter": "jupyter", "decompiler-service": "symbols"}
+PROXY_CLIENTS = {"litellm": "llm", "alerting": "alerting", "decompiler-service": "symbols"}
 # Dapr service invocation (caller app -> callee apps), as in the Helm chart's NetworkPolicies ($invoke)
 INVOKES = {
     "web-api": {"file-enrichment", "alerting", "housekeeping", "gotenberg", "agents", "decompiler-service"},
@@ -50,6 +50,7 @@ CONFIG_FILES = {
     "grafana": [
         "infra/grafana/provisioning/datasources/loki.yaml",
         "infra/grafana/provisioning/datasources/prometheus.yaml",
+        "infra/grafana/provisioning/datasources/tempo.yaml",
     ],
 }
 
@@ -197,7 +198,7 @@ def test_agents_use_the_proxy_only_for_connectors():
 
 def test_gotenberg_is_hardened():
     svc = _services()["gotenberg"]
-    assert svc["image"] == "gotenberg/gotenberg:9.10.3"
+    assert svc["image"].startswith("gotenberg/gotenberg:9.10.3@sha256:")
     assert svc["user"] == "1001:1001"  # the image's gotenberg user, without its root supplementary group
     assert svc["read_only"] is True
     assert svc["cap_drop"] == ["ALL"]
@@ -230,12 +231,13 @@ def test_gotenberg_is_hardened():
     assert "curl" in svc["healthcheck"]["test"]
 
 
-def test_gotenberg_sidecar_needs_no_scheduler_or_collector():
+def test_gotenberg_sidecar_needs_no_scheduler_or_collector_only_sentry():
     services = _services()
     assert services["gotenberg-dapr"]["network_mode"] == "service:gotenberg"
     command = services["gotenberg-dapr"]["command"]
     assert "--scheduler-host-address" not in command
-    assert set(services["gotenberg-dapr"].get("depends_on", {})) == {"gotenberg"}
+    # Sentry signs its mTLS certificate
+    assert set(services["gotenberg-dapr"].get("depends_on", {})) == {"gotenberg", "sentry"}
     config = yaml.safe_load((REPO / "infra/dapr/configuration/gotenberg.yaml").read_text())
     assert "tracing" not in config["spec"]
 
@@ -327,6 +329,9 @@ def test_dapr_invocation_and_scheduler_share_a_network():
         command = services[sidecar]["command"]
         if "--scheduler-host-address" in command:
             assert _effective_nets(sidecar, services) & _nets(services["scheduler"]), app
+        # Its certificate comes from Sentry
+        assert _effective_nets(sidecar, services) & _nets(services["sentry"]), app
+    assert _nets(services["scheduler"]) & _nets(services["sentry"])
 
 
 def test_dapr_resolves_app_ids_through_docker_dns():
@@ -346,7 +351,7 @@ def test_dapr_resolves_app_ids_through_docker_dns():
 
 def test_egress_proxy_is_hardened():
     svc = _services()["egress-proxy"]
-    assert svc["image"] == "ghcr.io/vey-oss/vey-proxy:1.15.2-debian"
+    assert svc["image"].startswith("ghcr.io/vey-oss/vey-proxy:1.15.2-debian@sha256:")
     assert svc["read_only"] is True
     assert svc["cap_drop"] == ["ALL"]
     assert "no-new-privileges:true" in svc["security_opt"]
@@ -357,21 +362,20 @@ def test_egress_proxy_is_hardened():
     assert any(t.startswith("/run/vey-proxy:") for t in svc["tmpfs"])
     env = _env(svc)
     # The allowlists come from env.example (compose has no defaults; an empty list allows nothing): nothing for
-    # LiteLLM and Apprise until configured; PyPI for Jupyter; Titus only with validation on
-    for role in ("LLM", "ALERTING", "JUPYTER", "SYMBOLS", "TITUS", "STORAGE"):
+    # LiteLLM and Apprise until configured; Titus only with validation on
+    for role in ("LLM", "ALERTING", "SYMBOLS", "TITUS", "STORAGE"):
         name = f"EGRESS_PROXY_{role}_ALLOW"
         assert env[name] == f"${{{name}?{name} must be set}}"
     example = REPO / "env.example"
     assert envfile.env_file_value(example, "EGRESS_PROXY_LLM_ALLOW") == ""
     assert envfile.env_file_value(example, "EGRESS_PROXY_ALERTING_ALLOW") == ""
-    assert envfile.env_file_value(example, "EGRESS_PROXY_JUPYTER_ALLOW") == "pypi.org,files.pythonhosted.org"
     # Microsoft's public symbol store (enabled by default) and exactly the Azure blob shards it redirects downloads to,
     # the same as the entrypoint's own default
     assert (
         envfile.env_file_value(example, "EGRESS_PROXY_SYMBOLS_ALLOW") == "msdl.microsoft.com," + MICROSOFT_SYMBOL_SHARDS
     )
     assert env["ENABLE_VALIDATION"] == "${ENABLE_VALIDATION:?ENABLE_VALIDATION must be set}"
-    for role in ("LLM", "ALERTING", "TITUS", "JUPYTER"):
+    for role in ("LLM", "ALERTING", "TITUS"):
         assert env[f"EGRESS_PROXY_{role}_PASSWORD"].startswith(f"${{EGRESS_PROXY_{role}_PASSWORD:?"), role
 
 
@@ -404,7 +408,6 @@ def test_dev_and_debug_files_add_only_the_dev_host_network():
 
 DOCKER = shutil.which("docker")
 PLACEHOLDERS = {
-    "NEMESIS_LOGIN_HTPASSWD": "n:x",
     "DAPR_API_TOKEN": "t",
     "CHATBOT_DB_PASSWORD": "c",
     "POSTGRES_USER": "u",
@@ -420,11 +423,11 @@ PLACEHOLDERS = {
     "EGRESS_PROXY_LLM_PASSWORD": "pl",
     "EGRESS_PROXY_ALERTING_PASSWORD": "pa",
     "EGRESS_PROXY_TITUS_PASSWORD": "pt",
-    "EGRESS_PROXY_JUPYTER_PASSWORD": "pj",
     "EGRESS_PROXY_SYMBOLS_PASSWORD": "ps",
     "EGRESS_PROXY_SSO_PASSWORD": "po",
     "EGRESS_PROXY_CONNECTORS_PASSWORD": "pc",
     "NEMESIS_SECRETS_KEY": "k",
+    "RABBITMQ_UI_TOKEN_KEY": "r",
 }
 
 
@@ -440,7 +443,12 @@ def _resolved(tmp_path: Path, *args: str, seaweedfs: bool = True) -> dict:
         for line in (REPO / "env.example").read_text().splitlines()
         if not any(line.startswith(f"{name}=") for name in PLACEHOLDERS)
     ]
-    env_file.write_text("\n".join(example) + "\n" + "".join(f"{k}={v}\n" for k, v in PLACEHOLDERS.items()))
+    # and what the start scripts derive (never in .env): the services' S3 keys, the S3 proxy, the Dapr trust anchors
+    from nemesis_cli.ctl import envfile
+
+    derived = {**envfile.s3_service_keys("seaweedfs", "a", "s"), "S3_PROXY_URL": "", "DAPR_TRUST_ANCHORS": "anchors"}
+    settings = {**PLACEHOLDERS, **derived}
+    env_file.write_text("\n".join(example) + "\n" + "".join(f"{k}={v}\n" for k, v in settings.items()))
     proc = subprocess.run(
         [DOCKER, "compose", "--env-file", str(env_file), *args, "config", "--format", "json"],
         cwd=REPO, capture_output=True, text=True, check=False, env={"PATH": "/usr/bin:/bin:/usr/local/bin"},
@@ -456,9 +464,9 @@ def _resolved(tmp_path: Path, *args: str, seaweedfs: bool = True) -> dict:
     "args",
     [
         ["-f", "compose.yaml"],
-        ["-f", "compose.yaml", "--profile", "monitoring", "--profile", "llm", "--profile", "jupyter"],
+        ["-f", "compose.yaml", "--profile", "monitoring", "--profile", "llm"],
         ["-f", "compose.yaml", "-f", "compose.prod.build.yaml", "--profile", "monitoring", "--profile", "llm"],
-        ["--profile", "monitoring", "--profile", "llm", "--profile", "jupyter"],  # dev (compose.override.yaml)
+        ["--profile", "monitoring", "--profile", "llm"],  # dev (compose.override.yaml)
     ],
     ids=["prod", "prod-all-profiles", "prod-build", "dev-all-profiles"],
 )
@@ -564,8 +572,29 @@ def test_seaweedfs_and_the_scheduler_stay_reachable_on_any_network():
     network) instead of its service name."""
     root = Path(__file__).resolve().parents[3]
     compose_text = (root / "compose.yaml").read_text()
-    assert "command: server -ip.bind=0.0.0.0 " in compose_text
+    flags = _seaweedfs_flags(compose_text)
+    assert flags["-s3.ip.bind"] == flags["-metricsIp"] == "0.0.0.0"
     assert '"--override-broadcast-host-port",\n        "scheduler:50007",' in compose_text
+
+
+def _seaweedfs_flags(compose_text: str) -> dict[str, str]:
+    import yaml
+
+    command = yaml.safe_load(compose_text)["services"]["seaweedfs"]["command"].split()
+    assert command[0] == "server"
+    return dict(arg.split("=", 1) if "=" in arg else (arg, "") for arg in command[1:])
+
+
+def test_seaweedfs_serves_only_s3_and_metrics_on_the_network():
+    """The master, volume and filer servers have no authentication (the filer lists and serves every object): they
+    listen on loopback only, and the Iceberg and Lance catalogs are off. S3 checks every request's signature."""
+    root = Path(__file__).resolve().parents[3]
+    flags = _seaweedfs_flags((root / "compose.yaml").read_text())
+    assert flags["-ip"] == flags["-ip.bind"] == "127.0.0.1"
+    assert flags["-s3.port.iceberg"] == flags["-s3.port.lance"] == "0"
+    assert flags["-s3.port"] == "8333" and flags["-metricsPort"] == "9324"
+    assert not {"-iam", "-webdav", "-sftp", "-admin"} & set(flags)
+    assert not [f for f in flags if f.endswith(".ip.bind") and f != "-s3.ip.bind"]
 
 
 def test_the_default_symbols_allowlist_is_the_same_everywhere():
@@ -603,6 +632,7 @@ def test_microsofts_shard_pattern_allows_only_the_shards_that_exist(host, allowe
     assert bool(re.match(MICROSOFT_SYMBOL_SHARDS[1:], host)) is allowed
 
 
+START_SCRIPTS = "start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI"
 S3_CLIENTS = {
     "web-api", "file-enrichment", "document-conversion", "housekeeping", "decompiler-service", "agents",
     "titus-scanner", "dotnet-service",
@@ -615,7 +645,7 @@ def test_every_s3_client_gets_the_storage_settings():
         env = _env(services[name])
         for var in ("STORAGE_BACKEND", "S3_ENDPOINT", "S3_REGION", "S3_BUCKET"):
             assert env[var] == f"${{{var}:?{var} must be set}}", (name, var)
-        assert env["S3_PROXY_URL"] == "${S3_PROXY_URL:-}", name
+        assert env["S3_PROXY_URL"] == f"${{S3_PROXY_URL?{START_SCRIPTS}}}", name
     # Nothing else talks to the store (Loki keeps its logs on its own volume)
     others = {n for n, svc in services.items() if "S3_ENDPOINT" in _env(svc)} - S3_CLIENTS
     assert others == set()
@@ -625,10 +655,9 @@ def test_every_s3_client_gets_the_storage_settings():
 def test_the_bundled_store_is_behind_its_profile():
     services = _services()
     assert services["seaweedfs"]["profiles"] == ["seaweedfs"]
-    assert services["seaweedfs-init"]["profiles"] == ["seaweedfs"]
     for name, svc in services.items():
         dependency = (svc.get("depends_on") or {}).get("seaweedfs") if isinstance(svc.get("depends_on"), dict) else None
-        if dependency and name != "seaweedfs-init":
+        if dependency:
             assert dependency.get("required") is False, name
 
 
@@ -637,7 +666,7 @@ def test_an_external_store_runs_no_seaweedfs(tmp_path):
     """STORAGE_BACKEND=s3: the start scripts leave the seaweedfs profile off; compose still resolves (the
     dependencies on seaweedfs are optional)."""
     services = _resolved(tmp_path, "-f", "compose.yaml", "--profile", "llm", seaweedfs=False)["services"]
-    assert "seaweedfs" not in services and "seaweedfs-init" not in services
+    assert "seaweedfs" not in services
     assert S3_CLIENTS <= set(services)
 
 
@@ -651,7 +680,7 @@ def test_compose_accepts_the_teardown_placeholders(tmp_path):
     placeholders = envfile.placeholders_for_compose_down(tmp_path / "missing.env", required, {})
     env_file = tmp_path / "placeholders.env"
     env_file.write_text("".join(f"{k}={v}\n" for k, v in placeholders.items()))
-    profiles = ["--profile", "monitoring", "--profile", "jupyter", "--profile", "llm", "--profile", "seaweedfs"]
+    profiles = ["--profile", "monitoring", "--profile", "llm", "--profile", "seaweedfs"]
     proc = subprocess.run(
         [DOCKER, "compose", "--env-file", str(env_file), "-f", "compose.yaml", *profiles, "config", "--quiet"],
         cwd=REPO, capture_output=True, text=True, check=False, env={"PATH": "/usr/bin:/bin:/usr/local/bin"},

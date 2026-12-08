@@ -20,6 +20,7 @@ const COLUMNS = [
 
 const CSV = {
   headers: ['Object ID', 'Decrypted', 'Source', 'Username', 'Password', 'Browser', 'Origin URL', 'Signon Realm', 'Username Value', 'Times Used'],
+  /** @param {import('./hasuraTableQuery').HasuraRow} record */
   toCsvRow: (record) => [
     csvEscape(record.originating_object_id),
     csvBool(record.is_decrypted),
@@ -37,6 +38,7 @@ const CSV = {
 
 const DEFAULT_SORT = { field: 'times_used', desc: true };
 
+/** @param {{renderActions?: (node: import('react').ReactNode) => void}} props */
 const ChromiumLogins = ({ renderActions = undefined }) => (
   <HasuraTablePage
     table="chromium_logins"

@@ -12,6 +12,7 @@ import xml.dom.minidom
 import zipfile
 from typing import Any
 
+import defusedxml.minidom
 import msoffcrypto
 import olefile
 from common.logger import get_logger
@@ -51,7 +52,7 @@ def check_encryption(file_path: str) -> tuple[bool, str | None]:
             office_file = msoffcrypto.OfficeFile(f)
             is_encrypted = bool(office_file.is_encrypted())
         except Exception:
-            pass
+            logger.debug("msoffcrypto could not read the file", exc_info=True)
 
     if not is_encrypted:
         return False, None
@@ -78,7 +79,7 @@ def check_rms_protected(file_path):
                     return True
 
     except Exception:
-        pass
+        logger.debug("Could not check the ZIP container for DRM", exc_info=True)
 
     # Try OLE approach if ZIP check failed or returned False
     try:
@@ -87,7 +88,7 @@ def check_rms_protected(file_path):
                 if ole.exists("\x06DataSpaces/TransformInfo/DRMEncryptedTransform"):
                     return True
     except Exception:
-        pass
+        logger.debug("Could not check the OLE file for DRM", exc_info=True)
 
     return False
 
@@ -302,7 +303,7 @@ def _parse_core_properties(file_path: str, parsed_data: dict[str, Any]) -> None:
                 return
             if info.file_size > MAX_XML_MEMBER_SIZE:
                 raise ValueError("docProps/core.xml is too large")
-            doc = xml.dom.minidom.parseString(zf.read(info))
+            doc = defusedxml.minidom.parseString(zf.read(info))
     except Exception as e:
         logger.warning("Could not read OpenXML core properties", error=str(e), file_path=file_path)
         parsed_data["error"] = f"Error parsing Office file metadata: {str(e)}"

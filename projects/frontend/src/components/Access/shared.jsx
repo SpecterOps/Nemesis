@@ -1,10 +1,14 @@
 // Small pieces shared by the access-management pages (projects, users, roles, account).
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, Check, Copy, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 
 import Dialog from '@/components/ui/dialog';
 
 import { apiJson } from '@/utils/api';
+import { copyText } from '@/utils/clipboard';
+import { reportFailure } from '@/utils/failure';
+
+/** @typedef {import('@/utils/failure').Failure} Failure */
 
 // The same look as the Settings and YARA pages: bordered cards with an icon and a title, solid buttons, boxed alerts
 export const inputClass =
@@ -34,13 +38,28 @@ export const Button = ({ kind = 'plain', size = 'md', icon: Icon, className = ''
   </button>
 );
 
-export const ErrorNote = ({ children }) =>
-  children ? (
-    <div role="alert" className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg flex items-start gap-2">
-      <AlertTriangle className="w-5 h-5 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />
-      <span className="text-sm text-red-800 dark:text-red-300">{children}</span>
-    </div>
-  ) : null;
+/**
+ * A Button that copies TEXT, then says for a moment whether it worked ("Copied", or "Copy failed": select the text
+ * and copy it by hand). Screen readers hear the outcome too.
+ * @param {{ text: string, size?: 'md' | 'sm', label?: string }} props
+ */
+export const CopyButton = ({ text, size = 'sm', label = 'Copy' }) => {
+  const [outcome, setOutcome] = useState(/** @type {'copied' | 'failed' | null} */ (null));
+  useEffect(() => {
+    if (!outcome) return undefined;
+    const timer = setTimeout(() => setOutcome(null), 2000);
+    return () => clearTimeout(timer);
+  }, [outcome]);
+  const Icon = outcome === 'copied' ? Check : outcome === 'failed' ? X : Copy;
+  const tint =
+    outcome === 'copied' ? 'text-green-600 dark:text-green-400' : outcome === 'failed' ? 'text-red-600 dark:text-red-400' : '';
+  return (
+    <Button size={size} onClick={() => void copyText(text).then((ok) => setOutcome(ok ? 'copied' : 'failed'))}>
+      <Icon className={`w-4 h-4 ${tint}`} aria-hidden="true" />
+      <span aria-live="polite">{outcome === 'copied' ? 'Copied' : outcome === 'failed' ? 'Copy failed' : label}</span>
+    </Button>
+  );
+};
 
 /** @param {{ title: string, icon?: import('react').ElementType, description?: import('react').ReactNode, actions?: import('react').ReactNode, children?: import('react').ReactNode }} props */
 export const Panel = ({ title, icon: Icon, description, actions, children }) => (
@@ -65,8 +84,15 @@ export const Panel = ({ title, icon: Icon, description, actions, children }) => 
  * @returns {{ ask: (question: { title: string, message: string, confirmLabel: string }) => Promise<boolean>, dialog: import('react').ReactNode }}
  */
 export function useConfirm() {
-  const [question, setQuestion] = useState(/** @type {any} */ (null));
-  const ask = useCallback((asked) => new Promise((resolve) => setQuestion({ ...asked, resolve })), []);
+  const [question, setQuestion] = useState(
+    /** @type {{ title: string, message: string, confirmLabel: string, resolve: (confirmed: boolean) => void } | null} */ (null),
+  );
+  const ask = useCallback(
+    /** @param {{ title: string, message: string, confirmLabel: string }} asked @returns {Promise<boolean>} */
+    (asked) => new Promise((resolve) => setQuestion({ ...asked, resolve })),
+    [],
+  );
+  /** @param {boolean} confirmed */
   const answer = (confirmed) => {
     question?.resolve(confirmed);
     setQuestion(null);
@@ -91,56 +117,61 @@ export function useConfirm() {
   return { ask, dialog };
 }
 
+/** @param {string | null | undefined} value */
 export const formatDate = (value) => (value ? new Date(value).toLocaleString() : 'Never');
 
 /**
  * Load a list from the REST API, and reload it on demand.
  * @param {string} path
- * @returns {{ rows: any[], loading: boolean, error: string, reload: () => Promise<void> }}
+ * @param {string} context what failed, if it fails, in plain words ("Couldn't load the users")
+ * @returns {{ rows: any[], loading: boolean, error: Failure | null, reload: () => Promise<void> }}
  */
-export function useRows(path) {
-  const [rows, setRows] = useState([]);
+export function useRows(path, context) {
+  // any: each caller's API returns its own row shape
+  const [rows, setRows] = useState(/** @type {any[]} */ ([]));
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(/** @type {Failure | null} */ (null));
 
   const reload = useCallback(async () => {
     try {
       setRows(await apiJson(path));
-      setError('');
+      setError(null);
     } catch (e) {
-      setError(e.message);
+      setError(reportFailure(e, context));
     } finally {
       setLoading(false);
     }
-  }, [path]);
+  }, [path, context]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- data fetch on mount
-    reload();
+    void reload();
   }, [reload]);
 
   return { rows, loading, error, reload };
 }
 
 /**
- * Run an action against the API, keeping its failure for display.
- * @returns {{ error: string, busy: boolean, run: (action: () => Promise<any>) => Promise<boolean>, clear: () => void }}
+ * Run an action against the API, keeping its failure for display. run's CONTEXT says what failed, if it fails, in
+ * plain words ("Couldn't create the project").
+ * @returns {{ error: Failure | null, busy: boolean, run: (context: string, action: () => Promise<unknown>) => Promise<boolean>,
+ *   clear: () => void }}
  */
 export function useAction() {
-  const [error, setError] = useState('');
+  const [error, setError] = useState(/** @type {Failure | null} */ (null));
   const [busy, setBusy] = useState(false);
-  const run = useCallback(async (action) => {
+  const run = useCallback(async (/** @type {string} */ context, /** @type {() => Promise<unknown>} */ action) => {
     setBusy(true);
-    setError('');
+    setError(null);
     try {
       await action();
       return true;
     } catch (e) {
-      setError(e.message);
+      setError(reportFailure(e, context));
       return false;
     } finally {
       setBusy(false);
     }
   }, []);
-  return { error, busy, run, clear: () => setError('') };
+  return { error, busy, run, clear: () => setError(null) };
 }

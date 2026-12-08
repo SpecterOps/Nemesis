@@ -173,7 +173,7 @@ async def search_files(
             text_match = " AND en.result_data::text ILIKE {} ESCAPE '\\'" if enrichment_contains else ""
             values = [enrichment_module] + ([contains_pattern(enrichment_contains)] if enrichment_contains else [])
             where.add(
-                "EXISTS (SELECT 1 FROM enrichments en WHERE en.object_id = fe.object_id AND en.module_name = {}"
+                "EXISTS (SELECT 1 FROM enrichments en WHERE en.object_id = fe.object_id AND en.module_name = {}"  # noqa: S608  # constant clause; values are parameters
                 + text_match
                 + ")",
                 *values,
@@ -284,7 +284,7 @@ async def get_file(
         sections: list[Section] = []
         with read_connection() as conn, conn.cursor() as cur:
             extra = ", security_info" if detail == "full" else ""
-            cur.execute(f"SELECT {FILE_COLUMNS}{extra} FROM files_enriched WHERE object_id = %(oid)s", {"oid": oid})
+            cur.execute(f"SELECT {FILE_COLUMNS}{extra} FROM files_enriched WHERE object_id = %(oid)s", {"oid": oid})  # noqa: S608  # constant column list; values are parameters
             row = cur.fetchone()
             if row is None:
                 raise ToolError("File not found: check the object_id (search_files lists them).")
@@ -301,7 +301,7 @@ async def get_file(
             record["transform_count"] = int(cur.fetchone()[0])
             if can_read_findings:
                 cur.execute(
-                    f"SELECT category, {UNTRIAGED} AS state, count(*) FROM findings WHERE object_id = %(oid)s "
+                    f"SELECT category, {UNTRIAGED} AS state, count(*) FROM findings WHERE object_id = %(oid)s "  # noqa: S608  # constant expression; values are parameters
                     "GROUP BY 1, 2 ORDER BY 3 DESC, 1, 2",
                     {"oid": oid},
                 )

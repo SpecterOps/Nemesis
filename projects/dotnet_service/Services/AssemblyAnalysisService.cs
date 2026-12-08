@@ -14,7 +14,7 @@ namespace ILSpyDecompilerService.Services
     public class AssemblyAnalysisService
     {
         private readonly ILogger<AssemblyAnalysisService> _logger;
-        
+
         private const string BF_DESERIALIZE = "System.Runtime.Serialization.Formatters.Binary.BinaryFormatter::Deserialize";
         private const string BF_UNSAFE_DESERIALIZE = "System.Runtime.Serialization.Formatters.Binary.BinaryFormatter::UnsafeDeserialize";
         private const string IFORMATTER_DESERIALIZE = "System.Runtime.Serialization.IFormatter::Deserialize";

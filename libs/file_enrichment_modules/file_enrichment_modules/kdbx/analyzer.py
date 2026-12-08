@@ -3,7 +3,7 @@ import struct
 import tempfile
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from uuid import UUID
 
 from common.logger import get_logger
@@ -317,7 +317,7 @@ def parse_variant_dictionary(data: bytes) -> dict[str, Any]:
 
 class KDBXAnalyzer(EnrichmentModule):
     name: str = "kdbx_analyzer"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()
@@ -354,7 +354,7 @@ class KDBXAnalyzer(EnrichmentModule):
         enrichment_result = EnrichmentResult(module_name=self.name)
         enrichment_result.results = analysis
 
-        if "encryption_hash" in enrichment_result.results and enrichment_result.results["encryption_hash"]:
+        if enrichment_result.results.get("encryption_hash"):
             encryption_hash = enrichment_result.results["encryption_hash"]
 
             # Create summary with additional metadata

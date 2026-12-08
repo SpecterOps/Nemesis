@@ -8,6 +8,13 @@ from typing import Any, BinaryIO, Protocol
 import httpx
 from nemesis_cli.c2_metadata import collection_times
 from nemesis_cli.config import NemesisConfig
+from nemesis_cli.http_errors import (
+    CONNECTOR_TLS_FIX,
+    connection_error_message,
+    describe_status,
+    is_tls_error,
+    response_reason,
+)
 from nemesis_cli.shared.api import (
     UNKNOWN_SOURCE,
     APIInfo,
@@ -81,6 +88,12 @@ def _hash_file(path: Path) -> tuple[int, str]:
     return size, digest.hexdigest()
 
 
+def _status_reason(response: httpx.Response) -> str:
+    """The status code, followed by the reason Nemesis gave if it gave one."""
+    reason = response_reason(response)
+    return f"{response.status_code}: {reason}" if reason else str(response.status_code)
+
+
 class NemesisClient:
     """Async HTTP client for Nemesis API operations."""
 
@@ -151,8 +164,9 @@ class NemesisClient:
         for attempt in range(3):
             try:
                 return await self.http.request(method, url, **kwargs)
-            except (httpx.ConnectError, httpx.ConnectTimeout):
-                if attempt == 2:
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                # An untrusted certificate stays untrusted: don't try again
+                if attempt == 2 or is_tls_error(exc):
                     raise
                 logger.warning(
                     "Nemesis %s connection failed; retrying in %s second(s) (%s/3)", method, attempt + 1, attempt + 2
@@ -191,7 +205,7 @@ class NemesisClient:
                     timeout=httpx.Timeout(520.0, connect=self.connect_timeout, pool=self.connect_timeout),
                 )
             if response.status_code != 200:
-                return ErrorResponse(detail=f"Error uploading file to Nemesis: {response.status_code}")
+                return ErrorResponse(detail=f"Error uploading file to Nemesis: {describe_status(response)}")
             return FileWithMetadataResponse(**response.json())
         except asyncio.CancelledError:
             raise
@@ -208,12 +222,16 @@ class NemesisClient:
     async def get_health(self, timeout: float = 10) -> HealthResponse | ErrorResponse:  # noqa: ASYNC109  # httpx timeout
         self._ensure_open()
         try:
-            response = await self._request("GET", f"{self.cfg.url}/api/system/health", timeout=httpx.Timeout(timeout))
+            request_timeout = httpx.Timeout(timeout)
+            response = await self._request("GET", f"{self.cfg.url}/api/system/upload-health", timeout=request_timeout)
             if response.status_code != 200:
-                return ErrorResponse(detail=f"Error getting health status: {response.status_code}")
+                return ErrorResponse(detail=f"Error getting health status: {_status_reason(response)}")
             return HealthResponse(**response.json())
         except asyncio.CancelledError:
             raise
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            # The fix is in the message; a traceback adds nothing
+            return ErrorResponse(detail=connection_error_message(self.cfg.url, exc, CONNECTOR_TLS_FIX))
         except Exception as exc:
             logger.exception("Health request to Nemesis failed: %s", type(exc).__name__)
             return ErrorResponse(detail=f"Error getting health status: {exc}")

@@ -32,80 +32,70 @@ RUN mkdir -p /opt/kuna && \
     /opt/kuna/kuna --version
 
 FROM ${PYTHON_BASE_DEV_IMAGE} AS base
-
 # cabextract: compressed (.pd_) PDBs from symbol stores
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends cabextract && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
-
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends cabextract
 COPY --from=kuna /opt/kuna /opt/kuna
 RUN ln -s /opt/kuna/kuna /usr/local/bin/kuna
-
-COPY ./projects/decompiler_service/uv.lock ./projects/decompiler_service/pyproject.toml /src/projects/decompiler_service/
 WORKDIR /src/projects/decompiler_service
-
-COPY ./libs /src/libs
-COPY ./projects/decompiler_service /src/projects/decompiler_service/
+COPY projects/decompiler_service/pyproject.toml projects/decompiler_service/uv.lock ./
 
 ########################
-# Development
+# Development: editable installs, the code is bind-mounted and reloaded
 ########################
 FROM base AS dev
+# Third-party packages first: only a pyproject.toml/uv.lock change reinstalls them
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-install-project --no-install-local
+COPY libs /src/libs
+COPY projects/decompiler_service ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     LOG_LEVEL=DEBUG \
-    UVICORN_HOST="0.0.0.0" \
+    UVICORN_HOST=0.0.0.0 \
     UVICORN_PORT=8000
 
-RUN uv sync --frozen
-
-ENTRYPOINT ["/bin/sh", "-c", " \
-    uv run python -m uvicorn decompiler_service.main:app \
-    --host ${UVICORN_HOST} \
-    --port ${UVICORN_PORT} \
-    --reload \
-    --reload-dir /src/projects/decompiler_service/decompiler_service \
-    --reload-dir /src/libs \
-    --reload-include '*.py' \
-"]
+ENTRYPOINT ["uvicorn", "decompiler_service.main:app", "--reload", \
+    "--reload-dir", "/src/projects/decompiler_service/decompiler_service", "--reload-dir", "/src/libs", \
+    "--reload-include", "*.py"]
 
 ########################
-# Runtime - Bundle the app
+# Bundle: the locked runtime set, installed non-editable into /venv
 ########################
 FROM base AS bundle
-
-RUN uv export --frozen --no-dev --no-hashes -o requirements.txt && \
-    uv venv /venv --python /usr/local/bin/python3 --seed && \
-    /venv/bin/pip install --no-cache-dir -r requirements.txt && \
-    /venv/bin/pip install --no-cache-dir /src/libs/common /src/projects/decompiler_service
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --no-editable --no-install-project --no-install-local
+COPY libs /src/libs
+COPY projects/decompiler_service ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --no-editable
 
 ########################
-# Make the final image
+# Production
 ########################
 FROM ${PYTHON_BASE_PROD_IMAGE} AS prod
-
 RUN apt-get update && \
     apt-get install -y --no-install-recommends cabextract && \
-    apt-get clean && \
     rm -rf /var/lib/apt/lists/*
+COPY --from=kuna /opt/kuna /opt/kuna
+# The PDB cache's volume mounts here: a new volume takes this directory's owner
+RUN ln -s /opt/kuna/kuna /usr/local/bin/kuna && \
+    install -d -o nemesis -g nemesis /var/cache/decompiler/pdb
+COPY --from=bundle /venv /venv
 
-ENV LOG_LEVEL=INFO \
+# uvicorn reads its settings from UVICORN_* (override any of them at run time)
+ENV KUNA_PATH=/usr/local/bin/kuna \
     UVICORN_HOST=0.0.0.0 \
     UVICORN_PORT=8000 \
     UVICORN_WORKERS=1 \
-    KUNA_PATH=/usr/local/bin/kuna
+    UVICORN_PROXY_HEADERS=true \
+    UVICORN_ACCESS_LOG=false \
+    UVICORN_LOG_LEVEL=info
 
-COPY --from=kuna /opt/kuna /opt/kuna
-RUN ln -s /opt/kuna/kuna /usr/local/bin/kuna
-COPY --from=bundle /venv /venv
+USER nemesis
 
-ENTRYPOINT ["/bin/sh", "-c", "\
-    /venv/bin/uvicorn \"decompiler_service.main:app\" \
-    --host ${UVICORN_HOST} \
-    --port ${UVICORN_PORT} \
-    --workers ${UVICORN_WORKERS} \
-    --proxy-headers \
-    --no-access-log \
-"]
+ENTRYPOINT ["uvicorn", "decompiler_service.main:app"]

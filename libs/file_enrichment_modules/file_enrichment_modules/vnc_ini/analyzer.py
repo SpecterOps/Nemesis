@@ -2,6 +2,7 @@
 import tempfile
 import textwrap
 from pathlib import Path
+from typing import ClassVar
 from uuid import UUID
 
 from common.logger import get_logger
@@ -30,7 +31,7 @@ PASSWORD_FIELDS = (("server", "password"), ("ultravnc", "passwd"), ("ultravnc", 
 
 class VncParser(EnrichmentModule):
     name: str = "vnc_parser"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

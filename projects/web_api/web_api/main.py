@@ -1,5 +1,6 @@
 import asyncio
 import fcntl
+import importlib.metadata
 import json
 import ntpath
 import os
@@ -18,7 +19,7 @@ from uuid import UUID
 
 import httpx
 import psycopg
-from common.auth.deps import bind_caller, caller, internal, public, require
+from common.auth.deps import any_project, any_project_routes, bind_caller, caller, internal, public, require
 from common.auth.permissions import Permission
 from common.auth.store import mint_delegated_token
 from common.auth.tokens import AGENTS_AUDIENCE
@@ -66,9 +67,11 @@ from dapr.ext.fastapi import DaprApp
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Path, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 from web_api import image_preview
 from web_api.auth import service as auth_service
 from web_api.auth.deps import authenticator
+from web_api.auth.operations import router as operations_router
 from web_api.auth.routes import check_sso_at_startup
 from web_api.auth.routes import router as auth_router
 from web_api.connectors.routes import connections_for
@@ -76,6 +79,7 @@ from web_api.connectors.routes import router as connectors_router
 from web_api.container_monitor import get_monitor, start_monitor, stop_monitor
 from web_api.cross_site import CrossSiteRequestBlocker
 from web_api.db import get_db_pool, user_db, user_db_any_project
+from web_api.errors import ServiceError, add_service_error_handler
 from web_api.large_containers import (
     ContainerExtractionError,
     ContainerMetadataError,
@@ -110,8 +114,8 @@ from web_api.workflow_stats import get_workflow_metrics
 
 logger = get_logger(__name__)
 
-# TODO: is this needed really?
-VERSION = "0.1.0"
+# Nemesis's release version (the repo's VERSION file, written into pyproject.toml by tools/version.py)
+VERSION = importlib.metadata.version("web_api")
 MOUNTED_CONTAINER_PATH = get_settings().mounted_container_path
 DAPR_PORT = get_settings().dapr_http_port
 
@@ -171,7 +175,7 @@ async def lifespan(app: FastAPI):
         if lock_file:
             try:
                 lock_file.close()
-            except Exception:
+            except OSError:
                 pass
 
 
@@ -217,9 +221,30 @@ app = FastAPI(
         {"name": "system", "description": "System and health check endpoints"},
     ],
 )
+add_service_error_handler(app)
 setup_tracing(app, "web_api")
 # Refuse requests another site makes a logged-in browser send (see web_api/cross_site.py)
 app.add_middleware(CrossSiteRequestBlocker)
+
+
+# The upload routes' bodies (files of any size) are read before any dependency runs, so the app-level authentication
+# would only refuse an unknown caller after the whole upload was spooled to disk. Check the caller first instead.
+_UPLOAD_PATHS = {"/files", "/containers", "/api/files", "/api/containers"}
+
+
+@app.middleware("http")
+async def authenticate_uploads_first(request: Request, call_next):
+    if request.method == "POST" and request.url.path in _UPLOAD_PATHS:
+        # The same authentication the route's dependency runs (honouring app.dependency_overrides, as it does)
+        authenticate = app.dependency_overrides.get(authenticator, authenticator)
+        try:
+            await run_in_threadpool(authenticate, request)
+            principal = request.state.principal
+        except HTTPException as e:
+            return JSONResponse({"detail": e.detail}, status_code=e.status_code, headers=e.headers)
+        if not principal.has(Permission.FILES_UPLOAD):
+            return JSONResponse({"detail": f"Missing permission: {Permission.FILES_UPLOAD.value}"}, status_code=403)
+    return await call_next(request)
 
 
 # Add timeout middleware for requests
@@ -251,8 +276,29 @@ container_processor = LargeContainerProcessor()
 # Initialize Dapr app for pub/sub
 dapr_app = DaprApp(app)
 
+LLM_DISABLED = "The LLM features are not enabled in this deployment (start Nemesis with --llm; Helm: llm.enabled)"
+
+
+def llm_enabled() -> bool:
+    """Whether the LLM services are deployed (NEMESIS_LLM). Without them nothing here calls the agents service."""
+    return get_settings().llm_enabled
+
+
+def require_llm() -> None:
+    """Dependency of every route that needs the LLM services (agents, chatbot, report synthesis, connectors): 404
+    without them, before anything is sent to the agents service."""
+    if not llm_enabled():
+        raise HTTPException(status_code=404, detail=LLM_DISABLED)
+
+
+# Accounts, projects, the operations sign-in and connectors hold no project's data: the web interface may call them
+# without an active project (it has none until the user chooses one)
+for _router in (auth_router, operations_router, connectors_router):
+    any_project_routes(_router)
 app.include_router(auth_router)
-app.include_router(connectors_router)
+app.include_router(operations_router)
+# Connectors are for the agents (the chatbot): there are none without the LLM services
+app.include_router(connectors_router, dependencies=[Depends(require_llm)])
 
 # The MCP server at /mcp (public URL /api/mcp). A plain route that authenticates every request itself, since the
 # app-level dependencies don't run for it (web_api/mcp/caller.py; tests/mcp/test_mcp_route.py).
@@ -377,6 +423,7 @@ async def _agents_request(
     json_body: Any = None,
 ) -> httpx.Response:
     """_http_request to the agents service (through the local Dapr sidecar), as the request's caller."""
+    require_llm()
     headers = await asyncio.to_thread(_agents_headers)
     return await _http_request(method, f"{AGENTS_URL}/{path}", timeout=timeout, json_body=json_body, headers=headers)
 
@@ -582,7 +629,12 @@ async def upload_file(
             file_metadata.expiration = expiration_dt
             logger.debug("Set default expiration", expiration=file_metadata.expiration.isoformat())
 
-        object_id = await storage.upload_uploadfile(file)
+        try:
+            object_id = await storage.upload_uploadfile(file)
+        except Exception as e:
+            # The object store refused the write or can't be reached (down, out of space): say so, not "error"
+            logger.exception("The uploaded file could not be written to the object store")
+            raise HTTPException(status_code=503, detail=STORAGE_UNAVAILABLE) from e
         logger.info("File uploaded to datalake", object_id=object_id)
 
         try:
@@ -606,6 +658,9 @@ async def upload_file(
     except Exception as e:
         logger.exception(message="Error processing file upload")
         raise HTTPException(status_code=500, detail=str(e)) from e
+
+
+STORAGE_UNAVAILABLE = "File storage is unavailable or full; check the storage service"
 
 
 async def _delete_orphaned_object(object_id: UUID) -> None:
@@ -636,6 +691,7 @@ _OBJECT_PROJECT = """
     "the request names as active: the web interface uses it to offer switching to a linked file's project. 404 as "
     "for a file that doesn't exist when the file is in none of them.",
 )
+@any_project
 async def get_file_project(object_id: UUID = Path(..., description="The file's object ID")) -> dict[str, str]:
     def lookup() -> str | None:
         with user_db_any_project().connection() as conn, conn.cursor() as cur:
@@ -1158,6 +1214,7 @@ async def get_failed():
     summary="List enrichment modules",
     description="Get a list of all available enrichment modules",
 )
+@any_project
 async def list_enrichments():
     """List all available enrichment modules by forwarding to file-enrichment service."""
     try:
@@ -1182,12 +1239,18 @@ async def list_enrichments():
 async def _decompilers() -> DecompilersResponse:
     """The decompilers the decompiler service offers (Dapr service invocation)."""
     url = f"http://localhost:{DAPR_PORT}/v1.0/invoke/decompiler-service/method/decompilers"
+    unreachable = (
+        "The decompiler service isn't reachable. Try again shortly; if it keeps failing, check that it is running."
+    )
     try:
         response = await _dapr_request("GET", url, timeout=10)
     except UPSTREAM_ERRORS as e:
-        raise HTTPException(status_code=503, detail="Decompiler service unavailable") from e
+        logger.exception("Could not reach the decompiler service")
+        raise ServiceError(503, unreachable, repr(e)) from e
     if response.status_code != 200:
-        raise HTTPException(status_code=503, detail="Decompiler service unavailable")
+        body = response.text[:2000]
+        logger.error("The decompiler service did not list its decompilers", status=response.status_code, body=body)
+        raise ServiceError(503, unreachable, f"HTTP {response.status_code}: {body}")
     return DecompilersResponse.model_validate(response.json())
 
 
@@ -1200,6 +1263,7 @@ async def _decompilers() -> DecompilersResponse:
     summary="List decompilers",
     description="The decompilers the Decompile button offers, the file formats each one loads, and whether it is installed",
 )
+@any_project
 async def list_decompilers() -> DecompilersResponse:
     return await _decompilers()
 
@@ -1267,7 +1331,11 @@ async def start_decompilation(request: DecompileRequest = Body(...)) -> Decompil
     except Exception as e:
         logger.exception(message="Could not queue the decompilation", object_id=request.object_id)
         await asyncio.to_thread(_remove_decompilation_placeholder, placeholder.object_id, request)
-        raise HTTPException(status_code=503, detail="Could not queue the decompilation") from e
+        raise ServiceError(
+            503,
+            "The decompilation couldn't be queued: the message broker didn't accept it. Try again shortly.",
+            repr(e),
+        ) from e
 
     logger.info(
         "Decompilation requested",
@@ -1583,6 +1651,7 @@ async def submit_dpapi_credential(
     summary="Get queue statistics",
     description="Get comprehensive queue metrics for all workflow topics",
 )
+@any_project
 async def get_queue_metrics():
     """Get queue metrics for all workflow topics."""
     try:
@@ -1603,6 +1672,7 @@ async def get_queue_metrics():
     summary="Get single queue statistics",
     description="Get metrics for a specific queue topic",
 )
+@any_project
 async def get_single_queue_metrics(queue_name: str = Path(..., description="Name of the queue to get metrics for")):
     """Get metrics for a specific queue topic."""
     try:
@@ -1630,6 +1700,7 @@ async def get_single_queue_metrics(queue_name: str = Path(..., description="Name
     summary="Reload Yara rules",
     description="Trigger a reload of all Yara rules in the backend across all workers/replicas",
 )
+@any_project
 async def reload_yara_rules():
     try:
         # Send PostgreSQL NOTIFY to trigger yara reload on all workers/replicas
@@ -1658,6 +1729,7 @@ async def reload_yara_rules():
     "If housekeeping reports an error the request fails with 502 (504 on timeout, 503 if unreachable) and "
     "nothing is purged.",
 )
+@any_project
 async def trigger_cleanup(request: CleanupRequest = Body(default=None, description="Optional cleanup parameters")):
     """
     Forward a cleanup request to the housekeeping service through Dapr service invocation. A full wipe
@@ -1790,6 +1862,7 @@ async def _run_health_check(name: str, check: Callable[[], Awaitable[object]]) -
     description="Reports 'healthy' when PostgreSQL and object storage are reachable, otherwise 'degraded' "
     "(always HTTP 200 so liveness probes don't restart the API over a dependency outage).",
 )
+@any_project
 async def healthcheck():
     global _health_cache
     now = time.monotonic()
@@ -1806,10 +1879,22 @@ async def healthcheck():
     return result
 
 
-@app.head("/healthz", include_in_schema=False)
+@app.get(
+    "/system/upload-health",
+    dependencies=[Depends(require(Permission.FILES_UPLOAD))],
+    tags=["system"],
+    summary="Check upload readiness",
+)
+@any_project
+async def upload_health() -> dict[str, str]:
+    return {"status": (await healthcheck())["status"]}
+
+
+@app.api_route("/healthz", methods=["GET", "HEAD"], include_in_schema=False)
 @public
 async def liveness():
-    """Liveness only (Docker healthcheck): the process is up and serving requests."""
+    """Liveness only (Docker healthcheck, Kubernetes probes): the process is up and serving requests. Public, unlike
+    /system/health, so probes need no credentials."""
     return {"status": "healthy"}
 
 
@@ -1822,6 +1907,7 @@ async def liveness():
     description="Free space on each SeaweedFS data disk (from its Prometheus metrics, cached for 30 seconds) "
     "and whether it is below DISK_SPACE_ALERT_THRESHOLD_PERCENT. The UI shows a warning while it is.",
 )
+@any_project
 async def system_storage_status(response: Response):
     response.headers["Cache-Control"] = "no-store"
     return await get_storage_status()
@@ -1835,6 +1921,7 @@ async def system_storage_status(response: Response):
     summary="API information",
     description="Root endpoint that shows API information",
 )
+@any_project
 async def root():
     return {
         "name": "Enrichment API",
@@ -1849,6 +1936,7 @@ async def root():
     summary="Get Apprise alert information",
     description="Get information about configured alert channels (currently Slack only)",
 )
+@any_project
 async def get_apprise_info():
     """Forward request to alerting service to get Apprise configuration info."""
     try:
@@ -1899,11 +1987,12 @@ async def _scan_agent_metadata():
 
 @app.get(
     "/agents",
-    dependencies=[Depends(require(Permission.AGENTS_RUN))],
+    dependencies=[Depends(require(Permission.AGENTS_RUN)), Depends(require_llm)],
     tags=["system"],
     summary="Get available agents",
     description="Get a list of available AI agents with their metadata and capabilities",
 )
+@any_project
 async def get_available_agents():
     """
     Get a list of available agents with their descriptions and capabilities.
@@ -1931,11 +2020,12 @@ async def get_available_agents():
 
 @app.get(
     "/agents/spend-data",
-    dependencies=[Depends(require(Permission.SYSTEM_READ))],
+    dependencies=[Depends(require(Permission.SYSTEM_READ)), Depends(require_llm)],
     tags=["system"],
     summary="Get LLM spend and usage data",
     description="Get total spend and token usage statistics from LiteLLM logs",
 )
+@any_project
 async def get_agents_spend_data():
     """
     Get LLM spend and token usage data by forwarding request to agents service.
@@ -1975,109 +2065,128 @@ async def get_agents_spend_data():
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
+# The AI actions on a file, by agent: what the job is called in messages to the user
+AGENT_JOBS = {
+    "text_summarizer": "summarization",
+    "llm_credential_analysis": "credential extraction",
+    "dotnet_analysis": ".NET analysis",
+    "translate": "translation",
+}
+
+
+async def _start_agent_job(agent: str, request: dict) -> dict:
+    """Ask the agents service to start AGENT's background job on the request's file. A failure is logged with the
+    agents service's answer and raised as a ServiceError: what went wrong in plain words, that answer as its details."""
+    job = AGENT_JOBS[agent]
+    await require_request_object(request)
+    object_id = request.get("object_id")
+    try:
+        response = await _agents_request("POST", agent, json_body=request, timeout=10)  # returns once queued
+    except httpx.TimeoutException as e:
+        logger.exception("Timed out starting an AI job", agent=agent, object_id=object_id)
+        raise ServiceError(
+            504,
+            f"The AI service took too long to answer, so the {job} may not have started. Try again shortly.",
+            repr(e),
+        ) from e
+    except UPSTREAM_ERRORS as e:
+        logger.exception("Could not reach the agents service", agent=agent, object_id=object_id)
+        raise ServiceError(503, _agents_unreachable(job), repr(e)) from e
+
+    if response.status_code == 200:
+        try:
+            answer = response.json()
+        except json.JSONDecodeError as e:
+            logger.exception(
+                "The agents service answered with something other than JSON", agent=agent, body=response.text[:2000]
+            )
+            raise ServiceError(
+                502, f"The AI service gave an unreadable answer; the {job} may not have started.", response.text[:2000]
+            ) from e
+        # The agents service answers 200 with {success: false, error} when it could not start the job
+        if isinstance(answer, dict) and answer.get("success") is False:
+            reason = str(answer.get("error") or "no reason given")
+            logger.error("The agents service did not start the job", agent=agent, object_id=object_id, error=reason)
+            raise ServiceError(502, f"The AI service could not start the {job}.", reason)
+        return answer
+
+    body = response.text[:2000]
+    # Dapr answers for the agents service when it can't reach it (not running, restarting)
+    if "ERR_DIRECT_INVOKE" in body:
+        logger.error(
+            "Could not reach the agents service",
+            agent=agent,
+            object_id=object_id,
+            status=response.status_code,
+            body=body,
+        )
+        raise ServiceError(503, _agents_unreachable(job), body)
+    if response.status_code < 500:
+        logger.warning(
+            "The agents service refused the job",
+            agent=agent,
+            object_id=object_id,
+            status=response.status_code,
+            body=body,
+        )
+        raise ServiceError(response.status_code, f"The AI service refused to start the {job}.", body)
+    logger.error(
+        "The agents service failed to start the job",
+        agent=agent,
+        object_id=object_id,
+        status=response.status_code,
+        body=body,
+    )
+    raise ServiceError(
+        502,
+        f"The AI service ran into an error starting the {job}. Try again; if it keeps failing, check its logs.",
+        body,
+    )
+
+
+def _agents_unreachable(job: str) -> str:
+    return f"The AI service isn't reachable, so the {job} didn't start. Try again shortly; if it keeps failing, check that the agents service is running."
+
+
 @app.post(
     "/agents/text_summarizer",
-    dependencies=[Depends(require(Permission.AGENTS_RUN))],
+    dependencies=[Depends(require(Permission.AGENTS_RUN)), Depends(require_llm)],
     tags=["system"],
     summary="Run text summarization",
     description="Trigger text summarization in background (non-blocking)",
 )
 async def run_text_summarizer(request: dict = Body(..., description="Request containing object_id")):
     """Trigger text summarization in agents service (returns immediately)."""
-    try:
-        await require_request_object(request)
-
-        response = await _agents_request(
-            "POST", "text_summarizer", json_body=request, timeout=10
-        )  # Returns immediately
-        if response.status_code == 200:
-            return response.json()
-        else:
-            logger.warning(f"Failed to start text summarizer: {response.status_code}")
-            raise HTTPException(status_code=response.status_code, detail=f"Error from agents service: {response.text}")
-
-    except httpx.TimeoutException as e:
-        logger.exception("Timeout starting text summarizer")
-        raise HTTPException(status_code=504, detail="Request to agents service timed out") from e
-    except UPSTREAM_ERRORS as e:
-        logger.exception(message="Error connecting to agents service")
-        raise HTTPException(status_code=503, detail="Agents service unavailable") from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception(message="Error starting text summarizer")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+    return await _start_agent_job("text_summarizer", request)
 
 
 @app.post(
     "/agents/llm_credential_analysis",
-    dependencies=[Depends(require(Permission.AGENTS_RUN))],
+    dependencies=[Depends(require(Permission.AGENTS_RUN)), Depends(require_llm)],
     tags=["system"],
     summary="Run credential analysis",
     description="Trigger credential analysis in background (non-blocking)",
 )
 async def run_llm_credential_analysis(request: dict = Body(..., description="Request containing object_id")):
     """Trigger credential analysis in agents service (returns immediately)."""
-    try:
-        await require_request_object(request)
-
-        response = await _agents_request(
-            "POST", "llm_credential_analysis", json_body=request, timeout=10
-        )  # Returns immediately
-        if response.status_code == 200:
-            return response.json()
-        else:
-            logger.warning(f"Failed to start credential analysis: {response.status_code}")
-            raise HTTPException(status_code=response.status_code, detail=f"Error from agents service: {response.text}")
-
-    except httpx.TimeoutException as e:
-        logger.exception("Timeout starting credential analysis")
-        raise HTTPException(status_code=504, detail="Request to agents service timed out") from e
-    except UPSTREAM_ERRORS as e:
-        logger.exception(message="Error connecting to agents service")
-        raise HTTPException(status_code=503, detail="Agents service unavailable") from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception(message="Error starting credential analysis")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+    return await _start_agent_job("llm_credential_analysis", request)
 
 
 @app.post(
     "/agents/dotnet_analysis",
-    dependencies=[Depends(require(Permission.AGENTS_RUN))],
+    dependencies=[Depends(require(Permission.AGENTS_RUN)), Depends(require_llm)],
     tags=["system"],
     summary="Run .NET assembly analysis",
     description="Trigger .NET assembly analysis in background (non-blocking)",
 )
 async def run_dotnet_analysis(request: dict = Body(..., description="Request containing object_id")):
     """Trigger .NET assembly analysis in agents service (returns immediately)."""
-    try:
-        await require_request_object(request)
-        response = await _agents_request(
-            "POST", "dotnet_analysis", json_body=request, timeout=10
-        )  # Returns immediately
-        if response.status_code == 200:
-            return response.json()
-        else:
-            logger.warning(f"Failed to start .NET analysis: {response.status_code}")
-            raise HTTPException(status_code=response.status_code, detail=f"Error from agents service: {response.text}")
-    except httpx.TimeoutException as e:
-        logger.exception("Timeout starting .NET analysis")
-        raise HTTPException(status_code=504, detail="Request to agents service timed out") from e
-    except UPSTREAM_ERRORS as e:
-        logger.exception(message="Error connecting to agents service")
-        raise HTTPException(status_code=503, detail="Agents service unavailable") from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception(message="Error starting .NET analysis")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+    return await _start_agent_job("dotnet_analysis", request)
 
 
 @app.post(
     "/agents/translate",
-    dependencies=[Depends(require(Permission.AGENTS_RUN))],
+    dependencies=[Depends(require(Permission.AGENTS_RUN)), Depends(require_llm)],
     tags=["system"],
     summary="Run text translation",
     description="Trigger text translation in background (non-blocking)",
@@ -2086,30 +2195,12 @@ async def run_translation(
     request: dict = Body(..., description="Request containing object_id and optional target_language"),
 ):
     """Trigger text translation in agents service (returns immediately)."""
-    try:
-        await require_request_object(request)
-        response = await _agents_request("POST", "translate", json_body=request, timeout=10)  # Returns immediately
-        if response.status_code == 200:
-            return response.json()
-        else:
-            logger.warning(f"Failed to start translation: {response.status_code}")
-            raise HTTPException(status_code=response.status_code, detail=f"Error from agents service: {response.text}")
-    except httpx.TimeoutException as e:
-        logger.exception("Timeout starting translation")
-        raise HTTPException(status_code=504, detail="Request to agents service timed out") from e
-    except UPSTREAM_ERRORS as e:
-        logger.exception(message="Error connecting to agents service")
-        raise HTTPException(status_code=503, detail="Agents service unavailable") from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception(message="Error starting translation")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+    return await _start_agent_job("translate", request)
 
 
 @app.post(
     "/chatbot/stream",
-    dependencies=[Depends(require(Permission.CHATBOT_USE))],
+    dependencies=[Depends(require(Permission.CHATBOT_USE)), Depends(require_llm)],
     tags=["chatbot"],
     summary="Stream chatbot responses",
     description="Stream interactive chatbot responses for querying Nemesis data",
@@ -2174,66 +2265,18 @@ async def chatbot_stream(
 
 
 @app.get(
-    "/system/available-services",
+    "/system/features",
     dependencies=[Depends(require())],
     tags=["system"],
-    summary="Get available services",
-    description="Query Traefik to determine which optional services are currently available",
+    summary="Get the optional features",
+    description="Which optional parts this deployment runs: monitoring (Grafana; --monitoring, Helm's monitoring.enabled) "
+    "and the LLM services (agents, chatbot, LiteLLM, Phoenix; --llm, Helm's llm.enabled). The web interface hides "
+    "what isn't there.",
 )
-async def get_available_services():
-    """
-    Query Traefik's API to determine which services are available.
-    Returns a list of service paths that are currently routed by Traefik.
-    """
-    try:
-        # Query Traefik's internal API
-        traefik_api_url = "http://traefik:8080/api/http/routers"
-
-        try:
-            response = await _http_request("GET", traefik_api_url, timeout=5)
-            response.raise_for_status()
-        except httpx.HTTPError as e:
-            logger.warning(f"Failed to query Traefik API: {e}")
-            # Return all services if we can't determine what's available
-            return {
-                "available": True,
-                "services": ["/grafana", "/jaeger", "/prometheus", "/jupyter", "/llm"],
-                "source": "fallback",
-            }
-
-        routers = response.json()
-
-        # Extract service paths from router rules
-        available_services = []
-        service_mapping = {
-            "grafana": "/grafana",
-            "jaeger": "/jaeger",
-            "prometheus": "/prometheus",
-            "jupyter": "/jupyter",
-            "litellm": "/llm",
-            "phoenix": "/phoenix",
-        }
-
-        for router in routers:
-            router_name = router.get("name", "").lower()
-            # Check if this router matches one of our optional services
-            for service_key, service_path in service_mapping.items():
-                if service_key in router_name and router.get("status") == "enabled":
-                    if service_path not in available_services:
-                        available_services.append(service_path)
-
-        logger.info(f"Available services detected: {available_services}")
-
-        return {"available": True, "services": available_services, "source": "traefik"}
-
-    except Exception as e:
-        logger.exception(f"Error getting available services: {e}")
-        # On error, return all services to avoid breaking the UI
-        return {
-            "available": True,
-            "services": ["/grafana", "/jaeger", "/prometheus", "/jupyter", "/llm"],
-            "source": "error_fallback",
-        }
+@any_project
+async def get_features():
+    settings = get_settings()
+    return {"monitoring": settings.monitoring_enabled, "llm": settings.llm_enabled}
 
 
 @app.get(
@@ -2243,6 +2286,7 @@ async def get_available_services():
     summary="Container monitor status",
     description="Get the status of the container file monitor",
 )
+@any_project
 async def get_container_monitor_status():
     """Get container monitor status information"""
     try:
@@ -2514,7 +2558,7 @@ async def get_system_report(
 
 @app.post(
     "/reports/source/synthesize",
-    dependencies=[Depends(require(Permission.REPORTS_READ))],
+    dependencies=[Depends(require(Permission.REPORTS_READ)), Depends(require_llm)],
     tags=["reports"],
     summary="Generate LLM synthesis for source report",
     description="Generate AI-based risk assessment synthesis for a specific source. NOT CACHED - regenerated each time.",
@@ -2595,7 +2639,7 @@ async def synthesize_source_report(
 
 @app.post(
     "/reports/system/synthesize",
-    dependencies=[Depends(require(Permission.REPORTS_READ))],
+    dependencies=[Depends(require(Permission.REPORTS_READ)), Depends(require_llm)],
     tags=["reports"],
     summary="Generate LLM synthesis for system report",
     description="Generate AI-based risk assessment synthesis for the entire system. NOT CACHED - regenerated each time.",

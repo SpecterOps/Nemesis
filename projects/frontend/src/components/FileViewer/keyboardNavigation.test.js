@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import { clickedTabBack, fileViewerKeyAction, isDialogOpen } from './keyboardNavigation.js';
 
 // Minimal stand-ins (typed any: they only carry what the helpers read)
-/** Element whose closest() matches the listed selectors. @returns {any} */
+/**
+ * Element whose closest() matches the listed selectors.
+ * @param {string} tagName
+ * @param {string[]} [matches]
+ * @returns {any}
+ */
 const el = (tagName, matches = []) => ({
   tagName, isContentEditable: false,
-  closest: (sel) => (sel.split(',').some(s => matches.includes(s.trim())) ? {} : null),
+  closest: (/** @type {string} */ sel) => (sel.split(',').some(s => matches.includes(s.trim())) ? {} : null),
 });
 const body = el('BODY');
-/** @returns {any} */
+/** @param {string} k @param {object} [extra] @returns {any} */
 const key = (k, extra = {}) => ({ key: k, target: body, ...extra });
 /** @param {object} e @returns {any} */
 const ev = (e) => e;

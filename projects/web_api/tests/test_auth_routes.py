@@ -1,6 +1,7 @@
 """The sign-in and account-management routes: what they accept, and which callers they turn away."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import UUID
@@ -9,6 +10,7 @@ import pytest
 from auth_helpers import ADMIN, make_principal, signed_in_as
 from common.auth.permissions import Permission
 from common.auth.tokens import TokenKind
+from fastapi import HTTPException
 from web_api.auth import routes
 
 UID = "00000000-0000-0000-0000-0000000000bb"
@@ -98,7 +100,19 @@ def test_login_returns_a_session_token(test_client, svc, monkeypatch):
         response = test_client.post("/auth/login", json={"username": "bob", "password": PASSWORD})
     assert response.status_code == 200
     assert response.json() == {"token": "nms_token", "expires_at": "2026-01-01T00:00:00Z"}
-    assert svc.login.call_args.args[1:] == ("bob", PASSWORD, 3)
+    assert svc.login.call_args.args[1:] == ("bob", PASSWORD, 3, "testclient")
+
+
+def test_login_counts_failures_against_the_address_traefik_saw(test_client, svc):
+    """Traefik appends the address it saw to X-Forwarded-For: what a client sent before it doesn't count."""
+    svc.login.return_value = ("nms_token", NOW)
+    with signed_in_as(None):
+        test_client.post(
+            "/auth/login",
+            json={"username": "bob", "password": PASSWORD},
+            headers={"X-Forwarded-For": "1.2.3.4, 203.0.113.9"},
+        )
+    assert svc.login.call_args.args[4] == "203.0.113.9"
 
 
 def test_login_failure_is_one_answer_whatever_the_reason(test_client, svc, monkeypatch):
@@ -130,11 +144,28 @@ def test_login_rejects_malformed_bodies(test_client, svc, monkeypatch, body):
 
 
 def test_me_returns_the_caller(test_client, svc):
-    svc.get_user.return_value = user()
+    svc.get_me.return_value = user(active_project="alpha")
     with signed_in_as(make_principal()):  # no permissions needed
         response = test_client.get("/auth/me")
     assert response.status_code == 200
     assert response.json()["username"] == "bob" and response.json()["permissions"] == ["files:Read"]
+    assert response.json()["active_project"] == "alpha"
+
+
+def test_choosing_the_active_project(test_client, svc):
+    caller = make_principal()  # no permissions needed
+    with signed_in_as(caller):
+        assert test_client.put("/auth/me/project", json={"project": "Client A"}).status_code == 204
+        assert test_client.put("/auth/me/project", json={"project": None}).status_code == 204
+        assert test_client.put("/auth/me/project", json={"project": "a/b"}).status_code == 422
+        assert test_client.put("/auth/me/project", json={}).status_code == 422
+    assert [c.args[1:] for c in svc.set_active_project.call_args_list] == [(caller, "Client A"), (caller, None)]
+
+
+def test_an_api_token_cannot_choose_the_active_project(test_client, svc):
+    with signed_in_as(make_principal(credential=TokenKind.API)):
+        assert test_client.put("/auth/me/project", json={"project": "alpha"}).status_code == 403
+    svc.set_active_project.assert_not_called()
 
 
 def test_logout(test_client, svc):
@@ -221,7 +252,9 @@ def test_permissions_lists_every_permission_with_what_it_requires(test_client):
     with signed_in_as(make_principal()):
         listed = {p["name"]: p["requires"] for p in test_client.get("/permissions").json()}
     assert set(listed) == {p.value for p in Permission}
-    assert listed["chatbot:Use"] == ["projects:AccessAll"]
+    assert listed["chatbot:Use"] == ["credentials:Read", "files:Read", "findings:Read", "projects:AccessAll"]
+    for unscoped in ("system:Operate", "system:Cleanup", "users:Manage"):
+        assert listed[unscoped] == ["projects:AccessAll"]
     assert listed["files:Read"] == []
 
 
@@ -269,6 +302,18 @@ def test_create_service_account_token(test_client, svc):
     assert svc.create_token.call_args.args[1] == UUID(UID)
 
 
+def test_a_service_token_is_limited_to_projects_of_the_service_account_not_of_its_creator(test_client, svc):
+    """The project list is checked against the token's owner: the service account, not the admin creating it."""
+    svc.get_user.return_value = user(kind="service")
+    svc.create_token.side_effect = HTTPException(
+        status_code=422, detail="Not a project the token's owner is assigned to: beta"
+    )
+    with signed_in_as(ADMIN):
+        response = test_client.post(f"/users/{UID}/tokens", json={"name": "svc", "projects": ["beta"]})
+    assert response.status_code == 422 and "beta" in response.json()["detail"]
+    assert svc.create_token.call_args.args[1:4] == (UUID(UID), "svc", ["beta"])
+
+
 # --- Hasura's authentication hook ----------------------------------------------------------------------------
 
 
@@ -297,7 +342,9 @@ def resolved(monkeypatch):
 
 def test_hasura_hook_names_the_caller_and_gives_everyone_the_one_role(test_client, resolved):
     expires = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
-    resolved["principal"] = make_principal(Permission.FILES_READ, username="b\u00f6b", expires_at=expires)
+    resolved["principal"] = make_principal(
+        Permission.FILES_READ, username="b\u00f6b", expires_at=expires, active_project="alpha"
+    )
     with signed_in_as(None):
         response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_token"})
     assert response.status_code == 200
@@ -307,8 +354,33 @@ def test_hasura_hook_names_the_caller_and_gives_everyone_the_one_role(test_clien
         "X-Hasura-User-Name": "b\u00f6b",
         "X-Hasura-Projects": '{"alpha","b,c"}',
     }
-    assert response.headers["Expires"] == "Wed, 02 Jan 2030 03:04:05 GMT"  # an open subscription ends with the session
+    # An open subscription's connection ends within minutes, not when the session would: a revoked credential
+    # loses it then
+    closes = parsedate_to_datetime(response.headers["Expires"])
+    assert timedelta(minutes=4) < closes - datetime.now(UTC) <= timedelta(minutes=5)
     assert resolved["seen"] == ["Bearer nms_token"]
+
+
+def test_hasura_hook_gives_a_browser_without_an_active_project_no_projects(test_client, resolved):
+    """The REST API refuses such requests; GraphQL still answers the tables of no project (settings)."""
+    resolved["principal"] = make_principal(Permission.FILES_READ)
+    with signed_in_as(None):
+        response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_token"})
+    assert response.json()["X-Hasura-Projects"] == "{}"
+    assert resolved["asked"] == []
+    # A script's token without the header reaches all of its projects
+    resolved["principal"] = make_principal(Permission.FILES_READ, credential=TokenKind.API)
+    with signed_in_as(None):
+        response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nem_token"})
+    assert response.json()["X-Hasura-Projects"] == '{"alpha","b,c"}'
+
+
+def test_hasura_hook_ends_the_connection_with_a_credential_that_runs_out_sooner(test_client, resolved):
+    expires = datetime.now(UTC).replace(microsecond=0) + timedelta(minutes=1)
+    resolved["principal"] = make_principal(Permission.FILES_READ, expires_at=expires)
+    with signed_in_as(None):
+        response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_token"})
+    assert parsedate_to_datetime(response.headers["Expires"]) == expires
 
 
 def test_hasura_hook_gives_an_admin_no_other_role(test_client, resolved):
@@ -318,7 +390,8 @@ def test_hasura_hook_gives_an_admin_no_other_role(test_client, resolved):
         response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nms_token"})
     assert response.json()["X-Hasura-Role"] == "user"
     assert set(response.json()) == {"X-Hasura-Role", "X-Hasura-User-Id", "X-Hasura-User-Name", "X-Hasura-Projects"}
-    assert "Expires" not in response.headers
+    # A credential that never runs out still gets a connection that does
+    assert "Expires" in response.headers
 
 
 def test_hasura_hook_refuses_without_a_valid_token(test_client, resolved):
@@ -358,3 +431,17 @@ def test_hasura_hook_refuses_a_token_limited_to_projects(test_client, resolved):
     with signed_in_as(None):
         response = test_client.get("/auth/hasura", headers={"Authorization": "Bearer nem_token"})
     assert response.status_code == 401 and "GraphQL" in response.json()["detail"]
+
+
+def test_revoking_another_users_token_needs_a_session_and_their_access_within_yours(test_client, svc):
+    caller = make_principal(Permission.USERS_MANAGE, Permission.PROJECTS_ACCESS_ALL, Permission.FILES_READ)
+    svc.get_user.return_value = {"permissions": ["files:Read", "settings:Manage"]}
+    path = f"/users/{UUID(int=5)}/tokens/{UUID(int=6)}"
+    with signed_in_as(caller):
+        assert test_client.delete(path).status_code == 403
+    with signed_in_as(make_principal(*Permission, credential=TokenKind.API)):
+        assert test_client.delete(path).status_code == 403
+    svc.revoke_token.assert_not_called()
+    with signed_in_as(ADMIN):
+        assert test_client.delete(path).status_code == 204
+    svc.revoke_token.assert_called_once()

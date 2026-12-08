@@ -5,7 +5,13 @@ from typing import Any
 
 import apprise
 import common.helpers as helpers
-from alerting.finding_alerts import LLM_STATUS_TTL_SECONDS, build_finding_alert, is_llm_enabled, left_to_llm_triage
+from alerting.finding_alerts import (
+    LLM_STATUS_TTL_SECONDS,
+    build_finding_alert,
+    is_llm_enabled,
+    left_to_llm_triage,
+    llm_deployed,
+)
 from alerting.mentions import neutralize_mentions
 from alerting.settings import AppriseSettings, Settings, get_settings
 from common.env_hints import warn_unknown_env
@@ -204,7 +210,8 @@ def _start_background(coro) -> asyncio.Task:
 
 
 async def start_background_services() -> None:
-    """Load the alert settings, then start the Hasura subscriptions and the LLM availability watch."""
+    """Load the alert settings, then start the Hasura subscriptions and (with the LLM services) the LLM availability
+    watch."""
     try:
         await load_alert_settings()  # falls back to the defaults on failure
     finally:
@@ -213,7 +220,10 @@ async def start_background_services() -> None:
     logger.info("Started alert settings subscription handler")
     _start_background(handle_feedback_subscription())
     logger.info("Started feedback subscription handler")
-    _start_background(watch_llm_availability())
+    if llm_deployed():
+        _start_background(watch_llm_availability())
+    else:
+        logger.info("No LLM services in this deployment: findings alert at once, without LLM triage")
 
 
 async def watch_llm_availability() -> None:

@@ -57,7 +57,7 @@ spec:
             - name: DECOMPILER_PDB_CACHE_MB
               value: {{ .Values.decompilerService.env.pdbCacheMb | quote }}
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
-            {{- include "nemesis.s3Env" . | nindent 12 }}
+            {{- include "nemesis.s3Env" (dict "context" . "service" "decompiler") | nindent 12 }}
             # Symbol stores are reached only through the egress proxy (role symbols)
             {{- include "nemesis.egressProxyEnv" (dict "context" . "role" "symbols") | nindent 12 }}
           readinessProbe:

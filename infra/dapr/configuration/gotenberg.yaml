@@ -17,6 +17,29 @@ spec:
     scopes:
       - storeName: nemesis-secret-store
         defaultAccess: deny
+  # Service invocation of gotenberg is refused unless the caller's certificate (Sentry, mTLS) names one of these
+  # app IDs (k8s/helm/nemesis/templates/_helpers.tpl nemesis.daprInvokeCallers lists the same). Workflow and
+  # actor calls are not affected.
+  accessControl:
+    defaultAction: deny
+    trustDomain: public
+    policies:
+      - appId: agents
+        defaultAction: allow
+        trustDomain: public
+        namespace: default
+      - appId: document-conversion
+        defaultAction: allow
+        trustDomain: public
+        namespace: default
+      - appId: file-enrichment
+        defaultAction: allow
+        trustDomain: public
+        namespace: default
+      - appId: web-api
+        defaultAction: allow
+        trustDomain: public
+        namespace: default
   # No tracing: Gotenberg shares a network only with its callers and Prometheus (not the trace collector), whatever
   # NEMESIS_MONITORING is. Prometheus scrapes the sidecar's metrics.
   metric:

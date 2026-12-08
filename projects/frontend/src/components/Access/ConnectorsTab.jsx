@@ -1,43 +1,58 @@
 import { Plug, PlusCircle } from 'lucide-react';
 import { useState } from 'react';
 
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { apiJson } from '@/utils/api';
 
-import { Button, cellClass, ErrorNote, headClass, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
+import { Button, cellClass, headClass, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
 
 const KINDS = [
   { value: 'mcp_oauth', label: 'Users approve access at the server (OAuth)' },
   { value: 'static_bearer', label: 'Users paste a token of theirs' },
 ];
-const EMPTY = { name: '', kind: 'mcp_oauth', url: '', description: '', client_id: '', client_secret: '' };
+/** @typedef {import('./Connections').Connector} Connector */
+
+const EMPTY = { name: '', kind: 'mcp_oauth', url: '', description: '', client_id: '', client_secret: '', issuer: '' };
 
 // Connectors: MCP servers the chatbot can use as the user who is asking (each user connects in Settings > Connections)
 const ConnectorsTab = () => {
-  const connectors = useRows('/api/connectors');
+  const connectors = useRows('/api/connectors', "Couldn't load the connectors");
   const [form, setForm] = useState(EMPTY);
   const action = useAction();
   const confirm = useConfirm();
-  const set = (field) => (e) => setForm((f) => ({ ...f, [field]: e.target.value }));
+  /** @param {keyof typeof EMPTY} field */
+  const set = (field) => (/** @type {import('react').ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>} */ e) => setForm((f) => ({ ...f, [field]: e.target.value }));
   const oauth = form.kind === 'mcp_oauth';
 
+  /** @param {import('react').FormEvent} e */
   const create = async (e) => {
     e.preventDefault();
+    /** @type {{ name: string, kind: string, url: string, description: string, client_id?: string, issuer?: string, client_secret?: string }} */
     const body = { name: form.name, kind: form.kind, url: form.url.trim(), description: form.description };
-    if (oauth && form.client_id) body.client_id = form.client_id;
+    if (oauth && form.client_id) {
+      body.client_id = form.client_id;
+      body.issuer = form.issuer.trim();
+    }
     if (oauth && form.client_id && form.client_secret) body.client_secret = form.client_secret;
-    const ok = await action.run(() => apiJson('/api/connectors', { method: 'POST', body }));
+    const ok = await action.run("Couldn't add the connector", () => apiJson('/api/connectors', { method: 'POST', body }));
     if (ok) {
       setForm(EMPTY);
       await connectors.reload();
     }
   };
 
+  /**
+   * @param {Connector} connector
+   * @param {'PATCH' | 'DELETE'} method
+   * @param {object} [body]
+   */
   const change = (connector, method, body) =>
-    action.run(async () => {
+    action.run(`Couldn't ${method === 'DELETE' ? 'delete' : 'change'} ${connector.name}`, async () => {
       await apiJson(`/api/connectors/${connector.id}`, { method, body });
       await connectors.reload();
     });
 
+  /** @param {Connector} connector */
   const remove = async (connector) => {
     const sure = await confirm.ask({
       title: `Delete ${connector.name}?`,
@@ -45,8 +60,10 @@ const ConnectorsTab = () => {
       confirmLabel: 'Delete connector',
     });
     if (!sure) return;
-    change(connector, 'DELETE');
+    void change(connector, 'DELETE');
   };
+
+  const failure = action.error ?? connectors.error;
 
   return (
     <div className="space-y-6">
@@ -62,7 +79,7 @@ const ConnectorsTab = () => {
           </>
         }
       >
-        <ErrorNote>{action.error || connectors.error}</ErrorNote>
+        {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
         {connectors.rows.length === 0 && !connectors.loading ? (
           <p className="text-sm text-gray-600 dark:text-gray-400">No connectors yet.</p>
         ) : (
@@ -87,10 +104,10 @@ const ConnectorsTab = () => {
                   <td className={cellClass}>{c.kind === 'mcp_oauth' ? 'Approving access (OAuth)' : 'Pasting a token'}</td>
                   <td className={cellClass}>{c.enabled ? 'On' : 'Off'}</td>
                   <td className={`${cellClass} text-right whitespace-nowrap space-x-2`}>
-                    <Button size="sm" disabled={action.busy} onClick={() => change(c, 'PATCH', { enabled: !c.enabled })}>
+                    <Button size="sm" disabled={action.busy} onClick={() => void change(c, 'PATCH', { enabled: !c.enabled })}>
                       {c.enabled ? 'Switch off' : 'Switch on'}
                     </Button>
-                    <Button size="sm" kind="danger" disabled={action.busy} onClick={() => remove(c)}>Delete</Button>
+                    <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void remove(c)}>Delete</Button>
                   </td>
                 </tr>
               ))}
@@ -100,7 +117,7 @@ const ConnectorsTab = () => {
       </Panel>
 
       <Panel title="Add a connector" icon={PlusCircle}>
-        <form onSubmit={create} className="grid gap-3 md:grid-cols-2">
+        <form onSubmit={(e) => void create(e)} className="grid gap-3 md:grid-cols-2">
           <div>
             <label htmlFor="connector-name" className={labelClass}>Name (lowercase letters, digits, - and _)</label>
             <input id="connector-name" value={form.name} onChange={set('name')} className={inputClass} required maxLength={64} pattern="[a-z0-9][a-z0-9_\-]*" />
@@ -125,12 +142,22 @@ const ConnectorsTab = () => {
               <div>
                 <label htmlFor="connector-client-id" className={labelClass}>Client ID (optional)</label>
                 <input id="connector-client-id" value={form.client_id} onChange={set('client_id')} className={inputClass} autoComplete="off" />
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Only for servers that don&apos;t register clients themselves. Leave empty otherwise.</p>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                  Only for servers that don&apos;t register clients themselves. Leave empty otherwise. Register the redirect URI{' '}
+                  <code className="break-all">{`${window.location.origin}/api/connectors/oauth/callback/${form.name || '<name>'}`}</code>.
+                </p>
               </div>
               <div>
                 <label htmlFor="connector-client-secret" className={labelClass}>Client secret (optional)</label>
                 <input id="connector-client-secret" type="password" value={form.client_secret} onChange={set('client_secret')} className={inputClass} autoComplete="off" disabled={!form.client_id} />
               </div>
+              {form.client_id && (
+                <div className="md:col-span-2">
+                  <label htmlFor="connector-issuer" className={labelClass}>Authorization server issuer</label>
+                  <input id="connector-issuer" type="url" value={form.issuer} onChange={set('issuer')} className={inputClass} required placeholder="https://login.example.com/" />
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Where the client is registered. Connecting fails if the MCP server names another authorization server.</p>
+                </div>
+              )}
             </>
           )}
           <div className="md:col-span-2">

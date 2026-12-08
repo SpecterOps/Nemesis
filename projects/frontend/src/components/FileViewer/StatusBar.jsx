@@ -27,7 +27,7 @@ export const StatusSelect = ({ label, value, options, onChange, title }) => (
 
 /**
  * A status-bar button, e.g. the word-wrap toggle.
- * @param {{children: any, onClick: () => void, title?: string, pressed?: boolean, disabled?: boolean}} props
+ * @param {{children: import('react').ReactNode, onClick: () => void, title?: string, pressed?: boolean, disabled?: boolean}} props
  */
 export const StatusButton = ({ children, onClick, title, pressed, disabled }) => (
   <button

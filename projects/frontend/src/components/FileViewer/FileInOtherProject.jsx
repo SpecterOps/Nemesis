@@ -16,7 +16,7 @@ const FileInOtherProject = ({ objectId, children }) => {
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+    void (async () => {
       try {
         const response = await apiFetch(`/api/files/${encodeURIComponent(objectId)}/project`);
         const found = response.ok ? (await response.json()).project : null;

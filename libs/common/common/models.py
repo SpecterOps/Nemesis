@@ -336,9 +336,9 @@ class Transform(FileObject):
 class EnrichmentResult(NemesisModel):
     module_name: str  # Keeping this from original model
     results: dict[str, Any] | None = None  # Raw parsed data
-    transforms: list[Transform] = []
-    findings: list[Finding] = []
-    dependencies: list[str] = []
+    transforms: list[Transform] = Field(default_factory=list)
+    findings: list[Finding] = Field(default_factory=list)
+    dependencies: list[str] = Field(default_factory=list)
 
 
 class FileHashes(BaseModel):
@@ -458,7 +458,7 @@ class TitusEnrichmentResult(NemesisModel):
     module_name: Literal["titus"]
     workflow_id: str  # the file_enrichment workflow that submitted the scan
     results: TitusResults
-    findings: list[TitusFinding] = []
+    findings: list[TitusFinding] = Field(default_factory=list)
 
     @property
     def has_results(self) -> bool:
@@ -482,9 +482,9 @@ class DotNetEnrichmentResult(NemesisModel):
     object_id: UUID
     module_name: Literal["dotnet_service"]
     results: DotNetResults | None = None
-    findings: list[DotNetFinding] = []
-    transforms: list[DecompilationTransform] = []
-    derived_files: list[DerivedFile] = []
+    findings: list[DotNetFinding] = Field(default_factory=list)
+    transforms: list[DecompilationTransform] = Field(default_factory=list)
+    derived_files: list[DerivedFile] = Field(default_factory=list)
 
     @property
     def has_results(self) -> bool:
@@ -603,7 +603,9 @@ class DecompileRequest(NemesisModel):
     decompiler: Annotated[str, Field(pattern=DECOMPILER_NAME_PATTERN)]
     resolve_symbols: bool = True
     # The decompiler's options (GET /decompilers lists them); left out ones take their default
-    options: Annotated[dict[DecompilerOptionName, DecompilerOptionValue], Field(max_length=16)] = {}
+    options: Annotated[dict[DecompilerOptionName, DecompilerOptionValue], Field(max_length=16)] = Field(
+        default_factory=dict
+    )
 
 
 class SymbolLookup(NemesisModel):
@@ -716,7 +718,7 @@ class DecompilerEnrichmentResult(NemesisModel):
     symbols: DecompilerSymbols | None = None
     transforms: Annotated[list[DecompilerTransform], Field(min_length=1, max_length=1)]
     # The run's zip, submitted as a file derived from the binary (browsable in the File Viewer's ZIP Explorer)
-    derived_files: list[DerivedFile] = []
+    derived_files: list[DerivedFile] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _finished_transforms(self) -> "DecompilerEnrichmentResult":

@@ -95,7 +95,7 @@ class Flow:
             elif urlsplit(url).path.rstrip("/") == "/login":
                 fragment = urlsplit(url).fragment
                 if fragment.startswith("sso="):
-                    return  # signed in: the account exists; the one-time code in the fragment is left unused
+                    return  # signed in: the account exists; the one-time code (in a cookie) is left unused
                 reason = fragment.removeprefix("sso_error=") if fragment.startswith("sso_error=") else "no outcome"
                 raise SignInError(f"Nemesis callback: sent back to the sign-in page with sso_error={reason}")
             else:

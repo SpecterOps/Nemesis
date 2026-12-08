@@ -3,6 +3,7 @@ import re
 import tempfile
 import textwrap
 from pathlib import Path
+from typing import ClassVar
 from uuid import UUID
 
 import yara_x
@@ -27,7 +28,7 @@ PUTTY_SESSION_HEADER = re.compile(
 
 class PuttyParser(EnrichmentModule):
     name: str = "putty_parser"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

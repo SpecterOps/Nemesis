@@ -1,8 +1,10 @@
 import { AlertTriangle, Bot, ChevronDown, Filter, Search, ThumbsUp } from 'lucide-react';
 import React, { useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { useFeatures } from '@/hooks/useFeatures';
 import { ALL_CATEGORIES, ALL_SEVERITIES, DEFAULT_TRIAGE_STATE } from './findingsQuery';
 
+/** @type {Record<string, string>} */
 const CATEGORY_LABELS = {
     credential: 'Credentials',
     extracted_hash: 'Extracted Hashes',
@@ -14,28 +16,39 @@ const CATEGORY_LABELS = {
     informational: 'Informational'
 };
 
+/**
+ * Findings filter values as they live in the URL
+ * @typedef {{ categories: string[], severities: string[], search: string, triageState: string,
+ *   triageSource: string, objectId: string }} FindingsFilterValues
+ */
+
 // Filter bar for the Findings list. Controlled: the filter values live in the URL (owned by
 // FindingsList) and are applied server-side; this component only renders and reports changes.
+/**
+ * @param {{ filters: FindingsFilterValues, onChange: (changes: Partial<FindingsFilterValues>) => void,
+ *   totalCount: number | null }} props
+ */
 const FindingsFilters = ({
     filters,
     onChange,
     totalCount
 }) => {
+    const [features] = useFeatures();
     const { categories: categoryFilter, severities: severityFilter, triageState: triageFilter, triageSource: triageSourceFilter } = filters;
 
     const [severityDropdownOpen, setSeverityDropdownOpen] = React.useState(false);
-    const severityDropdownRef = useRef(null);
-    const severityButtonRef = useRef(null);
+    const severityDropdownRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+    const severityButtonRef = useRef(/** @type {HTMLButtonElement | null} */ (null));
     const [severityDropdownPosition, setSeverityDropdownPosition] = React.useState({ top: 0, left: 0 });
 
     const [categoryDropdownOpen, setCategoryDropdownOpen] = React.useState(false);
-    const categoryDropdownRef = useRef(null);
-    const categoryButtonRef = useRef(null);
+    const categoryDropdownRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+    const categoryButtonRef = useRef(/** @type {HTMLButtonElement | null} */ (null));
     const [categoryDropdownPosition, setCategoryDropdownPosition] = React.useState({ top: 0, left: 0 });
 
     // The search box updates the (server-side) filter after a short pause in typing
     const [searchFilter, setSearchFilter] = React.useState(filters.search);
-    const searchTimer = useRef(null);
+    const searchTimer = useRef(/** @type {ReturnType<typeof setTimeout> | undefined} */ (undefined));
     // Adopt external changes to the search (e.g. Back/Forward) during render rather than in an effect
     const [prevSearch, setPrevSearch] = React.useState(filters.search);
     if (filters.search !== prevSearch) {
@@ -70,7 +83,7 @@ const FindingsFilters = ({
 
     // Filter change handlers
 
-    const handleSeverityToggle = (severity) => {
+    const handleSeverityToggle = (/** @type {string} */ severity) => {
         const prev = severityFilter;
         let next;
         if (prev.includes(severity)) {
@@ -84,11 +97,14 @@ const FindingsFilters = ({
 
     // Close dropdowns when clicking outside
     useEffect(() => {
+        /** @param {MouseEvent} event */
         const handleClickOutside = (event) => {
-            if (severityDropdownRef.current && !severityDropdownRef.current.contains(event.target) && !severityButtonRef.current.contains(event.target)) {
+            // A mousedown listener on document always has a Node target
+            const target = /** @type {Node} */ (event.target);
+            if (severityDropdownRef.current && !severityDropdownRef.current.contains(target) && !severityButtonRef.current?.contains(target)) {
                 setSeverityDropdownOpen(false);
             }
-            if (categoryDropdownRef.current && !categoryDropdownRef.current.contains(event.target) && !categoryButtonRef.current.contains(event.target)) {
+            if (categoryDropdownRef.current && !categoryDropdownRef.current.contains(target) && !categoryButtonRef.current?.contains(target)) {
                 setCategoryDropdownOpen(false);
             }
         };
@@ -102,6 +118,7 @@ const FindingsFilters = ({
     const getSeverityButtonText = () => {
         if (severityFilter.length === ALL_SEVERITIES.length) return 'All Severities';
         if (severityFilter.length === 0) return 'No Severities';
+        /** @type {Record<string, string>} */
         const labels = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', informational: 'Info' };
         return severityFilter.map(s => labels[s]).join(', ');
     };
@@ -146,7 +163,7 @@ const FindingsFilters = ({
         return categoryFilter.map(c => CATEGORY_LABELS[c]).join(', ');
     };
 
-    const handleCategoryToggle = (category) => {
+    const handleCategoryToggle = (/** @type {string} */ category) => {
         const prev = categoryFilter;
         let next;
         if (prev.includes(category)) {
@@ -158,18 +175,18 @@ const FindingsFilters = ({
         onChange({ categories: next });
     };
 
-    const handleSearchChange = (e) => {
+    const handleSearchChange = (/** @type {React.ChangeEvent<HTMLInputElement>} */ e) => {
         const value = e.target.value;
         setSearchFilter(value);
         clearTimeout(searchTimer.current);
         searchTimer.current = setTimeout(() => onChange({ search: value }), 300);
     };
 
-    const handleTriageStateChange = (e) => {
+    const handleTriageStateChange = (/** @type {React.ChangeEvent<HTMLSelectElement>} */ e) => {
         onChange({ triageState: e.target.value });
     };
 
-    const handleTriageSourceChange = (e) => {
+    const handleTriageSourceChange = (/** @type {React.ChangeEvent<HTMLSelectElement>} */ e) => {
         onChange({ triageSource: e.target.value });
     };
 
@@ -293,18 +310,21 @@ const FindingsFilters = ({
                     />
                 </div>
 
-                <div className="flex items-center space-x-2">
-                    <Bot className="w-5 h-5 text-gray-500 dark:text-gray-400 flex-shrink-0" />
-                    <select
-                        className="border dark:border-gray-700 dark:bg-dark-secondary dark:text-gray-300 rounded p-2 w-44"
-                        value={triageSourceFilter}
-                        onChange={handleTriageSourceChange}
-                    >
-                        <option value="all">All Triage Sources</option>
-                        <option value="automated">Automated Triage Sources</option>
-                        <option value="human">Human Triage Sources</option>
-                    </select>
-                </div>
+                {/* Automated triage is the LLM's (--llm) */}
+                {features.llm && (
+                    <div className="flex items-center space-x-2">
+                        <Bot className="w-5 h-5 text-gray-500 dark:text-gray-400 flex-shrink-0" />
+                        <select
+                            className="border dark:border-gray-700 dark:bg-dark-secondary dark:text-gray-300 rounded p-2 w-44"
+                            value={triageSourceFilter}
+                            onChange={handleTriageSourceChange}
+                        >
+                            <option value="all">All Triage Sources</option>
+                            <option value="automated">Automated Triage Sources</option>
+                            <option value="human">Human Triage Sources</option>
+                        </select>
+                    </div>
+                )}
 
                 <button
                     onClick={handleClearFilters}

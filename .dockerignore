@@ -39,6 +39,10 @@ docs/
 **/dist
 **/build
 **/.eggs
+**/node_modules
+# dotnet build output (projects/dotnet_service and its tests)
+projects/dotnet_service/**/bin
+projects/dotnet_service/**/obj
 
 # OS files
 .DS_Store

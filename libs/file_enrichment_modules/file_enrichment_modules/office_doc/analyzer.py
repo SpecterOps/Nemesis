@@ -1,6 +1,7 @@
 # enrichment_modules/office_doc/analyzer.py
 import re
 import tempfile
+from typing import ClassVar
 from uuid import UUID
 
 from common.logger import get_logger
@@ -107,7 +108,7 @@ Analyze any file in [0]DataSpaces/TransformInfo/DRMEncryptedTransform/* for more
 
 class OfficeAnalyzer(EnrichmentModule):
     name: str = "office_analyzer"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

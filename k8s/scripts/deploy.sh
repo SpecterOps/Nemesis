@@ -30,8 +30,7 @@ Actions:
 
 Options:
   --build        Build images locally before deploying (auto-detects k3d or k3s)
-  --monitoring   Enable monitoring stack (Prometheus, Grafana, Loki, Jaeger, etc.)
-  --jupyter      Enable Jupyter notebook stack
+  --monitoring   Enable monitoring stack (Prometheus, Grafana, Loki, Tempo, etc.)
   --llm          Enable LLM stack (LiteLLM, Phoenix, Agents)
   --values FILE  Additional values file
   --set KEY=VAL  Override a specific value
@@ -57,7 +56,6 @@ shift
 
 BUILD=false
 MONITORING=false
-JUPYTER=false
 LLM=false
 DRY_RUN=false
 EXTRA_VALUES=()
@@ -67,7 +65,6 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --build) BUILD=true; shift ;;
         --monitoring) MONITORING=true; shift ;;
-        --jupyter) JUPYTER=true; shift ;;
         --llm) LLM=true; shift ;;
         --dry-run) DRY_RUN=true; shift ;;
         --values) EXTRA_VALUES+=("$2"); shift 2 ;;
@@ -76,38 +73,6 @@ while [[ $# -gt 0 ]]; do
         *) error "Unknown option: $1"; usage ;;
     esac
 done
-
-# Sets LOGIN_SET (a helm --set-string argument) when a first install has no infrastructure login, which has no default:
-# generates a password, passes its apr1 hash (bcrypt would cost ~50 ms of Traefik CPU per request) and keeps the
-# password in the nemesis-login secret. An installed login is kept (the chart reads it back), as is one given with
-# --set credentials.basicAuthUsers=... or in a --values file.
-ensure_nemesis_login() {
-    LOGIN_SET=""
-    local s f password hash
-    for s in "${EXTRA_SETS[@]+"${EXTRA_SETS[@]}"}"; do
-        [[ "$s" == credentials.basicAuthUsers=* ]] && return 0
-    done
-    for f in "${EXTRA_VALUES[@]+"${EXTRA_VALUES[@]}"}"; do
-        grep -qE '^[[:space:]]*basicAuthUsers:[[:space:]]*"?[^"[:space:]]' "$f" && return 0
-    done
-    kubectl get secret nemesis-basic-auth-secret --namespace "$NAMESPACE" &>/dev/null && return 0
-
-    password="$(openssl rand -hex 24)"
-    hash="$(printf '%s\n' "$password" | openssl passwd -apr1 -stdin)"
-    LOGIN_SET="credentials.basicAuthUsers=nemesis:${hash}"
-    if [[ "$DRY_RUN" == "true" ]]; then
-        log "Dry run: a first install generates the infrastructure login for the operations tools (user nemesis) and stores it in the nemesis-login secret"
-        return 0
-    fi
-    # The password goes through a file descriptor, not the command line (visible in the process list)
-    kubectl create secret generic nemesis-login --namespace "$NAMESPACE" \
-        --from-literal=user=nemesis --from-file=password=<(printf '%s' "$password") \
-        --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-    log "Generated the infrastructure login (Grafana, Jupyter, the Hasura console, ...) - user: nemesis  password: ${password}"
-    log "  Read it again with: kubectl get secret nemesis-login -n ${NAMESPACE} -o jsonpath='{.data.password}' | base64 -d"
-    log "Sign in to Nemesis itself as the admin (user nemesis by default); its password, once installed:"
-    log "  kubectl get secret nemesis-secrets -n ${NAMESPACE} -o jsonpath='{.data.NEMESIS_PASSWORD}' | base64 -d"
-}
 
 do_install() {
     # Verify namespace exists (created by setup-cluster-k3d.sh or setup-cluster-k3s.sh)
@@ -158,9 +123,6 @@ do_install() {
     if [[ "$MONITORING" == "true" ]]; then
         HELM_CMD+=(--set "monitoring.enabled=true")
     fi
-    if [[ "$JUPYTER" == "true" ]]; then
-        HELM_CMD+=(--set "jupyter.enabled=true")
-    fi
     if [[ "$LLM" == "true" ]]; then
         HELM_CMD+=(--set "llm.enabled=true")
     fi
@@ -174,12 +136,6 @@ do_install() {
     for s in "${EXTRA_SETS[@]+"${EXTRA_SETS[@]}"}"; do
         HELM_CMD+=(--set "$s")
     done
-
-    # The infrastructure login (no default): generated on a first install without one
-    ensure_nemesis_login
-    if [[ -n "$LOGIN_SET" ]]; then
-        HELM_CMD+=(--set-string "$LOGIN_SET")
-    fi
 
     if [[ "$DRY_RUN" == "true" ]]; then
         HELM_CMD+=(--dry-run --debug)
@@ -195,6 +151,9 @@ do_install() {
     if [[ "$DRY_RUN" != "true" ]]; then
         echo ""
         log "Deployment complete!"
+        log "Sign in to Nemesis as the admin (user nemesis by default; credentials.admin). Its password:"
+        log "  kubectl get secret nemesis-secrets -n ${NAMESPACE} -o jsonpath='{.data.NEMESIS_PASSWORD}' | base64 -d"
+        log "The operations tools (Grafana, RabbitMQ, the Hasura console, ...) need a user with the system:Operate permission"
         echo ""
         do_status
     fi

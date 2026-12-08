@@ -8,6 +8,7 @@ from typing import Annotated
 from common.settings import (
     DaprSettings,
     DbPoolSettings,
+    LlmSettings,
     LoggingSettings,
     PositiveInt,
     ServiceSettings,
@@ -41,6 +42,9 @@ class AuthSettings(ServiceSettings):
     nemesis_session_ttl_hours: PositiveInt = 8  # a sign-in lasts this long; there is no renewal
     nemesis_api_db_password: str = ""  # of nemesis_api, the database role a request's queries run as
     nemesis_url: str = "https://localhost:7443/"  # where browsers reach Nemesis: single sign-on returns there
+    # Development only: the identity provider and connectors' servers may be at http:// URLs. Otherwise a plaintext
+    # hop would hand anyone on the network path client secrets, users' tokens and the provider's signing keys.
+    nemesis_allow_http_auth: bool = False
 
     # Single sign-on with an OpenID Connect identity provider. Off while OIDC_ISSUER_URL is empty.
     oidc_issuer_url: str = ""
@@ -59,7 +63,8 @@ class AuthSettings(ServiceSettings):
     oidc_proxy_url: str = ""
     # Accept access tokens the identity provider issued for this API (audience OIDC_API_AUDIENCE) as a way to call
     # the API: for other systems that act for a user and hold the provider's tokens, not Nemesis's. The token says
-    # who is calling; their role and projects are the Nemesis user's. Off: only tokens Nemesis issued are accepted.
+    # who is calling; their role and projects are the Nemesis user's, and OIDC_REQUIRED_GROUP and OIDC_GROUP_ROLE_MAP
+    # apply to its groups as at sign-in. Off: only tokens Nemesis issued are accepted.
     oidc_accept_access_tokens: bool = False
     oidc_api_audience: str = "nemesis-api"
 
@@ -85,6 +90,10 @@ class AuthSettings(ServiceSettings):
     def _sso_is_complete(self) -> "AuthSettings":
         if self.oidc_issuer_url.strip() and not self.oidc_client_id.strip():
             raise ValueError("OIDC_CLIENT_ID is required when OIDC_ISSUER_URL is set")
+        if self.oidc_issuer_url.strip().lower().startswith("http://") and not self.nemesis_allow_http_auth:
+            raise ValueError(
+                "OIDC_ISSUER_URL must be https:// (NEMESIS_ALLOW_HTTP_AUTH=true allows http:// for development)"
+            )
         if self.oidc_accept_access_tokens:
             if not self.oidc_issuer_url.strip():
                 raise ValueError("OIDC_ACCEPT_ACCESS_TOKENS needs an identity provider: set OIDC_ISSUER_URL")
@@ -139,6 +148,7 @@ class McpSettings(ServiceSettings):
 class Settings(
     LoggingSettings,
     TracingSettings,
+    LlmSettings,
     DaprSettings,
     DbPoolSettings,
     StorageSettings,

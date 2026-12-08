@@ -14,7 +14,8 @@ x-logging: &logging-config
 # and no published ports. Only Traefik (its published port) and egress-proxy (its way out) are also on `edge`, the one
 # network routed off the host. Nothing else reaches the internet, except through egress-proxy, which authenticates each
 # client role and allows only the destinations configured for it. Inside the host, the services are kept apart by their
-# own authentication (Dapr API token, database/broker/S3 credentials) and Gotenberg's hardening, not by networks.
+# own authentication (Dapr API token, database/broker/S3 credentials) and Gotenberg's hardening, not by networks. The
+# Dapr sidecars call each other over mTLS: Sentry signs each one's certificate for its own app ID only (sentry below).
 networks:
   # Traefik and egress-proxy only: Docker publishes ports only from a non-internal network
   edge: {}
@@ -25,10 +26,9 @@ networks:
 # Egress proxy clients (egress-proxy below): one user per role, its password generated in .env by nemesis-ctl.
 # NO_PROXY keeps loopback (each app's Dapr sidecar, gRPC included) and every Nemesis service off the proxy.
 x-egress-proxy:
-  no-proxy: &egress-no-proxy "localhost,127.0.0.1,::1,egress-proxy,web-api,file-enrichment,document-conversion,titus-scanner,dotnet-service,decompiler-service,alerting,housekeeping,gotenberg,frontend,jupyter,agents,litellm,phoenix,hasura,postgres,pgbouncer,rabbitmq,seaweedfs,scheduler,traefik,otel-collector,jaeger,loki,alloy,grafana,prometheus,node-exporter,cadvisor,postgres-exporter"
+  no-proxy: &egress-no-proxy "localhost,127.0.0.1,::1,egress-proxy,web-api,file-enrichment,document-conversion,titus-scanner,dotnet-service,decompiler-service,alerting,housekeeping,gotenberg,frontend,agents,litellm,phoenix,hasura,postgres,pgbouncer,rabbitmq,seaweedfs,scheduler,sentry,traefik,otel-collector,tempo,loki,alloy,grafana,prometheus,postgres-exporter"
   llm: &egress-proxy-llm "http://llm:${EGRESS_PROXY_LLM_PASSWORD_URLENC:-${EGRESS_PROXY_LLM_PASSWORD:?EGRESS_PROXY_LLM_PASSWORD must be set}}@egress-proxy:3128"
   alerting: &egress-proxy-alerting "http://alerting:${EGRESS_PROXY_ALERTING_PASSWORD_URLENC:-${EGRESS_PROXY_ALERTING_PASSWORD:?EGRESS_PROXY_ALERTING_PASSWORD must be set}}@egress-proxy:3128"
-  jupyter: &egress-proxy-jupyter "http://jupyter:${EGRESS_PROXY_JUPYTER_PASSWORD_URLENC:-${EGRESS_PROXY_JUPYTER_PASSWORD:?EGRESS_PROXY_JUPYTER_PASSWORD must be set}}@egress-proxy:3128"
   symbols: &egress-proxy-symbols "http://symbols:${EGRESS_PROXY_SYMBOLS_PASSWORD_URLENC:-${EGRESS_PROXY_SYMBOLS_PASSWORD:?EGRESS_PROXY_SYMBOLS_PASSWORD must be set}}@egress-proxy:3128"
 
 # Settings used only in paths and names, not passed to a container, listed here so a missing one stops compose too:
@@ -38,8 +38,11 @@ x-required-settings:
 
 volumes:
   decompiler_pdb_cache:
+  # PII detection's spaCy model, copied in by pii-model
+  pii_model:
+  # Tesseract's data for the OCR languages other than English, copied in by ocr-languages
+  ocr_languages:
   grafana_data:
-  jaeger_data:
   loki_data:
   alloy_data:
   seaweedfs_data:
@@ -48,6 +51,7 @@ volumes:
   prometheus_data:
   rabbitmq_data:
   scheduler_data:
+  tempo_data:
   empty:
   empty-mounted-containers:
 
@@ -67,13 +71,15 @@ services:
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
-      # What the sidecar presents on the calls it makes to this app (pub/sub deliveries); other callers sign in
-      - APP_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # What the sidecar presents on the calls it makes to this app (pub/sub deliveries); other callers sign in. Its
+      # own secret, held by web-api and its sidecar only: the other apps hold DAPR_API_TOKEN
+      - APP_API_TOKEN=${DAPR_APP_API_TOKEN:?DAPR_APP_API_TOKEN must be set}
       # Signing in (env.example): the bootstrap admin account, password sign-in, how long a sign-in lasts
       - NEMESIS_USER=${NEMESIS_USER:?NEMESIS_USER must be set}
       - NEMESIS_PASSWORD=${NEMESIS_PASSWORD:?NEMESIS_PASSWORD must be set}
       - NEMESIS_LOCAL_LOGIN=${NEMESIS_LOCAL_LOGIN:?NEMESIS_LOCAL_LOGIN must be set}
       - NEMESIS_SESSION_TTL_HOURS=${NEMESIS_SESSION_TTL_HOURS:?NEMESIS_SESSION_TTL_HOURS must be set}
+      - NEMESIS_ALLOW_HTTP_AUTH=${NEMESIS_ALLOW_HTTP_AUTH:?NEMESIS_ALLOW_HTTP_AUTH must be set}
       # Single sign-on (env.example): off while OIDC_ISSUER_URL is empty. The identity provider sends browsers back to
       # NEMESIS_URL, and is reached only through egress-proxy (role sso, EGRESS_PROXY_SSO_ALLOW)
       - NEMESIS_URL=${NEMESIS_URL:?NEMESIS_URL must be set}
@@ -106,13 +112,18 @@ services:
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY_WEB_API:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - S3_SECRET_KEY=${S3_SECRET_KEY_WEB_API:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - S3_REGION=${S3_REGION:?S3_REGION must be set}
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
-      - S3_PROXY_URL=${S3_PROXY_URL:-}
+      - S3_PROXY_URL=${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - APP_ID=web-api
       - DAPR_GRPC_PORT=50001
       - DAPR_HTTP_PORT=3500
       - NEMESIS_MONITORING=${NEMESIS_MONITORING:-disabled}
+      # enabled with --profile llm (nemesis-ctl sets it): the agents, chatbot and report synthesis routes
+      - NEMESIS_LLM=${NEMESIS_LLM:-disabled}
       - DEFAULT_EXPIRATION_DAYS=${DEFAULT_EXPIRATION_DAYS:?DEFAULT_EXPIRATION_DAYS must be set}
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
       # Low storage warning in the UI (env.example)
@@ -127,10 +138,15 @@ services:
       rabbitmq: { condition: service_healthy }
   web-api-dapr:
     logging: *logging-config
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3@sha256:fdc1337c9e237cb5ff5a4fe394221b79d7456cee96de6440b35d7845f636a997"
     command:
       [
         "./daprd",
+        # Sidecar-to-sidecar calls over mTLS, with a certificate from Sentry for this app ID only (it holds
+        # this app's token): the callee knows which app called
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
@@ -161,6 +177,7 @@ services:
         "5",
       ]
     volumes:
+      - ./infra/dapr/pki/web-api.token:/dapr/sentry-token:ro
       - ./infra/dapr/components/pubsub/decompiler.yaml:/dapr/components/decompiler.yaml:ro
       - ./infra/dapr/components/pubsub/files.yaml:/dapr/components/files.yaml:ro
       - ./infra/dapr/components/pubsub/workflow_monitor.yaml:/dapr/components/workflow_monitor.yaml:ro
@@ -170,10 +187,12 @@ services:
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # Sentry's root certificate (nemesis-ctl sets it from infra/dapr/pki/ca.crt) and the token that proves this
+      # sidecar's app ID to Sentry (infra/dapr/pki, made per deployment by nemesis-ctl)
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       # Sent to web-api with every call the sidecar makes to it; web-api refuses its internal routes without it
-      - APP_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
+      - APP_API_TOKEN=${DAPR_APP_API_TOKEN:?DAPR_APP_API_TOKEN must be set}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
@@ -184,6 +203,7 @@ services:
       - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
       - RABBITMQ_USER=${RABBITMQ_USER:?RABBITMQ_USER must be set}
     depends_on:
+      sentry: { condition: service_started }
       web-api: { condition: service_started }
       scheduler: { condition: service_started }
       rabbitmq: { condition: service_healthy }
@@ -202,12 +222,13 @@ services:
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY_TITUS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - S3_SECRET_KEY=${S3_SECRET_KEY_TITUS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - S3_REGION=${S3_REGION:?S3_REGION must be set}
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
-      - S3_PROXY_URL=${S3_PROXY_URL:-}
+      - S3_PROXY_URL=${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_HTTP_PORT=3513
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
       - LOG_LEVEL=info
       - SNIPPET_LENGTH=${SNIPPET_LENGTH:?SNIPPET_LENGTH must be set} # context length around any Titus matches
       - MAX_CONCURRENT_FILES=${TITUS_MAX_CONCURRENT_FILES:?TITUS_MAX_CONCURRENT_FILES must be set} # maximum number of concurrent files to scan
@@ -238,10 +259,14 @@ services:
           memory: 2G
   titus-scanner-dapr:
     logging: *logging-config
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3@sha256:fdc1337c9e237cb5ff5a4fe394221b79d7456cee96de6440b35d7845f636a997"
     command:
       [
         "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
@@ -274,13 +299,17 @@ services:
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     volumes:
+      - ./infra/dapr/pki/titus-scanner.token:/dapr/sentry-token:ro
       - ./infra/dapr/components/pubsub/titus.yaml:/dapr/components/titus.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
       - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
       - ./infra/dapr/configuration/general_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
-    depends_on: [titus-scanner]
+    depends_on: [titus-scanner, sentry]
     network_mode: "service:titus-scanner"
 
   dotnet-service:
@@ -302,24 +331,29 @@ services:
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY_DOTNET:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - S3_SECRET_KEY=${S3_SECRET_KEY_DOTNET:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - S3_REGION=${S3_REGION:?S3_REGION must be set}
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
-      - S3_PROXY_URL=${S3_PROXY_URL:-}
+      - S3_PROXY_URL=${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_GRPC_PORT=50014
       - DAPR_PORT=3514
       - DAPR_HTTP_ENDPOINT=http://127.0.0.1:3514
       - DAPR_GRPC_ENDPOINT=http://127.0.0.1:50014
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
       - ASPNETCORE_URLS=http://0.0.0.0:5000
     expose:
       - "5000"
   dotnet-service-dapr:
     logging: *logging-config
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3@sha256:fdc1337c9e237cb5ff5a4fe394221b79d7456cee96de6440b35d7845f636a997"
     command:
       [
         "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
@@ -354,13 +388,17 @@ services:
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     volumes:
+      - ./infra/dapr/pki/dotnet-service.token:/dapr/sentry-token:ro
       - ./infra/dapr/components/pubsub/dotnet.yaml:/dapr/components/dotnet.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
       - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
       - ./infra/dapr/configuration/general_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
-    depends_on: [dotnet-service]
+    depends_on: [dotnet-service, sentry]
     network_mode: "service:dotnet-service"
 
   # On-demand decompilation (the Decompile button): resolves PDBs from the symbol stores (through egress-proxy, role
@@ -385,9 +423,12 @@ services:
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       STORAGE_BACKEND: ${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       S3_ENDPOINT: ${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY_DECOMPILER:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      S3_SECRET_KEY: ${S3_SECRET_KEY_DECOMPILER:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       S3_REGION: ${S3_REGION:?S3_REGION must be set}
       S3_BUCKET: ${S3_BUCKET:?S3_BUCKET must be set}
-      S3_PROXY_URL: ${S3_PROXY_URL:-}
+      S3_PROXY_URL: ${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       DAPR_GRPC_PORT: 50016
       DAPR_HTTP_PORT: 3516
       LOG_LEVEL: ${LOG_LEVEL:?LOG_LEVEL must be set}
@@ -418,10 +459,14 @@ services:
       - decompiler_pdb_cache:/var/cache/decompiler/pdb
   decompiler-service-dapr:
     logging: *logging-config
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3@sha256:fdc1337c9e237cb5ff5a4fe394221b79d7456cee96de6440b35d7845f636a997"
     command:
       [
         "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         "--dapr-listen-addresses",
         "127.0.0.1",
         "--dapr-internal-grpc-port",
@@ -448,8 +493,9 @@ services:
       ]
     environment:
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       - POSTGRES_HOST=${POSTGRES_HOST:?POSTGRES_HOST must be set}
@@ -458,11 +504,12 @@ services:
       - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     volumes:
+      - ./infra/dapr/pki/decompiler-service.token:/dapr/sentry-token:ro
       - ./infra/dapr/components/pubsub/decompiler.yaml:/dapr/components/decompiler.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
       - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
       - ./infra/dapr/configuration/decompiler_service_monitoring_${NEMESIS_MONITORING:-disabled}.yaml:/dapr/configuration/config.yaml:ro
-    depends_on: [decompiler-service]
+    depends_on: [decompiler-service, sentry]
     network_mode: "service:decompiler-service"
 
   file-enrichment: &file-enrichment-template
@@ -473,7 +520,9 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
-    volumes: []
+    volumes:
+      # PII detection's spaCy model (pii-model copies it in when ENABLE_PII_DETECTION=true)
+      - pii_model:/models:ro
       # Uncomment the following line to use custom YARA rules (*.yar/*.yara files)
       # - ./libs/file_enrichment_modules/yara_rules/prod/:/yara_rules/:ro
     environment: &file-enrichment-environment
@@ -482,9 +531,12 @@ services:
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       STORAGE_BACKEND: ${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       S3_ENDPOINT: ${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY_FILE_ENRICHMENT:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      S3_SECRET_KEY: ${S3_SECRET_KEY_FILE_ENRICHMENT:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       S3_REGION: ${S3_REGION:?S3_REGION must be set}
       S3_BUCKET: ${S3_BUCKET:?S3_BUCKET must be set}
-      S3_PROXY_URL: ${S3_PROXY_URL:-}
+      S3_PROXY_URL: ${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       ENABLE_PII_DETECTION: ${ENABLE_PII_DETECTION:?ENABLE_PII_DETECTION must be set}
       PII_DETECTION_THRESHOLD: ${PII_DETECTION_THRESHOLD:?PII_DETECTION_THRESHOLD must be set}
       MAX_EXTRACTION_NESTING_LEVEL: ${MAX_EXTRACTION_NESTING_LEVEL:?MAX_EXTRACTION_NESTING_LEVEL must be set}
@@ -508,12 +560,18 @@ services:
       postgres: { condition: service_started }
       scheduler: { condition: service_started }
       rabbitmq: { condition: service_healthy }
+      # Only with PII detection on (the pii profile)
+      pii-model: { condition: service_completed_successfully, required: false }
   file-enrichment-dapr: &file-enrichment-dapr-template
     logging: *logging-config
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3@sha256:fdc1337c9e237cb5ff5a4fe394221b79d7456cee96de6440b35d7845f636a997"
     command:
       [
         "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
@@ -544,6 +602,8 @@ services:
         "5",
       ]
     volumes: &file-enrichment-dapr-volumes
+      - ./infra/dapr/pki/file-enrichment.token:/dapr/sentry-token:ro
+      - ./infra/dapr/components/workflow_access.yaml:/dapr/components/workflow_access.yaml:ro
       - ./infra/dapr/components/pubsub/alerting.yaml:/dapr/components/alerting.yaml:ro
       - ./infra/dapr/components/pubsub/decompiler.yaml:/dapr/components/decompiler.yaml:ro
       - ./infra/dapr/components/pubsub/document_conversion.yaml:/dapr/components/document_conversion.yaml:ro
@@ -559,6 +619,9 @@ services:
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       DAPR_API_TOKEN: ${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      DAPR_TRUST_ANCHORS: ${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      DAPR_SENTRY_TOKEN_FILE: /dapr/sentry-token
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
@@ -568,9 +631,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
       POSTGRES_PARAMETERS: ${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
       RABBITMQ_CONNECTION_STRING: amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
-      S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
     depends_on: &file-enrichment-dapr-depends-on
+      sentry: { condition: service_started }
       file-enrichment: { condition: service_started }
       scheduler: { condition: service_started }
       rabbitmq: { condition: service_healthy }
@@ -584,6 +646,7 @@ services:
   # file-enrichment-1-dapr:
   #   <<: *file-enrichment-dapr-template
   #   depends_on:
+  #     sentry: { condition: service_started }
   #     file-enrichment-1: { condition: service_started }
   #     scheduler: { condition: service_started }
   #     rabbitmq: { condition: service_healthy }
@@ -597,6 +660,7 @@ services:
   # file-enrichment-2-dapr:
   #   <<: *file-enrichment-dapr-template
   #   depends_on:
+  #     sentry: { condition: service_started }
   #     file-enrichment-2: { condition: service_started }
   #     scheduler: { condition: service_started }
   #     rabbitmq: { condition: service_healthy }
@@ -610,6 +674,7 @@ services:
   # file-enrichment-3-dapr:
   #   <<: *file-enrichment-dapr-template
   #   depends_on:
+  #     sentry: { condition: service_started }
   #     file-enrichment-3: { condition: service_started }
   #     scheduler: { condition: service_started }
   #     rabbitmq: { condition: service_healthy }
@@ -621,35 +686,9 @@ services:
     networks: [internal]
     depends_on: [postgres, hasura]
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000"]
+      # 127.0.0.1: busybox wget tries only ::1 for localhost, and nginx listens on IPv4
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:3000"]
       interval: 10s
-      timeout: 10s
-      retries: 3
-
-  jupyter:
-    logging: *logging-config
-    profiles: ["jupyter"]
-    image: ghcr.io/specterops/nemesis/jupyter:${NEMESIS_IMAGE_TAG:?NEMESIS_IMAGE_TAG must be set}
-    networks: [internal]
-    depends_on: [postgres, hasura, egress-proxy]
-    environment:
-      # No HASURA_ADMIN_SECRET: notebooks query as a Nemesis user, with an API token the user pastes in, so code
-      # running in Jupyter sees that user's projects and cannot reach admin-only APIs (run_sql, metadata).
-      HASURA_GRAPHQL_URL: http://hasura:8080/v1/graphql
-      JUPYTER_PASSWORD: ${JUPYTER_PASSWORD:?JUPYTER_PASSWORD must be set}
-      # pip and notebooks reach the internet only through egress-proxy, role jupyter (EGRESS_PROXY_JUPYTER_ALLOW,
-      # by default PyPI)
-      HTTPS_PROXY: *egress-proxy-jupyter
-      HTTP_PROXY: *egress-proxy-jupyter
-      https_proxy: *egress-proxy-jupyter
-      http_proxy: *egress-proxy-jupyter
-      NO_PROXY: *egress-no-proxy
-      no_proxy: *egress-no-proxy
-    volumes:
-      - "./projects/jupyter/notebooks:/home/jovyan/work"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8888/jupyter/api"]
-      interval: 30s
       timeout: 10s
       retries: 3
 
@@ -664,6 +703,8 @@ services:
       APPRISE_URLS: ${APPRISE_URLS?APPRISE_URLS must be set (empty for no alerts)}
       NEMESIS_URL: ${NEMESIS_URL:?NEMESIS_URL must be set}
       LOG_LEVEL: ${LOG_LEVEL:?LOG_LEVEL must be set}
+      # enabled with --profile llm (nemesis-ctl sets it): LLM triage decides on findings; disabled, they alert at once
+      NEMESIS_LLM: ${NEMESIS_LLM:-disabled}
       # Notifications (Apprise, over HTTP(S) via requests) go out through egress-proxy, role alerting; allow their
       # destinations with EGRESS_PROXY_ALERTING_ALLOW. The sidecar (gRPC/HTTP on loopback) is in NO_PROXY.
       HTTPS_PROXY: *egress-proxy-alerting
@@ -686,10 +727,14 @@ services:
       start_period: 20s
   alerting-dapr:
     logging: *logging-config
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3@sha256:fdc1337c9e237cb5ff5a4fe394221b79d7456cee96de6440b35d7845f636a997"
     command:
       [
         "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
@@ -720,6 +765,7 @@ services:
         "5",
       ]
     volumes:
+      - ./infra/dapr/pki/alerting.token:/dapr/sentry-token:ro
       - ./infra/dapr/components/pubsub/alerting.yaml:/dapr/components/alerting.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
       - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
@@ -727,9 +773,13 @@ services:
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
       - HASURA_ADMIN_SECRET=${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set}
     depends_on:
+      sentry: { condition: service_started }
       alerting: { condition: service_started }
       scheduler: { condition: service_started }
       rabbitmq: { condition: service_healthy }
@@ -744,9 +794,12 @@ services:
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY_HOUSEKEEPING:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - S3_SECRET_KEY=${S3_SECRET_KEY_HOUSEKEEPING:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - S3_REGION=${S3_REGION:?S3_REGION must be set}
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
-      - S3_PROXY_URL=${S3_PROXY_URL:-}
+      - S3_PROXY_URL=${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - APP_ID=housekeeping
       # Keys of a project with no files yet are kept this long (the same default retention web-api gives files)
       - DEFAULT_EXPIRATION_DAYS=${DEFAULT_EXPIRATION_DAYS:?DEFAULT_EXPIRATION_DAYS must be set}
@@ -761,10 +814,14 @@ services:
     healthcheck: *healthcheck-python-svc
   housekeeping-dapr:
     logging: *logging-config
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3@sha256:fdc1337c9e237cb5ff5a4fe394221b79d7456cee96de6440b35d7845f636a997"
     command:
       [
         "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
@@ -795,6 +852,8 @@ services:
         "5",
       ]
     volumes:
+      - ./infra/dapr/pki/housekeeping.token:/dapr/sentry-token:ro
+      - ./infra/dapr/components/workflow_access.yaml:/dapr/components/workflow_access.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
       - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
       - ./infra/dapr/components/workflowstate.yaml:/dapr/components/workflowstate.yaml:ro
@@ -802,8 +861,9 @@ services:
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
@@ -813,6 +873,7 @@ services:
       - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
       - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
     depends_on:
+      sentry: { condition: service_started }
       housekeeping: { condition: service_started }
       scheduler: { condition: service_started }
       rabbitmq: { condition: service_healthy }
@@ -823,21 +884,26 @@ services:
     networks: [internal]
     volumes:
       - ./infra/tika/tika-config${TIKA_USE_OCR:+-tesseract}.json:/tika-config.json:ro
+      # OCR languages other than English (ocr-languages copies them in when OCR is on and TIKA_OCR_LANGUAGES names one)
+      - ocr_languages:/ocr-languages:ro
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY_DOCUMENT_CONVERSION:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - S3_SECRET_KEY=${S3_SECRET_KEY_DOCUMENT_CONVERSION:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - S3_REGION=${S3_REGION:?S3_REGION must be set}
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
-      - S3_PROXY_URL=${S3_PROXY_URL:-}
+      - S3_PROXY_URL=${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - APP_ID=document-conversion
       - DAPR_GRPC_PORT=50002
       - DAPR_HTTP_PORT=3501
       - NEMESIS_MONITORING=${NEMESIS_MONITORING:-disabled}
       - TIKA_CONFIG=/tika-config.json
-      # OCR language packs (env.example's TIKA_OCR_LANGUAGES; each one installed increases the image size)
+      # OCR languages (env.example's TIKA_OCR_LANGUAGES): English is built in, the others come from ocr-languages
       - TIKA_OCR_LANGUAGES=${TIKA_OCR_LANGUAGES:?TIKA_OCR_LANGUAGES must be set}
       - MAX_PARALLEL_WORKFLOWS=${DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS:?DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS must be set}
       - MAX_WORKFLOW_EXECUTION_TIME=${MAX_WORKFLOW_EXECUTION_TIME:?MAX_WORKFLOW_EXECUTION_TIME must be set}
@@ -852,16 +918,22 @@ services:
     depends_on:
       postgres: { condition: service_started }
       rabbitmq: { condition: service_healthy }
+      # Only with OCR in a language other than English (the ocr profile)
+      ocr-languages: { condition: service_completed_successfully, required: false }
     deploy:
       resources:
         limits:
           cpus: "2"
   document-conversion-dapr:
     logging: *logging-config
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3@sha256:fdc1337c9e237cb5ff5a4fe394221b79d7456cee96de6440b35d7845f636a997"
     command:
       [
         "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
@@ -892,6 +964,8 @@ services:
         "5",
       ]
     volumes:
+      - ./infra/dapr/pki/document-conversion.token:/dapr/sentry-token:ro
+      - ./infra/dapr/components/workflow_access.yaml:/dapr/components/workflow_access.yaml:ro
       - ./infra/dapr/components/pubsub/document_conversion.yaml:/dapr/components/document_conversion.yaml:ro
       - ./infra/dapr/components/pubsub/files.yaml:/dapr/components/files.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
@@ -901,8 +975,9 @@ services:
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
@@ -913,6 +988,7 @@ services:
       - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
     depends_on:
+      sentry: { condition: service_started }
       document-conversion: { condition: service_started }
       scheduler: { condition: service_started }
       rabbitmq: { condition: service_healthy }
@@ -921,7 +997,7 @@ services:
   gotenberg:
     logging: *logging-config
     # 9.x drops the bundled JRE (Java4Shell, CVE-2026-114938)
-    image: gotenberg/gotenberg:9.10.3
+    image: gotenberg/gotenberg:9.10.3@sha256:a7726e0f52a4344656031393f0f61fdf35cd28aaf697c7ac3aea9519d72d726e
     networks: [internal]
     command:
       [
@@ -980,10 +1056,14 @@ services:
       retries: 3
   gotenberg-dapr:
     logging: *logging-config
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3@sha256:fdc1337c9e237cb5ff5a4fe394221b79d7456cee96de6440b35d7845f636a997"
     command:
       [
         "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
@@ -1013,12 +1093,17 @@ services:
         "5",
       ]
     volumes:
+      - ./infra/dapr/pki/gotenberg.token:/dapr/sentry-token:ro
       - ./infra/dapr/configuration/gotenberg.yaml:/dapr/configuration/config.yaml:ro
       - empty:/dapr/components:ro
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
     depends_on:
+      sentry: { condition: service_started }
       gotenberg: { condition: service_started }
     network_mode: "service:gotenberg"
 
@@ -1030,50 +1115,33 @@ services:
   seaweedfs:
     logging: *logging-config
     profiles: ["seaweedfs"]
-    image: chrislusf/seaweedfs:4.55
+    image: chrislusf/seaweedfs:4.55@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9
     networks: [internal]
     environment:
+      # The entrypoint derives each service's own S3 identity from these, and creates the bucket
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
       S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
+      S3_BUCKET: ${S3_BUCKET:?S3_BUCKET must be set}
     volumes:
       - seaweedfs_data:/data
       - ./infra/seaweedfs/entrypoint.sh:/entrypoint.sh:ro
     entrypoint: ["/entrypoint.sh"]
+    # Only S3 (8333, which checks every request's signature; its gRPC port 18333 serves admin calls only to local
+    # clients) and the metrics (9324) listen on the network: the master, volume and filer servers, which have no
+    # authentication of their own, listen on loopback, and the Iceberg and Lance catalogs are off.
     # 1 GB volumes: -volume.max=0 sizes the volume count from free disk / volume size, and each bucket
     # (collection) needs its own volume, so the 30 GB default left too few volumes on smaller disks
-    # -ip.bind: listen on every address, not only the one it detects, so it stays reachable if it is ever put on more
-    # than one network
-    command: server -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json -master.port=9333 -master.volumeSizeLimitMB=1024 -volume.port=8080 -volume.max=0 -metricsPort=9324 -dir=/data
+    command: server -ip=127.0.0.1 -ip.bind=127.0.0.1 -s3 -s3.ip.bind=0.0.0.0 -s3.port=8333 -s3.port.iceberg=0 -s3.port.lance=0 -s3.config=/etc/seaweedfs/s3.json -metricsIp=0.0.0.0 -metricsPort=9324 -master.port=9333 -master.volumeSizeLimitMB=1024 -volume.port=8080 -volume.max=0 -dir=/data
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8333/status"]
+      # Healthy once S3 answers and the entrypoint has created the bucket
+      test: ["CMD-SHELL", "test -f /tmp/bucket-ready && wget -q --spider http://127.0.0.1:8333/status"]
       interval: 30s
       timeout: 20s
       retries: 3
 
-  # Creates the bucket in the bundled store (an external store's bucket must already exist)
-  seaweedfs-init:
-    logging: *logging-config
-    profiles: ["seaweedfs"]
-    image: amazon/aws-cli:2.42.5
-    networks: [internal]
-    depends_on:
-      seaweedfs: { condition: service_healthy }
-    environment:
-      - AWS_ACCESS_KEY_ID=${S3_ACCESS_KEY}
-      - AWS_SECRET_ACCESS_KEY=${S3_SECRET_KEY}
-      - AWS_DEFAULT_REGION=us-east-1
-      - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
-    entrypoint:
-      [
-        "/bin/sh",
-        "-c",
-        "aws --endpoint-url http://seaweedfs:8333 s3 mb \"s3://$$S3_BUCKET\" --region us-east-1 2>/dev/null; echo 'SeaweedFS bucket initialization complete.'; true",
-      ]
-    restart: "no"
-
   rabbitmq:
     logging: *logging-config
-    image: rabbitmq:4.4.1-management
+    image: rabbitmq:4.4.1-management-alpine@sha256:74a59d9520d8b80f11871ba942e8a63645050b6500b5b74c22475c91ac4ad089
     networks: [internal]
     hostname: rabbitmq-node # have to do this for persistence reasons
     environment:
@@ -1081,6 +1149,8 @@ services:
       - RABBITMQ_DEFAULT_USER=${RABBITMQ_USER:?RABBITMQ_USER must be set}
       - RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=-rabbitmq_management path_prefix "/rabbitmq"
       - RABBITMQ_NODENAME=rabbit@rabbitmq-node # have to do this for persistence reasons
+      # Encrypts the management UI's login token (infra/rabbitmq/rabbitmq.conf)
+      - RABBITMQ_UI_TOKEN_KEY=${RABBITMQ_UI_TOKEN_KEY:?RABBITMQ_UI_TOKEN_KEY must be set}
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
       - ./infra/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
@@ -1093,7 +1163,7 @@ services:
 
   postgres:
     logging: *logging-config
-    image: postgres:18.7
+    image: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
     networks: [internal]
     command:
       [
@@ -1140,7 +1210,7 @@ services:
   postgres-exporter:
     logging: *logging-config
     profiles: ["monitoring"]
-    image: prometheuscommunity/postgres-exporter:v0.21.1
+    image: prometheuscommunity/postgres-exporter:v0.21.1@sha256:3b8e05a84282cd1199ad2fb6c66f362738bf4c68c1547d8f4226a34a7dd6d8d7
     networks: [internal]
     environment:
       DATA_SOURCE_NAME: "postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER:?POSTGRES_USER must be set}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}"
@@ -1151,7 +1221,7 @@ services:
 
   hasura:
     logging: *logging-config
-    image: hasura/graphql-engine:v2.51.9.cli-migrations-v2
+    image: hasura/graphql-engine:v2.51.9.cli-migrations-v2@sha256:1fadc2b508c945fd739e571ab3a5afbf82d00f8c41f0c4186f10186b9e95c274
     networks: [internal]
     # The image no longer ships a HEALTHCHECK (it did up to v2.48); services wait on service_healthy
     healthcheck:
@@ -1166,7 +1236,10 @@ services:
       HASURA_GRAPHQL_ADMIN_SECRET: "${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set}"
       HASURA_GRAPHQL_BASE_PATH: "/hasura"
       HASURA_GRAPHQL_DATABASE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}
-      HASURA_GRAPHQL_ENABLE_CONSOLE: "true"
+      # Off: the console needs the admin secret, which also works on the public GraphQL endpoint (over HTTP and inside
+      # websocket messages, where the proxy can't refuse it) and never expires, so nobody but the services may hold
+      # it. The development environment turns the console on (compose.override.yaml).
+      HASURA_GRAPHQL_ENABLE_CONSOLE: "false"
       HASURA_GRAPHQL_ENABLE_METADATA_SYNC: "true"
       HASURA_GRAPHQL_ENABLE_TELEMETRY: "false"
       HASURA_GRAPHQL_ENABLED_LOG_TYPES: startup, http-log, webhook-log, websocket-log, query-log
@@ -1176,10 +1249,10 @@ services:
       # A request without the admin secret is a user's: Hasura asks web-api who it is (forwarding the request's
       # Authorization header) and refuses it without a valid token. Every user gets the role `user`, whose
       # permissions in infra/hasura/metadata/tables.yaml show only their projects; no SQL/metadata API.
-      # Services and Jupyter keep using the admin secret on hasura:8080.
+      # Services keep using the admin secret on hasura:8080.
       HASURA_GRAPHQL_AUTH_HOOK: http://web-api:8000/auth/hasura
       HASURA_GRAPHQL_AUTH_HOOK_MODE: GET
-      # The UI and Jupyter reach Hasura from the same origin (/hasura via Traefik) or server-side, so
+      # The UI reaches Hasura from the same origin (/hasura via Traefik), and scripts aren't browsers, so
       # no CORS headers: pages on other sites can't call it from a browser
       HASURA_GRAPHQL_DISABLE_CORS: "true"
     volumes:
@@ -1187,13 +1260,14 @@ services:
 
   traefik:
     logging: *logging-config
-    image: traefik:v3.8.0
+    image: traefik:v3.8.0@sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17
     networks: [edge, internal]
     command:
       # - "--log.level=DEBUG"
       - "--log.level=WARN"
-      # Access log (JSON, to stdout; Alloy ships it to Loki with --monitoring): who requested what, and failed
-      # logins (401). Request headers are dropped by default, so the Authorization header is never logged.
+      # Access log (JSON, to stdout; Alloy ships it to Loki with --monitoring): who requested what, and refused
+      # requests (401). Request headers are dropped by default, so the Authorization header and cookies are never
+      # logged.
       - "--accesslog=true"
       - "--accesslog.format=json"
       - "--accesslog.fields.headers.defaultmode=drop"
@@ -1208,11 +1282,11 @@ services:
       # Drop request headers whose names alias another one (X_Auth_User or X.Auth.User for X-Auth-User), so a client
       # can't smuggle a header that a backend reads under the name of a header Traefik manages
       - "--entrypoints.websecure.http.aliasheadersstrategy=delete"
-      # Per-client request rate limit on every route (auth.yml), so the login can't be guessed at full speed
+      # Per-client request rate limit on every route (auth.yml), so sign-ins and tokens can't be guessed at full speed
       - "--entrypoints.websecure.http.middlewares=rate-limit@file"
       - "--entrypoints.metrics.http.aliasheadersstrategy=delete"
       # Encoded characters in request paths: no backend needs an encoded NUL or backslash, so reject those; keep the
-      # rest, which the RabbitMQ UI (vhost "/" as %2F) and Jupyter (file names) put into paths
+      # rest, which the RabbitMQ UI (vhost "/" as %2F) puts into paths
       - "--entrypoints.websecure.http.encodedcharacters.allowencodednullcharacter=false"
       - "--entrypoints.websecure.http.encodedcharacters.allowencodedbackslash=false"
       - "--entrypoints.websecure.http.encodedcharacters.allowencodedslash=true"
@@ -1232,27 +1306,43 @@ services:
       - "--metrics.prometheus.entrypoint=metrics"
       - "--metrics.prometheus.addrouterslabels=true"
     environment:
-      # Used by infra/traefik/config/auth.yml (the infrastructure login, for the operations tools)
-      # The infrastructure login: NEMESIS_USER / NEMESIS_PASSWORD from .env, hashed by tools/nemesis-ctl.sh (or the CLI)
-      - NEMESIS_LOGIN_HTPASSWD=${NEMESIS_LOGIN_HTPASSWD:?start Nemesis with tools/nemesis-ctl.sh, which sets the login from NEMESIS_PASSWORD in .env}
-      # Optional extra users (user:apr1-hash, comma-separated)
-      - BASIC_AUTH_USERS=${BASIC_AUTH_USERS?BASIC_AUTH_USERS must be set}
       # Fingerprint of infra/traefik/certs/server.crt (set by nemesis-ctl.sh): Traefik loads the certificate only at
       # startup, so a new certificate changes this value and makes compose recreate Traefik
       - NEMESIS_TLS_CERT_SHA256=${NEMESIS_TLS_CERT_SHA256:-}
       - NEMESIS_PORT=${NEMESIS_PORT:?NEMESIS_PORT must be set}
-      # Used by infra/traefik/config/rabbitmq.yml to log the RabbitMQ UI in behind the infrastructure login
-      - RABBITMQ_USER=${RABBITMQ_USER:?RABBITMQ_USER must be set}
-      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
     ports: ["${NEMESIS_PORT:?NEMESIS_PORT must be set}:443"]
     volumes:
-      - ./auth:/auth:ro
       - ./infra/traefik/certs:/certs:ro
       - ./infra/traefik/config:/config:ro
 
+  # PII detection's spaCy model (~430 MB), outside the file-enrichment image: the start scripts enable the pii profile
+  # for ENABLE_PII_DETECTION=true, and this copies the model into the pii_model volume (once per model version)
+  pii-model:
+    logging: *logging-config
+    profiles: ["pii"]
+    image: ghcr.io/specterops/nemesis/pii-model:${NEMESIS_IMAGE_TAG:?NEMESIS_IMAGE_TAG must be set}
+    network_mode: none
+    volumes:
+      - pii_model:/models
+    restart: "no"
+
+  # Tesseract's data for every OCR language but English (~670 MB), outside the document-conversion image: the start
+  # scripts enable the ocr profile when OCR is on and TIKA_OCR_LANGUAGES names another language, and this copies those
+  # languages into the ocr_languages volume
+  ocr-languages:
+    logging: *logging-config
+    profiles: ["ocr"]
+    image: ghcr.io/specterops/nemesis/ocr-languages:${NEMESIS_IMAGE_TAG:?NEMESIS_IMAGE_TAG must be set}
+    network_mode: none
+    environment:
+      - TIKA_OCR_LANGUAGES=${TIKA_OCR_LANGUAGES:?TIKA_OCR_LANGUAGES must be set}
+    volumes:
+      - ocr_languages:/ocr-languages
+    restart: "no"
+
   scheduler-init:
     logging: *logging-config
-    image: busybox:1.38.0
+    image: busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
     # Only prepares the Scheduler's volume
     network_mode: none
     user: "0:0"
@@ -1268,7 +1358,7 @@ services:
 
   scheduler:
     logging: *logging-config
-    image: "daprio/scheduler:1.19.2"
+    image: "daprio/scheduler:1.19.3@sha256:4050d51209e58005624130834390193cc96d2712c752bd413e2b2fafb554aa7a"
     networks: [internal]
     command:
       [
@@ -1283,25 +1373,68 @@ services:
         "--override-broadcast-host-port",
         "scheduler:50007",
         "--etcd-data-dir=/data",
+        # mTLS with the sidecars, with a certificate from Sentry (the token in infra/dapr/pki proves its identity)
+        "--tls-enabled",
+        "--sentry-address",
+        "sentry:50001",
+        "--trust-anchors-file",
+        "/dapr/ca.crt",
         "--enable-metrics",
         "--log-level",
         "${DAPR_LOG_LEVEL:?DAPR_LOG_LEVEL must be set}",
       ]
+    environment:
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
+      # Not read (the root certificate comes from the file): a new one recreates the Scheduler
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
     depends_on:
       postgres: { condition: service_healthy }
       scheduler-init: { condition: service_completed_successfully }
+      sentry: { condition: service_started }
     volumes:
       - scheduler_data:/data
+      - ./infra/dapr/pki/ca.crt:/dapr/ca.crt:ro
+      - ./infra/dapr/pki/dapr-scheduler.token:/dapr/sentry-token:ro
+
+  # Dapr's certificate authority. It signs a sidecar's certificate only for the app ID whose token the sidecar
+  # presents (the jwks validator, infra/dapr/sentry/config.yaml): each sidecar mounts its own token from
+  # infra/dapr/pki, which nemesis-ctl makes per deployment with the CA. So no container can get another app's
+  # certificate, and the app ID a sidecar-to-sidecar call carries, which the workflow access policy checks
+  # (infra/dapr/components/workflow_access.yaml), is proven by the caller's certificate.
+  sentry:
+    logging: *logging-config
+    image: "daprio/sentry:1.19.3@sha256:da43dbb534adbf32bf34e4b3be7bafd591ea5aa83f34e553aba7eec95a145eeb"
+    networks: [internal]
+    command:
+      [
+        "./sentry",
+        "--issuer-credentials",
+        "/var/run/dapr/credentials",
+        "--config",
+        "/dapr/config.yaml",
+        "--enable-metrics",
+        "--log-level",
+        "${DAPR_LOG_LEVEL:?DAPR_LOG_LEVEL must be set}",
+      ]
+    environment:
+      # Not read (the root certificate comes from the file): a new one recreates Sentry
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+    volumes:
+      - ./infra/dapr/pki/ca.crt:/var/run/dapr/credentials/ca.crt:ro
+      - ./infra/dapr/pki/issuer.crt:/var/run/dapr/credentials/issuer.crt:ro
+      - ./infra/dapr/pki/issuer.key:/var/run/dapr/credentials/issuer.key:ro
+      - ./infra/dapr/pki/jwks.json:/var/run/dapr/credentials/jwks.json:ro
+      - ./infra/dapr/sentry/config.yaml:/dapr/config.yaml:ro
 
   # The only way out to the internet (docs/network.md): an authenticated HTTP forward proxy (CONNECT for HTTPS, no
-  # TLS interception). Each client role (llm, alerting, titus, jupyter, symbols, sso, connectors) has its own user and may only reach the
+  # TLS interception). Each client role (llm, alerting, titus, symbols, sso, connectors) has its own user and may only reach the
   # destinations in its EGRESS_PROXY_<ROLE>_ALLOW list; private, loopback, link-local and CGNAT addresses (the
   # Nemesis services, cloud metadata, the LAN) are refused whatever the list says. Every request is logged to stdout.
   egress-proxy:
     logging: *logging-config
     # VEY vey-proxy (the successor of ByteDance's g3proxy). The Debian image: the Alpine build of this release dies
     # with SIGILL (illegal instruction) on x86-64 CPUs without AVX2.
-    image: ghcr.io/vey-oss/vey-proxy:1.15.2-debian
+    image: ghcr.io/vey-oss/vey-proxy:1.15.2-debian@sha256:ac54e2679acf87741bb5080b39e855bc8552549af52048724962f189148132e0
     networks: [edge, internal]
     # Renders the configuration (users, allowlists) from the environment into the tmpfs, then runs vey-proxy
     entrypoint: ["/etc/egress-proxy/entrypoint.sh"]
@@ -1318,7 +1451,6 @@ services:
       EGRESS_PROXY_LLM_PASSWORD: ${EGRESS_PROXY_LLM_PASSWORD:?EGRESS_PROXY_LLM_PASSWORD must be set}
       EGRESS_PROXY_ALERTING_PASSWORD: ${EGRESS_PROXY_ALERTING_PASSWORD:?EGRESS_PROXY_ALERTING_PASSWORD must be set}
       EGRESS_PROXY_TITUS_PASSWORD: ${EGRESS_PROXY_TITUS_PASSWORD:?EGRESS_PROXY_TITUS_PASSWORD must be set}
-      EGRESS_PROXY_JUPYTER_PASSWORD: ${EGRESS_PROXY_JUPYTER_PASSWORD:?EGRESS_PROXY_JUPYTER_PASSWORD must be set}
       EGRESS_PROXY_SYMBOLS_PASSWORD: ${EGRESS_PROXY_SYMBOLS_PASSWORD:?EGRESS_PROXY_SYMBOLS_PASSWORD must be set}
       EGRESS_PROXY_SSO_PASSWORD: ${EGRESS_PROXY_SSO_PASSWORD:?EGRESS_PROXY_SSO_PASSWORD must be set}
       EGRESS_PROXY_CONNECTORS_PASSWORD: ${EGRESS_PROXY_CONNECTORS_PASSWORD:?EGRESS_PROXY_CONNECTORS_PASSWORD must be set}
@@ -1330,8 +1462,6 @@ services:
       # Titus secret validation calls many services' APIs; the titus user exists only while ENABLE_VALIDATION is on
       EGRESS_PROXY_TITUS_ALLOW: ${EGRESS_PROXY_TITUS_ALLOW?EGRESS_PROXY_TITUS_ALLOW must be set}
       ENABLE_VALIDATION: ${ENABLE_VALIDATION:?ENABLE_VALIDATION must be set}
-      # pip in Jupyter; set it empty to allow nothing
-      EGRESS_PROXY_JUPYTER_ALLOW: ${EGRESS_PROXY_JUPYTER_ALLOW?EGRESS_PROXY_JUPYTER_ALLOW must be set}
       # Symbol stores the decompiler service queries for PDBs (their hosts, plus the hosts they redirect downloads to)
       # Microsoft's public symbol store (seeded and enabled by default) and the Azure blob shards it redirects downloads
       # to: exactly the storage accounts that exist (vsblobprodscussu1shard1-24, vsblobprodscussu5shard1-90)
@@ -1366,47 +1496,39 @@ services:
   otel-collector:
     logging: *logging-config
     profiles: ["monitoring"]
-    image: otel/opentelemetry-collector:0.166.0
+    image: otel/opentelemetry-collector:0.166.0@sha256:5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334
     networks: [internal]
     command: ["--config=/etc/otel-collector-config.yaml"]
     volumes:
       - ./infra/otel-collector/otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
     depends_on:
-      jaeger: { condition: service_healthy }
+      tempo: { condition: service_healthy }
 
-  jaeger:
+  tempo:
     logging: *logging-config
     profiles: ["monitoring"]
-    image: jaegertracing/jaeger:2.23.0
+    image: grafana/tempo:3.1.1@sha256:64e2fbd56d9c2b3412a4b430a58ea59e91a670b1e75f920a0c702213ad145044
     networks: [internal]
-    user: "0:0"
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ./infra/tempo:/etc/tempo:ro
+      - tempo_data:/var/tempo # traces (72h), as Parquet blocks
     deploy:
       resources:
         limits:
           memory: 2G
-        reservations:
-          memory: 1G
-    environment:
-      - GOGC=80
-    volumes:
-      - ./infra/jaeger/jaeger-config.yaml:/etc/jaeger/config.yaml
-      - jaeger_data:/badger # Persist trace data
-    command: ["--config", "/etc/jaeger/config.yaml"]
     healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "wget --no-verbose --tries=1 --spider http://localhost:13133/status || exit 1",
-        ]
-      interval: 30s
-      timeout: 10s
-      retries: 3
+      # The image has no shell: Tempo checks its own /ready
+      test: ["CMD", "/tempo", "-health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
       start_period: 30s
 
   loki:
     logging: *logging-config
     profiles: ["monitoring"]
-    image: grafana/loki:3.7.11
+    image: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
     networks: [internal]
     command:
       ["-config.file=/etc/loki/local-config.yaml", "-config.expand-env=true"]
@@ -1420,15 +1542,25 @@ services:
   alloy:
     logging: *logging-config
     profiles: ["monitoring"]
-    image: grafana/alloy:v1.22.0
+    image: grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
     networks: [internal]
-    # Container logs to Loki (infra/alloy/config.alloy), read from the json-file logs: no Docker socket.
-    # Root only to read those files (owned by root, mode 0640); everything is mounted read-only.
+    # Container logs to Loki, and host and container metrics for Prometheus (infra/alloy/config.alloy): it replaces
+    # node-exporter and cAdvisor. Root to read the json-file logs (owned by root, mode 0640) and the cgroup stats.
+    # The Docker socket is only for the container names in cAdvisor's metrics; the host mounts are read-only.
     user: "0:0"
     volumes:
       - ./infra/alloy:/etc/alloy:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
       - alloy_data:/var/lib/alloy/data
+      - /proc:/host/proc:ro
+      - /sys:/sys:ro # the host's, for its cgroups (cAdvisor) and devices
+      # Under /rootfs, the path cAdvisor looks for: it then reads each container's network stats from
+      # /rootfs/proc/<pid>/net/dev (the container's network namespace); elsewhere it reports the host's only
+      - /:/rootfs:ro,rslave
+      - /var/lib/docker:/var/lib/docker:ro
+      - /dev/disk:/dev/disk:ro
+      - /run/udev/data:/run/udev/data:ro # disk names in the disk stats
+      - /var/run/docker.sock:/var/run/docker.sock:ro
     command:
       [
         "run",
@@ -1442,23 +1574,27 @@ services:
   grafana:
     logging: *logging-config
     profiles: ["monitoring"]
-    image: grafana/grafana:13.3.2
+    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
     networks: [internal]
     environment:
       - GF_AUTH_ANONYMOUS_ENABLED=true
-      # Viewer, not Editor: Explore (ad-hoc Loki/Postgres queries over every container's logs) stays off
-      - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
-      # - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?}
-      # - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-nemesis}
-      - GF_SERVER_DOMAIN=${EXTERNAL_HOST:?EXTERNAL_HOST must be set}
-      - GF_SERVER_ROOT_URL=${EXTERNAL_HOST:?EXTERNAL_HOST must be set}/grafana
+      # Editor, for Explore (metrics, logs, traces). Only users with system:Operate get past the proxy, and they see
+      # every project anyway. Grafana has no database data source: an Editor can read a data source's stored URL from
+      # Grafana's API, and any container on the internal network reaches Grafana without the proxy.
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Editor
+      # No Grafana accounts at all: without these, Grafana's default admin/admin login would make anyone past the
+      # operations sign-in (or any container on the internal network) a Grafana server admin
+      - GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION=true
+      - GF_AUTH_DISABLE_LOGIN_FORM=true
+      - GF_AUTH_DISABLE_LOGIN=true
+      - GF_AUTH_BASIC_ENABLED=false
+      # Offline: no plugin installs or updates from grafana.com at startup (the data sources used are bundled)
+      - GF_PLUGINS_PREINSTALL_DISABLED=true
+      - GF_SERVER_ROOT_URL=${NEMESIS_URL:?NEMESIS_URL must be set}grafana
       - GF_SERVER_SERVE_FROM_SUB_PATH=true
-      - POSTGRES_CONNECTION_STRING=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/${POSTGRES_DB:?POSTGRES_DB must be set}?${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
     volumes:
       - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
       - grafana_data:/var/lib/grafana
-    depends_on:
-      postgres: { condition: service_healthy }
     healthcheck:
       test: ["CMD", "curl", "-sSf", "http://localhost:3000/"]
       interval: 10s
@@ -1466,7 +1602,7 @@ services:
   prometheus:
     logging: *logging-config
     profiles: ["monitoring"]
-    image: prom/prometheus:v3.16.0
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
     networks: [internal]
     volumes:
       - ./infra/prometheus:/etc/prometheus:ro
@@ -1488,43 +1624,6 @@ services:
         ]
       interval: 10s
 
-  node-exporter:
-    logging: *logging-config
-    profiles: ["monitoring"]
-    image: prom/node-exporter:v1.13.1
-    networks: [internal]
-    restart: unless-stopped
-    volumes:
-      - /proc:/host/proc:ro
-      - /sys:/host/sys:ro
-      - /:/rootfs:ro
-    command:
-      [
-        "--path.procfs=/host/proc",
-        "--path.rootfs=/rootfs",
-        "--path.sysfs=/host/sys",
-        "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)",
-      ]
-
-  cadvisor:
-    logging: *logging-config
-    profiles: ["monitoring"]
-    image: ghcr.io/google/cadvisor:v0.61.1
-    networks: [internal]
-    restart: unless-stopped
-    privileged: true
-    command:
-      - "--housekeeping_interval=30s"
-      - "--storage_duration=2m0s"
-      - "--docker_only=true"
-    volumes:
-      - /:/rootfs:ro
-      - /dev/disk/:/dev/disk:ro
-      - /sys:/sys:ro
-      - /var/lib/docker/:/var/lib/docker:ro
-      - /var/run:/var/run:ro
-    devices: ["/dev/kmsg:/dev/kmsg"]
-
   ############################
   # LLM Services (optional profile)
   ############################
@@ -1539,9 +1638,12 @@ services:
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
+      # This service's own S3 keys (derived by the start scripts: env.example, S3_ACCESS_KEY)
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY_AGENTS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - S3_SECRET_KEY=${S3_SECRET_KEY_AGENTS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - S3_REGION=${S3_REGION:?S3_REGION must be set}
       - S3_BUCKET=${S3_BUCKET:?S3_BUCKET must be set}
-      - S3_PROXY_URL=${S3_PROXY_URL:-}
+      - S3_PROXY_URL=${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_HTTP_PORT=3509
       - DAPR_GRPC_PORT=50009
       - WORKFLOW_RUNTIME_LOG_LEVEL=${WORKFLOW_RUNTIME_LOG_LEVEL:?WORKFLOW_RUNTIME_LOG_LEVEL must be set}
@@ -1575,10 +1677,14 @@ services:
   agents-dapr:
     logging: *logging-config
     profiles: ["llm"]
-    image: "daprio/daprd:1.19.2"
+    image: "daprio/daprd:1.19.3@sha256:fdc1337c9e237cb5ff5a4fe394221b79d7456cee96de6440b35d7845f636a997"
     command:
       [
         "./daprd",
+        # mTLS, with a certificate from Sentry for this app ID only (see web-api-dapr)
+        "--enable-mtls",
+        "--sentry-address",
+        "sentry:50001",
         # The Dapr API only on loopback: reachable from this app, not from other containers
         "--dapr-listen-addresses",
         "127.0.0.1",
@@ -1607,6 +1713,8 @@ services:
         "5",
       ]
     volumes:
+      - ./infra/dapr/pki/agents.token:/dapr/sentry-token:ro
+      - ./infra/dapr/components/workflow_access.yaml:/dapr/components/workflow_access.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
       - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
       - ./infra/dapr/components/workflowstate.yaml:/dapr/components/workflowstate.yaml:ro
@@ -1614,6 +1722,9 @@ services:
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # Sentry's root certificate and this app's token (see web-api-dapr)
+      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
+      - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)
@@ -1624,9 +1735,8 @@ services:
       - POSTGRES_PARAMETERS=${POSTGRES_PARAMETERS:?POSTGRES_PARAMETERS must be set}
       - HASURA_ADMIN_SECRET=${HASURA_ADMIN_SECRET:?HASURA_ADMIN_SECRET must be set}
       - RABBITMQ_CONNECTION_STRING=amqp://${RABBITMQ_USER_URLENC:-${RABBITMQ_USER}}:${RABBITMQ_PASSWORD_URLENC:-${RABBITMQ_PASSWORD}}@rabbitmq:5672
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}
-      - S3_SECRET_KEY=${S3_SECRET_KEY:?S3_SECRET_KEY must be set}
     depends_on:
+      sentry: { condition: service_started }
       agents: { condition: service_started }
       scheduler: { condition: service_started }
       rabbitmq: { condition: service_healthy }
@@ -1634,7 +1744,7 @@ services:
 
   litellm:
     profiles: ["llm"]
-    image: ghcr.io/berriai/litellm:v1.111.0
+    image: ghcr.io/berriai/litellm:v1.111.0@sha256:ce00096d012719d58c52cecfa373f7c6256dd1b0ff08f6fa607e10e9628f1f46
     networks: [internal]
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/litellm
@@ -1663,6 +1773,14 @@ services:
       LITELLM_LOCAL_MODEL_COST_MAP: "True"
     volumes:
       - ./infra/litellm/config.yml:/app/config.yml:ro
+    # LiteLLM appends /llm/login to this URL. Trim the deployment URL's trailing slash before starting it.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        export PROXY_BASE_URL="$${PROXY_BASE_URL%/}"
+        exec /app/docker-entrypoint.sh "$$@"
+      - litellm
     command: ["--config", "/app/config.yml"]
     depends_on:
       postgres: { condition: service_healthy }
@@ -1682,11 +1800,12 @@ services:
   phoenix:
     logging: *logging-config
     profiles: ["llm"]
-    image: arizephoenix/phoenix:22.1.0
+    image: arizephoenix/phoenix:22.1.0@sha256:431274c2e151c0341a3bb44e2c7381a9c2115f744bd57fd9b2ecee0c58299eab
     networks: [internal]
     environment:
       - PHOENIX_WORKING_DIR=/data
       - PHOENIX_HOST_ROOT_PATH=/phoenix
+      - PHOENIX_ENABLE_AUTH=false
       - PHOENIX_SQL_DATABASE_URL=postgresql://${POSTGRES_USER_URLENC:-${POSTGRES_USER}}:${POSTGRES_PASSWORD_URLENC:-${POSTGRES_PASSWORD}}@${POSTGRES_HOST:?POSTGRES_HOST must be set}:${POSTGRES_PORT:?POSTGRES_PORT must be set}/phoenix
       - PHOENIX_DEFAULT_RETENTION_POLICY_DAYS=100
     volumes:

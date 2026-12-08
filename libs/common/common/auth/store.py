@@ -8,6 +8,9 @@ from typing import Any
 
 from common.auth.principal import ExternalIdentity, Principal
 from common.auth.tokens import TokenKind, new_token, token_hash, token_kind
+from common.logger import get_logger
+
+logger = get_logger(__name__)
 
 # The user behind a token, with the permissions of their role. A disabled user resolves to nothing.
 _PRINCIPAL_COLUMNS = """
@@ -21,7 +24,7 @@ _SESSION_SQL = f"""
     JOIN auth.users u ON u.id = s.user_id
     LEFT JOIN auth.roles r ON r.id = u.role_id
     WHERE s.token_sha256 = %s AND s.expires_at > now() AND NOT u.disabled
-"""
+"""  # noqa: S608  # constant column list
 
 _API_TOKEN_SQL = f"""
     SELECT {_PRINCIPAL_COLUMNS}, t.projects, t.id::text, t.expires_at
@@ -30,7 +33,7 @@ _API_TOKEN_SQL = f"""
     LEFT JOIN auth.roles r ON r.id = u.role_id
     WHERE t.token_sha256 = %s AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > now())
       AND NOT u.disabled
-"""
+"""  # noqa: S608  # constant column list
 
 # At most one write a minute per token, so reading with a token stays cheap
 _API_TOKEN_USED_SQL = """
@@ -44,9 +47,24 @@ _DELEGATED_SQL = f"""
     JOIN auth.users u ON u.id = d.user_id
     LEFT JOIN auth.roles r ON r.id = u.role_id
     WHERE d.token_sha256 = %s AND d.audience = %s AND d.expires_at > now() AND NOT u.disabled
+"""  # noqa: S608  # constant column list
+
+# Valid while its sign-in is: revoking the sign-in (or its user's removal) ends its access tokens at once
+_CLI_SQL = f"""
+    SELECT {_PRINCIPAL_COLUMNS}, NULL::text[], l.id::text, a.expires_at
+    FROM auth.cli_access_tokens a
+    JOIN auth.cli_logins l ON l.id = a.login_id
+    JOIN auth.users u ON u.id = l.user_id
+    LEFT JOIN auth.roles r ON r.id = u.role_id
+    WHERE a.token_sha256 = %s AND a.expires_at > now() AND l.revoked_at IS NULL AND NOT u.disabled
+"""  # noqa: S608  # constant column list
+
+_CLI_USED_SQL = """
+    UPDATE auth.cli_logins SET last_used_at = now()
+    WHERE id = %s AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')
 """
 
-_LOOKUPS = {TokenKind.SESSION: _SESSION_SQL, TokenKind.API: _API_TOKEN_SQL}
+_LOOKUPS = {TokenKind.SESSION: _SESSION_SQL, TokenKind.API: _API_TOKEN_SQL, TokenKind.CLI: _CLI_SQL}
 
 # Long enough to make the one call it was minted for
 DELEGATED_TOKEN_TTL = timedelta(minutes=2)
@@ -77,6 +95,8 @@ def resolve_token(conn: Any, token: str, audience: str | None = None) -> Princip
             return None
         if kind is TokenKind.API:
             cur.execute(_API_TOKEN_USED_SQL, (hashed,))
+        elif kind is TokenKind.CLI:
+            cur.execute(_CLI_USED_SQL, (row[6],))
     user_id, username, user_kind, role, permissions, projects, credential_id, expires_at = row
     return Principal(
         user_id=user_id,
@@ -111,14 +131,34 @@ _IDENTITY_SQL = f"""
     FROM auth.users u
     LEFT JOIN auth.roles r ON r.id = u.role_id
     WHERE u.oidc_issuer = %s AND u.oidc_subject = %s AND NOT u.disabled
+"""  # noqa: S608  # constant column list
+
+
+# The role the provider's groups give, written as a sign-in writes it (only when it changes, so nothing is written
+# on most calls): the user's role is the same wherever it is read, including by tokens minted to act for them
+_IDENTITY_ROLE_SQL = """
+    UPDATE auth.users SET role_id = %(role)s
+    WHERE oidc_issuer = %(issuer)s AND oidc_subject = %(subject)s AND NOT disabled
+      AND role_id IS DISTINCT FROM %(role)s
 """
 
 
 def resolve_identity(conn: Any, identity: ExternalIdentity) -> Principal | None:
     """The principal for a token the identity provider issued: the Nemesis user linked to that identity (by having
-    signed in through the provider), or None. Nothing is taken from the token but who it is: the role and the
-    projects are the user's own, read now."""
+    signed in through the provider), or None. The projects are the user's own, read now. The role is too, unless the
+    provider decides roles: then the role the token's groups give is applied first, as at sign-in."""
     with conn.cursor() as cur:
+        if identity.role_from_provider:
+            role_id = None
+            if identity.role is not None:
+                cur.execute("SELECT id FROM auth.roles WHERE name = %s", (identity.role,))
+                row = cur.fetchone()
+                if row is None:
+                    # As at sign-in: a typo in the map must not let anyone in with less (or no) access unnoticed
+                    logger.error("OIDC_GROUP_ROLE_MAP names a role that doesn't exist", role=identity.role)
+                    return None
+                role_id = row[0]
+            cur.execute(_IDENTITY_ROLE_SQL, {"role": role_id, "issuer": identity.issuer, "subject": identity.subject})
         cur.execute(_IDENTITY_SQL, (identity.issuer, identity.subject))
         row = cur.fetchone()
     if row is None:

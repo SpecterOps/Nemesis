@@ -137,7 +137,7 @@ def test_the_overview_shows_projects_sources_totals_and_capabilities(server_clie
 def test_the_overview_project_filter_is_a_parameter_on_every_query(server_client, tokens, monkeypatch):
     client, _ = server_client
     cur = script(monkeypatch, *overview_results())
-    text, error = ask(client, tokens, WITH_FINDINGS, "get_overview", {"project": "alpha'; DROP TABLE x;--"})
+    _text, error = ask(client, tokens, WITH_FINDINGS, "get_overview", {"project": "alpha'; DROP TABLE x;--"})
     assert not error
     for sql, params in cur.executed:
         assert "DROP" not in sql
@@ -343,7 +343,7 @@ def test_browse_a_folder_lists_folders_first_then_files(server_client, tokens, m
     assert rows[3].startswith('["file","y.txt","a/b/y.txt","needs_to_be_collected",null,null,')
     assert cur.executed[0][1] == {"source": "host://WS01"}
     assert cur.executed[1][1] == {"project": "alpha", "source": "host://WS01"}
-    folder_sql, folder_params = cur.executed[2]
+    _folder_sql, folder_params = cur.executed[2]
     assert folder_params["project"] == "alpha" and folder_params["lower"] == "a/b/"
     files_sql, files_params = cur.executed[3]
     assert 'file_listing_parent(fl.path) COLLATE "C" = %(p2)s' in files_sql
@@ -354,7 +354,7 @@ def test_browse_a_folder_lists_folders_first_then_files(server_client, tokens, m
 def test_browse_the_root_with_an_explicit_project_skips_the_lookup(server_client, tokens, monkeypatch):
     client, _ = server_client
     cur = script(monkeypatch, [(True,)], [("etc",)], [file_row("readme")], [(1,)])
-    text, error = ask(client, tokens, WITH_FINDINGS, "browse", {"project": "alpha", "source": "h"})
+    _text, error = ask(client, tokens, WITH_FINDINGS, "browse", {"project": "alpha", "source": "h"})
     assert not error and len(cur.executed) == 4
     assert "file_listings WHERE project" in cur.executed[0][0]
     assert cur.executed[3][1]["p2"] == ""
@@ -422,7 +422,7 @@ def test_browse_a_folder_needs_a_source(server_client, tokens, monkeypatch):
 def test_browse_limits_outside_the_range_are_refused(server_client, tokens, monkeypatch, limit):
     client, _ = server_client
     cur = script(monkeypatch)
-    text, error = ask(client, tokens, WITH_FINDINGS, "browse", {"limit": limit})
+    _text, error = ask(client, tokens, WITH_FINDINGS, "browse", {"limit": limit})
     assert error and cur.executed == []
 
 
@@ -430,7 +430,7 @@ def test_browse_limits_outside_the_range_are_refused(server_client, tokens, monk
 def test_browse_limits_at_the_boundaries_work(server_client, tokens, monkeypatch, limit):
     client, _ = server_client
     cur = script(monkeypatch, [], [(0,)])
-    text, error = ask(client, tokens, WITH_FINDINGS, "browse", {"limit": limit})
+    _text, error = ask(client, tokens, WITH_FINDINGS, "browse", {"limit": limit})
     assert not error and cur.executed[0][1]["page_limit"] == limit + 1
 
 
@@ -438,7 +438,7 @@ def test_browse_limits_at_the_boundaries_work(server_client, tokens, monkeypatch
 def test_browse_a_malformed_cursor_is_a_tool_error_before_any_query(server_client, tokens, monkeypatch, bad):
     client, _ = server_client
     cur = script(monkeypatch)
-    text, error = ask(client, tokens, WITH_FINDINGS, "browse", {"cursor": bad})
+    _text, error = ask(client, tokens, WITH_FINDINGS, "browse", {"cursor": bad})
     assert error and cur.executed == []
 
 

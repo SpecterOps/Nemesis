@@ -1,4 +1,5 @@
-"""LiteLLM sits behind the Nemesis basic auth, so every client must send its key in x-litellm-api-key."""
+"""On /llm the Authorization header carries the Nemesis API token, so every client sends its LiteLLM key in
+x-litellm-api-key."""
 
 from unittest.mock import MagicMock, patch
 
@@ -54,7 +55,7 @@ class FakeSession:
 
 def assert_litellm_auth(headers, key):
     assert headers[LITELLM_KEY_HEADER] == f"Bearer {key}"
-    # Authorization is the Nemesis basic auth header on the /llm route; LiteLLM ignores it
+    # Authorization carries the Nemesis API token on the /llm route; LiteLLM ignores it
     assert "Authorization" not in headers
 
 

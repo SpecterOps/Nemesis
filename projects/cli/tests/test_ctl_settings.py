@@ -114,16 +114,16 @@ def test_egress_roles_merge_one_by_one(checkout, tmp_path, monkeypatch):
         '[egress]\nllm = ["user.example"]\nalerting = ["hooks.slack.com"]\n',
     )
     toml(checkout / "nemesis.toml", '[egress]\nllm = ["project.example"]\n')
-    monkeypatch.setenv("EGRESS_PROXY_JUPYTER_ALLOW", "pypi.org files.pythonhosted.org")
+    monkeypatch.setenv("EGRESS_PROXY_SSO_ALLOW", "login.example.com sso.example.com")
     cfg, _ = load_effective_config(None, None, cwd=checkout)
-    assert {role: cfg.egress_allow[role] for role in ("llm", "alerting", "jupyter", "titus")} == {
+    assert {role: cfg.egress_allow[role] for role in ("llm", "alerting", "sso", "titus")} == {
         "llm": ["project.example"],
         "alerting": ["hooks.slack.com"],
-        "jupyter": ["pypi.org", "files.pythonhosted.org"],
+        "sso": ["login.example.com", "sso.example.com"],
         "titus": [],  # the default
     }
     assert cfg.source_of("egress_allow.alerting") == str(tmp_path / "xdg" / "nemesis" / "nemesis.toml")
-    assert cfg.source_of("egress_allow.jupyter") == "$EGRESS_PROXY_JUPYTER_ALLOW"
+    assert cfg.source_of("egress_allow.sso") == "$EGRESS_PROXY_SSO_ALLOW"
 
 
 def test_explicit_config_is_the_highest_file_and_still_finds_the_project(checkout, tmp_path):
@@ -141,7 +141,7 @@ def test_explicit_config_is_the_highest_file_and_still_finds_the_project(checkou
     [
         ("NEMESIS_ENVIRONMENT", "dev", "environment", "dev"),
         ("NEMESIS_PROFILES", "monitoring, llm", "profiles", ["monitoring", "llm"]),
-        ("NEMESIS_PROFILES", "jupyter llm", "profiles", ["jupyter", "llm"]),
+        ("NEMESIS_PROFILES", "llm monitoring", "profiles", ["llm", "monitoring"]),
         ("NEMESIS_BUILD", "yes", "build", True),
         ("NEMESIS_BUILD", "FALSE", "build", False),
         ("NEMESIS_WAIT", "1", "wait", True),

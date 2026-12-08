@@ -34,7 +34,7 @@ INFO     Total Uploaded:  1.59 KB
 
 For large things like disk images, a straight REST API doesn't cut it - lots of things mess up. Getting a multi-gigabyte file into Nemesis can be a challenge, but the current process uses a mountained container and large container monitoring abilities in the `web-api` service.
 
-In order to process really large containers, first create a folder on your host and set `mounted_container_path` in `nemesis.toml`'s `[processing]` table (or `MOUNTED_CONTAINER_PATH` in `.env` with `tools/nemesis-ctl.sh`) to that path. This folder is mounted into the `web-api` and will process containers that appear there (after they're done copying in). Then just start Nemesis and copy containers into that folder, it's that easy!
+In order to process really large containers, first create a folder on your host and set `mounted_container_path` in `nemesis.toml`'s `[processing]` table (or `MOUNTED_CONTAINER_PATH` in `.env` with `tools/nemesis-ctl.sh`) to that path. This folder is mounted into the `web-api` and will process containers that appear there (after they're done copying in). Then just start Nemesis and copy containers into that folder, it's that easy! The `web-api` runs as UID 1000 and removes or moves each container once it's processed, so the folder must be writable by that user (for example `sudo chown 1000:1000 <folder>`).
 
 Wait, but what about metadata?
 

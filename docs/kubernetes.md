@@ -39,9 +39,8 @@ Dapr and KEDA are installed automatically via Helm by the setup script.
 
 # Access Nemesis at https://localhost:7443 and sign in as the first administrator, user nemesis, with the generated password:
 #   kubectl get secret nemesis-secrets -n nemesis -o jsonpath='{.data.NEMESIS_PASSWORD}' | base64 -d
-# The operations tools (Grafana, Jupyter, RabbitMQ, the Hasura console, ...) are behind a separate login, user nemesis
-# with the password deploy.sh prints on first install:
-#   kubectl get secret nemesis-login -n nemesis -o jsonpath='{.data.password}' | base64 -d
+# The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix) open from Help for users with system:Operate
+# (the administrator has it)
 ```
 
 ### Teardown
@@ -84,9 +83,8 @@ Dapr and KEDA are installed automatically via Helm by the setup script.
 
 # Access Nemesis at https://localhost:7443 and sign in as the first administrator, user nemesis, with the generated password:
 #   kubectl get secret nemesis-secrets -n nemesis -o jsonpath='{.data.NEMESIS_PASSWORD}' | base64 -d
-# The operations tools (Grafana, Jupyter, RabbitMQ, the Hasura console, ...) are behind a separate login, user nemesis
-# with the password deploy.sh prints on first install:
-#   kubectl get secret nemesis-login -n nemesis -o jsonpath='{.data.password}' | base64 -d
+# The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix) open from Help for users with system:Operate
+# (the administrator has it)
 ```
 
 ### Teardown
@@ -186,10 +184,18 @@ Options:
 Both `setup-cluster-k3d.sh` and `setup-cluster-k3s.sh` install the same Helm components:
 
 - **Traefik** (Helm chart v43.0.0, Traefik v3.8.0) — reverse proxy with TLS termination
-- **Dapr** (Helm chart v1.19.2) — sidecar injection, pub/sub, workflows, secrets
+- **Dapr** (Helm chart v1.19.3) — sidecar injection, pub/sub, workflows, secrets
 - **KEDA** (Helm chart v2.21.1) — event-driven autoscaling from RabbitMQ queue depth
 
 All versions are pinned for reproducibility.
+
+### Client addresses at Traefik
+
+The chart's rate limit (`ingress.rateLimit`, a Traefik Middleware on every route) and web-api's sign-in lockout count requests per client address, which web-api takes from the `X-Forwarded-For` header Traefik sets. Traefik only sees the client's real address when its Service has `externalTrafficPolicy: Local`; with the default, `Cluster`, traffic is source-NATed and every client looks like a node, so they all share one rate limit and one lockout. `setup-cluster-k3s.sh` installs Traefik with `externalTrafficPolicy: Local`. If you install Traefik yourself (or use the EKS script, whose NLB forwards to node ports), set it on Traefik's Service, for example:
+
+```bash
+helm upgrade traefik traefik/traefik -n kube-system --reuse-values --set "service.spec.externalTrafficPolicy=Local"
+```
 
 ### k3d vs k3s
 
@@ -235,8 +241,9 @@ All services connect to `pgbouncer:5432` instead of `postgres:5432`. The `postgr
 connections Nemesis makes: Traefik (kube-system) to the routed services, each app to the data stores it uses
 (PgBouncer, RabbitMQ, SeaweedFS S3, Hasura), Dapr sidecar to sidecar on the internal gRPC port 50002 for
 service invocation, KEDA to RabbitMQ, and Prometheus/Alloy/Grafana/OpenTelemetry inside the monitoring stack.
-The Dapr sidecar API ports (3500, 50001) and the SeaweedFS master/volume/filer ports are reachable from no
-other pod. The parser pods (file-enrichment, document-conversion, titus-scanner, dotnet-service) may only
+The Dapr sidecar API ports (3500, 50001) are reachable from no other pod, and SeaweedFS's master, volume and filer
+servers listen on loopback only. Each app has its own S3 keys in its environment, allowed only what it does on the
+bucket ([Object store identities](network.md#object-store-identities)). The parser pods (file-enrichment, document-conversion, titus-scanner, dotnet-service) may only
 open connections inside the namespace, to the Dapr control plane and to DNS; Gotenberg only to DNS, its sidecar's
 Dapr control plane ports (sentry 50001, operator 6500, scheduler 50006: `networkPolicies.daprControlPlane.ports`)
 and the trace collector. The matrix is in the template; settings are under `networkPolicies`
@@ -244,12 +251,12 @@ in `values.yaml` (`enabled`, the Traefik namespace, `extraIngressFrom`, `egress.
 `egress.extraRules` per app).
 
 Nothing but the **egress proxy** (`egressProxy` in `values.yaml`, see [Network Isolation and the Egress
-Proxy](network.md)) reaches the internet. LiteLLM (model providers), alerting (Apprise), Jupyter (`pip`) and
+Proxy](network.md)) reaches the internet. LiteLLM (model providers), alerting (Apprise) and
 Titus secret validation use it, each as its own user that may only reach the hosts listed under
-`egressProxy.allow` (nothing for LiteLLM and alerting by default, PyPI for Jupyter, nothing for Titus, whose user exists
+`egressProxy.allow` (nothing for LiteLLM and alerting by default, nothing for Titus, whose user exists
 only while `titusScanner.env.enableValidation` is `"true"`); the proxy refuses private, loopback, link-local and CGNAT
 destinations whatever the list says. Its users' passwords are generated into the `nemesis-egress-proxy` Secret. The
-pods that used to reach the internet directly (alerting, Jupyter, LiteLLM, Phoenix, agents) get the parsers' egress
+pods that used to reach the internet directly (alerting, LiteLLM, Phoenix, agents) get the parsers' egress
 rules, and only the proxy's policy allows `0.0.0.0/0` (minus `egressProxy.blockedCidrs`) on `egressProxy.allowedPorts`.
 For example, for OpenAI models and Slack notifications:
 
@@ -410,9 +417,8 @@ With KEDA scaling to 5+ replicas across multiple services, PgBouncer keeps real 
 
 The following will be added in future updates:
 
-- **Monitoring stack** (Grafana, Prometheus, Jaeger, Loki) — toggle: `monitoring.enabled`
+- **Monitoring stack** (Grafana, Prometheus, Tempo, Loki) — toggle: `monitoring.enabled`
 - **LLM stack** (LiteLLM, Phoenix, Agents) — toggle: `llm.enabled`
-- **Jupyter** — toggle: `jupyter.enabled`
 
 The `values.yaml` toggles exist but no templates are generated yet.
 

@@ -81,7 +81,7 @@ _DETAIL_SQL = f"""
         SELECT o.object_id, o.path FROM transforms t JOIN files_enriched o ON o.object_id = t.object_id
         WHERE t.transform_object_id = pc.object_id AND t.type = 'extracted_text' ORDER BY t.transform_id LIMIT 1
     ) orig ON TRUE
-"""
+"""  # noqa: S608  # constant headline options; values are parameters
 
 SEARCH_DESCRIPTION = (
     "Full-text search inside file text, extracted documents included: one row per matching chunk with a snippet "

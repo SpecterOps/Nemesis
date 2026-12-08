@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import { ZIP_MAX_TEXT_BYTES, ZIP_PREVIEW_BYTES, entryText, utf8Boundary } from './zipEntryText.js';
 
+/** @param {string} s */
 const encode = (s) => new TextEncoder().encode(s);
 
 test('a small entry is shown whole', () => {
@@ -25,7 +26,7 @@ test('a large entry opens on its first 10 MB and loads in full on request', () =
 });
 
 test('an entry beyond the full-text limit stays a preview', () => {
-  const huge = { length: ZIP_MAX_TEXT_BYTES + 1, subarray: (a, b) => new Uint8Array(b - a).fill(0x62) };
+  const huge = { length: ZIP_MAX_TEXT_BYTES + 1, subarray: (/** @type {number} */ a, /** @type {number} */ b) => new Uint8Array(b - a).fill(0x62) };
   const shown = entryText(/** @type {any} */ (huge), true);
   assert.equal(shown.canLoadFull, false);
   assert.equal(shown.truncated, true);

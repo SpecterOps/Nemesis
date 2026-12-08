@@ -1,23 +1,29 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import { createEditorLayoutLifecycle } from './editorLayoutLifecycle.js';
 
 function fixture() {
   const listeners = new Set(), timers = new Map(), observers = new Set();
-  let next = 0, layouts = 0, disposed;
+  let next = 0, layouts = 0;
+  /** @type {(() => void) | null | undefined} */
+  let disposed;
   const node = { isConnected: true, parentElement: { parentElement: {} } };
   class Observer {
+    /** @param {() => void} callback */
     constructor(callback) { this.callback = callback; observers.add(this); }
     observe() {}
     disconnect() { observers.delete(this); }
   }
-  const editor = { getDomNode: () => node, layout: () => { layouts++; },
-    onDidDispose: callback => { disposed = callback; return { dispose: () => { disposed = null; } }; } };
+  // Only the members the lifecycle uses; the DOM node is a stand-in too
+  const editor = /** @type {import('./editorLayoutLifecycle.js').LayoutEditor} */ (/** @type {unknown} */ ({
+    getDomNode: () => node, layout: () => { layouts++; },
+    onDidDispose: (/** @type {() => void} */ callback) => { disposed = callback; return { dispose: () => { disposed = null; } }; } }));
   const options = {
-    target: { addEventListener: (_, callback) => listeners.add(callback), removeEventListener: (_, callback) => listeners.delete(callback) },
+    target: { addEventListener: (/** @type {string} */ _, /** @type {() => void} */ callback) => listeners.add(callback),
+      removeEventListener: (/** @type {string} */ _, /** @type {() => void} */ callback) => listeners.delete(callback) },
     ResizeObserverClass: Observer, MutationObserverClass: Observer,
-    setTimer: callback => { const id = next++; timers.set(id, callback); return id; },
-    clearTimer: id => timers.delete(id),
+    setTimer: (/** @type {() => void} */ callback) => { const id = next++; timers.set(id, callback); return id; },
+    clearTimer: (/** @type {number} */ id) => timers.delete(id),
   };
   return { editor, options, listeners, timers, observers, node,
     get layouts() { return layouts; }, disposeEditor: () => disposed?.(),

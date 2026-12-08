@@ -6,6 +6,7 @@ from typing import Annotated
 from common.settings import (
     DaprSettings,
     DbPoolSettings,
+    LlmSettings,
     LoggingSettings,
     PositiveInt,
     ServiceSettings,
@@ -19,7 +20,7 @@ class AppriseSettings(ServiceSettings):
     apprise_urls: str = ""  # comma-separated Apprise URLs, each optionally with a ?tag=
 
 
-class Settings(LoggingSettings, TracingSettings, DaprSettings, DbPoolSettings, AppriseSettings):
+class Settings(LoggingSettings, TracingSettings, LlmSettings, DaprSettings, DbPoolSettings, AppriseSettings):
     alert_settings_wait_seconds: Annotated[float, Field(gt=0)] = 120  # wait for the alert settings at startup
     max_concurrent_alerts: PositiveInt = 10
     max_alert_retries: Annotated[int, Field(ge=0)] = 5

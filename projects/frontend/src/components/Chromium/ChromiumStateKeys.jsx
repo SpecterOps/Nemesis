@@ -12,6 +12,7 @@ const COLUMNS = [
 
 const CSV = {
   headers: ['Object ID', 'Source', 'Username', 'Browser', 'Key Is Decrypted', 'App Bound Key Is Decrypted'],
+  /** @param {import('./hasuraTableQuery').HasuraRow} record */
   toCsvRow: (record) => [
     csvEscape(record.originating_object_id),
     csvEscape(record.source),
@@ -25,6 +26,7 @@ const CSV = {
 
 const DEFAULT_SORT = { field: 'originating_object_id', desc: false };
 
+/** @param {{renderActions?: (node: import('react').ReactNode) => void}} props */
 const ChromiumStateKeys = ({ renderActions = undefined }) => (
   <HasuraTablePage
     table="chromium_state_keys"

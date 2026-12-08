@@ -26,25 +26,9 @@ metadata:
   labels:
     {{- include "nemesis.labels" . | nindent 4 }}
 data:
+  # The S3 identities: the admin (the init Job's) and one per service with only the actions it needs
   entrypoint.sh: |
-    #!/bin/sh
-    cat > /etc/seaweedfs/s3.json <<EOF
-    {
-      "identities": [
-        {
-          "name": "admin",
-          "credentials": [
-            {
-              "accessKey": "${S3_ACCESS_KEY}",
-              "secretKey": "${S3_SECRET_KEY}"
-            }
-          ],
-          "actions": ["Admin", "Read", "List", "Tagging", "Write"]
-        }
-      ]
-    }
-    EOF
-    exec weed "$@"
+    {{- .Files.Get "files/seaweedfs-entrypoint.sh" | nindent 4 }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -66,6 +50,7 @@ spec:
         {{- include "nemesis.selectorLabels" (dict "name" "seaweedfs" "context" .) | nindent 8 }}
       annotations:
         dapr.io/enabled: "false"
+        checksum/entrypoint: {{ .Files.Get "files/seaweedfs-entrypoint.sh" | sha256sum }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
       automountServiceAccountToken: false
@@ -73,26 +58,35 @@ spec:
         - name: seaweedfs
           image: "{{ .Values.seaweedfs.image.repository }}:{{ .Values.seaweedfs.image.tag }}"
           command: ["/entrypoint.sh"]
+          # Only S3 (which checks every request's signature; its gRPC port serves admin calls only to local clients) and
+          # the metrics listen on the pod network: the master, volume and filer servers, which have no authentication
+          # of their own, listen on loopback, and the Iceberg and Lance catalogs are off (with the NetworkPolicy)
           args:
             - server
+            - -ip=127.0.0.1
+            - -ip.bind=127.0.0.1
             - -s3
+            - -s3.ip.bind=0.0.0.0
             - -s3.port=8333
+            - -s3.port.iceberg=0
+            - -s3.port.lance=0
             - -s3.config=/etc/seaweedfs/s3.json
+            - -metricsIp=0.0.0.0
+            - -metricsPort=9324
             - -master.port=9333
             # 1 GB volumes so -volume.max=0 (sized from free disk) leaves a volume per bucket/collection
             - -master.volumeSizeLimitMB=1024
             - -volume.port=8080
             - -volume.max=0
-            - -metricsPort=9324
             - -dir=/data
           ports:
             - containerPort: 8333
               name: s3
-            - containerPort: 9333
-              name: master
             - containerPort: 9324
               name: metrics
           env:
+            - name: S3_BUCKET
+              value: {{ .Values.storage.s3.bucket | quote }}
             - name: S3_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
@@ -109,10 +103,10 @@ spec:
             - name: entrypoint
               mountPath: /entrypoint.sh
               subPath: entrypoint.sh
+          # Ready once S3 answers and the entrypoint has created the bucket
           readinessProbe:
-            httpGet:
-              path: /status
-              port: s3
+            exec:
+              command: ["sh", "-c", "test -f /tmp/bucket-ready && wget -q --spider http://127.0.0.1:8333/status"]
             initialDelaySeconds: 10
             periodSeconds: 10
           livenessProbe:
@@ -147,64 +141,8 @@ spec:
     - port: 8333
       targetPort: s3
       name: s3
-    - port: 9333
-      targetPort: master
-      name: master
     # Prometheus metrics (incl. disk free space): scraped by Prometheus, read by web-api for the low storage warning
     - port: 9324
       targetPort: metrics
       name: metrics
----
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: seaweedfs-init
-  namespace: {{ include "nemesis.namespace" . }}
-  labels:
-    {{- include "nemesis.labels" . | nindent 4 }}
-  annotations:
-    "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "10"
-    "helm.sh/hook-delete-policy": before-hook-creation
-spec:
-  backoffLimit: 5
-  template:
-    metadata:
-      labels:
-        {{- include "nemesis.selectorLabels" (dict "name" "seaweedfs-init" "context" .) | nindent 8 }}
-      annotations:
-        dapr.io/enabled: "false"
-    spec:
-      {{- include "nemesis.podDns" $ | nindent 6 }}
-      automountServiceAccountToken: false
-      restartPolicy: OnFailure
-      containers:
-        - name: seaweedfs-init
-          image: amazon/aws-cli:2.42.5
-          command:
-            - /bin/sh
-            - -c
-            - |
-              echo "Waiting for SeaweedFS to be ready..."
-              until aws --endpoint-url http://seaweedfs:8333 s3 ls 2>/dev/null; do
-                echo "SeaweedFS not ready, retrying in 3s..."
-                sleep 3
-              done
-              echo "SeaweedFS is ready."
-              aws --endpoint-url http://seaweedfs:8333 s3 mb s3://{{ .Values.storage.s3.bucket }} --region us-east-1 2>/dev/null || true
-              echo "Bucket '{{ .Values.storage.s3.bucket }}' ensured."
-              echo "SeaweedFS initialization complete."
-          env:
-            - name: AWS_ACCESS_KEY_ID
-              valueFrom:
-                secretKeyRef:
-                  name: nemesis-secrets
-                  key: S3_ACCESS_KEY
-            - name: AWS_SECRET_ACCESS_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: nemesis-secrets
-                  key: S3_SECRET_KEY
-            - name: AWS_DEFAULT_REGION
-              value: "us-east-1"
 {{- end }}

@@ -3,6 +3,7 @@ import re
 import tempfile
 import textwrap
 from datetime import datetime
+from typing import ClassVar
 from uuid import UUID
 
 import LnkParse3
@@ -76,7 +77,7 @@ def convert_datetime(obj):
 
 class LnkParser(EnrichmentModule):
     name: str = "lnk_parser"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

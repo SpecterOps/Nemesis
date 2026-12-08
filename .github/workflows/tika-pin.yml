@@ -1,0 +1,25 @@
+name: Tika Pin
+
+# The Apache CDN keeps only current Tika releases; builds of document-conversion download the pinned one from it
+on:
+  schedule:
+    - cron: "17 6 * * 1"  # Mondays: catch Apache dropping the pinned release before a build does
+  push:
+    branches: ["main"]
+    paths:
+      - "projects/document_conversion/Dockerfile"
+      - "tools/check-tika-pin.sh"
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "projects/document_conversion/Dockerfile"
+      - "tools/check-tika-pin.sh"
+  workflow_dispatch:
+
+jobs:
+  check:
+    name: Check the pinned Tika release is on the Apache CDN
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - run: ./tools/check-tika-pin.sh

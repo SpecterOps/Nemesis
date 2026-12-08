@@ -48,7 +48,7 @@ def _scope(**headers):
 
 
 def test_api_clients_without_browser_headers_are_allowed(client):
-    # CLI, C2 connectors, Jupyter, Dapr, health checks: no Sec-Fetch-Site / Origin
+    # CLI, C2 connectors, scripts, Dapr, health checks: no Sec-Fetch-Site / Origin
     assert client.post("/files").status_code == 200
     assert client.get("/reports/system/pdf").status_code == 200
     assert client.calls == ["upload", "report"]
@@ -143,3 +143,54 @@ def test_is_cross_site_request_edge_cases():
     )
     # No Host at all but a browser Origin: treat as foreign
     assert is_cross_site_request(_scope(origin="https://a.example")) is True
+
+
+# --- the sign-in callbacks -----------------------------------------------------------------------------------
+
+NAVIGATION = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+
+
+def _callback_app() -> FastAPI:
+    app = FastAPI(root_path="/api")
+    app.add_middleware(CrossSiteRequestBlocker)
+
+    @app.get("/auth/oidc/callback")
+    async def oidc_callback():
+        return {"ok": True}
+
+    @app.get("/connectors/oauth/callback/{name}")
+    async def connector_callback(name: str):
+        return {"ok": name}
+
+    @app.post("/auth/oidc/callback")
+    async def oidc_callback_post():
+        return {"ok": True}
+
+    @app.get("/auth/me")
+    async def me():
+        return {"ok": True}
+
+    return app
+
+
+@pytest.mark.parametrize("site", ["cross-site", "same-site"])
+@pytest.mark.parametrize("path", ["/api/auth/oidc/callback", "/api/connectors/oauth/callback/graph"])
+def test_an_identity_provider_on_another_site_can_send_the_browser_back(site, path):
+    """The provider's redirect is a cross-site navigation; the handlers check their own state cookie."""
+    with TestClient(_callback_app(), base_url="https://nemesis.example") as c:
+        assert c.get(path, headers={**NAVIGATION, "Sec-Fetch-Site": site}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "method, path, headers",
+    [
+        ("POST", "/api/auth/oidc/callback", NAVIGATION),  # only GET
+        ("GET", "/api/auth/oidc/callback", {**NAVIGATION, "Sec-Fetch-Dest": "iframe"}),  # only a page load
+        ("GET", "/api/auth/oidc/callback", {**NAVIGATION, "Sec-Fetch-Mode": "cors"}),  # not a script's fetch
+        ("GET", "/api/auth/me", NAVIGATION),  # only the callbacks
+        ("GET", "/api/connectors/oauth/callback/graph/x", NAVIGATION),
+    ],
+)
+def test_the_callback_exception_is_narrow(method, path, headers):
+    with TestClient(_callback_app(), base_url="https://nemesis.example") as c:
+        assert c.request(method, path, headers=headers).status_code == 403

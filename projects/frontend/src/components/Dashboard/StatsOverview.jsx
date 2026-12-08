@@ -1,4 +1,6 @@
-import { apiFetch } from '@/utils/api';
+import { apiFetch, apiJson, httpError } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import {
   Activity,
   AlertCircle,
@@ -27,16 +29,17 @@ import {
   YAxis
 } from 'recharts';
 import { ActiveProjectSelect } from '@/components/shared/ProjectSelect';
+import { useAuth } from '@/contexts/AuthContext';
 
 import { buildQueueRows } from './queueRows';
 
-// Custom tooltip component that can be reused
 // Custom tooltip component with dynamic positioning
+/** @param {{ children: React.ReactNode, content: React.ReactNode }} props */
 const CustomTooltip = ({ children, content }) => {
   const [isVisible, setIsVisible] = useState(false);
   const [position, setPosition] = useState('right');
-  const tooltipRef = useRef(null);
-  const containerRef = useRef(null);
+  const tooltipRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+  const containerRef = useRef(/** @type {HTMLDivElement | null} */ (null));
 
   const updatePosition = useCallback(() => {
     if (containerRef.current && tooltipRef.current) {
@@ -89,13 +92,23 @@ const CustomTooltip = ({ children, content }) => {
   );
 };
 
-// Enhanced stat card with icon and value
+/**
+ * @typedef {object} StatCardProps
+ * @property {string} title
+ * @property {React.ReactNode} value
+ * @property {React.ElementType} [icon]
+ * @property {boolean} isLoading
+ * @property {(() => void) | null} [onClick]
+ * @property {React.ReactNode} [tooltip]
+ */
+
 // Enhanced stat card with icon and value - modified for consistent number alignment
+/** @param {StatCardProps} props */
 const StatCard = ({ title, value, icon: Icon, isLoading, onClick = null, tooltip = null }) => {
   const content = (
     <div
       className={`group relative bg-white dark:bg-dark-secondary p-4 rounded-lg shadow-md transition-colors h-full ${onClick ? 'cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800' : ''}`}
-      onClick={onClick}
+      onClick={onClick ?? undefined}
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}
       onKeyDown={onClick ? (e) => {
@@ -143,6 +156,7 @@ const StatCard = ({ title, value, icon: Icon, isLoading, onClick = null, tooltip
 };
 
 // Section with title and optional action
+/** @param {{ title: string, children: React.ReactNode, action?: React.ReactNode }} props */
 const DashboardSection = ({ title, children, action = null }) => (
   <div className="bg-gray-50 dark:bg-gray-900 p-4 rounded-lg shadow border border-gray-200 dark:border-gray-800">
     <div className="flex justify-between items-center mb-4">
@@ -161,17 +175,15 @@ const TIME_SERIES_POLL_INTERVAL = 60000;
 // File counts and findings-by-latest-triage-value counts, aggregated server-side by web_api in
 // single table scans (separate Hasura aggregates scanned millions of files four times, and the
 // triage breakdown used to download every finding's latest triage row).
-const fetchDashboardStats = async () => {
-  const response = await apiFetch('/api/reports/dashboard-stats');
-  if (!response.ok) throw new Error(`Network response error: ${response.status}`);
-  return response.json();
-};
+const fetchDashboardStats = () => apiJson('/api/reports/dashboard-stats');
 
 // Poll `fn` every `intervalMs` while the tab is visible, never overlapping requests
 // (a slow aggregate must not pile up concurrent copies of itself), and refresh
 // immediately when the tab becomes visible again.
-const usePolling = (fn, intervalMs) => {
+/** @param {() => Promise<void>} fn @param {number} intervalMs @param {boolean} [enabled] */
+const usePolling = (fn, intervalMs, enabled = true) => {
   useEffect(() => {
+    if (!enabled) return undefined;
     let inFlight = false;
     const tick = async () => {
       if (inFlight || document.hidden) return;
@@ -182,36 +194,68 @@ const usePolling = (fn, intervalMs) => {
         inFlight = false;
       }
     };
-    tick();
-    const intervalId = setInterval(tick, intervalMs);
+    void tick();
+    const intervalId = setInterval(() => void tick(), intervalMs);
     const handleVisibilityChange = () => {
-      if (!document.hidden) tick();
+      if (!document.hidden) void tick();
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [fn, intervalMs]);
+  }, [fn, intervalMs, enabled]);
 };
 
+/**
+ * @typedef {object} DashboardStats
+ * @property {number} totalFiles
+ * @property {number} processedFiles
+ * @property {number} containersProcessed
+ * @property {number} unviewedFiles
+ * @property {number} totalFindings
+ * @property {number} titusMatches
+ * @property {number} yaraMatches
+ * @property {number} enabledYaraRules
+ * @property {number} untriagedFindings
+ * @property {number} truePositiveFindings
+ * @property {number} falsePositiveFindings
+ * @property {number} needsReviewFindings
+ */
+
+/** @typedef {{ id: string, filename?: string | null, object_id?: string | null, runtime_seconds?: number | null, timestamp?: string | null, error?: string | null }} WorkflowDetail */
+
+/**
+ * GET /api/workflows/status (only the fields read here)
+ * @typedef {object} EnrichmentStatus
+ * @property {number} [active_workflows]
+ * @property {WorkflowDetail[]} [active_details]
+ * @property {{ completed_count?: number, processing_times?: { avg_seconds: number | null, p50_seconds: number | null, p90_seconds: number | null, max_seconds: number | null } | null } | null} [metrics]
+ */
+
+/** GET /api/workflows/failed @typedef {{ failed_count?: number, workflows?: WorkflowDetail[] }} FailedWorkflows */
+/** GET /api/queues @typedef {{ queue_details?: Record<string, any> | null }} QueueStats */
+/** @typedef {{ date: string, count: number }} FilesOverTimePoint */
+
 const StatsOverview = () => {
-  const [stats, setStats] = useState(null);
-  const [enrichmentStats, setEnrichmentStats] = useState(null);
-  const [failedWorkflows, setFailedWorkflows] = useState(null);
-  const [filesOverTime, setFilesOverTime] = useState(null);
+  const { can } = useAuth();
+  const canReadQueues = can('system:Read');
+  const [stats, setStats] = useState(/** @type {DashboardStats | null} */ (null));
+  const [enrichmentStats, setEnrichmentStats] = useState(/** @type {EnrichmentStatus | null} */ (null));
+  const [failedWorkflows, setFailedWorkflows] = useState(/** @type {FailedWorkflows | null} */ (null));
+  const [filesOverTime, setFilesOverTime] = useState(/** @type {FilesOverTimePoint[] | null} */ (null));
   const [isLoading, setIsLoading] = useState(true);
   const [isEnrichmentLoading, setIsEnrichmentLoading] = useState(true);
   const [isFailedWorkflowsLoading, setIsFailedWorkflowsLoading] = useState(true);
   const [isTimeSeriesLoading, setIsTimeSeriesLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [enrichmentError, setEnrichmentError] = useState(null);
-  const [failedWorkflowsError, setFailedWorkflowsError] = useState(null);
-  const [timeSeriesError, setTimeSeriesError] = useState(null);
-  const [queueStats, setQueueStats] = useState(null);
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
+  const [enrichmentError, setEnrichmentError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
+  const [failedWorkflowsError, setFailedWorkflowsError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
+  const [timeSeriesError, setTimeSeriesError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
+  const [queueStats, setQueueStats] = useState(/** @type {QueueStats | null} */ (null));
   const [isQueueLoading, setIsQueueLoading] = useState(true);
-  const [queueError, setQueueError] = useState(null);
-  const [lastUpdated, setLastUpdated] = useState(null);
+  const [queueError, setQueueError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
+  const [lastUpdated, setLastUpdated] = useState(/** @type {Date | null} */ (null));
 
 
 
@@ -265,7 +309,7 @@ const StatsOverview = () => {
       });
 
       if (!response.ok) {
-        throw new Error(`Network response error: ${response.status}`);
+        throw await httpError(response);
       }
 
       const result = await response.json();
@@ -299,8 +343,7 @@ const StatsOverview = () => {
       setLastUpdated(new Date());
       setError(null);
     } catch (err) {
-      console.error('Error fetching stats:', err);
-      setError(err.message);
+      setError(reportFailure(err, "Couldn't load the statistics"));
     } finally {
       setIsLoading(false);
     }
@@ -308,18 +351,11 @@ const StatsOverview = () => {
 
   const fetchEnrichmentStatus = useCallback(async () => {
     try {
-      const response = await apiFetch('/api/workflows/status');
-
-      if (!response.ok) {
-        throw new Error(`Network response error: ${response.status}`);
-      }
-
-      const data = await response.json();
+      const data = await apiJson('/api/workflows/status');
       setEnrichmentStats(data);
       setEnrichmentError(null);
     } catch (err) {
-      console.error('Error fetching enrichment status:', err);
-      setEnrichmentError(err.message);
+      setEnrichmentError(reportFailure(err, 'Enrichment metrics unavailable'));
     } finally {
       setIsEnrichmentLoading(false);
     }
@@ -327,18 +363,11 @@ const StatsOverview = () => {
 
   const fetchFailedWorkflows = useCallback(async () => {
     try {
-      const response = await apiFetch('/api/workflows/failed');
-
-      if (!response.ok) {
-        throw new Error(`Network response error: ${response.status}`);
-      }
-
-      const data = await response.json();
+      const data = await apiJson('/api/workflows/failed');
       setFailedWorkflows(data);
       setFailedWorkflowsError(null);
     } catch (err) {
-      console.error('Error fetching failed workflows:', err);
-      setFailedWorkflowsError(err.message);
+      setFailedWorkflowsError(reportFailure(err, 'Failed workflows information unavailable'));
     } finally {
       setIsFailedWorkflowsLoading(false);
     }
@@ -371,7 +400,7 @@ const StatsOverview = () => {
       });
 
       if (!firstFileResponse.ok) {
-        throw new Error(`Network response error: ${firstFileResponse.status}`);
+        throw await httpError(firstFileResponse);
       }
 
       const firstFileResult = await firstFileResponse.json();
@@ -512,7 +541,7 @@ const StatsOverview = () => {
       });
 
       if (!response.ok) {
-        throw new Error(`Network response error: ${response.status}`);
+        throw await httpError(response);
       }
 
       const result = await response.json();
@@ -523,6 +552,7 @@ const StatsOverview = () => {
 
 
       // Process the response data into time series format
+      /** @type {FilesOverTimePoint[]} */
       const filesData = [];
       let cumulativeFileCount = 0;
 
@@ -549,8 +579,7 @@ const StatsOverview = () => {
       setFilesOverTime(filesData);
       setTimeSeriesError(null);
     } catch (err) {
-      console.error('Error fetching time series data:', err);
-      setTimeSeriesError(err.message);
+      setTimeSeriesError(reportFailure(err, 'Time series data unavailable'));
     } finally {
       setIsTimeSeriesLoading(false);
     }
@@ -558,18 +587,11 @@ const StatsOverview = () => {
 
   const fetchQueueStats = useCallback(async () => {
     try {
-      const response = await apiFetch('/api/queues');
-
-      if (!response.ok) {
-        throw new Error(`Network response error: ${response.status}`);
-      }
-
-      const data = await response.json();
+      const data = await apiJson('/api/queues');
       setQueueStats(data);
       setQueueError(null);
     } catch (err) {
-      console.error('Error fetching queue stats:', err);;
-      setQueueError(err.message);
+      setQueueError(reportFailure(err, 'Queue metrics unavailable'));
     } finally {
       setIsQueueLoading(false);
     }
@@ -579,8 +601,10 @@ const StatsOverview = () => {
   usePolling(fetchEnrichmentStatus, POLL_INTERVAL);
   usePolling(fetchFailedWorkflows, POLL_INTERVAL);
   usePolling(fetchTimeSeriesData, TIME_SERIES_POLL_INTERVAL);
-  usePolling(fetchQueueStats, POLL_INTERVAL);
+  usePolling(fetchQueueStats, POLL_INTERVAL, canReadQueues);
   const queueRows = useMemo(() => buildQueueRows(queueStats?.queue_details), [queueStats]);
+  const activeDetails = enrichmentStats?.active_details ?? [];
+  const failedWorkflowList = failedWorkflows?.workflows ?? [];
 
   // Processing time breakdown data
   const processingTimeData = enrichmentStats?.metrics?.processing_times && [
@@ -592,17 +616,12 @@ const StatsOverview = () => {
 
   if (error) {
     return (
-      <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2 transition-colors">
-        <AlertTriangle className="w-5 h-5 text-red-500 dark:text-red-400" />
-        <div className="flex flex-col">
-          <span className="text-red-600 dark:text-red-400">Error loading statistics: {error}</span>
-          <span className="text-sm text-red-500 dark:text-red-400">Check browser console for details</span>
-        </div>
-      </div>
+      <ErrorNotice variant="banner" message={error.message} details={error.details} />
     );
   }
 
   // Function to handle navigation
+  /** @param {string} path */
   const handleNavigation = (path) => {
     window.location.href = path;
   };
@@ -610,12 +629,14 @@ const StatsOverview = () => {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap justify-between items-center gap-3">
-        <h1 className="text-2xl font-bold text-gray-800 dark:text-white mt-2 ml-2">Nemesis Dashboard</h1>
-        <div className="flex items-center gap-2 mt-2 sm:ml-auto">
-          <label htmlFor="active-project" className="text-sm font-medium text-gray-700 dark:text-gray-300">Project</label>
-          <ActiveProjectSelect
-            className="min-w-[12rem] px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 mt-2 ml-2">
+          <h1 className="text-2xl font-bold text-gray-800 dark:text-white">Nemesis Dashboard</h1>
+          <div className="flex items-center gap-2">
+            <label htmlFor="active-project" className="text-sm font-medium text-gray-700 dark:text-gray-300">Active Project:</label>
+            <ActiveProjectSelect
+              className="min-w-[12rem] px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
         </div>
         <div className="text-sm text-gray-500 dark:text-gray-400 flex items-center space-x-1">
           <Clock className="w-4 h-4" />
@@ -679,7 +700,7 @@ const StatsOverview = () => {
                     <XAxis dataKey="date" tick={{ fontSize: 10 }} stroke="#6B7280" />
                     <YAxis tick={{ fontSize: 10 }} stroke="#6B7280" />
                     <RechartsTooltip
-                      formatter={(value) => [`${value} files`, 'Count']}
+                      formatter={(value) => [`${String(value)} files`, 'Count']}
                       labelFormatter={(label) => `Date: ${label}`}
                     />
                     <Line type="monotone" dataKey="count" stroke="#3B82F6" strokeWidth={2} dot={{ r: 3 }} />
@@ -806,7 +827,7 @@ const StatsOverview = () => {
           </div>
 
           {/* Queued Files Breakdown */}
-          <div className="mt-4">
+          {canReadQueues && <div className="mt-4">
             <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2">Enrichment Queues</h3>
             <div className="space-y-1">
               {isQueueLoading ? (
@@ -839,7 +860,7 @@ const StatsOverview = () => {
                 </div>
               )}
             </div>
-          </div>
+          </div>}
 
           {!isEnrichmentLoading && processingTimeData && (
             <div className="h-48 mt-4">
@@ -861,7 +882,7 @@ const StatsOverview = () => {
         <DashboardSection title="Running Enrichment Workflows">
           {/* Remove the nested container div and put content directly in section */}
           <div className="space-y-1">
-            {enrichmentStats?.active_details?.slice(0, 10).map((detail) => (
+            {activeDetails.slice(0, 10).map((detail) => (
               <div key={detail.id} className="p-2 bg-white dark:bg-gray-700 rounded shadow-sm flex justify-between items-center">
                 <div>
                   <div className="text-sm font-medium text-gray-800 dark:text-gray-200">
@@ -876,14 +897,14 @@ const StatsOverview = () => {
             ))}
 
             {/* Show count of additional workflows if there are more than 10 */}
-            {enrichmentStats?.active_details?.length > 10 && (
+            {activeDetails.length > 10 && (
               <div className="text-center py-2 text-gray-500 dark:text-gray-400 text-sm">
-                +{enrichmentStats.active_details.length - 10} more running workflows
+                +{activeDetails.length - 10} more running workflows
               </div>
             )}
 
             {/* Show a message when there are no current workflows activities */}
-            {(!enrichmentStats?.active_details || enrichmentStats.active_details.length === 0) && (
+            {activeDetails.length === 0 && (
               <div className="text-center py-10 text-gray-500 dark:text-gray-400">
                 No current enrichment workflows running
               </div>
@@ -895,7 +916,7 @@ const StatsOverview = () => {
       {/* Failed Workflows Section */}
       <DashboardSection title="Failed Workflows">
         <div className="space-y-3">
-          {failedWorkflows?.workflows?.slice(0, 5).map((workflow) => (
+          {failedWorkflowList.slice(0, 5).map((workflow) => (
             <div key={workflow.id} className="p-3 bg-white dark:bg-gray-700 rounded shadow-sm flex justify-between items-center">
               <div className="flex-1">
                 <div className="text-sm font-medium text-gray-800 dark:text-gray-200 flex items-center">
@@ -914,21 +935,21 @@ const StatsOverview = () => {
                   {workflow.runtime_seconds ? workflow.runtime_seconds.toFixed(2) : '0.00'}s
                 </div>
                 <div className="text-xs text-gray-500 dark:text-gray-400">
-                  {new Date(workflow.timestamp).toLocaleTimeString()}
+                  {workflow.timestamp ? new Date(workflow.timestamp).toLocaleTimeString() : ''}
                 </div>
               </div>
             </div>
           ))}
 
           {/* Show count of additional failures if there are more than 5 */}
-          {failedWorkflows?.workflows?.length > 5 && (
+          {failedWorkflowList.length > 5 && (
             <div className="text-center py-2 text-gray-500 dark:text-gray-400 text-sm">
-              +{failedWorkflows.workflows.length - 5} more failed workflows
+              +{failedWorkflowList.length - 5} more failed workflows
             </div>
           )}
 
           {/* Show a message when there are no failed workflows */}
-          {(!failedWorkflows?.workflows || failedWorkflows.workflows.length === 0) && (
+          {failedWorkflowList.length === 0 && (
             <div className="text-center py-10 text-gray-500 dark:text-gray-400">
               No failed workflows
             </div>
@@ -936,49 +957,13 @@ const StatsOverview = () => {
         </div>
       </DashboardSection>
 
-      {enrichmentError && (
-        <div className="p-4 bg-yellow-50 dark:bg-yellow-900/20 rounded-lg flex items-center space-x-2 transition-colors">
-          <AlertTriangle className="w-5 h-5 text-yellow-500 dark:text-yellow-400" />
-          <div className="flex flex-col">
-            <span className="text-yellow-600 dark:text-yellow-400">
-              Warning: Enrichment metrics unavailable: {enrichmentError}
-            </span>
-          </div>
-        </div>
-      )}
+      {enrichmentError && <ErrorNotice variant="warning" message={enrichmentError.message} details={enrichmentError.details} />}
 
-      {failedWorkflowsError && (
-        <div className="p-4 bg-yellow-50 dark:bg-yellow-900/20 rounded-lg flex items-center space-x-2 transition-colors mt-4">
-          <AlertTriangle className="w-5 h-5 text-yellow-500 dark:text-yellow-400" />
-          <div className="flex flex-col">
-            <span className="text-yellow-600 dark:text-yellow-400">
-              Warning: Failed workflows information unavailable: {failedWorkflowsError}
-            </span>
-          </div>
-        </div>
-      )}
+      {failedWorkflowsError && <ErrorNotice variant="warning" className="mt-4" message={failedWorkflowsError.message} details={failedWorkflowsError.details} />}
 
-      {timeSeriesError && (
-        <div className="p-4 bg-yellow-50 dark:bg-yellow-900/20 rounded-lg flex items-center space-x-2 transition-colors mt-4">
-          <AlertTriangle className="w-5 h-5 text-yellow-500 dark:text-yellow-400" />
-          <div className="flex flex-col">
-            <span className="text-yellow-600 dark:text-yellow-400">
-              Warning: Time series data unavailable: {timeSeriesError}
-            </span>
-          </div>
-        </div>
-      )}
+      {timeSeriesError && <ErrorNotice variant="warning" className="mt-4" message={timeSeriesError.message} details={timeSeriesError.details} />}
 
-      {queueError && (
-        <div className="p-4 bg-yellow-50 dark:bg-yellow-900/20 rounded-lg flex items-center space-x-2 transition-colors mt-4">
-          <AlertTriangle className="w-5 h-5 text-yellow-500 dark:text-yellow-400" />
-          <div className="flex flex-col">
-            <span className="text-yellow-600 dark:text-yellow-400">
-              Warning: Queue metrics unavailable: {queueError}
-            </span>
-          </div>
-        </div>
-      )}
+      {canReadQueues && queueError && <ErrorNotice variant="warning" className="mt-4" message={queueError.message} details={queueError.details} />}
     </div>
   );
 };

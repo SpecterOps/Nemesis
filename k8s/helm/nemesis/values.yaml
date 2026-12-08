@@ -32,9 +32,11 @@ credentials:
     user: nemesis
     password: ""
   rabbitmq:
-    # The RabbitMQ UI (/rabbitmq/, after the infrastructure login) logs in with this account
+    # Also the login of the RabbitMQ UI (/rabbitmq/), after the operations sign-in
     user: nemesis
     password: ""
+    # Encrypts the token the RabbitMQ UI keeps in the browser after its login (generated when empty)
+    uiTokenKey: ""
   # The object store's keys. The bundled SeaweedFS: the secret key is generated when empty. An external store
   # (storage.backend "s3"): both must be the store's own credentials.
   s3:
@@ -56,6 +58,8 @@ credentials:
   oidcClientSecret: ""
   # Token the apps send to their Dapr sidecars (stored in the nemesis-dapr-api-token Secret)
   daprApiToken: ""
+  # Token web-api's sidecar presents to web-api (stored in the nemesis-dapr-app-token Secret; generated when empty)
+  daprAppApiToken: ""
   hasura:
     # Leave empty to generate a random secret on install (kept across upgrades); read it back with
     #   kubectl get secret nemesis-secrets -n <namespace> -o jsonpath='{.data.HASURA_ADMIN_SECRET}' | base64 -d
@@ -68,20 +72,12 @@ credentials:
     # Encrypts provider credentials LiteLLM stores in its database. Leave empty to generate one on install;
     # never change it after models are added in the LiteLLM UI.
     saltKey: ""
-  # The infrastructure login (the operations tools: Grafana, Jupyter, the Hasura console, ...; signing in to Nemesis
-  # itself uses credentials.admin): comma-separated user:hash entries in htpasswd format. There is no default: left empty,
-  # an upgrade keeps the login already installed, and a first install fails unless k8s/scripts/deploy.sh
-  # generated one (it does, and stores the password in the nemesis-login secret). Use apr1 (MD5) hashes, not
-  # bcrypt: Traefik checks the hash on every request, and bcrypt costs ~50 ms of CPU each. To make one:
-  #   printf 'n:%s' "$(openssl passwd -apr1 'your-password')"
-  basicAuthUsers: ""
   # Passwords of the egress proxy's users, one per client role (stored in the nemesis-egress-proxy Secret). Leave
   # empty to generate random ones on install (kept across upgrades).
   egressProxy:
     llmPassword: ""
     alertingPassword: ""
     titusPassword: ""
-    jupyterPassword: ""
     symbolsPassword: ""
     ssoPassword: ""
     connectorsPassword: ""
@@ -95,6 +91,9 @@ auth:
   localLogin: "true"
   # Hours a sign-in lasts. There is no renewal: the user signs in again afterwards
   sessionTtlHours: "8"
+  # Development only: let the identity provider and connectors use plain http:// URLs (anyone on the network path
+  # can then read their secrets and users' tokens, and sign in as anyone). Keep "false"
+  allowHttpAuth: "false"
   # Single sign-on with an OpenID Connect identity provider. Register <nemesis.url>api/auth/oidc/callback as the
   # redirect URI there, and allow the provider's host in egressProxy.allow.sso. Users are matched by the provider's
   # issuer and subject (never by name or email); the first sign-in creates the user.
@@ -141,7 +140,7 @@ monitoring:
   prometheus:
     image:
       repository: prom/prometheus
-      tag: "v3.16.0"
+      tag: "v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06"
     port: 9090
     storage:
       size: 10Gi
@@ -157,15 +156,16 @@ monitoring:
   grafana:
     image:
       repository: grafana/grafana
-      tag: "13.3.2"
+      tag: "13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101"
     port: 3000
     storage:
       size: 5Gi
       storageClass: ""
     env:
       anonymousEnabled: "true"
-      # Viewer, not Editor: Explore (ad-hoc Loki/Postgres queries over all pod logs) stays off
-      anonymousOrgRole: "Viewer"
+      # Editor, for Explore (metrics, logs, traces). Only users with system:Operate get past the proxy, and they see
+      # every project anyway. Grafana has no database data source.
+      anonymousOrgRole: "Editor"
     resources:
       requests:
         cpu: 100m
@@ -177,7 +177,7 @@ monitoring:
   loki:
     image:
       repository: grafana/loki
-      tag: "3.7.11"
+      tag: "3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e"
     port: 3100
     storage:
       size: 10Gi
@@ -190,11 +190,12 @@ monitoring:
         cpu: "1"
         memory: 1Gi
 
-  # Ships container logs to Loki (replaces Promtail); reads the node's pod log files, no Kubernetes API access
+  # On every node: ships container logs to Loki (replaces Promtail) from the node's pod log files, and serves the
+  # node's host metrics (node-exporter's collectors) to Prometheus. No Kubernetes API access.
   alloy:
     image:
       repository: grafana/alloy
-      tag: "v1.22.0"
+      tag: "v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189"
     resources:
       requests:
         cpu: 50m
@@ -203,11 +204,13 @@ monitoring:
         cpu: 200m
         memory: 256Mi
 
-  jaeger:
+  # Traces (searched from Grafana's Explore; no UI or route of its own)
+  tempo:
     image:
-      repository: jaegertracing/jaeger
-      tag: "2.23.0"
-    port: 16686
+      repository: grafana/tempo
+      tag: "3.1.1@sha256:64e2fbd56d9c2b3412a4b430a58ea59e91a670b1e75f920a0c702213ad145044"
+    port: 3200
+    retention: 72h
     storage:
       size: 10Gi
       storageClass: ""
@@ -222,7 +225,7 @@ monitoring:
   otelCollector:
     image:
       repository: otel/opentelemetry-collector
-      tag: "0.166.0"
+      tag: "0.166.0@sha256:5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334"
     resources:
       requests:
         cpu: 100m
@@ -231,23 +234,10 @@ monitoring:
         cpu: 500m
         memory: 512Mi
 
-  nodeExporter:
-    image:
-      repository: prom/node-exporter
-      tag: "v1.13.1"
-    port: 9100
-    resources:
-      requests:
-        cpu: 50m
-        memory: 64Mi
-      limits:
-        cpu: 200m
-        memory: 256Mi
-
   postgresExporter:
     image:
       repository: prometheuscommunity/postgres-exporter
-      tag: "v0.21.1"
+      tag: "v0.21.1@sha256:3b8e05a84282cd1199ad2fb6c66f362738bf4c68c1547d8f4226a34a7dd6d8d7"
     port: 9187
     resources:
       requests:
@@ -296,7 +286,7 @@ llm:
   litellm:
     image:
       repository: ghcr.io/berriai/litellm
-      tag: "v1.111.0"
+      tag: "v1.111.0@sha256:ce00096d012719d58c52cecfa373f7c6256dd1b0ff08f6fa607e10e9628f1f46"
     port: 4000
     env:
       storeModelInDb: "True"
@@ -315,7 +305,7 @@ llm:
   phoenix:
     image:
       repository: arizephoenix/phoenix
-      tag: "22.1.0"
+      tag: "22.1.0@sha256:431274c2e151c0341a3bb44e2c7381a9c2115f744bd57fd9b2ecee0c58299eab"
     port: 6006
     storage:
       size: 5Gi
@@ -331,33 +321,12 @@ llm:
         memory: 1Gi
 
 # ============================================
-# Jupyter Stack
-# ============================================
-jupyter:
-  enabled: false
-  image:
-    registry: ""
-    repository: jupyter
-    tag: latest
-  replicas: 1
-  port: 8888
-  env:
-    jupyterPassword: ""
-  resources:
-    requests:
-      cpu: 100m
-      memory: 256Mi
-    limits:
-      cpu: "1"
-      memory: 2Gi
-
-# ============================================
 # PostgreSQL
 # ============================================
 postgres:
   image:
     repository: postgres
-    tag: "18.7"
+    tag: "18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
   # User/password sourced from credentials.postgres above — these are for non-secret config only
   database: enrichment
   port: "5432"
@@ -412,7 +381,7 @@ pgbouncer:
 rabbitmq:
   image:
     repository: rabbitmq
-    tag: "4.4.1-management"
+    tag: "4.4.1-management-alpine@sha256:74a59d9520d8b80f11871ba942e8a63645050b6500b5b74c22475c91ac4ad089"
   # User/password sourced from credentials.rabbitmq above
   hostname: rabbitmq-node
   storage:
@@ -450,7 +419,7 @@ storage:
 seaweedfs:
   image:
     repository: chrislusf/seaweedfs
-    tag: "4.55"
+    tag: "4.55@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9"
   storage:
     size: 50Gi
     storageClass: ""
@@ -468,9 +437,8 @@ seaweedfs:
 hasura:
   image:
     repository: hasura/graphql-engine
-    tag: "v2.51.9.cli-migrations-v2"
+    tag: "v2.51.9.cli-migrations-v2@sha256:1fadc2b508c945fd739e571ab3a5afbf82d00f8c41f0c4186f10186b9e95c274"
   logLevel: warn
-  enableConsole: true
   resources:
     requests:
       cpu: 100m
@@ -489,12 +457,19 @@ ingress:
     enabled: true
     # TLS cert/key are stored in nemesis-tls-secret
     secretName: nemesis-tls-secret
+  # Per-client request rate limit on every route (Traefik's rateLimit: requests per second on average, and the burst
+  # above it), as compose's (infra/traefik/config/auth.yml): far above what the UI or the CLI needs, so sign-ins and
+  # tokens can't be guessed at full speed. Traefik counts per client address: its Service needs
+  # externalTrafficPolicy: Local to see it (docs/kubernetes.md), or every client counts as the node.
+  rateLimit:
+    average: 100
+    burst: 200
 
 # ============================================
 # Dapr
 # ============================================
 dapr:
-  sidecarImage: "daprio/daprd:1.19.2"
+  sidecarImage: "daprio/daprd:1.19.3@sha256:fdc1337c9e237cb5ff5a4fe394221b79d7456cee96de6440b35d7845f636a997"
   logLevel: warn
   # Pubsub delivery retries (templates/dapr/resiliency.yaml): a failing subscriber is retried with exponential backoff
   # up to maxRetries, capped at maxInterval apart, then the message is dead-lettered (queues named dlq-*), never
@@ -581,6 +556,12 @@ fileEnrichment:
     registry: ""
     repository: file-enrichment
     tag: latest
+  # PII detection's spaCy model, copied in by an initContainer when env.enablePiiDetection is "true"
+  piiModel:
+    image:
+      registry: ""
+      repository: pii-model
+      tag: latest
   replicas: 1
   port: 8001
   dapr:
@@ -616,6 +597,13 @@ documentConversion:
     registry: ""
     repository: document-conversion
     tag: latest
+  # Tesseract's data for the OCR languages other than English, copied in by an initContainer when env.tikaUseOcr is
+  # true and env.tikaOcrLanguages names another language
+  ocrLanguages:
+    image:
+      registry: ""
+      repository: ocr-languages
+      tag: latest
   replicas: 1
   port: 8000
   dapr:
@@ -769,7 +757,7 @@ housekeeping:
 gotenberg:
   image:
     repository: gotenberg/gotenberg
-    tag: "9.10.3"
+    tag: "9.10.3@sha256:a7726e0f52a4344656031393f0f61fdf35cd28aaf697c7ac3aea9519d72d726e"
   replicas: 1
   port: 3000
   metricsPort: 9464
@@ -793,7 +781,7 @@ gotenberg:
 # Egress proxy (docs/network.md)
 # ============================================
 # The only way out to the internet for Nemesis pods: an authenticated HTTP forward proxy (VEY vey-proxy; CONNECT for
-# HTTPS, no TLS interception). LiteLLM, alerting (Apprise), Jupyter and Titus secret validation use it, each as its
+# HTTPS, no TLS interception). LiteLLM, alerting (Apprise), Titus secret validation, symbol downloads, single sign-on and connectors use it, each as its
 # own user that may only reach the destinations allowed below; destinations that resolve to private, loopback,
 # link-local or CGNAT addresses (cluster services, cloud metadata, the LAN) are always refused. Every request is
 # logged to stdout. With networkPolicies.egress.restrict, the proxy is the only pod allowed to reach the internet.
@@ -802,7 +790,7 @@ egressProxy:
   image:
     repository: ghcr.io/vey-oss/vey-proxy
     # The Debian image: the Alpine build of this release dies with SIGILL on x86-64 CPUs without AVX2
-    tag: "1.15.2-debian"
+    tag: "1.15.2-debian@sha256:ac54e2679acf87741bb5080b39e855bc8552549af52048724962f189148132e0"
   port: 3128
   # Destination ports every role may reach
   allowedPorts: [443, 80]
@@ -822,8 +810,6 @@ egressProxy:
     # Titus secret validation calls many services' APIs; the titus user exists only with
     # titusScanner.env.enableValidation "true"
     titus: ""
-    # pip in Jupyter
-    jupyter: "pypi.org,files.pythonhosted.org"
     # Symbol stores the decompiler service queries for PDBs (decompilerService.env.symbolStores and the Settings
     # page): their hosts and the hosts they redirect downloads to ("~^regex$" entries match host names). Default:
     # Microsoft's public store (seeded and enabled by default) and the Azure blob shards it redirects downloads to:
@@ -871,7 +857,7 @@ internalDns:
   enabled: true
   image:
     repository: coredns/coredns
-    tag: "1.13.1"
+    tag: "1.13.1@sha256:9b9128672209474da07c91439bf15ed704ae05ad918dd6454e5b6ae14e35fee6"
   replicas: 2
   # Fixed ClusterIP of its Service, which the pods' dnsConfig names: a free address inside the cluster's service
   # CIDR. Empty: the address the installed Service already has, else the kube-dns Service's address with the last
@@ -1043,8 +1029,8 @@ networkPolicies:
     restrict: true
     # CIDRs every restricted pod may also reach (e.g. NodeLocal DNSCache 169.254.20.10/32)
     extraCidrs: []
-    # With egressProxy.enabled, the pods that used to reach the internet directly (alerting, Jupyter, LiteLLM,
-    # Phoenix, agents) are restricted the same way: this namespace (the egress proxy included), DNS and, for Dapr
+    # With egressProxy.enabled, the pods that used to reach the internet directly (alerting, LiteLLM, Phoenix,
+    # agents) are restricted the same way: this namespace (the egress proxy included), DNS and, for Dapr
     # apps, the Dapr control plane. Only the egress proxy reaches the internet (egressProxy.blockedCidrs excluded).
     # Extra NetworkPolicyEgressRule entries per pod, e.g. a direct route for one pod:
     #   alerting: [{to: [{ipBlock: {cidr: 203.0.113.10/32}}], ports: [{port: 587}]}]
@@ -1056,7 +1042,6 @@ networkPolicies:
       decompilerService: []
       gotenberg: []
       alerting: []
-      jupyter: []
       litellm: []
       phoenix: []
       agents: []

@@ -15,16 +15,10 @@ The workflow runs on:
 
 ### What It Does
 
-1. **Base Images Build Job**:
-   - Builds the Python base images (dev and prod) and the InspectAssembly image
-   - Pushes them to the GitHub Container Registry
-   - Passes the image tags to the next job
-
-2. **Service Images Build Job**:
-   - Uses a matrix strategy to build all service images in parallel
-   - Builds both development and production targets for each service
-   - References the base images built in the first job
-   - Pushes all images to the GitHub Container Registry
+- Builds every service image from `docker-bake.hcl`, one job per service and architecture (amd64 and arm64 runners)
+- The python services build against the python base images (`infra/docker/python_base`) of the same commit, as bake
+  targets: no base image is published or pulled
+- Pushes zstd-compressed layers to the GitHub Container Registry, then a multi-arch manifest per tag
 
 ### Image Tags
 
@@ -32,8 +26,6 @@ Each image is tagged with:
 - The short SHA of the commit
 - The branch name
 - `latest` (only for the default branch)
-
-Development images are additionally tagged with `-dev` suffix.
 
 ### How to Use the Published Images
 
@@ -45,8 +37,6 @@ To use these images in your docker compose file, update your service definitions
 services:
   web-api:
     image: ghcr.io/your-org/nemesis/web-api:latest
-    # For development images
-    # image: ghcr.io/your-org/nemesis/web-api:latest-dev
 ```
 
 #### In a Production Environment
@@ -73,7 +63,7 @@ No additional secrets are needed as the workflow uses the built-in `GITHUB_TOKEN
 To customize the workflow:
 - Change the registry by modifying the `REGISTRY` env variable
 - Update the image naming prefix in the `IMAGE_PREFIX` env variable
-- Add or remove services in the matrix configuration
+- Add or remove services in `docker-bake.hcl` and the matrix configuration
 
 
 ## Documentation Build and Publish Workflow

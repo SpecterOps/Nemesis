@@ -10,22 +10,24 @@ import {
 const POLL_INTERVAL_MS = 60_000;
 
 const StorageWarningBanner = () => {
-  const [model, setModel] = useState(null);
+  const [model, setModel] = useState(/** @type {import('./storageWarning').StorageWarningModel | null} */ (null));
   const [dismissed, setDismissed] = useState(isStorageWarningDismissed);
   const [snoozedUntil, setSnoozedUntil] = useState(getStorageWarningSnoozeUntil);
 
+  /** @param {boolean} permanent */
   const dismiss = (permanent) => {
     saveStorageWarningDismissal(permanent);
     setDismissed(true);
   };
 
+  /** @param {number} durationMs */
   const snooze = (durationMs) => {
     setModel(null);
     setSnoozedUntil(snoozeStorageWarning(durationMs));
   };
 
   useEffect(() => {
-    if (!snoozedUntil) return;
+    if (!snoozedUntil) return undefined;
     const timeoutId = window.setTimeout(() => {
       setModel(null);
       setSnoozedUntil(0);
@@ -34,6 +36,7 @@ const StorageWarningBanner = () => {
   }, [snoozedUntil]);
 
   useEffect(() => {
+    /** @param {StorageEvent} event */
     const syncPreferences = (event) => {
       if (event.key !== null && !event.key?.startsWith('nemesis.storageWarning.')) return;
       const nextDismissed = isStorageWarningDismissed();
@@ -47,9 +50,11 @@ const StorageWarningBanner = () => {
   }, [dismissed, snoozedUntil]);
 
   useEffect(() => {
-    if (dismissed || snoozedUntil > Date.now()) return;
+    if (dismissed || snoozedUntil > Date.now()) return undefined;
     let mounted = true;
+    /** @type {number | undefined} */
     let timeoutId;
+    /** @type {AbortController | undefined} */
     let activeController;
 
     const poll = async () => {
@@ -68,11 +73,11 @@ const StorageWarningBanner = () => {
           setModel({ kind: 'unavailable' });
         }
       } finally {
-        if (mounted) timeoutId = window.setTimeout(poll, POLL_INTERVAL_MS);
+        if (mounted) timeoutId = window.setTimeout(() => void poll(), POLL_INTERVAL_MS);
       }
     };
 
-    poll();
+    void poll();
     return () => {
       mounted = false;
       window.clearTimeout(timeoutId);
@@ -86,6 +91,13 @@ const StorageWarningBanner = () => {
   return <StorageWarningNotice model={model} onDismiss={dismiss} onSnooze={snooze} />;
 };
 
+/**
+ * @param {{
+ *   model: Exclude<import('./storageWarning').StorageWarningModel, { kind: 'hidden' }>,
+ *   onDismiss: (permanent: boolean) => void,
+ *   onSnooze: (durationMs: number) => void,
+ * }} props
+ */
 export const StorageWarningNotice = ({ model, onDismiss, onSnooze }) => {
   return (
     <aside

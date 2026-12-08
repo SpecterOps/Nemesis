@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import {
   QUEUED_STALE_MS,
   RUNNING_STALE_MS,
@@ -17,6 +17,15 @@ import {
   usableDecompilers,
 } from './decompilation.js';
 
+/** @typedef {import('./decompilation.js').DecompilationMeta} DecompilationMeta */
+/** @typedef {import('./decompilation.js').DecompileProgress} DecompileProgress */
+/** @typedef {import('./decompilation.js').SymbolsInfo} SymbolsInfo */
+
+/**
+ * @param {string} id
+ * @param {string} decompiler
+ * @param {DecompilationMeta} [meta]
+ */
 const run = (id, decompiler, meta = {}) => ({
   type: 'decompilation',
   transform_object_id: id,
@@ -32,7 +41,7 @@ test('binaryFormat follows libmagic descriptions', () => {
     ['ASCII text', null],
     [null, null],
   ];
-  for (const [magic, format] of cases) assert.equal(binaryFormat(magic), format, magic);
+  for (const [magic, format] of cases) assert.equal(binaryFormat(magic), format, String(magic));
 });
 
 test('runStatus is none before the first run', () => {
@@ -56,9 +65,19 @@ test("runStatus ignores a run's other transforms", () => {
 });
 
 const NOW = Date.parse('2026-12-01T10:00:00Z');
+/** @param {number} ms */
 const ago = (ms) => new Date(NOW - ms).toISOString();
+/**
+ * @param {string} decompiler
+ * @param {DecompilationMeta} [meta]
+ */
 const queued = (decompiler, meta = {}) =>
   run(`p-${decompiler}`, decompiler, { status: 'queued', requested_at: ago(1000), updated_at: ago(1000), ...meta });
+/**
+ * @param {string} decompiler
+ * @param {DecompileProgress | null} progress
+ * @param {DecompilationMeta} [meta]
+ */
 const running = (decompiler, progress, meta = {}) =>
   queued(decompiler, { status: 'running', updated_at: ago(2000), progress, ...meta });
 
@@ -114,6 +133,7 @@ test('a run in progress that stopped being refreshed is stale', () => {
 });
 
 test('describeProgress and progressFraction', () => {
+  /** @param {DecompileProgress | null} progress */
   const at = (progress) => ({ state: 'running', progress });
   assert.equal(describeProgress({ state: 'queued' }), 'Queued');
   assert.equal(describeProgress({ state: 'completed' }), null);
@@ -138,6 +158,7 @@ test('describeProgress and progressFraction', () => {
 });
 
 test('describeSymbols', () => {
+  /** @type {Array<[SymbolsInfo | null, string | null]>} */
   const cases = [
     [null, null],
     [{ requested: false }, 'without symbols'],
@@ -204,6 +225,7 @@ test('runStatus carries the options of the run shown', () => {
 });
 
 test('the Rust pass shows as writing Rust', () => {
+  /** @param {DecompileProgress} progress */
   const rust = (progress) => ({ state: 'running', progress, options: { language: 'rust' } });
   assert.equal(describeProgress(rust({ phase: 'rendering' })), 'Writing Rust');
   assert.equal(

@@ -1,6 +1,6 @@
 [project]
 name = "common"
-version = "0.1.0"
+version = "2.2.3"
 description = ""
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
@@ -32,7 +32,6 @@ dependencies = [
     "pydantic-core>=2.41.5",
     "pydantic-settings>=2.16.3,<3",
     "pyjwt[crypto]>=2.10",
-    "pytest>=9.2.0",
     "structlog>=25.1.0,<26.0.0",
     "urllib3>=2.8.0",
 ]
@@ -76,3 +75,7 @@ extra-paths = ["../nemesis_dpapi"]
 
 [tool.ty.src]
 include = ["common"]
+
+[tool.ty.terminal]
+# Warnings fail the check too: the pre-push hook and tools/lint.sh block on them
+error-on-warning = true

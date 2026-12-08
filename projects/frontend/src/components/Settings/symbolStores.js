@@ -32,7 +32,11 @@ export const DELETE_STORE = `
   }
 `;
 
-// The store's URL without a trailing slash, or an error message
+/**
+ * The store's URL without a trailing slash, or an error message
+ * @param {string} url
+ * @returns {{ url: string, error?: undefined } | { error: string, url?: undefined }}
+ */
 export function checkUrl(url) {
   let parsed;
   try {
@@ -76,8 +80,12 @@ export function validateStore(store, existingNames = []) {
   return errors;
 }
 
-// The insert object for a new store (the secret only when one is given)
+/**
+ * The insert object for a new store (the secret only when one is given)
+ * @param {{ name: string, url: string, enabled?: boolean, priority: string | number, auth_type?: string, secret?: string }} store
+ */
 export function insertObject(store) {
+  /** @type {{ name: string, url: string | undefined, enabled: boolean, priority: number, auth_type: string, auth_secret?: string }} */
   const object = {
     name: store.name.trim(),
     url: checkUrl(store.url).url,
@@ -89,7 +97,10 @@ export function insertObject(store) {
   return object;
 }
 
-// The host a store is reached at (to add to EGRESS_PROXY_SYMBOLS_ALLOW)
+/**
+ * The host a store is reached at (to add to EGRESS_PROXY_SYMBOLS_ALLOW)
+ * @param {string} url
+ */
 export function storeHost(url) {
   try {
     return new URL(url).hostname;
@@ -98,6 +109,10 @@ export function storeHost(url) {
   }
 }
 
+/**
+ * @param {string} query
+ * @param {Record<string, unknown>} [variables]
+ */
 export async function hasura(query, variables = {}) {
   const response = await apiFetch('/hasura/v1/graphql', {
     method: 'POST',

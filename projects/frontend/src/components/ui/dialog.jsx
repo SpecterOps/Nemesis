@@ -1,5 +1,6 @@
 // src/components/ui/dialog.jsx
 
+/** @param {{ open: boolean, onOpenChange: (open: boolean) => void, children?: import('react').ReactNode }} props */
 const Dialog = ({ open, onOpenChange, children }) => {
   if (!open) return null;
 

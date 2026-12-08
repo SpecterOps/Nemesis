@@ -10,9 +10,14 @@ import { clearSession, getToken } from './session.js';
 /** Paths that answer 401 for a wrong password or code, not for an expired session. */
 const SIGN_IN_PATHS = ['/api/auth/login', '/api/auth/sso/token', '/api/auth/config'];
 
-/** The path of a request to this origin, or null for another origin (which never gets the token). */
+/**
+ * The path of a request to this origin, or null for another origin (which never gets the token).
+ * @param {RequestInfo | URL} input
+ * @param {string | undefined} [origin]
+ * @returns {string | null}
+ */
 export function sameOriginPath(input, origin = globalThis.location?.origin) {
-  const url = typeof input === 'string' ? input : input?.url ?? String(input);
+  const url = typeof input === 'string' ? input : 'url' in input ? input.url : String(input);
   if (url.startsWith('/') && !url.startsWith('//')) return url.split(/[?#]/)[0];
   if (!origin) return null;
   try {
@@ -23,7 +28,14 @@ export function sameOriginPath(input, origin = globalThis.location?.origin) {
   }
 }
 
-/** The headers of a request with the session token and the active project added (same-origin requests only). */
+/**
+ * The headers of a request with the session token and the active project added (same-origin requests only).
+ * @param {RequestInfo | URL} input
+ * @param {HeadersInit | undefined} headers
+ * @param {string | null} token
+ * @param {string | undefined} origin
+ * @param {string} [project]
+ */
 export function withAuthorization(input, headers, token, origin, project = '') {
   const inherited = typeof input === 'object' && input !== null && 'headers' in input ? input.headers : undefined;
   const result = new Headers(headers ?? inherited ?? undefined);
@@ -57,22 +69,51 @@ export async function apiFetch(input, init = {}) {
   return response;
 }
 
-/** The detail of a web-api error response (FastAPI's `detail`), or a fallback naming the status. */
-export async function errorDetail(response) {
+/**
+ * A web-api error response: its `detail` (FastAPI's; what went wrong, for people) or a fallback naming the status,
+ * and its `details` when it has them (the underlying error, which the page shows on request).
+ * @param {Response} response
+ * @returns {Promise<{ message: string, details?: string }>}
+ */
+export async function readError(response) {
+  const fallback = `Request failed (${response.status})`;
   try {
     const body = await response.clone().json();
-    if (typeof body?.detail === 'string') return body.detail;
+    const details = typeof body?.details === 'string' && body.details ? body.details : undefined;
+    if (typeof body?.detail === 'string') return { message: body.detail, details };
     if (Array.isArray(body?.detail) && body.detail.length) {
-      return body.detail.map((d) => `${(d.loc ?? []).slice(1).join('.')}: ${d.msg}`).join('; ');
+      const message = body.detail
+        .map((/** @type {{ loc?: unknown[], msg?: string }} */ d) => `${(d.loc ?? []).slice(1).join('.')}: ${d.msg}`)
+        .join('; ');
+      return { message, details };
     }
   } catch {
     // Not JSON
   }
-  return `Request failed (${response.status})`;
+  return { message: fallback };
 }
 
 /**
- * Call the REST API with a JSON body and get the JSON answer; throws an Error with the server's explanation.
+ * The message of a web-api error response (see readError).
+ * @param {Response} response
+ */
+export async function errorDetail(response) {
+  return (await readError(response)).message;
+}
+
+/**
+ * The Error for a non-OK web-api response: its explanation as the message, the HTTP status as `status` and the
+ * underlying error as `details`, so reportFailure (utils/failure.js) shows each where it belongs.
+ * @param {Response} response
+ */
+export async function httpError(response) {
+  const { message, details } = await readError(response);
+  return Object.assign(new Error(message), { status: response.status, details });
+}
+
+/**
+ * Call the REST API with a JSON body and get the JSON answer; throws an Error with the server's explanation, the
+ * HTTP status as its `status`, and the underlying error as its `details` when the server gave one.
  * @param {string} path e.g. '/api/users'
  * @param {{ method?: string, body?: unknown, signal?: AbortSignal }} [options]
  */
@@ -83,7 +124,7 @@ export async function apiJson(path, { method = 'GET', body, signal } = {}) {
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!response.ok) throw new Error(await errorDetail(response));
+  if (!response.ok) throw await httpError(response);
   return response.status === 204 ? null : response.json();
 }
 
@@ -95,11 +136,14 @@ export async function apiJson(path, { method = 'GET', body, signal } = {}) {
  */
 export async function fetchObjectUrl(url, { signal } = {}) {
   const response = await apiFetch(url, { signal });
-  if (!response.ok) throw new Error(await errorDetail(response));
+  if (!response.ok) throw await httpError(response);
   return URL.createObjectURL(await response.blob());
 }
 
-/** The file name a response suggests (Content-Disposition), or null. */
+/**
+ * The file name a response suggests (Content-Disposition), or null.
+ * @param {Response} response
+ */
 export function suggestedFilename(response) {
   const header = response.headers.get('Content-Disposition') || '';
   const encoded = /filename\*=(?:UTF-8'')?([^;]+)/i.exec(header);
@@ -121,7 +165,7 @@ export function suggestedFilename(response) {
  */
 export async function downloadFile(url, filename) {
   const response = await apiFetch(url);
-  if (!response.ok) throw new Error(await errorDetail(response));
+  if (!response.ok) throw await httpError(response);
   const objectUrl = URL.createObjectURL(await response.blob());
   const link = document.createElement('a');
   link.href = objectUrl;
@@ -146,7 +190,7 @@ export async function openTextInNewTab(url) {
   const tab = window.open('', '_blank');
   try {
     const response = await apiFetch(url);
-    if (!response.ok) throw new Error(await errorDetail(response));
+    if (!response.ok) throw await httpError(response);
     const objectUrl = URL.createObjectURL(new Blob([await response.blob()], { type: 'text/plain;charset=utf-8' }));
     if (tab) tab.location.href = objectUrl;
     else window.location.assign(objectUrl);

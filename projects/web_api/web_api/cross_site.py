@@ -1,13 +1,18 @@
 """Reject browser requests that another site triggered (CSRF / cross-site navigation).
 
-Nemesis sits behind Traefik basic auth, and browsers attach those cached credentials to requests a
-different site makes them send (a form POST to /api/files, a link to /api/reports/system/pdf).
-Browsers label every request with where it came from (`Sec-Fetch-Site`, and `Origin` on most
-non-GET requests); requests from the Nemesis UI itself are `same-origin`, typed URLs and bookmarks
-are `none`. API clients (the CLI, C2 connectors, Jupyter, Dapr and health checks) send neither
-header, so they are unaffected.
+The API authenticates with a bearer token a browser never adds by itself, so this is defense in depth: should a
+credential the browser sends on its own ever reach the API, a request another site makes it send (a form POST to
+/api/files, a link to /api/reports/system/pdf) is still refused. Browsers label every request with where it came
+from (`Sec-Fetch-Site`, and `Origin` on most non-GET requests); requests from the Nemesis UI itself are
+`same-origin`, typed URLs and bookmarks are `none`. API clients (the CLI, C2 connectors, scripts, Dapr and health
+checks) send neither header, so they are unaffected.
+
+The one exception is the sign-in callbacks: an identity provider or a connector's authorization server on another
+site sends the browser back there by a plain navigation. Those handlers check their own state cookie, PKCE and
+nonce, so a link another site makes the browser follow can't finish anybody's sign-in.
 """
 
+import re
 from urllib.parse import urlsplit
 
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -15,6 +20,9 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 # Sec-Fetch-Site values that mean "a page on another site (or sibling subdomain) caused this"
 _FOREIGN_SITES = {"cross-site", "same-site"}
 _BODY = b'{"detail":"Cross-site requests to the Nemesis API are not allowed"}'
+# Where another site's sign-in page sends the browser back (paths after /api). Keep in step with the exceptions in
+# infra/traefik/config/cross-site.yml and k8s/helm/nemesis/templates/ingress/ingressroute.yaml.
+_CALLBACKS = re.compile(r"^/(auth/oidc/callback|connectors/oauth/callback/[a-z0-9][a-z0-9_-]*)$")
 
 
 def _header(scope: Scope, name: bytes) -> str | None:
@@ -22,6 +30,18 @@ def _header(scope: Scope, name: bytes) -> str | None:
         if key == name:
             return value.decode("latin-1")
     return None
+
+
+def is_sign_in_callback(scope: Scope) -> bool:
+    """A browser coming back to a sign-in callback: a GET that loads a page (not a script, frame or fetch)."""
+    if scope["type"] != "http" or scope.get("method") not in ("GET", "HEAD"):
+        return False
+    if _header(scope, b"sec-fetch-mode") != "navigate" or _header(scope, b"sec-fetch-dest") != "document":
+        return False
+    path, root = scope.get("path", ""), scope.get("root_path", "")
+    if root and path.startswith(root + "/"):
+        path = path[len(root) :]
+    return _CALLBACKS.match(path) is not None
 
 
 def is_cross_site_request(scope: Scope) -> bool:
@@ -52,7 +72,7 @@ class CrossSiteRequestBlocker:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] not in ("http", "websocket") or not is_cross_site_request(scope):
+        if scope["type"] not in ("http", "websocket") or not is_cross_site_request(scope) or is_sign_in_callback(scope):
             await self.app(scope, receive, send)
             return
 

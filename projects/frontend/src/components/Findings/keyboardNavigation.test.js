@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import { ignoreFindingsKey, trapDialogTab } from './keyboardNavigation.js';
 
-/** Element whose closest() matches the listed selectors. @returns {any} */
+/**
+ * Element whose closest() matches the listed selectors.
+ * @param {string} tagName
+ * @param {string[]} [matches]
+ * @returns {any}
+ */
 const el = (tagName, matches = []) => ({
   tagName, isContentEditable: false,
-  closest: (sel) => (sel.split(',').some(s => matches.includes(s.trim())) ? {} : null),
+  closest: (/** @type {string} */ sel) => (sel.split(',').some((s) => matches.includes(s.trim())) ? {} : null),
 });
 const body = el('BODY');
 /** Typed any: a stand-in carrying only what the helpers read. @param {object} e @returns {any} */
@@ -49,16 +54,19 @@ test('typing, composition and handled keys are ignored', () => {
 });
 
 // Dialog stand-in with focusable children
-/** @returns {any} */
+/**
+ * @param {number} n
+ * @returns {any}
+ */
 const makeDialog = (n) => {
-  const doc = { activeElement: null };
+  const doc = { activeElement: /** @type {unknown} */ (null) };
   const items = Array.from({ length: n }, (_, i) => ({
     id: i, closest: () => null, focus() { doc.activeElement = this; },
   }));
   const dialog = {
     ownerDocument: doc,
     querySelectorAll: () => items,
-    contains: (x) => items.includes(x) || x === dialog,
+    contains: (/** @type {unknown} */ x) => items.includes(/** @type {typeof items[number]} */ (x)) || x === dialog,
     focus() { doc.activeElement = dialog; },
   };
   return { doc, items, dialog };

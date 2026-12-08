@@ -1,6 +1,6 @@
-// Unit tests for the Chromium/DPAPI column summaries, with Hasura stubbed. Run with: node --test
+// Unit tests for the Chromium/DPAPI column summaries, with Hasura stubbed. Run with: npm test
 import assert from 'node:assert/strict';
-import { afterEach, test } from 'node:test';
+import { afterEach, test } from 'vitest';
 import { summarizeHasuraColumn } from './useHasuraTable.js';
 
 const g = /** @type {any} */ (globalThis);
@@ -15,10 +15,16 @@ const COLS = [
 ];
 const NO_QUERY = { sorting: [], globalFilter: '', columnFilters: [] };
 
-/** Answers each request with handler(body) and records the bodies. */
+/** @typedef {{query: string, variables: Record<string, unknown>}} GraphqlBody */
+
+/**
+ * Answers each request with handler(body) and records the bodies.
+ * @param {(body: GraphqlBody, n: number) => unknown} handler n counts requests from 1
+ */
 const stubHasura = (handler) => {
+  /** @type {GraphqlBody[]} */
   const calls = [];
-  g.fetch = async (url, opts) => {
+  g.fetch = async (/** @type {string} */ _url, /** @type {{body: string}} */ opts) => {
     const body = JSON.parse(opts.body);
     calls.push(body);
     return { ok: true, json: async () => ({ data: handler(body, calls.length) }) };
@@ -75,6 +81,7 @@ test('integers get min/max/average; many distinct values fall back to the loaded
   assert.equal(s.distinct, 300);
   assert.deepEqual(s.top, [{ value: '5', count: 2 }, { value: '7', count: 1 }]);
   assert.equal(s.topBase, 3);
+  assert.ok(s.topScope);
   assert.match(s.topScope, /on this page only \(3 rows/);
 });
 

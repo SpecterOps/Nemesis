@@ -4,6 +4,7 @@ import asyncio
 import os
 import re
 import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import document_conversion.global_vars as global_vars
@@ -206,6 +207,8 @@ def can_extract_plaintext(mime_type: str) -> bool:
 
 TIKA_CLASSPATH = load_settings(TikaSettings).tika_classpath
 _LANGUAGE_PLACEHOLDER = '"language": "eng"'
+# Tesseract's data for the OCR languages other than English (infra/docker/ocr_languages)
+OCR_LANGUAGES_DIR = Path("/ocr-languages")
 _OCR_LANGUAGES = re.compile(r"^[A-Za-z0-9_/]+(\+[A-Za-z0-9_/]+)*$")
 
 
@@ -246,17 +249,37 @@ def render_tika_config(config_json: str, ocr_languages: str) -> str:
     return config_json.replace(_LANGUAGE_PLACEHOLDER, f'"language": "{ocr_languages}"')
 
 
+def use_ocr_languages(config_json: str, ocr_languages: str) -> None:
+    """OCR in languages other than English (built in) reads them from the ocr-languages volume: Tesseract's
+    TESSDATA_PREFIX, set before the JVM starts, since Tika's Tesseract processes get the JVM's environment."""
+    if '"tesseract-ocr-parser"' not in config_json:
+        return
+    others = [language for language in ocr_languages.split("+") if language != "eng"]
+    if not others:
+        return
+    missing = [language for language in others if not (OCR_LANGUAGES_DIR / f"{language}.traineddata").is_file()]
+    if missing:
+        raise RuntimeError(
+            f"OCR languages {', '.join(missing)} aren't in {OCR_LANGUAGES_DIR}: start Nemesis with OCR on and "
+            "TIKA_OCR_LANGUAGES naming them (the start scripts then run the ocr-languages service, which copies "
+            "them there)"
+        )
+    if jpype.isJVMStarted():
+        logger.warning("The JVM started before the OCR languages were set; Tesseract may not find them")
+    os.environ["TESSDATA_PREFIX"] = str(OCR_LANGUAGES_DIR)
+
+
 def init_tika():
     """Initialize Tika from its JSON config (TIKA_CONFIG), with the OCR languages substituted."""
     global tika_instance
-    init_jvm()
-
     config_path = load_settings(TikaSettings).tika_config
     ocr_languages = ocr_languages_from_env()
     logger.info("Configuring Tika", config=config_path, ocr_languages=ocr_languages)
 
     with open(config_path) as f:
         config_json = render_tika_config(f.read(), ocr_languages)
+    use_ocr_languages(config_json, ocr_languages)
+    init_jvm()
 
     with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as temp_config:
         temp_config.write(config_json)

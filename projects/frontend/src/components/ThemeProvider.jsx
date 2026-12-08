@@ -1,8 +1,11 @@
 // src/components/ThemeProvider.jsx
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
-const ThemeContext = createContext(null);
+/** @typedef {{ isDark: boolean, toggleTheme: () => void }} ThemeContextValue */
 
+const ThemeContext = createContext(/** @type {ThemeContextValue | null} */ (null));
+
+/** @returns {ThemeContextValue} */
 export const useTheme = () => {
   const context = useContext(ThemeContext);
   if (!context) {
@@ -11,6 +14,7 @@ export const useTheme = () => {
   return context;
 };
 
+/** @param {{ children: import('react').ReactNode }} props */
 export const ThemeProvider = ({ children }) => {
   const [isDark, setIsDark] = useState(() => {
     // Check local storage on initial load
@@ -33,12 +37,14 @@ export const ThemeProvider = ({ children }) => {
     }
   }, [isDark]);
 
-  const toggleTheme = () => {
+  const toggleTheme = useCallback(() => {
     setIsDark(prev => !prev);
-  };
+  }, []);
+
+  const value = useMemo(() => ({ isDark, toggleTheme }), [isDark, toggleTheme]);
 
   return (
-    <ThemeContext.Provider value={{ isDark, toggleTheme }}>
+    <ThemeContext.Provider value={value}>
       {children}
     </ThemeContext.Provider>
   );

@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from nemesis_cli.ctl import deploy, envfile, health, registry, sizing, tlscert
+from nemesis_cli.ctl import daprpki, deploy, devwatch, envfile, health, registry, sizing, tlscert
 from nemesis_cli.ctl.config import PROFILES
 from nemesis_cli.version import cli_version
 
@@ -24,15 +24,12 @@ EGRESS_PROXY_PASSWORDS = (
     "EGRESS_PROXY_LLM_PASSWORD",
     "EGRESS_PROXY_ALERTING_PASSWORD",
     "EGRESS_PROXY_TITUS_PASSWORD",
-    "EGRESS_PROXY_JUPYTER_PASSWORD",
     "EGRESS_PROXY_SYMBOLS_PASSWORD",
     "EGRESS_PROXY_SSO_PASSWORD",
     "EGRESS_PROXY_CONNECTORS_PASSWORD",
     "EGRESS_PROXY_STORAGE_PASSWORD",
 )
 
-# Derived at start from NEMESIS_PASSWORD; also required by compose.yaml
-NEMESIS_LOGIN = "NEMESIS_LOGIN_HTPASSWD"
 URL_CREDENTIALS = ("POSTGRES_USER", "POSTGRES_PASSWORD", "RABBITMQ_USER", "RABBITMQ_PASSWORD", *EGRESS_PROXY_PASSWORDS)
 DEFAULT_WAIT_TIMEOUT = 600  # seconds
 WAIT_POLL_INTERVAL = 2.0
@@ -52,16 +49,20 @@ class Deployment:
     wait_timeout: int = DEFAULT_WAIT_TIMEOUT
     # start only: file-enrichment replicas to run (None: sized to the CPUs; prod only)
     enrichment_replicas: int | None = None
-    # Compose override with the extra replicas (set by the Controller), and whether `up` removes replicas that a
-    # previous start created but this one doesn't
+    # Compose override with the extra replicas (set by the Controller)
     replicas_file: Path | None = None
-    remove_orphans: bool = False
     # The compose variables nemesis.toml sets (see config.settings_environment), and its [secrets]
     settings_env: dict[str, str] = field(default_factory=dict)
     secrets: dict[str, str] = field(default_factory=dict)
     # The bundled SeaweedFS (its compose profile): start runs it only for STORAGE_BACKEND=seaweedfs; stop, clean and
     # the other commands always include it, so its containers and volume go whichever backend was used
     seaweedfs: bool = True
+    # PII detection's model service (its compose profile): start runs it only for ENABLE_PII_DETECTION=true; stop,
+    # clean and the other commands always include it
+    pii_model: bool = True
+    # The OCR languages service (its compose profile): start runs it only when OCR is on and TIKA_OCR_LANGUAGES names a
+    # language other than English; stop, clean and the other commands always include it
+    ocr_languages: bool = True
 
     @property
     def builds(self) -> bool:
@@ -101,12 +102,15 @@ def compose_base_args(d: Deployment, *, for_build: bool) -> tuple[dict[str, str]
     if "monitoring" in d.profiles:
         env["NEMESIS_MONITORING"] = "enabled"
         argv += ["--profile", "monitoring"]
-    if "jupyter" in d.profiles:
-        argv += ["--profile", "jupyter"]
     if "llm" in d.profiles:
+        env["NEMESIS_LLM"] = "enabled"
         argv += ["--profile", "llm"]
     if d.seaweedfs:
         argv += ["--profile", "seaweedfs"]
+    if d.pii_model:
+        argv += ["--profile", "pii"]
+    if d.ocr_languages:
+        argv += ["--profile", "ocr"]
     if d.environment == "prod":
         argv += ["-f", "compose.yaml"]
         # The production build file is only needed for a build+start
@@ -120,15 +124,16 @@ def compose_base_args(d: Deployment, *, for_build: bool) -> tuple[dict[str, str]
 def compose_command(action: str, d: Deployment) -> tuple[dict[str, str], list[str]]:
     """The main docker compose command for ACTION (start/stop/clean)."""
     env, argv = compose_base_args(d, for_build=action == "start" and d.environment == "prod" and d.build)
+    # --remove-orphans: containers of services these compose files don't define go too, such as file-enrichment
+    # replicas an earlier start ran (with more replicas, or whose override file is gone)
     if action == "start":
         argv += ["up", "--build", "-d"] if d.builds else ["up", "-d"]
-        if d.remove_orphans:
-            argv += ["--remove-orphans"]
+        argv += ["--remove-orphans"]
     elif action == "stop":
-        argv += ["down"]
+        argv += ["down", "--remove-orphans"]
     elif action == "clean":
         # --volumes removes the named volumes defined in the compose file
-        argv += ["down", "--volumes"]
+        argv += ["down", "--volumes", "--remove-orphans"]
     else:
         raise ValueError(f"unknown action {action!r}")
     return env, argv
@@ -154,6 +159,7 @@ class Controller:
         capturer: Capturer = subprocess_capturer,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
+        spawner: devwatch.Spawner | None = None,
     ):
         self.project_dir = project_dir
         self.env_file = project_dir / ".env"
@@ -164,6 +170,7 @@ class Controller:
         self.capturer = capturer
         self.clock = clock
         self.sleep = sleep
+        self.spawner = spawner or devwatch.subprocess_spawner
         # nemesis.toml's settings: passed to compose, but left out of the commands shown (`nemesis config show`)
         self.settings_names: set[str] = set()
         # A deployment made by `nemesis init`: prod from prebuilt images only (there is no source to build)
@@ -241,12 +248,20 @@ class Controller:
             if name not in self.environ and not envfile.env_file_value(self.env_file, name):
                 self.environ[name] = ""
 
+    def check_nemesis_url(self) -> None:
+        """Compose appends paths to NEMESIS_URL (GF_SERVER_ROOT_URL is ${NEMESIS_URL}grafana), so it must end in "/".
+        nemesis.toml's access.url gets one added; a NEMESIS_URL set in the environment wins over it and is checked."""
+        url = self.environ.get("NEMESIS_URL")
+        if url is not None and not url.endswith("/"):
+            raise CtlError(f"NEMESIS_URL must end in '/', got {url!r} (e.g. https://nemesis.example.com:7443/).")
+
     @property
     def compose_file(self) -> Path:
         return self.project_dir / "compose.yaml"
 
     def prepare_storage(self, d: Deployment) -> Deployment:
-        """The object store: compose's storage settings, and whether the bundled SeaweedFS runs (start only)."""
+        """The object store: compose's storage settings, and whether the bundled SeaweedFS runs (start only); also
+        whether PII detection's model and the OCR languages services run."""
         try:
             backend, env = envfile.storage_environment(self.env_file, self.environ)
         except envfile.EnvFileError as e:
@@ -254,7 +269,22 @@ class Controller:
         self.environ.update(env)
         # Derived from nemesis.toml's settings (an empty storage allowlist: the endpoint's host), so they replace them
         settings = {name: env.get(name, value) for name, value in d.settings_env.items()}
-        return replace(d, seaweedfs=backend == "seaweedfs", settings_env=settings)
+        pii_detection = self.environ.get("ENABLE_PII_DETECTION") or envfile.env_file_value(
+            self.env_file, "ENABLE_PII_DETECTION"
+        )
+        use_ocr = self.environ.get("TIKA_USE_OCR")
+        if use_ocr is None:
+            use_ocr = envfile.env_file_value(self.env_file, "TIKA_USE_OCR")
+        ocr_languages = self.environ.get("TIKA_OCR_LANGUAGES") or envfile.env_file_value(
+            self.env_file, "TIKA_OCR_LANGUAGES"
+        )
+        return replace(
+            d,
+            seaweedfs=backend == "seaweedfs",
+            pii_model=(pii_detection or "").lower() == "true",
+            ocr_languages=bool(use_ocr) and bool(set((ocr_languages or "").replace("+", " ").split()) - {"eng"}),
+            settings_env=settings,
+        )
 
     def prepare_start_secrets(self) -> None:
         """Replace .env's <N_CHAR_RANDOM_STRING> placeholders with random secrets, check that every required setting
@@ -265,7 +295,7 @@ class Controller:
                 self.echo("(dry run: secrets in .env are not generated)")
             else:
                 envfile.fill_random_placeholders(self.env_file)
-            # Every setting compose (or the login) needs must be in .env: there are no hidden defaults
+            # Every setting compose needs must be in .env: there are no hidden defaults
             envfile.check_required_settings(self.env_file, self.compose_file, self.environ)
         except envfile.EnvFileError as e:
             raise CtlError(str(e)) from e
@@ -274,7 +304,6 @@ class Controller:
         envfile.warn_if_env_file_shared(self.env_file)
         try:
             self.environ.update(envfile.url_encoded_credentials(self.env_file, URL_CREDENTIALS, self.environ))
-            self.environ[NEMESIS_LOGIN] = envfile.nemesis_login_htpasswd(self.env_file, self.environ)
         except envfile.EnvFileError as e:
             raise CtlError(str(e)) from e
         # A self-signed certificate per deployment (none ships with Nemesis); your own server.crt/server.key is kept
@@ -284,6 +313,13 @@ class Controller:
         except tlscert.CertError as e:
             raise CtlError(str(e)) from e
         self.environ["NEMESIS_TLS_CERT_SHA256"] = tlscert.certificate_fingerprint(certs)
+        # The Dapr sidecars' CA and per-app tokens (Sentry signs each sidecar's mTLS certificate for its own app ID)
+        try:
+            pki = self.project_dir / "infra" / "dapr" / "pki"
+            daprpki.ensure_dapr_pki(pki, self.echo)
+        except daprpki.PkiError as e:
+            raise CtlError(str(e)) from e
+        self.environ["DAPR_TRUST_ANCHORS"] = daprpki.trust_anchors(pki)
 
     def prepare_down_secrets(self, d: Deployment) -> None:
         """stop/clean/status never generate or write secrets, but compose still interpolates the file, so supply
@@ -324,16 +360,16 @@ class Controller:
         self.echo(f"File enrichment: {replicas} {noun} ({reason})")
 
         path = self._replicas_file()
-        previous = path.is_file()  # replicas from the last start, which `up` must remove if they're no longer wanted
         if self.dry_run:
             if replicas > 1:
                 self.echo(f"(dry run: {path} is not written)")
         elif replicas > 1:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(sizing.render_override(self.project_dir, replicas, build=d.builds))
-        elif previous:
-            path.unlink()
-        return replace(d, replicas_file=path if replicas > 1 else None, remove_orphans=previous)
+        else:
+            # `up --remove-orphans` removes the replicas the last start ran
+            path.unlink(missing_ok=True)
+        return replace(d, replicas_file=path if replicas > 1 else None)
 
     def with_existing_replicas(self, d: Deployment) -> Deployment:
         """Include the replicas the last start created, so stop/clean/status/logs cover them too."""
@@ -352,6 +388,7 @@ class Controller:
         d = self.for_deployment_dir(d, starting=True)
         self.ensure_env_file()
         self.apply_settings(d)
+        self.check_nemesis_url()
         self.prepare_start_secrets()
         d = self.prepare_storage(d)
         self.echo(f"--- Preparing to Start Services for '{d.environment}' environment ---")
@@ -359,13 +396,13 @@ class Controller:
         if not self.from_bundle:  # the prebuilt images carry their own version information
             self.write_version_info()
         if d.builds:
-            # Base images must be built for both dev and prod before starting
-            self.echo("Ensuring base images are built...")
-            self._check(["docker", "compose", "-f", "compose.base.yaml", "build"])
+            # The python base images (compose.base.yaml) build as part of this: the build files include them
             self.echo("Building and starting services...")
         else:
             self.echo("Starting services...")
         self._execute("start", d)
+        if d.environment == "dev":
+            self.start_dev_watch(d)
         if d.wait:
             self.wait_until_ready(d)
             self._done("\nAll services are up and healthy.")
@@ -395,8 +432,22 @@ class Controller:
 
     def _execute(self, action: str, d: Deployment) -> None:
         env, argv = compose_command(action, d)
+        # Every start, stop and clean ends the watcher an earlier dev start left
+        if not self.dry_run:
+            devwatch.stop(self.project_dir, self.environ)
         self.echo("\nRunning command:")
         self._check(argv, env)
+
+    def start_dev_watch(self, d: Deployment) -> None:
+        """`docker compose watch` in the background: compose.override.yaml's develop.watch rules rebuild a service when
+        its dependencies or Dockerfile change."""
+        env, base = compose_base_args(d, for_build=False)
+        argv = [*base, "watch", "--no-up"]
+        if self.dry_run:
+            print(format_command(env, argv) + " &", file=sys.stderr, flush=True)
+            return
+        log = devwatch.start(argv, {**self.environ, **env}, self.project_dir, self.spawner)
+        self.echo(f"Watching for dependency changes in the background (log: {log}); stop or clean ends it.")
 
     def wait_until_ready(self, d: Deployment) -> None:
         """Poll `docker compose ps` until every container is ready; raise CtlError on a failure or timeout."""

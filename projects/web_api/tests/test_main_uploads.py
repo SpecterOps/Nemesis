@@ -10,6 +10,7 @@ from uuid import UUID
 import pytest
 import web_api.main as main
 from fastapi import HTTPException
+from minio.error import S3Error
 
 OBJECT_ID = uuid.uuid4()
 
@@ -98,6 +99,23 @@ class TestUploadFile:
     def test_metadata_at_limit_accepted(self, client, upload_storage, submit_mock):
         response = _post_file(client, _metadata(project="p" * 255, agent_id="a" * 255, path="/d/" + "f" * 255))
         assert response.status_code == 200
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            S3Error(None, "XMinioStorageFull", "Storage backend has reached its minimum free drive threshold", "/b/k",
+                    "req", "host"),
+            ConnectionRefusedError("connection refused"),
+        ],
+        ids=["store-full", "store-down"],
+    )  # fmt: skip
+    def test_storage_failure_is_a_clear_503(self, client, upload_storage, submit_mock, error):
+        upload_storage.upload_uploadfile.side_effect = error
+        response = _post_file(client, _metadata())
+        assert response.status_code == 503
+        assert response.json()["detail"] == "File storage is unavailable or full; check the storage service"
+        submit_mock.assert_not_called()
+        upload_storage.delete_object.assert_not_called()
 
     def test_publish_failure_deletes_uploaded_object(self, client, upload_storage, submit_mock):
         submit_mock.side_effect = RuntimeError("pubsub down")
@@ -449,3 +467,21 @@ class TestUploadSource:
         response = _post_file(client, _metadata(source=source))
         assert response.status_code == 400
         upload_storage.upload_uploadfile.assert_not_called()
+
+
+@pytest.mark.parametrize("path", ["/files", "/containers"])
+def test_an_upload_is_refused_before_its_body_is_read(test_client, monkeypatch, path):
+    """Unauthenticated (or not allowed to upload): nothing is parsed or spooled to disk."""
+    from auth_helpers import make_principal, signed_in_as
+    from common.auth.permissions import Permission
+    from starlette.formparsers import MultiPartParser
+
+    parsed = []
+    monkeypatch.setattr(MultiPartParser, "parse", lambda self: parsed.append(self))
+    files = {"file": ("big.bin", b"x" * 1024)}
+    with signed_in_as(None):
+        assert test_client.post(path, files=files).status_code == 401
+    with signed_in_as(make_principal(Permission.FILES_READ)):
+        response = test_client.post(path, files=files)
+    assert response.status_code == 403 and "files:Upload" in response.json()["detail"]
+    assert parsed == []

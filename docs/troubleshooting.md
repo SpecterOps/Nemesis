@@ -2,7 +2,7 @@
 
 Nemesis has a number of services to help with assist with troubleshooting.
 
-**Note** that Grafana + Jaeger tracing are only available if you use the `--monitoring` flag when launching Nemesis!
+**Note** that Grafana (metrics, logs and traces) is only available if you use the `--monitoring` flag when launching Nemesis!
 
 ## Analyze Message Queues
 
@@ -11,11 +11,11 @@ Nemesis uses message queue in its enrichment workflows. To quickly get an overvi
 ![Nemesis Enrichment Queues](images/nemesis-dashboard-queues.png)
 
 
-  view the You can view the state of all the queues by navigating to the **Help** menu reachable in the bottom left of the Nemesis interface and clicking the `/rabbitmq/` route link will take you to the RabbitMQ interface. After the Nemesis login, log in to the RabbitMQ UI with the RabbitMQ credentials (`RABBITMQ_USER` / `RABBITMQ_PASSWORD` in `.env`). This interface can be used to track message counts, delivery rates, etc. Clicking on "Queues and Streams" will allow you to view the state of the queues, including how many items are waiting to be processed (in the "Ready" column) and the rate at which Nemesis processing the queues:
+  view the You can view the state of all the queues by navigating to the **Help** menu reachable in the bottom left of the Nemesis interface and clicking the `/rabbitmq/` route link will take you to the RabbitMQ interface. After the Nemesis login, log in to the RabbitMQ UI with the RabbitMQ credentials (`RABBITMQ_USER` / `RABBITMQ_PASSWORD`: `nemesis config show --secrets` prints them). This interface can be used to track message counts, delivery rates, etc. Clicking on "Queues and Streams" will allow you to view the state of the queues, including how many items are waiting to be processed (in the "Ready" column) and the rate at which Nemesis processing the queues:
 
 ![RabbitMQ Dashboard](images/rabbitmq.png)
 
-If the queues are backed up, you have three options : 
+If the queues are backed up, you have three options :
 
 1. Do nothing and just wait until Nemesis completes processing the queues. You can get a rough idea how long it will take to process by looking the `deliver / get` rates in the RabbitMQ interface's "Queues and Streams" page.
 2. Monitor Nemesis's performance and adjust its settings to your system and workloads (see [Nemesis Performance Tuning](./performance.md)).
@@ -57,19 +57,23 @@ Clicking the dashboards link in Grafana will bring you to a few preconfigured da
 
 
 
-## Jaeger Tracing
+## Tracing
 
-Navigating to the **Help** menu reachable in the bottom left of the Nemesis interface and clicking the `/jaeger/` route link will take you to the Jaeger tracing interface. Reaching Jaeger via this link will filter for the `file-enrichment: /TaskHubSidecarService/StartInstance` trace type by default (the Dapr file_enrichment workflow trace):
+Grafana Tempo collects the traces of Dapr and the services for 72 hours, and Grafana searches them: open **Help > Grafana Dashboard > Traces** (for roles with `system:Operate`, like the other operations tools). The link opens Grafana's Explore on the Tempo data source with a [TraceQL](https://grafana.com/docs/tempo/latest/traceql/) search for the Dapr file_enrichment workflow's traces:
 
-![Jaeger traces](images/jaeger-traces.png)
+```
+{resource.service.name="file-enrichment" && name="/TaskHubSidecarService/StartInstance"}
+```
 
-Clicking a trace will give you more information on the trace:
+![Traces in Grafana](images/grafana-traces.png)
 
-![Jaeger trace details](images/jaeger-trace-details.png)
+Clicking a trace shows its spans across the services:
 
-This can help track down locations for slowdown or other failures- for example by filtering across services for `error=true`:
+![Trace details in Grafana](images/grafana-trace-details.png)
 
-![Jaeger trace error](images/jaeger-trace-error.png)
+This can help track down locations for slowdown or other failures, for example by searching every service for failed spans with `{status=error}`, or for slow ones with `{duration>5s}`.
+
+`tools/trace_perf_stats.sh` prints the average, minimum and maximum durations of the enrichment and document-conversion workflow steps from the same traces (it needs an API token of a user with `system:Operate` in `NEMESIS_TOKEN`).
 
 ## Lazydocker
 

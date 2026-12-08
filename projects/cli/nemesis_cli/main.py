@@ -4,6 +4,7 @@ import os
 import sys
 
 import click
+import httpx
 from nemesis_cli.cobaltstrike_connector.cobaltstrike_connector import run_cobaltstrike_connector
 from nemesis_cli.config import Config, default_state_dir, load_config
 from nemesis_cli.connector_config import (
@@ -15,11 +16,15 @@ from nemesis_cli.connector_config import (
 from nemesis_cli.ctl import DEPLOY_COMMANDS
 from nemesis_cli.env_hints import env_hints, known_names
 from nemesis_cli.log import setup_logging
+from nemesis_cli.login import LoginError, browser_available, credentials_path, current_login, token_for
+from nemesis_cli.login import login as login_main
+from nemesis_cli.login import logout as logout_main
 from nemesis_cli.monitor import monitor_main
 from nemesis_cli.mythic_connector.mythic_connector import start
+from nemesis_cli.preflight import PreflightError
 from nemesis_cli.stage1_connector.stage1_connector import run_outflank_connector
-from nemesis_cli.submit import submit_main
-from nemesis_cli.tls_trust import CA_FILE_ENVVAR
+from nemesis_cli.submit import normalize_host, submit_main
+from nemesis_cli.tls_trust import CA_FILE_ENVVAR, httpx_verify
 from nemesis_cli.version import DISTRIBUTION_NAME
 
 IGNORE_CERT_ERRORS_ENVVAR = "NEMESIS_IGNORE_CERT_ERRORS"
@@ -38,10 +43,11 @@ ignore_cert_errors_option = click.option(
 token_option = click.option(
     "-t",
     "--token",
-    required=True,
+    default=None,
     envvar="NEMESIS_API_TOKEN",
     show_envvar=True,
-    help="Nemesis API token (nem_...): create one in the web interface under Settings > API tokens",
+    help="Nemesis API token (nem_...): create one in the web interface under Settings > API tokens. Default: the "
+    "sign-in `nemesis login` kept for --host",
 )
 ca_file_option = click.option(
     "--ca-file",
@@ -172,6 +178,9 @@ def connect_outflank(config: str, debug: bool, dry_run: bool, ignore_cert_errors
         logger.info("Starting Outflank connector using the config file: %s", config)
         cfg = apply_ignore_cert_errors(load_config(config, "outflank"), ignore_cert_errors)
         asyncio.run(run_outflank_connector(cfg, logger, dry_run=dry_run))
+    except PreflightError as e:
+        logger.error("%s", e)  # noqa: TRY400  # the message says what to do; no traceback
+        sys.exit(1)
     except Exception as e:
         logger.exception("Outflank connector failed: %s", e)
         sys.exit(1)
@@ -186,6 +195,9 @@ def connect_mythic(config: str, debug: bool, dry_run: bool, ignore_cert_errors: 
         asyncio.run(start(config, debug, dry_run=dry_run, ignore_cert_errors=ignore_cert_errors))
     except KeyboardInterrupt:
         click.echo("Interrupted by user, shutting down...")
+    except PreflightError as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(1)
     except Exception as e:
         click.echo(f"Unexpected error: {e}")
         raise click.Abort() from e
@@ -201,6 +213,9 @@ def connect_cobaltstrike(config: str, debug: bool, dry_run: bool, ignore_cert_er
         logger.info("Starting Cobalt Strike connector using the config file: %s", config)
         cfg = apply_ignore_cert_errors(load_config(config, "cobaltstrike"), ignore_cert_errors)
         asyncio.run(run_cobaltstrike_connector(cfg, logger, dry_run=dry_run))
+    except PreflightError as e:
+        logger.error("%s", e)  # noqa: TRY400  # the message says what to do; no traceback
+        sys.exit(1)
     except Exception as e:
         logger.exception("Cobalt Strike connector failed: %s", e)
         sys.exit(1)
@@ -217,7 +232,7 @@ def get_os_user_and_host_string() -> str:
 
 
 @cli.command()
-@click.argument("paths", type=click.Path(exists=True), nargs=-1, required=True, metavar="PATHS...")
+@click.argument("paths", type=click.Path(exists=True), nargs=-1, required=False, metavar="[PATHS]...")
 @click.option("--debug", is_flag=True, help="Enable debug logging")
 @click.option("-h", "--host", default="0.0.0.0:7443", help="Host and port in format HOST:PORT", show_default=True)
 @click.option("-r", "--recursive", is_flag=True, default=False, help="Recursively process subdirectories")
@@ -237,7 +252,7 @@ def get_os_user_and_host_string() -> str:
     "--file",
     "file_path",
     type=click.Path(exists=True, dir_okay=False, path_type=str),
-    help="Path to single file to submit",
+    help="Path to a single file to submit, instead of PATHS",
     default=None,
 )
 @click.option(
@@ -307,7 +322,8 @@ def submit(
     ignore_cert_errors: bool = False,
     ca_file: str | None = None,
 ):
-    """Submit files to Nemesis for processing"""
+    """Submit files to Nemesis for processing: PATHS (files or directories), or one file with -f"""
+    token = resolve_token(host, token, ignore_cert_errors, ca_file)
     pattern_type: str = "glob"  # only handle glob formats if passed manually, for now
     submit_main(
         debug,
@@ -338,8 +354,8 @@ def submit(
 @click.option("--debug", is_flag=True, help="Enable debug logging")
 @click.option("-h", "--host", default="0.0.0.0:7443", help="Host and port in format HOST:PORT", show_default=True)
 @token_option
-@click.option("--project", required=True, help="Project to submit to: it must exist and the token must reach it")
-@click.option("--source", help="Source name for metadata")
+@click.option("-j", "--project", required=True, help="Project to submit to: it must exist and the token must reach it")
+@click.option("-s", "--source", default=None, help="Source name for metadata (e.g., 'host://HOST1')")
 @click.option(
     "--agent-id", default=("monitor" + get_os_user_and_host_string()), help="Agent ID for metadata", show_default=True
 )
@@ -363,6 +379,7 @@ def monitor(
     ca_file: str | None = None,
 ):
     """Monitor a folder for new files and submit them to Nemesis"""
+    token = resolve_token(host, token, ignore_cert_errors, ca_file)
     monitor_main(
         path,
         debug,
@@ -377,6 +394,67 @@ def monitor(
         verify_ssl=not ignore_cert_errors,
         ca_file=ca_file,
     )
+
+
+def resolve_token(host: str, token: str | None, ignore_cert_errors: bool, ca_file: str | None):
+    """--token / NEMESIS_API_TOKEN, else the sign-in `nemesis login` kept for HOST (renewed as it runs out)."""
+    try:
+        return token_for(normalize_host(host), token, httpx_verify(not ignore_cert_errors, ca_file))
+    except LoginError as e:
+        raise click.ClickException(str(e)) from e
+
+
+@cli.command()
+@click.option("-h", "--host", default="0.0.0.0:7443", help="Host and port in format HOST:PORT", show_default=True)
+@click.option(
+    "--no-browser",
+    is_flag=True,
+    help="Don't open a browser here: show the address to open elsewhere and paste the code it gives (e.g. over SSH)",
+)
+@click.option("--force", is_flag=True, help="Sign in again even when the kept sign-in still works")
+@ignore_cert_errors_option
+@ca_file_option
+def login(host: str, no_browser: bool, force: bool, ignore_cert_errors: bool = False, ca_file: str | None = None):
+    """Sign the CLI in through the browser.
+
+    Opens Nemesis in the browser, where you sign in (password or single sign-on) and allow the CLI. It then gets an
+    access token and a refresh token, kept for --host in the CLI's credentials file and renewed as they run out;
+    submit and monitor use them when no --token is given. Unused for 30 days, the sign-in ends. See it, or end it,
+    under Settings > API tokens, or with `nemesis logout`. Without a display (over SSH) the page shows a code to paste
+    here instead. When the sign-in kept for --host still works, it says so and keeps it (--force signs in again).
+    """
+    host = normalize_host(host)
+    use_browser = not no_browser and browser_available()
+    try:
+        with httpx.Client(verify=httpx_verify(not ignore_cert_errors, ca_file)) as client:
+            current = None if force else current_login(client, host)
+            if current is not None:
+                click.echo(
+                    f"Already signed in to {host} as {current['username']}; tokens are in {credentials_path()}. "
+                    "Use --force to sign in again."
+                )
+                return
+            entry = login_main(
+                client, host, use_browser=use_browser, say=click.echo, ask=lambda text: click.prompt(text)
+            )
+    except LoginError as e:
+        raise click.ClickException(str(e)) from e
+    click.echo(f"Signed in to {host} as {entry['username']}. Tokens saved to {credentials_path()}")
+
+
+@cli.command()
+@click.option("-h", "--host", default="0.0.0.0:7443", help="Host and port in format HOST:PORT", show_default=True)
+@ignore_cert_errors_option
+@ca_file_option
+def logout(host: str, ignore_cert_errors: bool = False, ca_file: str | None = None):
+    """End the CLI's sign-in to --host and forget its tokens."""
+    host = normalize_host(host)
+    try:
+        with httpx.Client(verify=httpx_verify(not ignore_cert_errors, ca_file)) as client:
+            username = logout_main(client, host)
+    except LoginError as e:
+        raise click.ClickException(str(e)) from e
+    click.echo(f"Signed {username} out of {host}." if username else f"Not signed in to {host}.")
 
 
 for _command in DEPLOY_COMMANDS:

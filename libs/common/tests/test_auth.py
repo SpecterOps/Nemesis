@@ -11,6 +11,7 @@ from common.auth.access import file_visible
 from common.auth.deps import (
     ACTIVE_PROJECT_HEADER,
     Authenticator,
+    any_project,
     bind_caller,
     bound_caller,
     caller,
@@ -106,16 +107,38 @@ def test_validate_permissions_rejects_unknown_names():
         validate_permissions(["files:Read", "files:Destroy"])
 
 
-def test_validate_permissions_rejects_unscoped_permission_without_all_projects():
-    with pytest.raises(ValueError, match=r"chatbot:Use.*projects:AccessAll"):
-        validate_permissions(["chatbot:Use"])
-    assert validate_permissions(["chatbot:Use", "projects:AccessAll"]) == {
-        Permission.CHATBOT_USE,
+@pytest.mark.parametrize(
+    "permission", ["chatbot:Use", "system:Operate", "system:Cleanup", "users:Manage", "projects:Manage", "mcp:RunSql"]
+)
+def test_validate_permissions_rejects_unscoped_permission_without_all_projects(permission):
+    with pytest.raises(ValueError, match=rf"{permission}.*projects:AccessAll"):
+        validate_permissions([permission, "files:Read", "findings:Read", "credentials:Read"])
+
+
+def test_mcp_sql_needs_only_all_projects_next_to_it():
+    assert validate_permissions(["mcp:RunSql", "projects:AccessAll"]) == {
+        Permission.MCP_RUN_SQL,
         Permission.PROJECTS_ACCESS_ALL,
     }
-    with pytest.raises(ValueError, match=r"mcp:RunSql.*projects:AccessAll"):
-        validate_permissions(["mcp:RunSql", "files:Read"])
-    assert Permission.MCP_RUN_SQL in validate_permissions(["mcp:RunSql", "projects:AccessAll"])
+
+
+def test_the_chatbot_needs_every_read_permission_its_tools_use():
+    """Its tools read files, findings and decrypted credentials."""
+    with pytest.raises(ValueError, match=r"chatbot:Use requires credentials:Read"):
+        validate_permissions(["chatbot:Use", "projects:AccessAll", "files:Read", "findings:Read"])
+    names = ["chatbot:Use", "projects:AccessAll", "files:Read", "findings:Read", "credentials:Read"]
+    assert validate_permissions(names) == {Permission(n) for n in names}
+
+
+@pytest.mark.parametrize(
+    "permission", ["chatbot:Use", "system:Operate", "system:Cleanup", "users:Manage", "projects:Manage", "mcp:RunSql"]
+)
+def test_a_token_limited_to_some_projects_cant_use_a_permission_that_reaches_every_project(permission):
+    unlimited = Principal(UUID(int=1), "admin", "user", ADMIN, frozenset(Permission), TokenKind.API, "t")
+    limited = Principal(**{**unlimited.__dict__, "token_projects": ("alpha",)})
+    assert unlimited.has(Permission(permission))
+    assert not limited.has(Permission(permission))
+    assert limited.has(Permission.FILES_READ)
 
 
 # --- tokens --------------------------------------------------------------------------------------------------
@@ -178,13 +201,28 @@ def test_resolve_api_token_carries_its_project_limit_and_records_use():
     assert "last_used_at" in used[0]
 
 
+def test_resolve_cli_access_token_needs_its_sign_in_and_records_use():
+    token = new_token(TokenKind.CLI)
+    conn = FakeConn([user_row(credential_id="login-id")])
+
+    principal = resolve_token(conn, token)
+
+    assert principal is not None and principal.credential is TokenKind.CLI
+    assert principal.token_projects is None and principal.credential_id == "login-id"
+    lookup, used = conn.cur.executed
+    assert "JOIN auth.cli_logins l ON l.id = a.login_id" in lookup[0] and "l.revoked_at IS NULL" in lookup[0]
+    assert "UPDATE auth.cli_logins SET last_used_at" in used[0] and used[1] == ("login-id",)
+
+
 def test_resolve_token_returns_none_for_no_row():
     conn = FakeConn([None])
     assert resolve_token(conn, new_token(TokenKind.API)) is None
     assert len(conn.cur.executed) == 1  # no "used" write for a token that isn't valid
 
 
-@pytest.mark.parametrize("token", ["", "garbage", "xyz_abc", new_token(TokenKind.DELEGATED)])
+@pytest.mark.parametrize(
+    "token", ["", "garbage", "xyz_abc", new_token(TokenKind.DELEGATED), new_token(TokenKind.CLI_REFRESH)]
+)
 def test_resolve_token_skips_the_database_for_tokens_it_cannot_be(token):
     conn = FakeConn()
     assert resolve_token(conn, token) is None
@@ -303,6 +341,40 @@ def test_resolve_identity_is_none_for_a_subject_nobody_is_linked_to():
     assert resolve_identity(FakeConn([None]), identity()) is None
 
 
+def test_resolve_identity_leaves_the_role_alone_when_nemesis_assigns_roles():
+    conn = FakeConn([(USER_ID, "alice", "user", "Operator", ["files:Read"])])
+    resolve_identity(conn, identity(role="Admin"))  # role_from_provider is off: the token's role means nothing
+    assert len(conn.cur.executed) == 1 and "UPDATE" not in conn.cur.executed[0][0]
+
+
+def test_resolve_identity_applies_the_role_the_providers_groups_give_before_reading_the_user():
+    role_id = UUID(int=7)
+    conn = FakeConn([(role_id,), None, (USER_ID, "alice", "user", "Manager", ["projects:AccessAll"])])
+
+    principal = resolve_identity(conn, identity(role_from_provider=True, role="Manager"))
+
+    assert principal is not None and principal.role == "Manager"
+    (lookup, lookup_params), (update, update_params), (select, _) = conn.cur.executed
+    assert "FROM auth.roles WHERE name = %s" in lookup and lookup_params == ("Manager",)
+    assert update.lstrip().startswith("UPDATE auth.users SET role_id") and "IS DISTINCT FROM" in update
+    assert "NOT disabled" in update
+    assert update_params == {"role": role_id, "issuer": "https://idp.example.test/realms/dev", "subject": "subject-1"}
+    assert "u.oidc_subject = %s" in select
+
+
+def test_resolve_identity_removes_the_role_when_none_of_the_mapped_groups_is_in_the_token():
+    conn = FakeConn([None, (USER_ID, "alice", "user", None, [])])
+    principal = resolve_identity(conn, identity(role_from_provider=True, role=None))
+    assert principal is not None and principal.role is None and principal.permissions == frozenset()
+    assert conn.cur.executed[0][1]["role"] is None
+
+
+def test_resolve_identity_refuses_when_the_map_names_a_role_that_does_not_exist():
+    conn = FakeConn([None])
+    assert resolve_identity(conn, identity(role_from_provider=True, role="Admn")) is None
+    assert len(conn.cur.executed) == 1  # nothing written, nobody resolved
+
+
 def test_no_token_prefix_claims_to_be_an_external_token():
     assert token_kind("external_abc") is None
     assert resolve_token(FakeConn(), "external_abc") is None
@@ -352,7 +424,7 @@ def test_a_verified_token_for_an_unknown_subject_is_refused():
 
 def test_nemesis_own_tokens_never_reach_the_external_verifier():
     seen = []
-    client, conn = external_app(lambda token: seen.append(token), [None])
+    client, _conn = external_app(lambda token: seen.append(token), [None])
     for kind in (TokenKind.SESSION, TokenKind.API, TokenKind.DELEGATED):
         assert client.get("/me", headers={"Authorization": f"Bearer {new_token(kind)}"}).status_code == 401
     assert seen == []
@@ -438,7 +510,8 @@ def build_app(rows):
     return app, conn
 
 
-BEARER = {"Authorization": f"Bearer {new_token(TokenKind.SESSION)}"}
+# A browser session, which names its active project (see test_a_browser_session_must_name_an_active_project...)
+BEARER = {"Authorization": f"Bearer {new_token(TokenKind.SESSION)}", ACTIVE_PROJECT_HEADER: "alpha"}
 
 
 def test_public_route_needs_no_token_and_makes_no_lookup():
@@ -785,6 +858,7 @@ def test_the_authenticator_reads_the_active_project_header(monkeypatch, header, 
     app = FastAPI(dependencies=[Depends(Authenticator(connection))])
 
     @app.get("/me", dependencies=[Depends(require())])
+    @any_project
     def me(request: Request):
         return {"active": request.state.principal.active_project}
 
@@ -792,3 +866,37 @@ def test_the_authenticator_reads_the_active_project_header(monkeypatch, header, 
     if header is not None:
         headers[ACTIVE_PROJECT_HEADER] = header
     assert TestClient(app).get("/me", headers=headers).json() == {"active": expected}
+
+
+def test_a_browser_session_must_name_an_active_project_where_project_data_is(monkeypatch):
+    """A web interface request without the header is a mistake in it: refused, not answered from all projects.
+    Routes marked any_project (accounts, settings) don't need one, and scripts' tokens never do."""
+    import common.auth.deps as deps
+
+    kind = {"credential": TokenKind.SESSION}
+    monkeypatch.setattr(deps, "resolve_token", lambda conn, token, audience: principal_with(**kind))
+
+    @contextmanager
+    def connection():
+        yield None
+
+    app = FastAPI(dependencies=[Depends(Authenticator(connection))])
+
+    @app.get("/data", dependencies=[Depends(require())])
+    def data():
+        return {}
+
+    @app.get("/settings", dependencies=[Depends(require())])
+    @any_project
+    def settings():
+        return {}
+
+    client = TestClient(app)
+    session = {"Authorization": f"Bearer {new_token(TokenKind.SESSION)}"}
+    refused = client.get("/data", headers=session)
+    assert refused.status_code == 400 and "Choose a project" in refused.json()["detail"]
+    assert client.get("/data", headers={**session, ACTIVE_PROJECT_HEADER: "%20"}).status_code == 400
+    assert client.get("/data", headers={**session, ACTIVE_PROJECT_HEADER: "alpha"}).status_code == 200
+    assert client.get("/settings", headers=session).status_code == 200
+    kind["credential"] = TokenKind.API
+    assert client.get("/data", headers={"Authorization": f"Bearer {new_token(TokenKind.API)}"}).status_code == 200

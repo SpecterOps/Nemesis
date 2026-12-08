@@ -1,6 +1,8 @@
 import { apiFetch } from '@/utils/api';
 import '@/utils/monacoSetup';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import Tooltip from '@/components/shared/Tooltip';
+import { reportFailure } from '@/utils/failure';
 import { useTheme } from '@/components/ThemeProvider';
 import { Card, CardContent } from "@/components/ui/card";
 import { useUser } from '@/contexts/UserContext';
@@ -10,10 +12,15 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 // Times and ownership the file had on its original system (absent when the producer didn't report them)
+/** @typedef {import('./FileViewer.jsx').FileRecord} FileRecord */
+
+/** @param {string | null | undefined} value */
 const formatOriginalTime = (value) => (value ? new Date(value).toLocaleString() : null);
 
-const formatMode = (mode) => (Number.isInteger(mode) ? `0${(mode & 0o7777).toString(8).padStart(3, '0')}` : null);
+/** @param {unknown} mode */
+const formatMode = (mode) => (typeof mode === 'number' && Number.isInteger(mode) ? `0${(mode & 0o7777).toString(8).padStart(3, '0')}` : null);
 
+/** @param {FileRecord | null} fileData */
 const originalSystemRows = (fileData) => {
   const security = fileData?.security_info || {};
   const owner = [security.owner, security.group].filter(Boolean).join(' : ');
@@ -27,11 +34,15 @@ const originalSystemRows = (fileData) => {
   ].filter(([, value]) => value);
 };
 
+/**
+ * @param {{fileData: FileRecord,
+ *   setFileData: import('react').Dispatch<import('react').SetStateAction<FileRecord | null>>}} props
+ */
 const FileDetailsSection = ({ fileData, setFileData }) => {
   const navigate = useNavigate();
   const { isDark } = useTheme();
   const { username } = useUser();
-  const editorRef = useRef(null);
+  const editorRef = useRef(/** @type {import('monaco-editor').editor.IStandaloneCodeEditor | null} */ (null));
   const [feedback, setFeedback] = useState({
     missing_parser: false,
     missing_file_viewer: false,
@@ -41,16 +52,18 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
 
   const [isFirstInteraction, setIsFirstInteraction] = useState(true);
   const [isLoading, setIsLoading] = useState(true);
+  // Saving the tags or the feedback failed: shown above the card's content
+  const [saveError, setSaveError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const [editorValue, setEditorValue] = useState('');
   const placeholderText = "Add any additional comments here...";
 
   // New state for tags
-  const [availableTags, setAvailableTags] = useState([]);
+  const [availableTags, setAvailableTags] = useState(/** @type {string[]} */ ([]));
   const [newTagInput, setNewTagInput] = useState('');
   const [isTagDropdownOpen, setIsTagDropdownOpen] = useState(false);
-  const [fileTags, setFileTags] = useState(() => fileData?.file_tags || []);
-  const newTagInputRef = useRef(null);
-  const tagDropdownRef = useRef(null);
+  const [fileTags, setFileTags] = useState(/** @returns {string[]} */ () => fileData?.file_tags || []);
+  const newTagInputRef = useRef(/** @type {HTMLInputElement | null} */ (null));
+  const tagDropdownRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   const [showMetadata, setShowMetadata] = useState(false);
 
   // Load the tags of a newly viewed file
@@ -76,15 +89,16 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
     };
 
     if (fileData?.object_id) {
-      fetchInitialData();
+      void fetchInitialData();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload only when the viewed file changes; the fetchers read the current fileData
   }, [fileData?.object_id]);
 
   // Click outside to close dropdown
   useEffect(() => {
+    /** @param {MouseEvent} event */
     const handleClickOutside = (event) => {
-      if (tagDropdownRef.current && !tagDropdownRef.current.contains(event.target)) {
+      if (tagDropdownRef.current && !tagDropdownRef.current.contains(/** @type {Node | null} */ (event.target))) {
         setIsTagDropdownOpen(false);
       }
     };
@@ -123,7 +137,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
         body: JSON.stringify(query)
       });
 
-      if (!response.ok) throw new Error('Network error');
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
       const result = await response.json();
       if (result.errors) throw new Error(result.errors[0].message);
@@ -168,18 +182,19 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
         body: JSON.stringify(query)
       });
 
-      if (!response.ok) throw new Error('Network error');
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
       const result = await response.json();
       if (result.errors) throw new Error(result.errors[0].message);
 
-      const tags = result.data.file_tags.map(tag => tag.tag_name);
+      const tags = result.data.file_tags.map((/** @type {{tag_name: string}} */ tag) => tag.tag_name);
       setAvailableTags(tags);
     } catch (err) {
       console.error('Failed to fetch available tags:', err);
     }
   };
 
+  /** @param {string} tagName */
   const handleAddTag = async (tagName) => {
     if (!tagName.trim() || fileTags.includes(tagName)) return;
 
@@ -194,7 +209,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
         await createNewTag(tagName);
         setAvailableTags([...availableTags, tagName]);
       } catch (err) {
-        console.error('Failed to create new tag:', err);
+        setSaveError(reportFailure(err, `Couldn't create the tag "${tagName}"`));
       }
     }
 
@@ -204,12 +219,14 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
     setIsTagDropdownOpen(false);
   };
 
+  /** @param {string} tagToRemove */
   const handleRemoveTag = async (tagToRemove) => {
     const newTags = fileTags.filter(tag => tag !== tagToRemove);
     setFileTags(newTags);
     await updateFileTags(newTags);
   };
 
+  /** @param {string} tagName */
   const createNewTag = async (tagName) => {
     const mutation = {
       query: `
@@ -232,7 +249,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
       body: JSON.stringify(mutation)
     });
 
-    if (!response.ok) throw new Error('Network error');
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
     const result = await response.json();
     if (result.errors) throw new Error(result.errors[0].message);
@@ -240,13 +257,14 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
     return result.data.insert_file_tags_one;
   };
 
+  /** @param {string[]} tags */
   const updateFileTags = async (tags) => {
     // In Hasura, array types often need specific handling
     const mutation = {
       query: `
         mutation UpdateFileTags($object_id: uuid!, $file_tags: [String!]) {
           update_files_enriched_by_pk(
-            pk_columns: {object_id: $object_id}, 
+            pk_columns: {object_id: $object_id},
             _set: {file_tags: $file_tags}
           ) {
             object_id
@@ -261,7 +279,6 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
     };
 
     try {
-      console.log('Updating tags with mutation:', JSON.stringify(mutation));
       const response = await apiFetch('/hasura/v1/graphql', {
         method: 'POST',
         headers: {
@@ -270,29 +287,25 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
         body: JSON.stringify(mutation)
       });
 
-      if (!response.ok) throw new Error('Network error');
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
       const result = await response.json();
-      if (result.errors) {
-        console.error('GraphQL errors:', result.errors);
-        throw new Error(result.errors[0].message);
-      }
+      if (result.errors) throw new Error(result.errors[0].message);
+      setSaveError(null);
 
       // Update parent state
-      setFileData(prevData => ({
+      setFileData(prevData => (prevData ? {
         ...prevData,
         file_tags: tags
-      }));
-
-      console.log('Tags updated successfully:', tags);
-
+      } : prevData));
     } catch (err) {
-      console.error('Failed to update file tags:', err);
+      setSaveError(reportFailure(err, "Couldn't save the file's tags"));
       // Revert to previous tags on error
       setFileTags(fileData.file_tags || []);
     }
   };
 
+  /** @param {import('monaco-editor').editor.IStandaloneCodeEditor} editor */
   const handleEditorDidMount = (editor) => {
     editorRef.current = editor;
 
@@ -326,19 +339,18 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
 
     const mutation = {
       query: `
-        mutation InsertFileFeedback($object_id: uuid!, $missing_parser: Boolean!, $missing_file_viewer: Boolean!, $sensitive_info_not_detected: Boolean!, $comments: String, $automated: Boolean!) {
+        mutation InsertFileFeedback($object_id: uuid!, $missing_parser: Boolean!, $missing_file_viewer: Boolean!, $sensitive_info_not_detected: Boolean!, $comments: String) {
           insert_files_feedback_one(
             object: {
               object_id: $object_id,
               missing_parser: $missing_parser,
               missing_file_viewer: $missing_file_viewer,
               sensitive_info_not_detected: $sensitive_info_not_detected,
-              comments: $comments,
-              automated: $automated
+              comments: $comments
             },
             on_conflict: {
               constraint: files_feedback_pkey,
-              update_columns: [missing_parser, missing_file_viewer, sensitive_info_not_detected, comments, automated]
+              update_columns: [missing_parser, missing_file_viewer, sensitive_info_not_detected, comments]
             }
           ) {
             object_id
@@ -351,8 +363,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
         missing_parser: feedback.missing_parser,
         missing_file_viewer: feedback.missing_file_viewer,
         sensitive_info_not_detected: feedback.sensitive_info_not_detected,
-        comments: commentsToSave,
-        automated: false
+        comments: commentsToSave
       }
     };
 
@@ -365,25 +376,23 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
         body: JSON.stringify(mutation)
       });
 
-      if (!response.ok) throw new Error('Network error');
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
       const result = await response.json();
       if (result.errors) throw new Error(result.errors[0].message);
+      setSaveError(null);
 
       // Update local state
-      setFileData(prevData => ({
+      setFileData(prevData => (prevData ? {
         ...prevData,
         files_feedback: {
           ...feedback,
           username,
           timestamp: new Date().toISOString()
         }
-      }));
-
-      console.log('Feedback recorded successfully');
-
+      } : prevData));
     } catch (err) {
-      console.error('Failed to record feedback:', err);
+      setSaveError(reportFailure(err, "Couldn't save your feedback"));
     }
   };
 
@@ -401,6 +410,9 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
         </div>
       </CardHeader> */}
       <CardContent className="p-0 pb-0">
+        {saveError && (
+          <ErrorNotice variant="banner" className="m-4 mb-0" message={saveError.message} details={saveError.details} onDismiss={() => setSaveError(null)} />
+        )}
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           <div className="p-4">
             <div className="flex justify-between items-center mb-2">
@@ -496,7 +508,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                     <td className="py-0.5 pr-4 text-gray-500 dark:text-gray-400 whitespace-nowrap w-40">Originating File</td>
                     <td className="py-0.5 font-mono text-sm">
                       <button
-                        onClick={() => navigate(`/files/${fileData.originating_object_id}`)}
+                        onClick={() => void navigate(`/files/${fileData.originating_object_id}`)}
                         className="text-blue-600 dark:text-blue-400 hover:underline"
                       >
                         {fileData.originating_object_id}
@@ -509,7 +521,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                     <td className="py-0.5 pr-4 text-gray-500 dark:text-gray-400 whitespace-nowrap w-40">Originating Container</td>
                     <td className="py-0.5 font-mono text-sm">
                       <button
-                        onClick={() => navigate(`/containers?container_id=${fileData.originating_container_id}`)}
+                        onClick={() => void navigate(`/containers?container_id=${fileData.originating_container_id}`)}
                         className="text-blue-600 dark:text-blue-400 hover:underline"
                       >
                         {fileData.originating_container_id}
@@ -548,7 +560,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                           onChange={(e) => setNewTagInput(e.target.value)}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
-                              handleAddTag(newTagInput);
+                              void handleAddTag(newTagInput);
                             }
                           }}
                           placeholder="Type to create or filter tags..."
@@ -559,7 +571,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                         <div className="max-h-48 overflow-y-auto">
                           {newTagInput && !availableTags.includes(newTagInput) && (
                             <button
-                              onClick={() => handleAddTag(newTagInput)}
+                              onClick={() => void handleAddTag(newTagInput)}
                               className="w-full text-left p-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-700 rounded flex items-center text-blue-600 dark:text-blue-400"
                             >
                               <Plus className="w-3 h-3 mr-2" />
@@ -574,7 +586,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                             .map(tag => (
                               <button
                                 key={tag}
-                                onClick={() => handleAddTag(tag)}
+                                onClick={() => void handleAddTag(tag)}
                                 className="w-full text-left p-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-700 rounded text-gray-900 dark:text-white"
                               >
                                 {tag}
@@ -615,7 +627,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                       >
                         <span>{tag}</span>
                         <button
-                          onClick={() => handleRemoveTag(tag)}
+                          onClick={() => void handleRemoveTag(tag)}
                           className={`ml-1 ${colorClass.hover}`}
                         >
                           <X className="w-3 h-3" />
@@ -713,7 +725,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
 
                 <button
                   className="w-full py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors font-medium"
-                  onClick={handleFeedback}
+                  onClick={() => void handleFeedback()}
                 >
                   Submit Feedback
                 </button>

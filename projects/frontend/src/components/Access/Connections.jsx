@@ -1,9 +1,10 @@
 import { useState } from 'react';
 
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { apiJson } from '@/utils/api';
 import { connectorOutcome, isWebUrl } from '@/utils/connectorOutcome';
 
-import { Button, ErrorNote, formatDate, inputClass, successClass, useAction, useRows } from './shared';
+import { Button, formatDate, inputClass, successClass, useAction, useRows } from './shared';
 
 // The outcome of a connection made at another server arrives in the URL fragment: read once, then removed
 const takeOutcome = () => {
@@ -12,6 +13,13 @@ const takeOutcome = () => {
   return outcome;
 };
 
+/**
+ * A connector as GET /api/connectors lists it, with the caller's own connection to it
+ * @typedef {{ id: string, name: string, kind: string, url: string, description?: string | null, enabled: boolean,
+ *   connected?: boolean, connected_at?: string | null }} Connector
+ */
+
+/** @type {Record<string, string>} */
 const kindNote = {
   mcp_oauth: 'You approve access at the server.',
   static_bearer: 'You paste a token of yours for the server.',
@@ -19,14 +27,15 @@ const kindNote = {
 
 // The caller's own connections to the connectors an administrator has set up
 const Connections = () => {
-  const connectors = useRows('/api/connectors');
+  const connectors = useRows('/api/connectors', "Couldn't load the connectors");
   const [outcome] = useState(takeOutcome);
   const [pasting, setPasting] = useState(/** @type {string | null} */ (null));
   const [token, setToken] = useState('');
   const action = useAction();
 
+  /** @param {Connector} connector */
   const connect = (connector) =>
-    action.run(async () => {
+    action.run(`Couldn't connect to ${connector.name}`, async () => {
       if (connector.kind === 'static_bearer') {
         await apiJson(`/api/connectors/${connector.id}/connect`, { method: 'POST', body: { token } });
         setPasting(null);
@@ -39,17 +48,20 @@ const Connections = () => {
       window.location.assign(started.authorization_url);
     });
 
+  /** @param {Connector} connector */
   const disconnect = (connector) =>
-    action.run(async () => {
+    action.run(`Couldn't disconnect from ${connector.name}`, async () => {
       await apiJson(`/api/connectors/${connector.id}/connection`, { method: 'DELETE' });
       await connectors.reload();
     });
 
-  const usable = connectors.rows.filter((c) => c.enabled);
+  // The outcome of connecting at another server is already a plain answer: it has no details
+  const failure = action.error ?? connectors.error ?? (outcome?.error ? { message: outcome.error } : null);
+  const usable = /** @type {Connector[]} */ (connectors.rows).filter((c) => c.enabled);
 
   return (
     <div className="space-y-3">
-      <ErrorNote>{action.error || connectors.error || outcome?.error}</ErrorNote>
+      {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
       {outcome?.connected && (
         <p role="status" className={successClass}>Connected to {outcome.connected}.</p>
       )}
@@ -69,14 +81,14 @@ const Connections = () => {
                 </div>
               </div>
               <div className="flex gap-2 shrink-0">
-                {c.connected && <Button size="sm" kind="danger" disabled={action.busy} onClick={() => disconnect(c)}>Disconnect</Button>}
+                {c.connected && <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void disconnect(c)}>Disconnect</Button>}
                 {c.kind === 'static_bearer'
                   ? <Button size="sm" disabled={action.busy} onClick={() => { setPasting(pasting === c.id ? null : c.id); setToken(''); }}>{c.connected ? 'Replace token' : 'Connect'}</Button>
-                  : <Button size="sm" kind={c.connected ? 'plain' : 'primary'} disabled={action.busy} onClick={() => connect(c)}>{c.connected ? 'Connect again' : 'Connect'}</Button>}
+                  : <Button size="sm" kind={c.connected ? 'plain' : 'primary'} disabled={action.busy} onClick={() => void connect(c)}>{c.connected ? 'Connect again' : 'Connect'}</Button>}
               </div>
             </div>
             {pasting === c.id && (
-              <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); connect(c); }}>
+              <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void connect(c); }}>
                 <input
                   type="password"
                   autoComplete="off"

@@ -16,6 +16,7 @@ spec:
         defaultAccess: deny
       - storeName: kubernetes
         defaultAccess: deny
+  {{- include "nemesis.daprAccessControl" (dict "context" . "apps" (list "gotenberg")) | nindent 2 }}
   metric:
     enabled: true
     http:

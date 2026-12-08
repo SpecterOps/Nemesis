@@ -32,17 +32,18 @@ Nemesis is organized as a multi-service monorepo:
 # Start production services
 ./tools/nemesis-ctl.sh start prod
 
-# Start with monitoring, jupyter, and LLM support
-./tools/nemesis-ctl.sh start prod --monitoring --jupyter --llm
+# Start with monitoring and LLM support
+./tools/nemesis-ctl.sh start prod --monitoring --llm
 
-# Start development environment (always builds)
+# Start development environment (always builds; code reloads from the mounts, and a background
+# `docker compose watch` rebuilds a service when its dependencies or Dockerfile change)
 ./tools/nemesis-ctl.sh start dev
 
 # Stop services (use same flags as start)
-./tools/nemesis-ctl.sh stop prod --monitoring --jupyter --llm
+./tools/nemesis-ctl.sh stop prod --monitoring --llm
 
 # Stop and remove volumes
-./tools/nemesis-ctl.sh clean prod --monitoring --jupyter --llm
+./tools/nemesis-ctl.sh clean prod --monitoring --llm
 ```
 
 ### Development Setup
@@ -75,6 +76,22 @@ cd projects/web_api && uvx ruff@0.17.6 check . --fix
 
 TOML files are formatted and linted with [tombi](https://github.com/tombi-toml/tombi) (settings in `tombi.toml`): `uvx tombi@1.11.4 format && uvx tombi@1.11.4 lint . nemesis.toml.example`. `nemesis.toml.example` is only linted, to keep its hand-aligned comments; edit `EXAMPLE_CONFIG` in `projects/cli/nemesis_cli/ctl/config.py` and keep the two identical.
 
+### Git Hooks (prek)
+
+[prek](https://prek.j178.dev) runs the hooks in `prek.toml`. `tools/install_dev_env.sh` installs them; otherwise run `uvx prek install` once per clone (it installs both stages).
+- **pre-commit**, on the staged files: ruff, tombi, ESLint for `projects/frontend` (needs `npm ci` there), file hygiene (whitespace, final newlines, JSON/YAML/TOML syntax, private keys, large files) and the version check.
+- **pre-push**, for the projects the push changes: the frontend's `tsc` type check and typed ESLint run (`npm run lint:types`: unhandled promises), and `ty` for each changed Python project.
+
+Warnings fail like errors: ESLint runs with `--max-warnings=0` and each project's ty config sets `error-on-warning`, so fix them rather than commit or push past them. `uvx prek run --all-files` runs the pre-commit hooks over the repo, as CI does (`.github/workflows/prek.yml`, which also runs ty and leaves ESLint and tsc to `frontend-lint.yml`); add `--hook-stage pre-push` for the type checks. Keep its ruff and tombi revs in step with `tools/lint.sh`.
+
+### Frontend Tests & Types
+
+`projects/frontend` tests run with Vitest: `npm test`. Put a test next to its module as `*.test.js`; a component test is a `*.test.jsx` whose first line is `// @vitest-environment jsdom`, renders with Testing Library and stubs the API with `vi.mock('@/utils/api', …)` (see `FileViewer/FileViewer.test.jsx`). `npm run typecheck` runs tsc in full `strict` mode over `src`: give functions and props JSDoc types (`unknown` and narrowing for unchecked data, `any` only with a comment saying why), and for a library without its own types install its `@types/` package rather than declaring it by hand.
+
+### Versioning & Releases
+
+Nemesis has one SemVer version, in the repo-root `VERSION` file; `tools/version.py` writes it into every manifest (never edit those versions by hand). **Read [.agents/versioning.md](./.agents/versioning.md) before recording a change in `CHANGELOG.md`**: it says what is a major, minor or patch change (API, GraphQL and schema, CLI, settings, deployment) and how the changelog headings choose the release bump.
+
 ### Type Checking (ty)
 
 Each project configures [ty](https://github.com/astral-sh/ty) under `[tool.ty]` in its `pyproject.toml`. Suppress false positives with `# ty: ignore[rule-name]`. ty's `missing-direct-dependency` rule needs uv 0.12.3 or newer (`uv self update`): import only packages your project declares as dependencies.
@@ -105,18 +122,15 @@ Information about building dev/prod container images can be found in the [docker
 
 General instructions for dev docker containers/images:
 ```bash
-# Build base images first (required before building services)
-docker compose -f compose.base.yaml build
-
 # View logs for a service
 docker compose logs -f web-api
 
-# Rebuild Dapr-enabled services (must include the -dapr sidecar)
-docker compose up -d --build file-enrichment file-enrichment-dapr
-docker compose up -d --build web-api web-api-dapr
+# Rebuild after changing a service: rebuilds every image from cache and recreates only the containers that changed
+# (a service and its -dapr sidecar together); add the profiles the stack runs with (--monitoring, --llm)
+./tools/nemesis-ctl.sh start dev --build
 ```
 
-**Note:** Services using Dapr (file-enrichment, web-api, alerting, etc.) have a companion `-dapr` sidecar container. When rebuilding these services, always restart both the service and its Dapr sidecar to ensure proper communication.
+**Note:** Don't run `docker compose up` directly. compose.yaml requires settings that only the start scripts (`tools/nemesis-ctl.sh`, the nemesis CLI) derive at start: each service's S3 keys, `S3_PROXY_URL` and the Dapr sidecars' `DAPR_TRUST_ANCHORS`. Without them compose refuses to start, naming the missing setting. Services using Dapr (file-enrichment, web-api, alerting, etc.) have a companion `-dapr` sidecar container; the start scripts recreate both when either changes.
 
 ## Testing Guidelines
 
@@ -148,7 +162,6 @@ projects/           # Microservices
 ├── alerting/       # Apprise-based notification service
 ├── housekeeping/   # Cleanup/retention service
 ├── agents/         # AI-powered alert triage
-├── jupyter/        # Jupyter notebook service
 ├── dotnet_service/ # .NET assembly analysis service
 ├── titus_scanner/  # Secret scanning with Titus
 ├── velociraptor_connector/ # Velociraptor integration

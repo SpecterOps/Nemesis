@@ -3,7 +3,7 @@
  * (e.g. the .NET decompiled-source .zip) has no tab, and selecting it would show an empty content area.
  * Order: ZIP explorer, rendered .zip transform, converted PDF, default_display transform, preview, text, hex.
  * @param {Array<{id: string}>} tabs
- * @param {{transforms?: Array<any>} | null | undefined} file
+ * @param {{transforms?: Array<any> | null} | null | undefined} file
  * @returns {string | null}
  */
 export function initialFileTab(tabs, file) {

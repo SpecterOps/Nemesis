@@ -1,6 +1,7 @@
 # enrichment_modules/container_contents/analyzer.py
 import os
 import tempfile
+from typing import ClassVar
 from uuid import UUID
 
 from common.helpers import is_container
@@ -17,7 +18,7 @@ logger = get_logger(__name__)
 
 class ContainerContentsAnalyzer(EnrichmentModule):
     name: str = "container_contents_analyzer"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

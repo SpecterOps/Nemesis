@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # For Nemesis-related docker components (i.e. it won't do this for any non-Nemesis stuff):)
 # - Stops/removes the containers
 # - Deletes/prunes the images

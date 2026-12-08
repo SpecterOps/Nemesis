@@ -10,6 +10,7 @@ import asyncpg
 import psycopg
 import structlog
 from agents.agent_manager import agent_manager
+from agents.agent_runs import new_run_id, record_run, run_agent_job
 from agents.finding_data import extract_summary_from_triage_request
 from agents.helpers import check_triage_consensus, fetch_finding_details, get_litellm_token
 from agents.model_manager import ModelManager
@@ -603,94 +604,51 @@ def _spawn_background(coro: Coroutine[Any, Any, Any], name: str) -> asyncio.Task
     return task
 
 
-async def _run_summarization_task(object_id: UUID):
-    """Background task for text summarization."""
+async def _start_job(agent: str, object_id: UUID, job: Coroutine[Any, Any, dict], message: str) -> dict:
+    """Record AGENT's run on the file as running, then run JOB in the background (agent_runs records how it ends).
+    The answer carries the run's ID, which the file page matches against the record."""
+    run_id = new_run_id()
     try:
-        mock_ctx = _mock_activity_ctx()
-        result = await summarize_text(mock_ctx, {"object_id": object_id})
-        logger.info("Text summarization completed", object_id=object_id, success=result.get("success"))
-    except Exception:
-        logger.exception(message="Error in background text summarization", object_id=object_id)
+        await record_run(object_id, agent, run_id, "running")
+        _spawn_background(run_agent_job(agent, object_id, run_id, job), name=f"{agent}:{object_id}")
+    except Exception as e:
+        job.close()  # never started: don't leave it un-awaited
+        logger.exception("Could not start an AI job", agent=agent, object_id=object_id)
+        return {"success": False, "error": f"{type(e).__name__}: {e}"}
+    return {"success": True, "run_id": run_id, "message": message}
 
 
 @app.post("/agents/text_summarizer")
 async def run_text_summarizer(request: dict, principal: Principal = RunsAgents):
     """Run text summarization on a file (async, non-blocking)."""
     object_id = await requested_file(request, principal)
-    try:
-        # Start background task
-        _spawn_background(_run_summarization_task(object_id), name=f"text_summarizer:{object_id}")
-
-        return {"success": True, "message": "Text summarization started in background"}
-
-    except Exception as e:
-        logger.exception(message="Error starting text summarizer")
-        return {"success": False, "error": str(e)}
+    job = summarize_text(_mock_activity_ctx(), {"object_id": object_id})
+    return await _start_job("text_summarizer", object_id, job, "Text summarization started in background")
 
 
 @app.post("/agents/llm_credential_analysis")
 async def run_credential_analysis(request: dict, principal: Principal = RunsAgents):
     """Run credential analysis on a file (async, non-blocking)."""
     object_id = await requested_file(request, principal)
-    try:
-        # Create a mock workflow context for compatibility
-        mock_ctx = _mock_activity_ctx()
-
-        # Run in background task - don't wait for completion
-        _spawn_background(
-            analyze_credentials(mock_ctx, {"object_id": object_id}),
-            name=f"llm_credential_analysis:{object_id}",
-        )
-
-        return {"success": True, "message": "Credential analysis started in background"}
-
-    except Exception as e:
-        logger.exception(message="Error starting credential analysis")
-        return {"success": False, "error": str(e)}
+    job = analyze_credentials(_mock_activity_ctx(), {"object_id": object_id})
+    return await _start_job("llm_credential_analysis", object_id, job, "Credential analysis started in background")
 
 
 @app.post("/agents/dotnet_analysis")
 async def run_dotnet_analysis(request: dict, principal: Principal = RunsAgents):
     """Run .NET assembly analysis on a file (async, non-blocking)."""
     object_id = await requested_file(request, principal)
-    try:
-        # Create a mock workflow context for compatibility
-        mock_ctx = _mock_activity_ctx()
-
-        # Run in background task - don't wait for completion
-        _spawn_background(
-            analyze_dotnet_assembly(mock_ctx, {"object_id": object_id}),
-            name=f"dotnet_analysis:{object_id}",
-        )
-
-        return {"success": True, "message": ".NET analysis started in background"}
-
-    except Exception as e:
-        logger.exception(message="Error starting .NET analysis")
-        return {"success": False, "error": str(e)}
+    job = analyze_dotnet_assembly(_mock_activity_ctx(), {"object_id": object_id})
+    return await _start_job("dotnet_analysis", object_id, job, ".NET analysis started in background")
 
 
 @app.post("/agents/translate")
 async def run_translation(request: dict, principal: Principal = RunsAgents):
     """Run text translation on a file (async, non-blocking)."""
     object_id = await requested_file(request, principal)
-    try:
-        target_language = request.get("target_language", "English")
-
-        # Create a mock workflow context for compatibility
-        mock_ctx = _mock_activity_ctx()
-
-        # Run in background task - don't wait for completion
-        _spawn_background(
-            translate_text(mock_ctx, {"object_id": object_id, "target_language": target_language}),
-            name=f"translate:{object_id}",
-        )
-
-        return {"success": True, "message": f"Translation to {target_language} started in background"}
-
-    except Exception as e:
-        logger.exception(message="Error starting translation")
-        return {"success": False, "error": str(e)}
+    target_language = request.get("target_language", "English")
+    job = translate_text(_mock_activity_ctx(), {"object_id": object_id, "target_language": target_language})
+    return await _start_job("translate", object_id, job, f"Translation to {target_language} started in background")
 
 
 # The report's data comes in the request: web-api gathered it as the caller, from the caller's projects

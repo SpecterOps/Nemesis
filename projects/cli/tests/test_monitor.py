@@ -306,3 +306,70 @@ def test_real_observer_waits_for_slow_writer(tmp_path, submit):
 def test_monitor_main_rejects_missing_path(tmp_path):
     with patch.object(monitor, "setup_logging", return_value=MagicMock()), pytest.raises(SystemExit):
         monitor.monitor_main(str(tmp_path / "nope"), False, "h", "u", "p", "proj", "a", True, 1, False)
+
+
+# --- the token and project are checked once, and a refusal stops monitoring ---
+
+
+def _run_monitor(tmp_path, only_monitor=True):
+    with patch.object(monitor, "setup_logging", return_value=logging.getLogger("test-monitor")):
+        monitor.monitor_main(str(tmp_path), False, "h:1", "nem_token", "proj", "agent", only_monitor, 1, False)
+
+
+@pytest.mark.parametrize("outcome", [False, monitor.SubmissionRefused("Project 'proj' is archived")])
+def test_monitor_main_stops_before_watching_when_the_check_fails(tmp_path, outcome, caplog):
+    preflight = patch.object(monitor, "preflight_access", side_effect=[outcome])
+    with preflight, patch.object(monitor, "Observer") as observer, pytest.raises(SystemExit) as exited:
+        with caplog.at_level(logging.ERROR, logger="test-monitor"):
+            _run_monitor(tmp_path)
+    assert exited.value.code == 1
+    observer.assert_not_called()
+    if isinstance(outcome, Exception):
+        assert "is archived" in caplog.text
+
+
+def test_monitor_main_checks_with_the_settings_it_uploads_with(tmp_path):
+    with (
+        patch.object(monitor, "preflight_access", return_value=True) as preflight,
+        patch.object(monitor, "Observer"),
+        patch.object(monitor.time, "sleep", side_effect=KeyboardInterrupt),
+    ):
+        monitor.monitor_main(
+            str(tmp_path), False, "h:1", "nem_t", "proj", "agent", True, 1, False, verify_ssl=False, ca_file="/ca"
+        )
+    preflight.assert_called_once_with("h:1", "nem_t", "proj", False, "/ca")
+
+
+def test_monitor_main_stops_when_existing_files_are_refused(tmp_path, caplog):
+    refusal = monitor.SubmissionRefused("Stopped: Nemesis refused an upload")
+    with (
+        patch.object(monitor, "preflight_access", return_value=True),
+        patch.object(monitor, "Observer"),
+        patch.object(monitor, "submit_files", side_effect=refusal),
+        patch.object(monitor.time, "sleep") as sleep,
+        caplog.at_level(logging.ERROR, logger="test-monitor"),
+        pytest.raises(SystemExit) as exited,
+    ):
+        _run_monitor(tmp_path, only_monitor=False)
+    assert exited.value.code == 1
+    sleep.assert_not_called()
+    assert "Stopped: Nemesis refused an upload" in caplog.text
+
+
+def test_refused_file_stops_the_handler_and_skips_later_files(tmp_path, handler, clock, submit, caplog):
+    first = tmp_path / "a.txt"
+    second = tmp_path / "b.txt"
+    write(first, b"a")
+    submit.side_effect = monitor.SubmissionRefused("Project 'proj' is archived")
+    handler.on_created(FileCreatedEvent(str(first)))
+    clock.advance(2.1)
+    with caplog.at_level(logging.ERROR, logger="test-monitor"):
+        drain(handler)
+    assert handler.refused.is_set()
+    assert "is archived" in caplog.text
+    assert "Traceback" not in caplog.text
+    write(second, b"b")
+    handler.on_created(FileCreatedEvent(str(second)))
+    clock.advance(2.1)
+    drain(handler)
+    assert submit.call_count == 1

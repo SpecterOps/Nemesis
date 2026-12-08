@@ -42,6 +42,9 @@ spec:
               value: {{ .Values.nemesis.logLevel | quote }}
             - name: NEMESIS_URL
               value: {{ .Values.nemesis.url | quote }}
+            # LLM triage decides on findings; disabled, they alert at once and the agents service is never called
+            - name: NEMESIS_LLM
+              value: {{ ternary "enabled" "disabled" .Values.llm.enabled | quote }}
             - name: APPRISE_URLS
               value: {{ .Values.alerting.env.appriseUrls | quote }}
             # Notifications go out through the egress proxy (role alerting: egressProxy.allow.alerting)

@@ -3,16 +3,20 @@ import Papa from 'papaparse';
 import { useMemo } from 'react';
 import { csvColumns, padRow } from './csvTable';
 import DataTable from './DataTable';
+import ErrorNotice from '@/components/shared/ErrorNotice';
+import { reportFailure } from '@/utils/failure';
 
 // Only the first rows are parsed (the table sorts, filters and summarizes these); the full file stays downloadable
 const MAX_PARSED_ROWS = 50000;
 
+/** @param {unknown} content */
 const parseCsv = (content) => {
     if (typeof content !== 'string' || content.trim() === '') {
         return { data: [], error: null };
     }
     try {
-        // Use PapaParse for robust CSV parsing
+        // Use PapaParse for robust CSV parsing; without header: true each row is an array of strings
+        /** @type {import('papaparse').ParseResult<string[]>} */
         const result = Papa.parse(content, {
             delimiter: ',',          // Auto-detect delimiter
             newline: undefined,      // Auto-detect newline
@@ -29,12 +33,11 @@ const parseCsv = (content) => {
         }
         return { data: result.data, error: null };
     } catch (e) {
-        console.error('CSV parsing error:', e);
-        return { data: [], error: 'Error parsing CSV content' };
+        return { data: [], error: reportFailure(e, "Couldn't read this file as CSV") };
     }
 };
 
-/** @param {{content: string, fileName?: string, toolbarExtra?: any}} props */
+/** @param {{content: string, fileName?: string, toolbarExtra?: import('react').ReactNode}} props */
 const CsvViewer = ({ content, fileName = '', toolbarExtra = null }) => {
     const { data, error } = useMemo(() => parseCsv(content), [content]);
     // Every row as wide as the widest one (ragged CSVs): extra columns get a generated name
@@ -43,9 +46,7 @@ const CsvViewer = ({ content, fileName = '', toolbarExtra = null }) => {
 
     if (error) {
         return (
-            <div className="text-red-500 p-4">
-                {error}
-            </div>
+            <ErrorNotice variant="banner" className="m-4" message={error.message} details={error.details} />
         );
     }
 

@@ -15,7 +15,7 @@ spec:
   restartPolicy: Never
   containers:
     - name: test
-      image: busybox:1.38.0
+      image: busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
       command: ['sh', '-c']
       args:
         - |
@@ -49,10 +49,7 @@ spec:
           check "Prometheus"          prometheus           {{ .Values.monitoring.prometheus.port }}
           check "Grafana"             grafana              {{ .Values.monitoring.grafana.port }}
           check "Loki"                loki                 {{ .Values.monitoring.loki.port }}
-          check "Jaeger"              jaeger               {{ .Values.monitoring.jaeger.port }}
-          {{- end }}
-          {{- if .Values.jupyter.enabled }}
-          check "Jupyter"             jupyter              {{ .Values.jupyter.port }}
+          check "Tempo"               tempo                {{ .Values.monitoring.tempo.port }}
           {{- end }}
           {{- if .Values.llm.enabled }}
           check "LiteLLM"             litellm              {{ .Values.llm.litellm.port }}

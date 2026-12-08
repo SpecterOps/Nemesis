@@ -50,7 +50,7 @@ def test_vba_project_parsed_by_olevba():
     finally:
         parser.close()
     assert len(macros) == 1
-    _, stream_path, vba_filename, code = macros[0]
+    _, stream_path, _vba_filename, code = macros[0]
     assert stream_path == "VBA/Module1"
     assert "Sub AutoOpen()" in code
 

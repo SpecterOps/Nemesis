@@ -3,19 +3,12 @@ import { apiFetch } from '@/utils/api';
 import Tooltip from '@/components/shared/Tooltip2';
 import { useActiveProjectOpen } from '@/components/shared/ProjectSelect';
 import { useUser } from '@/contexts/UserContext';
-import { AlertTriangle, Clock, FileText, Folder, HelpCircle, Loader2, X, MapPin, FolderArchive } from 'lucide-react';
+import { AlertTriangle, Clock, FileText, HelpCircle, Loader2, X, MapPin, FolderArchive } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
 import { folderCompressor, CompressionProgress } from '@/utils/FolderCompressor';
 
 interface UploadResponse {
   object_id: string;
-}
-
-interface ContainerUploadResponse {
-  container_id: string;
-  message: string;
-  estimated_files: number;
-  estimated_size: number;
 }
 
 interface FileUploadStatus {
@@ -603,7 +596,6 @@ const FileUpload: React.FC = () => {
   };
 
   const pendingFiles = fileStatuses.filter(fs => fs.status === 'pending');
-  const completedFiles = fileStatuses.filter(fs => fs.status === 'success' || fs.status === 'error');
 
   return (
     <div className="max-w-2xl mx-auto">
@@ -614,6 +606,18 @@ const FileUpload: React.FC = () => {
           </h2>
           <p className="text-gray-600 dark:text-gray-400 mt-1">
             <strong>Note:</strong> <em>ZIPs/containers are not auto-extracted, but this can be triggered when analyzing the file.</em>
+          </p>
+          <p className="text-sm text-gray-600 dark:text-gray-400 mt-2">
+            You can upload data into Nemesis using its CLI, C2 connectors, or its API. See{' '}
+            <a
+              href="https://specterops.github.io/Nemesis/usage_guide/#data-ingestion"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              Data Ingestion
+            </a>{' '}
+            for details.
           </p>
         </div>
 

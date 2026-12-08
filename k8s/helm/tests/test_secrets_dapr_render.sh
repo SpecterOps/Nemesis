@@ -8,17 +8,16 @@ REPO="$(cd "$CHART/../../.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-LOGIN='n:$apr1$abcdefgh$AbCdEfGhIjKlMnOpQrStUv'
-
 render() { # render OUTFILE [helm args...]
   local out=$1
   shift
-  helm template nemesis "$CHART" --set-string "credentials.basicAuthUsers=$LOGIN" "$@" > "$out"
+  helm template nemesis "$CHART" "$@" > "$out"
 }
 
-render "$TMP/full.yaml" --set llm.enabled=true --set jupyter.enabled=true --set monitoring.enabled=true
+render "$TMP/full.yaml" --set llm.enabled=true --set monitoring.enabled=true
 render "$TMP/minimal.yaml"
 render "$TMP/full2.yaml" --set llm.enabled=true
+render "$TMP/app-ids.yaml" --set llm.enabled=true --set webApi.dapr.appId=nemesis-web-api --set alerting.dapr.appId=nemesis-alerting
 render "$TMP/explicit.yaml" --set llm.enabled=true --set-string credentials.postgres.password=pg-explicit \
   --set-string credentials.rabbitmq.password=rmq-explicit --set-string credentials.s3.secretKey=s3-explicit \
   --set-string credentials.chatbotDbPassword=chat-explicit --set-string credentials.daprApiToken=tok-explicit
@@ -74,21 +73,24 @@ secrets = find(full, "Secret", "nemesis-secrets")["stringData"]
 # --- #2: no public default credentials; generated ones are long and consistent everywhere ---
 for default in ("Qwerty12345", "chatbot_pass_change_me", "pass456", "admin123"):
     check(f"no {default} anywhere in the rendered chart", default not in text)
-GENERATED = ("POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY", "CHATBOT_DB_PASSWORD", "NEMESIS_SECRETS_KEY")
+GENERATED = ("POSTGRES_PASSWORD", "RABBITMQ_PASSWORD", "S3_SECRET_KEY", "CHATBOT_DB_PASSWORD", "NEMESIS_SECRETS_KEY",
+             "RABBITMQ_UI_TOKEN_KEY")
 for name in GENERATED:
     check(f"{name} is generated (48 random characters)", len(secrets[name]) == 48 and secrets[name].isalnum())
 check("generated credentials differ from each other", len({secrets[n] for n in GENERATED}) == len(GENERATED))
 token = find(full, "Secret", "nemesis-dapr-api-token")["stringData"]["token"]
 check("Dapr API token is generated", len(token) == 48 and token not in {secrets[n] for n in GENERATED})
+app_token = find(full, "Secret", "nemesis-dapr-app-token")["stringData"]["token"]
+check("web-api's app token is generated and differs from the API token", len(app_token) == 48 and app_token != token)
 full2 = find(docs("full2.yaml"), "Secret", "nemesis-secrets")["stringData"]
 check("each render without an installed release generates new values", full2["POSTGRES_PASSWORD"] != secrets["POSTGRES_PASSWORD"])
 
 dapr_file = json.loads(find(full, "Secret", "nemesis-dapr-secrets")["stringData"]["secrets.json"])
 check("Dapr secrets file has the same Postgres password", dapr_file["POSTGRES_PASSWORD"] == secrets["POSTGRES_PASSWORD"])
 check("Dapr secrets file has the same RabbitMQ password", dapr_file["RABBITMQ_PASSWORD"] == secrets["RABBITMQ_PASSWORD"])
-check("Dapr secrets file has the same S3 key", dapr_file["S3_SECRET_KEY"] == secrets["S3_SECRET_KEY"])
-check("Dapr secrets file drops what no app reads through Dapr",
-      "BASIC_AUTH_USERS" not in dapr_file and "CHATBOT_DB_PASSWORD" not in dapr_file)
+check("Dapr secrets file drops what no app reads through Dapr (the S3 keys are in each app's environment)",
+      not {"CHATBOT_DB_PASSWORD", "S3_ACCESS_KEY", "S3_SECRET_KEY"} & set(dapr_file)
+      and not any(k.startswith("S3_") for k in dapr_file))
 check("state store URL carries the generated password",
       unquote(urlsplit(dapr_file["POSTGRES_STATESTORE_URL"]).password) == secrets["POSTGRES_PASSWORD"])
 check("RabbitMQ connection string carries the generated password",
@@ -130,18 +132,23 @@ for name in ("credentials.postgres.password", "credentials.rabbitmq.password", "
 
 # --- #3: every sidecar requires the API token, listens on loopback, and has a scoped secrets API ---
 PG = {"POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_PARAMETERS"}
-S3 = {"S3_ACCESS_KEY", "S3_SECRET_KEY"}
 ALLOWED = {
-    "web-api": PG | S3 | {"RABBITMQ_USER", "RABBITMQ_PASSWORD"},
-    "file-enrichment": PG | S3,
-    "document-conversion": PG | S3,
-    "housekeeping": PG | S3,
+    "web-api": PG | {"RABBITMQ_USER", "RABBITMQ_PASSWORD"},
+    "file-enrichment": PG,
+    "document-conversion": PG,
+    "housekeeping": PG,
     "alerting": {"HASURA_ADMIN_SECRET"},
-    "agents": PG | S3 | {"HASURA_ADMIN_SECRET", "LITELLM_ADMIN_KEY"},
+    "agents": PG | {"HASURA_ADMIN_SECRET", "LITELLM_ADMIN_KEY"},
     "titus-scanner": set(),
     "dotnet-service": set(),
-    "decompiler-service": PG | S3,
+    "decompiler-service": PG,
     "gotenberg": set(),
+}
+# Who may invoke each app through Dapr (grep /v1.0/invoke/ in projects/); compose's configurations list the same
+CALLERS = {
+    "web-api": set(), "document-conversion": set(), "titus-scanner": set(), "dotnet-service": set(),
+    "file-enrichment": {"web-api"}, "decompiler-service": {"web-api"}, "alerting": {"web-api"}, "housekeeping": {"web-api"},
+    "agents": {"web-api", "alerting"}, "gotenberg": {"web-api", "file-enrichment", "document-conversion", "agents"},
 }
 for name, objs in (("full", full), ("minimal", docs("minimal.yaml"))):
     dapr_pods = [d for d in pods(objs) if annotations(d).get("dapr.io/enabled") == "true"]
@@ -152,9 +159,16 @@ for name, objs in (("full", full), ("minimal", docs("minimal.yaml"))):
         ann, app = annotations(d), annotations(d)["dapr.io/app-id"]
         check(f"{name}/{app}: sidecar requires the API token", ann.get("dapr.io/api-token-secret") == "nemesis-dapr-api-token")
         check(f"{name}/{app}: sidecar API on loopback only", ann.get("dapr.io/sidecar-listen-addresses") == "[::1],127.0.0.1")
+        # Only web-api checks the token its sidecar presents, and it has its own Secret: the other apps hold the API token
+        expected_app_token = "nemesis-dapr-app-token" if app == "web-api" else None
+        check(f"{name}/{app}: sidecar presents its own app token only to web-api",
+              ann.get("dapr.io/app-token-secret") == expected_app_token)
         containers = d["spec"]["template"]["spec"]["containers"]
         token_env = [c["name"] for c in containers
                      if from_secret({e["name"]: e for e in c.get("env", [])}, "DAPR_API_TOKEN", "nemesis-dapr-api-token", "token")]
+        app_token_env = [c["name"] for c in containers
+                         if from_secret({e["name"]: e for e in c.get("env", [])}, "APP_API_TOKEN", "nemesis-dapr-app-token", "token")]
+        check(f"{name}/{app}: only web-api reads the app token", len(app_token_env) == (app == "web-api"))
         if app == "gotenberg":
             check(f"{name}/gotenberg: the renderer gets no Dapr API token", not token_env)
         else:
@@ -170,6 +184,14 @@ for name, objs in (("full", full), ("minimal", docs("minimal.yaml"))):
               set(store.get("allowedSecrets") or []) == ALLOWED[app])
         check(f"{name}/{app}: built-in Kubernetes secret store denied",
               scopes.get("kubernetes", {}).get("defaultAccess") == "deny")
+        acl = config["spec"].get("accessControl") or {}
+        policies = acl.get("policies") or []
+        shared = {a for a, c in (("titus-scanner", "dapr-config"), ("dotnet-service", "dapr-config")) if c == ann["dapr.io/config"]}
+        expected_callers = set().union(*(CALLERS[a] for a in shared | {app}))
+        check(f"{name}/{app}: service invocation denied by default", (acl.get("defaultAction"), acl.get("trustDomain")) == ("deny", "public"))
+        check(f"{name}/{app}: only its callers may invoke it",
+              {p["appId"] for p in policies} == expected_callers
+              and all((p["defaultAction"], p["trustDomain"], p["namespace"]) == ("allow", "public", "nemesis") for p in policies))
     readers = {
         annotations(d)["dapr.io/app-id"] for d in dapr_pods
         if "HASURA_ADMIN_SECRET" in (configs[annotations(d)["dapr.io/config"]]["spec"]["secrets"]["scopes"][0].get("allowedSecrets") or [])
@@ -177,6 +199,27 @@ for name, objs in (("full", full), ("minimal", docs("minimal.yaml"))):
     check(f"{name}: only alerting and agents may read the Hasura admin secret", readers <= {"alerting", "agents"})
     check(f"{name}: no Service exposes a Dapr API port",
           not any(p.get("port") in (3500, 50001) for d in objs if d["kind"] == "Service" for p in d["spec"].get("ports", [])))
+    # No app may operate on another app's workflows: one policy whose rules allow nothing, for the
+    # same apps as Compose's infra/dapr/components/workflow_access.yaml
+    policies = [d for d in objs if d["kind"] == "WorkflowAccessPolicy"]
+    compose_policy = yaml.safe_load((repo / "infra/dapr/components/workflow_access.yaml").read_text())
+    expected_scopes = set(compose_policy["scopes"]) & app_ids
+    check(f"{name}: one workflow access policy, allowing nothing",
+          len(policies) == 1 and not policies[0]["spec"].get("rules"))
+    check(f"{name}: the workflow access policy covers the same apps as Compose's",
+          bool(policies) and set(policies[0]["scopes"]) == expected_scopes)
+
+# The Configurations name the callers by the app IDs the values give them
+app_ids_render = docs("app-ids.yaml")
+
+
+def callers(config_name):
+    return {p["appId"] for p in find(app_ids_render, "Configuration", config_name)["spec"]["accessControl"].get("policies") or []}
+
+
+agents_config = annotations(find(app_ids_render, "Deployment", "agents"))["dapr.io/config"]
+check("Configurations name callers by their values' dapr.appId",
+      callers(agents_config) == {"nemesis-web-api", "nemesis-alerting"})
 
 if failures:
     print(f"{failures} check(s) failed")

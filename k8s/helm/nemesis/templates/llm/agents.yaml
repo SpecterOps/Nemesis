@@ -94,7 +94,7 @@ spec:
               value: "disabled"
             {{- end }}
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
-            {{- include "nemesis.s3Env" . | nindent 12 }}
+            {{- include "nemesis.s3Env" (dict "context" . "service" "agents") | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}
           volumeMounts:
             {{- include "nemesis.daprSecretsVolumeMount" . | nindent 12 }}

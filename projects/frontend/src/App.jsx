@@ -1,5 +1,5 @@
 // src/App.jsx
-import { apiFetch } from '@/utils/api';
+import { useFeatures } from '@/hooks/useFeatures';
 import {
   BarChart2,
   Bot,
@@ -19,24 +19,27 @@ import {
   Upload,
   X
 } from 'lucide-react';
-import { Fragment, lazy, Suspense, useEffect, useState } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
 import { hasuraQuery, subscribeToChangeSignal } from '@/utils/hasura';
-import { Navigate, Route, BrowserRouter as Router, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { getToken } from '@/utils/session';
+import { Link, Navigate, Route, BrowserRouter as Router, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 
 // Providers
-import { AuthProvider, useAuth } from '@/contexts/AuthContext';
+import { AuthProvider, useAuth, useCurrentUser } from '@/contexts/AuthContext';
 import { TriageModeProvider } from '@/contexts/TriageModeContext';
 import { UserProvider, useUser } from '@/contexts/UserContext';
 import { ThemeProvider } from './components/ThemeProvider';
 
 // Components
+import ProjectGate from '@/components/shared/ProjectGate';
 import StorageWarningBanner from '@/components/shared/StorageWarningBanner';
 import Tooltip from '@/components/shared/Tooltip2';
 import LoginPage from '@/components/Auth/LoginPage';
 
 // Pages load on first visit (each is its own chunk; Monaco, sql.js, charts etc. only load where used)
 const ChatbotPage = lazy(() => import('./components/Chatbot/ChatbotPage'));
+const CliLoginPage = lazy(() => import('./components/CliLogin/CliLoginPage'));
 const ChromiumDpapi = lazy(() => import('./components/ChromiumDpapi/ChromiumDpapi'));
 const Containers = lazy(() => import('./components/Containers/Containers'));
 const StatsOverview = lazy(() => import('./components/Dashboard/StatsOverview'));
@@ -46,6 +49,7 @@ const FileUpload = lazy(() => import('./components/FileUpload/FileUpload'));
 const FileViewer = lazy(() => import('./components/FileViewer/FileViewer'));
 const FindingsListContainer = lazy(() => import('./components/Findings/FindingsList'));
 const HelpPage = lazy(() => import('./components/Help/HelpPage'));
+const OperationsPage = lazy(() => import('./components/Help/OperationsPage'));
 const ReportingPage = lazy(() => import('./components/Reporting/ReportingPage'));
 const SourceReportPage = lazy(() => import('./components/Reporting/SourceReportPage'));
 const SystemReportPage = lazy(() => import('./components/Reporting/SystemReportPage'));
@@ -77,7 +81,91 @@ const Logo = () => (
   </>
 );
 
+/** @typedef {{ id: string, label: string, icon: import('lucide-react').LucideIcon, path: string, count?: number, needs?: string }} NavEntry */
+
+// A sidebar link; ISCOLLAPSED shows only its icon, with the label as a tooltip
+/** @param {{ item: NavEntry, isCollapsed: boolean, onClose?: () => void }} props */
+const NavItem = ({ item, isCollapsed, onClose }) => {
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const itemPath = item.path.split('?')[0];
+  const isActive = location.pathname === itemPath || (itemPath === '/settings' && location.pathname.startsWith('/settings/'));
+  const isFindingsItem = item.id === 'findings';
+  const count = item.count ?? 0;
+
+  const baseClasses = `w-full flex ${isCollapsed ? 'justify-center' : ''} items-center px-3 py-3 text-left transition-colors group relative`;
+  const activeClasses = isActive
+    ? 'bg-blue-100 dark:bg-blue-600/30 text-blue-600 dark:text-blue-300'
+    : 'text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600';
+
+  /** @param {import('react').MouseEvent} e */
+  const handleClick = (e) => {
+    e.preventDefault();
+    void navigate(item.path);
+    onClose?.();
+  };
+
+  const labelContent = isFindingsItem
+    ? "Findings"
+    : item.label;
+
+  const tooltipContent = isFindingsItem
+    ? `Findings - ${item.count} Untriaged`
+    : item.label;
+
+  const button = (
+    <button
+      type="button"
+      onClick={handleClick}
+      className={`${baseClasses} ${activeClasses}`}
+      data-active={isActive}
+      aria-label={isFindingsItem ? tooltipContent : item.label}
+      aria-current={isActive ? 'page' : undefined}
+    >
+      <item.icon className="w-5 h-5 flex-shrink-0" />
+
+      {!isCollapsed && (
+        <div className="flex items-center flex-1 ml-3">
+          <span className="text-sm font-medium min-w-0 truncate">{labelContent}</span>
+          {count > 0 && (
+            <span className="ml-2 px-2 py-0.5 text-xs font-medium bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 rounded-full">
+              {count >= 1000 ? '999+' : count}
+            </span>
+          )}
+        </div>
+      )}
+
+      {isCollapsed && count > 0 && (
+        <span className="absolute top-0.5 right-0.5 px-1.5 py-0.5 text-xs font-medium bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 rounded-full min-w-[1.25rem] text-center">
+          {count >= 1000 ? '999+' : count}
+        </span>
+      )}
+    </button>
+  );
+
+  // Show tooltip if sidebar is collapsed OR if it's the Findings item
+  if (isCollapsed || isFindingsItem) {
+    return (
+      <div className="w-full flex justify-center">
+        <Tooltip
+          content={tooltipContent}
+          side="right"
+          align="start"
+          sideOffset={12}
+        >
+          {button}
+        </Tooltip>
+      </div>
+    );
+  }
+
+  // Return button without tooltip for other items when sidebar is expanded
+  return button;
+};
+
 // NARROW: shown as a drawer, always with labels; ONCLOSE closes it (after navigating, too)
+/** @param {{ onCollapse?: (collapsed: boolean) => void, narrow?: boolean, onClose?: () => void }} props */
 const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
   const [storedCollapsed, setIsCollapsed] = useState(() => {
     const savedState = localStorage.getItem('sidebarCollapsed');
@@ -85,31 +173,17 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
   });
   const isCollapsed = storedCollapsed && !narrow;
   const [findingsCount, setFindingsCount] = useState(0);
-  const [litellmAvailable, setLitellmAvailable] = useState(false);
+  const [features] = useFeatures();
   const { can } = useAuth();
   const canReadFindings = can('findings:Read');
+  // The count is the active project's: counted again when it changes
+  const { project } = useUser();
 
   useEffect(() => {
     document.documentElement.style.setProperty('--navbar-width', `${isCollapsed ? 64 : 256}px`);
   }, [isCollapsed]);
 
   useEffect(() => {
-    // Check LiteLLM availability
-    const checkLitellmAvailability = async () => {
-      try {
-        const response = await apiFetch('/api/system/available-services');
-        if (response.ok) {
-          const data = await response.json();
-          const availableServices = data.services || [];
-          setLitellmAvailable(availableServices.includes('/llm'));
-        }
-      } catch (err) {
-        console.error('Error checking LiteLLM availability:', err);
-      }
-    };
-
-    checkLitellmAvailability();
-
     if (!canReadFindings) return undefined;
 
     // Untriaged findings count for the nav badge.
@@ -141,7 +215,7 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
         inFlight = false;
         if (rerun && !cancelled) {
           rerun = false;
-          fetchFindingsCount();
+          void fetchFindingsCount();
         }
       }
     };
@@ -155,18 +229,20 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
           findings_triage_history_aggregate { aggregate { max { id } } }
         }`,
       ],
-      fetchFindingsCount,
+      () => void fetchFindingsCount(),
       {
         debounceMs: 1000,
         onError: (error) => {
+          // Signing out closes the socket on purpose: nothing to report, and no session to count with
+          if (cancelled || getToken() === null) return;
           console.error('Subscription error:', error);
-          fetchFindingsCount();
+          void fetchFindingsCount();
         },
       }
     );
 
     const refreshId = setInterval(() => {
-      if (!document.hidden) fetchFindingsCount();
+      if (!document.hidden) void fetchFindingsCount();
     }, 60000);
 
     return () => {
@@ -174,7 +250,7 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
       clearInterval(refreshId);
       unsubscribe();
     };
-  }, [canReadFindings]);
+  }, [canReadFindings, project]);
 
   const toggleCollapse = () => {
     const newState = !storedCollapsed;
@@ -195,91 +271,14 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
     { id: 'yara', label: 'Yara Rules', icon: FileSearch, path: '/yara-rules', needs: 'files:Read' },
     { id: 'containers', label: 'Containers', icon: FileArchive, path: '/containers', needs: 'files:Read' },
     { id: 'reporting', label: 'Reporting', icon: BarChart2, path: '/reporting', needs: 'reports:Read' },
-    // The chatbot also needs the LLM gateway to be deployed
-    ...(litellmAvailable ? [{ id: 'chatbot', label: 'Chatbot', icon: Bot, path: '/chatbot', needs: 'chatbot:Use' }] : []),
+    // The chatbot needs the LLM services (--llm)
+    ...(features.llm ? [{ id: 'chatbot', label: 'Chatbot', icon: Bot, path: '/chatbot', needs: 'chatbot:Use' }] : []),
   ].filter((item) => can(item.needs));
 
   const utilityItems = [
     { id: 'settings', label: 'Settings', icon: Settings, path: '/settings' },
     { id: 'help', label: 'Help', icon: HelpCircle, path: '/help' }
   ];
-
-  const NavItem = ({ item }) => {
-    const location = useLocation();
-    const navigate = useNavigate();
-
-    const itemPath = item.path.split('?')[0];
-    const isActive = location.pathname === itemPath || (itemPath === '/settings' && location.pathname.startsWith('/settings/'));
-    const isFindingsItem = item.id === 'findings';
-
-    const baseClasses = `w-full flex ${isCollapsed ? 'justify-center' : ''} items-center px-3 py-3 text-left transition-colors group relative`;
-    const activeClasses = isActive
-      ? 'bg-blue-100 dark:bg-blue-600/30 text-blue-600 dark:text-blue-300'
-      : 'text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600';
-
-    const handleClick = (e) => {
-      e.preventDefault();
-      navigate(item.path);
-      onClose?.();
-    };
-
-    const labelContent = isFindingsItem
-      ? "Findings"
-      : item.label;
-
-    const tooltipContent = isFindingsItem
-      ? `Findings - ${item.count} Untriaged`
-      : item.label;
-
-    const button = (
-      <button
-        type="button"
-        onClick={handleClick}
-        className={`${baseClasses} ${activeClasses}`}
-        data-active={isActive}
-        aria-label={isFindingsItem ? tooltipContent : item.label}
-        aria-current={isActive ? 'page' : undefined}
-      >
-        <item.icon className="w-5 h-5 flex-shrink-0" />
-
-        {!isCollapsed && (
-          <div className="flex items-center flex-1 ml-3">
-            <span className="text-sm font-medium min-w-0 truncate">{labelContent}</span>
-            {item.count > 0 && (
-              <span className="ml-2 px-2 py-0.5 text-xs font-medium bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 rounded-full">
-                {item.count >= 1000 ? '999+' : item.count}
-              </span>
-            )}
-          </div>
-        )}
-
-        {isCollapsed && item.count > 0 && (
-          <span className="absolute top-0.5 right-0.5 px-1.5 py-0.5 text-xs font-medium bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 rounded-full min-w-[1.25rem] text-center">
-            {item.count >= 1000 ? '999+' : item.count}
-          </span>
-        )}
-      </button>
-    );
-
-    // Show tooltip if sidebar is collapsed OR if it's the Findings item
-    if (isCollapsed || isFindingsItem) {
-      return (
-        <div className="w-full flex justify-center">
-          <Tooltip
-            content={tooltipContent}
-            side="right"
-            align="start"
-            sideOffset={12}
-          >
-            {button}
-          </Tooltip>
-        </div>
-      );
-    }
-
-    // Return button without tooltip for other items when sidebar is expanded
-    return button;
-  };
 
   return (
     // Scrolls as a whole on short windows so the lower items stay reachable
@@ -312,7 +311,7 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
       <nav aria-label="Main" className="shrink-0 py-4">
         <div className="space-y-1">
           {navigationItems.map(item => (
-            <NavItem key={item.id} item={item} />
+            <NavItem key={item.id} item={item} isCollapsed={isCollapsed} onClose={onClose} />
           ))}
         </div>
       </nav>
@@ -321,7 +320,7 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
       <nav aria-label="Utility" className="mt-auto shrink-0 border-t dark:border-gray-700 py-4">
         <div className="space-y-1">
           {utilityItems.map(item => (
-            <NavItem key={item.id} item={item} />
+            <NavItem key={item.id} item={item} isCollapsed={isCollapsed} onClose={onClose} />
           ))}
         </div>
       </nav>
@@ -332,20 +331,66 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
 // Remount the viewer when navigating between files (e.g. via linked files): its fetch guards,
 // lazily loaded content and initial-tab selection are all per file and are never reset in place.
 // A redirect that keeps the URL's #fragment (connector sign-in outcomes arrive in it)
+/** @param {{ path: string }} props */
 const MovedTo = ({ path }) => {
   const location = useLocation();
   return <Navigate to={`${path}${location.hash}`} replace />;
 };
+
+// Pages that need the LLM services (--llm): the dashboard instead when the deployment has none
+/** @param {{ children: import('react').ReactNode }} props */
+const LlmOnly = ({ children }) => {
+  const [features, loaded] = useFeatures();
+  if (!loaded) return <LoadingState message="Loading..." />;
+  return features.llm ? children : <Navigate to="/" replace />;
+};
+
+/** @param {{ children: import('react').ReactNode }} props */
+const Refusal = ({ children }) => (
+  <div className="max-w-2xl mx-auto">
+    <p role="alert" className="m-2 rounded-md bg-amber-50 dark:bg-amber-900/30 p-3 text-sm text-amber-800 dark:text-amber-200">
+      {children}
+    </p>
+  </div>
+);
+
+// A page reached by its URL without the permission its menu entry needs: say so instead of failing to load
+/** @param {{ permission: string, what: string, children: import('react').ReactNode }} props */
+const Needs = ({ permission, what, children }) => {
+  const { can } = useAuth();
+  if (can(permission)) return children;
+  return <Refusal>Your role doesn&apos;t include {what} ({permission}). Ask an administrator.</Refusal>;
+};
+
+const NotFound = () => (
+  <div className="max-w-2xl mx-auto m-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-dark-secondary p-4 space-y-2">
+    <h1 className="font-semibold text-gray-900 dark:text-white">Page not found</h1>
+    <p className="text-sm text-gray-600 dark:text-gray-400">Nemesis has no page at this address.</p>
+    <Link to="/" className="inline-block text-sm text-blue-600 dark:text-blue-400 hover:underline">Go to the dashboard</Link>
+  </div>
+);
 
 const FileViewerRoute = () => {
   const { objectId } = useParams();
   return <FileViewer key={objectId} />;
 };
 
-// The pages show the active project's data only: they wait until it is known, and start afresh when it changes
+// Pages that don't show project data: usable without an active project (a manager creates the first project in
+// Settings, and anyone can change their account)
+const PROJECT_FREE = ['/settings', '/help', '/operations', '/account', '/access', '/cli-login'];
+/** @param {string} path */
+const projectFree = (path) => PROJECT_FREE.some((p) => path === p || path.startsWith(`${p}/`));
+
+// The pages show the active project's data only: they wait until it is known, start afresh when it changes, and
+// ask for one while there is none
+/** @param {{ children: import('react').ReactNode }} props */
 const ProjectScope = ({ children }) => {
   const { project, projectsLoaded } = useUser();
+  const user = useCurrentUser();
+  const { pathname } = useLocation();
   if (!projectsLoaded) return <LoadingState message="Loading projects..." />;
+  // Without a role there is nothing to show anyway: the banner above says so
+  if (!project && user.permissions.length > 0 && !projectFree(pathname)) return <ProjectGate />;
   return <Fragment key={project}>{children}</Fragment>;
 };
 
@@ -355,17 +400,48 @@ const Shell = () => {
     const savedState = localStorage.getItem('sidebarCollapsed');
     return savedState ? JSON.parse(savedState) : false;
   });
-  const { user, can } = useAuth();
+  const { can } = useAuth();
+  const user = useCurrentUser();
   const narrow = useIsNarrow();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const menuOpen = narrow && drawerOpen;
+  const drawer = useRef(/** @type {HTMLDivElement | null} */ (null));
+  const content = useRef(/** @type {HTMLDivElement | null} */ (null));
+  const menuToggle = useRef(/** @type {HTMLButtonElement | null} */ (null));
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const panel = drawer.current;
+    const background = content.current;
+    const toggle = menuToggle.current;
+    if (!panel || !background) return undefined;
+    panel.inert = narrow && !menuOpen;
     if (!menuOpen) return undefined;
-    const onKey = (e) => e.key === 'Escape' && setDrawerOpen(false);
+
+    const buttons = () => Array.from(panel.querySelectorAll('button')).filter((button) => !button.disabled);
+    buttons()[0]?.focus();
+    background.inert = true;
+    /** @param {KeyboardEvent} e */
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setDrawerOpen(false);
+      } else if (e.key === 'Tab') {
+        const focusable = buttons();
+        const first = focusable[0];
+        const last = focusable.at(-1);
+        if (!panel.contains(document.activeElement) || document.activeElement === (e.shiftKey ? first : last)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first)?.focus();
+        }
+      }
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [menuOpen]);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      background.inert = false;
+      toggle?.focus();
+    };
+  }, [menuOpen, narrow]);
 
   return (
     <UserProvider>
@@ -377,16 +453,20 @@ const Shell = () => {
                 <div className="fixed inset-0 z-[55] bg-black/40" aria-hidden="true" onClick={() => setDrawerOpen(false)} />
               )}
               <div
+                ref={drawer}
                 className={`fixed inset-y-0 left-0 transition-all duration-300 ease-in-out z-[60] ${narrow ? `w-60 ${menuOpen ? 'translate-x-0 shadow-xl' : '-translate-x-full'}` : sidebarCollapsed ? 'w-14' : 'w-48'}`}
-                inert={narrow && !menuOpen ? '' : undefined}
+                role={menuOpen ? 'dialog' : undefined}
+                aria-modal={menuOpen ? true : undefined}
+                aria-label={menuOpen ? 'Navigation menu' : undefined}
               >
                 <Sidebar onCollapse={setSidebarCollapsed} narrow={narrow} onClose={() => setDrawerOpen(false)} />
               </div>
-              <div className={`flex-1 min-w-0 transition-all duration-300 ease-in-out ${narrow ? 'ml-0' : sidebarCollapsed ? 'ml-14' : 'ml-48'
+              <div ref={content} className={`flex-1 min-w-0 transition-all duration-300 ease-in-out ${narrow ? 'ml-0' : sidebarCollapsed ? 'ml-14' : 'ml-48'
                 }`}>
                 {narrow && (
                   <header className="sticky top-0 z-50 flex items-center gap-2 h-12 px-2 bg-white dark:bg-dark-secondary border-b dark:border-gray-700">
                     <button
+                      ref={menuToggle}
                       type="button"
                       onClick={() => setDrawerOpen(true)}
                       className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800"
@@ -410,25 +490,28 @@ const Shell = () => {
                   <Routes>
                     <Route path="/" element={can('files:Read') ? <StatsOverview /> : <Navigate to="/settings/profile" replace />} />
                     <Route path="/login" element={<Navigate to="/" replace />} />
-                    <Route path="/files" element={<FileList />} />
-                    <Route path="/files/:objectId" element={<FileViewerRoute />} />
-                    <Route path="/file-browser" element={<FileBrowser />} />
-                    <Route path="/upload" element={<FileUpload />} />
-                    <Route path="/search" element={<DocumentSearch />} />
-                    <Route path="/findings" element={<FindingsListContainer />} />
-                    <Route path="/chrome-dpapi" element={<ChromiumDpapi />} />
-                    <Route path="/yara-rules" element={<YaraRulesManager />} />
-                    <Route path="/containers" element={<Containers />} />
-                    <Route path="/chatbot" element={<ChatbotPage />} />
-                    <Route path="/reporting" element={<ReportingPage />} />
-                    <Route path="/reporting/source/:sourceName" element={<SourceReportPage />} />
-                    <Route path="/reporting/system" element={<SystemReportPage />} />
+                    <Route path="/files" element={<Needs permission="files:Read" what="files"><FileList /></Needs>} />
+                    <Route path="/files/:objectId" element={<Needs permission="files:Read" what="files"><FileViewerRoute /></Needs>} />
+                    <Route path="/file-browser" element={<Needs permission="files:Read" what="files"><FileBrowser /></Needs>} />
+                    <Route path="/upload" element={<Needs permission="files:Upload" what="uploading files"><FileUpload /></Needs>} />
+                    <Route path="/search" element={<Needs permission="files:Read" what="files"><DocumentSearch /></Needs>} />
+                    <Route path="/findings" element={<Needs permission="findings:Read" what="findings"><FindingsListContainer /></Needs>} />
+                    <Route path="/chrome-dpapi" element={<Needs permission="credentials:Read" what="credentials"><ChromiumDpapi /></Needs>} />
+                    <Route path="/yara-rules" element={<Needs permission="files:Read" what="files"><YaraRulesManager /></Needs>} />
+                    <Route path="/containers" element={<Needs permission="files:Read" what="files"><Containers /></Needs>} />
+                    <Route path="/chatbot" element={<LlmOnly><Needs permission="chatbot:Use" what="the chatbot"><ChatbotPage /></Needs></LlmOnly>} />
+                    <Route path="/reporting" element={<Needs permission="reports:Read" what="reports"><ReportingPage /></Needs>} />
+                    <Route path="/reporting/source/:sourceName" element={<Needs permission="reports:Read" what="reports"><SourceReportPage /></Needs>} />
+                    <Route path="/reporting/system" element={<Needs permission="reports:Read" what="reports"><SystemReportPage /></Needs>} />
                     {/* The former Access and Account pages are sections of Settings now */}
                     <Route path="/access" element={<Navigate to="/settings/projects" replace />} />
                     <Route path="/account" element={<MovedTo path="/settings/profile" />} />
                     <Route path="/settings" element={<SettingsPage />} />
                     <Route path="/settings/:section" element={<SettingsPage />} />
                     <Route path="/help" element={<HelpPage />} />
+                    <Route path="/operations" element={<OperationsPage />} />
+                    <Route path="/cli-login" element={<CliLoginPage />} />
+                    <Route path="*" element={<NotFound />} />
                   </Routes>
                   </Suspense>
                   </ProjectScope>
@@ -445,7 +528,7 @@ const Shell = () => {
 const Gate = () => {
   const { status, user } = useAuth();
   if (status === 'loading') return <LoadingState message="Loading..." />;
-  if (status !== 'signedIn') return <LoginPage />;
+  if (status !== 'signedIn' || !user) return <LoginPage />;
   // Keyed by user: another account signing in (here or in another tab) starts from a clean page state
   return <Shell key={user.id} />;
 };

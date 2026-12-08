@@ -8,6 +8,7 @@ import httpx
 from common.auth.oidc import HTTP_TIMEOUT_SECONDS, OidcError, OidcProvider
 from common.auth.principal import ExternalIdentity
 from common.logger import get_logger
+from web_api.auth.sso import groups_of, mapped_role_name
 from web_api.settings import get_settings
 
 logger = get_logger(__name__)
@@ -40,7 +41,10 @@ def configured_provider() -> OidcProvider | None:
 
 def external_identity(token: str) -> ExternalIdentity | None:
     """Whose access token TOKEN is, when the identity provider issued it for this API (OIDC_ACCEPT_ACCESS_TOKENS,
-    OIDC_API_AUDIENCE); None for anything else. The authenticator's hook for tokens that aren't Nemesis's own."""
+    OIDC_API_AUDIENCE); None for anything else. The authenticator's hook for tokens that aren't Nemesis's own.
+
+    The provider's group rules apply as at sign-in: without OIDC_REQUIRED_GROUP in the token's groups the token is
+    refused, and with OIDC_GROUP_ROLE_MAP the role comes from them. A token without the groups claim has no groups."""
     settings = get_settings()
     if not settings.oidc_accept_access_tokens or len(token) > MAX_ACCESS_TOKEN_LENGTH or token.count(".") != 2:
         return None
@@ -53,9 +57,16 @@ def external_identity(token: str) -> ExternalIdentity | None:
         # The reason is for the operator; the caller only learns that the token was not accepted
         logger.warning("An identity provider access token was not accepted", reason=str(e))
         return None
+    groups = groups_of(claims, settings.oidc_groups_claim)
+    if settings.oidc_required_group and settings.oidc_required_group not in groups:
+        logger.warning("An identity provider access token was not accepted", reason="not in the required group")
+        return None
+    group_roles = settings.group_roles
     return ExternalIdentity(
         issuer=provider.issuer,
         subject=claims["sub"],
         token_sha256=hashlib.sha256(token.encode()).hexdigest(),
         expires_at=datetime.fromtimestamp(int(claims["exp"]), UTC),
+        role_from_provider=bool(group_roles),
+        role=mapped_role_name(group_roles, groups),
     )

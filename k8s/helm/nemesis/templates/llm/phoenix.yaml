@@ -55,6 +55,8 @@ spec:
               value: "/data"
             - name: PHOENIX_HOST_ROOT_PATH
               value: "/phoenix"
+            - name: PHOENIX_ENABLE_AUTH
+              value: "false"
             - name: PHOENIX_SQL_DATABASE_URL
               value: {{ include "nemesis.postgresUrl" (dict "context" . "host" "postgres" "database" "phoenix") | quote }}
             - name: PHOENIX_DEFAULT_RETENTION_POLICY_DAYS

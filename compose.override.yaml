@@ -2,15 +2,33 @@
 # - It REPLACES 'image' directives with 'build' directives for local development.
 # - It mounts local source code for live-reloading.
 # - It adjusts commands and environment for a better dev experience.
+# - Its `develop.watch` rules rebuild a service when its dependencies or Dockerfile change: `nemesis-ctl.sh start dev`
+#   and `nemesis start dev` run `docker compose watch` in the background for that (code changes reload from the mounts).
 
 networks:
   # Development only: Docker publishes ports only from a non-internal network, so the services that publish a port to
   # the host here also join this one (which also routes them to the internet; production has no such network)
   dev-host: {}
 
+include:
+  # The python base images, built as needed (they never run)
+  - compose.base.yaml
+
+# What the python services build from: compose.base.yaml's images, built first by compose
+x-python-base-contexts: &python-base-contexts
+  nemesis-python-base-dev: service:python-base-dev
+  nemesis-python-base-prod: service:python-base-prod
+
 services:
+  hasura:
+    environment:
+      # The console: development only (compose.yaml explains why production has none)
+      HASURA_GRAPHQL_ENABLE_CONSOLE: "true"
+
   traefik:
     environment:
+      # Hasura's console and admin APIs at /hasura, behind the operations sign-in (infra/traefik/config/routes.yml)
+      - HASURA_CONSOLE=true
       # The Vite dev server (frontend below) serves each source module and dependency chunk as its own request,
       # several hundred on the first page load, far over the production per-client limit (infra/traefik/config/auth.yml)
       - TRAEFIK_RATE_LIMIT_AVERAGE=2000
@@ -22,10 +40,10 @@ services:
       context: .
       dockerfile: ./projects/web_api/Dockerfile
       target: dev
+      additional_contexts: *python-base-contexts
     volumes:
       - ./libs/:/src/libs/
       - ./projects/web_api/web_api:/src/projects/web_api/web_api
-      - /src/projects/web_api/.venv
       # Shadow libs .venv directories to prevent file watcher from scanning them
       - /src/libs/chromium/.venv
       - /src/libs/common/.venv
@@ -34,6 +52,12 @@ services:
       - /src/libs/nemesis_dpapi/.venv
     environment:
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
+    develop:
+      watch:
+        - { path: ./projects/web_api/pyproject.toml, action: rebuild }
+        - { path: ./projects/web_api/uv.lock, action: rebuild }
+        - { path: ./projects/web_api/Dockerfile, action: rebuild }
+        - { path: ./infra/docker/python_base/dev.Dockerfile, action: rebuild }
 
   titus-scanner:
     image: !reset null
@@ -43,6 +67,10 @@ services:
       target: dev
     environment:
       - LOG_LEVEL=debug
+    # Not bind-mounted: any change to its source rebuilds it
+    develop:
+      watch:
+        - { path: ./projects/titus_scanner, action: rebuild }
 
   decompiler-service:
     image: !reset null
@@ -50,13 +78,19 @@ services:
       context: .
       dockerfile: ./projects/decompiler_service/Dockerfile
       target: dev
+      additional_contexts: *python-base-contexts
     volumes:
       - ./libs/:/src/libs/
       - ./projects/decompiler_service/decompiler_service:/src/projects/decompiler_service/decompiler_service
-      - /src/projects/decompiler_service/.venv
       - /src/libs/common/.venv
     environment:
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
+    develop:
+      watch:
+        - { path: ./projects/decompiler_service/pyproject.toml, action: rebuild }
+        - { path: ./projects/decompiler_service/uv.lock, action: rebuild }
+        - { path: ./projects/decompiler_service/Dockerfile, action: rebuild }
+        - { path: ./infra/docker/python_base/dev.Dockerfile, action: rebuild }
 
   dotnet-service:
     image: !reset null
@@ -66,6 +100,10 @@ services:
       target: dev
     environment:
       - ASPNETCORE_ENVIRONMENT=Development
+    # Not bind-mounted: any change to its source rebuilds it
+    develop:
+      watch:
+        - { path: ./projects/dotnet_service, action: rebuild, ignore: [bin/, obj/, tests/] }
 
   file-enrichment:
     image: !reset null
@@ -73,12 +111,12 @@ services:
       context: .
       dockerfile: ./projects/file_enrichment/Dockerfile
       target: dev
+      additional_contexts: *python-base-contexts
     environment:
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
     volumes:
       - ./libs/:/src/libs/
       - ./projects/file_enrichment/file_enrichment:/src/projects/file_enrichment/file_enrichment
-      - /src/projects/file_enrichment/.venv
       - ./libs/file_enrichment_modules/yara_rules/dev/:/yara_rules/:ro
       # Shadow libs .venv directories to prevent file watcher from scanning them
       - /src/libs/chromium/.venv
@@ -86,6 +124,12 @@ services:
       - /src/libs/file_enrichment_modules/.venv
       - /src/libs/file_linking/.venv
       - /src/libs/nemesis_dpapi/.venv
+    develop:
+      watch:
+        - { path: ./projects/file_enrichment/pyproject.toml, action: rebuild }
+        - { path: ./projects/file_enrichment/uv.lock, action: rebuild }
+        - { path: ./projects/file_enrichment/Dockerfile, action: rebuild }
+        - { path: ./infra/docker/python_base/dev.Dockerfile, action: rebuild }
 
   frontend:
     image: !reset null
@@ -103,15 +147,11 @@ services:
       - ./projects/frontend/src:/app/src:ro
       - ./projects/frontend/vite.config.js:/app/vite.config.js:ro
       - ./version.json:/version.json:ro
-
-  jupyter:
-    image: !reset null
-    # To develop jupyter itself, you would add a `build` block here
-    # Since it's already using `build` in the base, this override isn't strictly
-    # necessary unless you change the target or add more dev volumes.
-    build:
-      context: .
-      dockerfile: ./projects/jupyter/Dockerfile
+    develop:
+      watch:
+        - { path: ./projects/frontend/package.json, action: rebuild }
+        - { path: ./projects/frontend/package-lock.json, action: rebuild }
+        - { path: ./projects/frontend/Dockerfile, action: rebuild }
 
   alerting:
     image: !reset null
@@ -119,8 +159,24 @@ services:
       context: .
       dockerfile: ./projects/alerting/Dockerfile
       target: dev
+      additional_contexts: *python-base-contexts
     environment:
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
+    volumes:
+      - ./libs/:/src/libs/
+      - ./projects/alerting/alerting:/src/projects/alerting/alerting
+      # Shadow libs .venv directories to prevent file watcher from scanning them
+      - /src/libs/chromium/.venv
+      - /src/libs/common/.venv
+      - /src/libs/file_enrichment_modules/.venv
+      - /src/libs/file_linking/.venv
+      - /src/libs/nemesis_dpapi/.venv
+    develop:
+      watch:
+        - { path: ./projects/alerting/pyproject.toml, action: rebuild }
+        - { path: ./projects/alerting/uv.lock, action: rebuild }
+        - { path: ./projects/alerting/Dockerfile, action: rebuild }
+        - { path: ./infra/docker/python_base/dev.Dockerfile, action: rebuild }
 
   agents:
     image: !reset null
@@ -128,18 +184,24 @@ services:
       context: .
       dockerfile: ./projects/agents/Dockerfile
       target: dev
+      additional_contexts: *python-base-contexts
     environment:
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
     volumes:
       - ./libs/:/src/libs/
       - ./projects/agents/agents:/src/projects/agents/agents
-      - /src/projects/agents/.venv
       # Shadow libs .venv directories to prevent file watcher from scanning them
       - /src/libs/chromium/.venv
       - /src/libs/common/.venv
       - /src/libs/file_enrichment_modules/.venv
       - /src/libs/file_linking/.venv
       - /src/libs/nemesis_dpapi/.venv
+    develop:
+      watch:
+        - { path: ./projects/agents/pyproject.toml, action: rebuild }
+        - { path: ./projects/agents/uv.lock, action: rebuild }
+        - { path: ./projects/agents/Dockerfile, action: rebuild }
+        - { path: ./infra/docker/python_base/dev.Dockerfile, action: rebuild }
 
   housekeeping:
     image: !reset null
@@ -147,10 +209,10 @@ services:
       context: .
       dockerfile: ./projects/housekeeping/Dockerfile
       target: dev
+      additional_contexts: *python-base-contexts
     volumes:
       - ./libs/:/src/libs/
       - ./projects/housekeeping/housekeeping:/src/projects/housekeeping/housekeeping
-      - /src/projects/housekeeping/.venv
       # Shadow libs .venv directories to prevent file watcher from scanning them
       - /src/libs/chromium/.venv
       - /src/libs/common/.venv
@@ -160,6 +222,12 @@ services:
     environment:
       - CLEANUP_SCHEDULE=*/3 * * * * # Test every 3 minutes
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
+    develop:
+      watch:
+        - { path: ./projects/housekeeping/pyproject.toml, action: rebuild }
+        - { path: ./projects/housekeeping/uv.lock, action: rebuild }
+        - { path: ./projects/housekeeping/Dockerfile, action: rebuild }
+        - { path: ./infra/docker/python_base/dev.Dockerfile, action: rebuild }
 
   document-conversion:
     image: !reset null
@@ -167,12 +235,10 @@ services:
       context: .
       dockerfile: ./projects/document_conversion/Dockerfile
       target: dev
-      args:
-        - TIKA_OCR_LANGUAGES=${TIKA_OCR_LANGUAGES:?TIKA_OCR_LANGUAGES must be set}
+      additional_contexts: *python-base-contexts
     volumes:
       - ./libs/:/src/libs/
       - ./projects/document_conversion/document_conversion:/src/projects/document_conversion/document_conversion
-      - /src/projects/document_conversion/.venv
       # Shadow libs .venv directories to prevent file watcher from scanning them
       - /src/libs/chromium/.venv
       - /src/libs/common/.venv
@@ -181,9 +247,59 @@ services:
       - /src/libs/nemesis_dpapi/.venv
     environment:
       - LOG_LEVEL=${LOG_LEVEL:?LOG_LEVEL must be set}
+    develop:
+      watch:
+        - { path: ./projects/document_conversion/pyproject.toml, action: rebuild }
+        - { path: ./projects/document_conversion/uv.lock, action: rebuild }
+        - { path: ./projects/document_conversion/Dockerfile, action: rebuild }
+        - { path: ./infra/docker/python_base/dev.Dockerfile, action: rebuild }
+
+  # A Dapr sidecar shares its app's network namespace: when the dev watcher (develop.watch above) rebuilds and recreates
+  # the app, compose recreates the sidecar too but leaves it stopped unless it restarts with its app
+  web-api-dapr:
+    depends_on:
+      web-api: { condition: service_started, restart: true }
+
+  titus-scanner-dapr:
+    depends_on:
+      titus-scanner: { condition: service_started, restart: true }
+
+  decompiler-service-dapr:
+    depends_on:
+      decompiler-service: { condition: service_started, restart: true }
+
+  dotnet-service-dapr:
+    depends_on:
+      dotnet-service: { condition: service_started, restart: true }
+
+  file-enrichment-dapr:
+    depends_on:
+      file-enrichment: { condition: service_started, restart: true }
+
+  alerting-dapr:
+    depends_on:
+      alerting: { condition: service_started, restart: true }
+
+  agents-dapr:
+    depends_on:
+      agents: { condition: service_started, restart: true }
+
+  housekeeping-dapr:
+    depends_on:
+      housekeeping: { condition: service_started, restart: true }
+
+  document-conversion-dapr:
+    depends_on:
+      document-conversion: { condition: service_started, restart: true }
 
   postgres:
     # expose the port locally
     networks: [internal, dev-host]
     ports:
       - "127.0.0.1:5432:5432"
+
+  pii-model:
+    image: !reset null
+    build:
+      context: ./infra/docker/pii_model
+      target: prod

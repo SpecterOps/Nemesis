@@ -15,6 +15,7 @@ const Dpapi = () => {
 
   const ActiveComponent = tabs.find(tab => tab.id === activeTab)?.component;
 
+  /** @param {string} tabId */
   const handleTabChange = (tabId) => {
     setSearchParams({ tab: tabId });
   };

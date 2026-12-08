@@ -1,5 +1,6 @@
 import base64
 import binascii
+from typing import ClassVar
 from uuid import UUID
 
 from common.logger import get_logger
@@ -22,7 +23,7 @@ def yara_match_to_markdown(match):
         f"# Yara Rule: {match['rule_name']}",
     ]
     try:
-        if "rule_description" in match and match["rule_description"]:
+        if match.get("rule_description"):
             markdown.append(f"{match['rule_description']}\n")
 
         if match["rule_string_matches"]:
@@ -43,7 +44,7 @@ def yara_match_to_markdown(match):
         else:
             markdown.append("### Matches\nThe rule matched on its condition alone; no strings matched.\n")
 
-        if "rule_text" in match and match["rule_text"]:
+        if match.get("rule_text"):
             markdown.extend(["# Rule Text", f"```yara\n{match['rule_text']}"])
         else:
             markdown.extend(["# Rule Text", "```text\n*Rule text not available*"])
@@ -63,7 +64,7 @@ def format_hex_like_xxd(data):
 
 class YaraScanner(EnrichmentModule):
     name: str = "yara_scanner"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

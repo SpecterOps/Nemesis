@@ -3,7 +3,7 @@ import asyncio
 import base64
 import threading
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, ClassVar
 
 import aiohttp
 from common.logger import get_logger
@@ -50,7 +50,7 @@ def clear_rabbitmq_auth_cache() -> None:
 class WorkflowQueueMonitor:
     """Provides queue metrics via RabbitMQ Management HTTP API."""
 
-    TOPIC_TO_QUEUE_MAPPING = {
+    TOPIC_TO_QUEUE_MAPPING: ClassVar[dict[str, str]] = {
         "new_file": "files-new_file",
         "document_conversion_input": "files-document_conversion_input",
         "bulk_enrichment_task": "files-bulk_enrichment_task",
@@ -61,7 +61,7 @@ class WorkflowQueueMonitor:
         "titus_input": "titus-titus_input",
         "titus_output": "titus-titus_output",
     }
-    DEFAULT_TOPICS = list(TOPIC_TO_QUEUE_MAPPING.keys())
+    DEFAULT_TOPICS: ClassVar[list[str]] = list(TOPIC_TO_QUEUE_MAPPING.keys())
 
     def _resolve_queue_name(self, topic: str) -> str:
         """Convert logical topic name to actual queue name"""

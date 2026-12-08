@@ -50,7 +50,7 @@ def test_zip_with_encrypted_members_extracts_only_plain_members(nemesis, project
     plain = {"readme.txt": b"plain member one\n", "docs/notes.txt": b"plain member two\n"}
     encrypted = {"secret.txt": b"encrypted member\n", "keys/id_rsa": b"-----BEGIN OPENSSH PRIVATE KEY-----\n"}
     data = gen.build_zip_with_encrypted_members(plain, encrypted)
-    zip_id, wf = _upload_and_wait(nemesis, project, data, "mixed_encryption.zip")
+    zip_id, _wf = _upload_and_wait(nemesis, project, data, "mixed_encryption.zip")
     fe = nemesis.file_enriched(zip_id)
     assert fe["is_container"], f"zip not recognized as a container: mime={fe['mime_type']} magic={fe['magic_type']}"
 

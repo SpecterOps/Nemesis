@@ -33,10 +33,13 @@ k3d runs k3s inside Docker containers — ideal for local development and testin
 
 # Access Nemesis at https://localhost:7443 and sign in as the first administrator, user nemesis, with the generated password:
 #   kubectl get secret nemesis-secrets -n nemesis -o jsonpath='{.data.NEMESIS_PASSWORD}' | base64 -d
-# The operations tools (Grafana, Jupyter, RabbitMQ, the Hasura console, ...) are behind a separate login, user nemesis
-# with the password deploy.sh prints on first install:
-#   kubectl get secret nemesis-login -n nemesis -o jsonpath='{.data.password}' | base64 -d
+# The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix) admit Nemesis users with the system:Operate
+# permission (the administrator has it): open them from the web UI's Operations page.
 ```
+
+The k3d nodes share the host's disk, so their kubelets evict pods only when less than 3% of it is free (k3s's
+defaults of 10-15% evict every pod on a fuller dev machine). Set `K3D_EVICTION_THRESHOLD` (e.g. `10%`) before
+creating the cluster to change it, and `HTTPS_PORT` when 7443 is taken (for example by a compose deployment).
 
 ### Teardown
 
@@ -76,9 +79,8 @@ k3s runs natively on the host — suited for VMs, bare-metal servers, and produc
 
 # Access Nemesis at https://localhost:7443 and sign in as the first administrator, user nemesis, with the generated password:
 #   kubectl get secret nemesis-secrets -n nemesis -o jsonpath='{.data.NEMESIS_PASSWORD}' | base64 -d
-# The operations tools (Grafana, Jupyter, RabbitMQ, the Hasura console, ...) are behind a separate login, user nemesis
-# with the password deploy.sh prints on first install:
-#   kubectl get secret nemesis-login -n nemesis -o jsonpath='{.data.password}' | base64 -d
+# The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix) admit Nemesis users with the system:Operate
+# permission (the administrator has it): open them from the web UI's Operations page.
 ```
 
 ### Teardown
@@ -157,7 +159,7 @@ Both require Docker to build images.
 ## Settings
 
 The chart's values (`helm/nemesis/values.yaml`) are separate from the `nemesis` CLI's `nemesis.toml` and Docker
-Compose's `.env`. [Settings in Three Places](../docs/configuration.md) shows where each setting lives in all three.
+Compose's `.env`.
 
 ## Deploy Script Usage
 
@@ -172,7 +174,6 @@ Compose's `.env`. [Settings in Three Places](../docs/configuration.md) shows whe
 # Options:
 #   --build        Build images locally before deploying (k3d or k3s)
 #   --monitoring   Enable monitoring stack
-#   --jupyter      Enable Jupyter stack
 #   --llm          Enable LLM stack
 #   --dry-run      Render templates without deploying
 #   --values FILE  Additional Helm values file
@@ -257,8 +258,7 @@ k8s/helm/nemesis/
     ├── apps/                # Application deployments + services
     ├── ingress/             # Traefik IngressRoute + middleware
     ├── keda/                # KEDA ScaledObjects + TriggerAuthentication
-    ├── monitoring/          # Prometheus, Grafana, Loki, Jaeger, etc. (optional)
-    ├── jupyter/             # Jupyter notebook (optional)
+    ├── monitoring/          # Prometheus, Grafana, Loki, Tempo, etc. (optional)
     ├── llm/                 # LiteLLM, Phoenix, Agents (optional)
     └── tests/               # Helm test pod
 ```
@@ -309,30 +309,23 @@ helm test nemesis -n nemesis
 Enable optional stacks with deploy flags:
 
 ```bash
-# Enable monitoring (Prometheus, Grafana, Loki, Jaeger, OTEL Collector, etc.)
+# Enable monitoring (Prometheus, Grafana, Loki, Tempo, OTEL Collector, etc.)
 ./k8s/scripts/deploy.sh install --monitoring
-
-# Enable Jupyter notebooks
-./k8s/scripts/deploy.sh install --jupyter
 
 # Enable LLM stack (LiteLLM, Phoenix, Agents)
 ./k8s/scripts/deploy.sh install --llm
 
 # Enable everything
-./k8s/scripts/deploy.sh install --monitoring --jupyter --llm
+./k8s/scripts/deploy.sh install --monitoring --llm
 ```
 
 When monitoring is enabled, dashboards are available at:
-- `/grafana` — Grafana dashboards (Traefik, SeaweedFS, Node Exporter)
-- `/prometheus` — Prometheus metrics
-- `/jaeger` — Jaeger distributed tracing
+- `/grafana` — Grafana dashboards (Traefik, SeaweedFS, Node Exporter); Prometheus metrics, Loki logs and Tempo traces
+  are Grafana data sources (Explore), with no routes of their own
 
 When LLM is enabled:
 - `/llm` — LiteLLM proxy admin UI
 - `/phoenix` — Phoenix LLM observability
-
-When Jupyter is enabled:
-- `/jupyter` — Jupyter notebooks
 
 ## Troubleshooting
 

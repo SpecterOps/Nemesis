@@ -151,9 +151,6 @@ def set_env_file_value(env_file: Path, name: str, value: str) -> None:
 RANDOM_PLACEHOLDER = re.compile(r"<([0-9]+)_CHAR_RANDOM_STRING>")
 _ALNUM = string.ascii_letters + string.digits
 _REQUIRED = re.compile(r"\$\{([A-Za-z0-9_]+)(:?)\?")
-# Settings the start scripts compute (not read from .env), and the ones only they read (the login they hash)
-COMPUTED_SETTINGS = frozenset({"NEMESIS_LOGIN_HTPASSWD"})
-SCRIPT_SETTINGS = {"NEMESIS_USER": True, "NEMESIS_PASSWORD": True}
 
 
 def random_alnum(n: int) -> str:
@@ -245,13 +242,23 @@ def required_compose_settings(compose_file: Path) -> dict[str, bool]:
     return required
 
 
+# The settings compose requires that start derives after check_required_settings (each service's S3 keys and the S3
+# proxy from the object store settings, the Dapr trust anchors from infra/dapr/pki): never in .env
+_DERIVED = re.compile(r"S3_(ACCESS|SECRET)_KEY_.+|S3_PROXY_URL|DAPR_TRUST_ANCHORS")
+
+
+def is_derived_setting(name: str) -> bool:
+    """Whether start derives NAME itself (like tools/lib/env_secrets.sh is_derived_setting)."""
+    return _DERIVED.fullmatch(name) is not None
+
+
 def missing_settings(env_file: Path, compose_file: Path, environ: Mapping[str, str]) -> list[str]:
-    """The settings compose (or the login) requires that have no value in ENVIRON or ENV_FILE, in name order."""
+    """The settings compose requires that have no value in ENVIRON or ENV_FILE, in name order (not those start
+    derives itself)."""
     lines = _read_lines(env_file) if env_file.is_file() else []
-    required = {**required_compose_settings(compose_file), **SCRIPT_SETTINGS}
     missing = []
-    for name, non_empty in sorted(required.items()):
-        if name in COMPUTED_SETTINGS:
+    for name, non_empty in sorted(required_compose_settings(compose_file).items()):
+        if is_derived_setting(name):
             continue
         if non_empty:
             if current_value(env_file, name, environ):
@@ -279,12 +286,42 @@ def url_encode(value: str) -> str:
 
 # The object store (STORAGE_BACKEND). An external store is reached through the egress proxy's storage listener.
 STORAGE_PROXY_PORT = 3129
+# The services with their own identity in the bundled SeaweedFS (infra/seaweedfs/entrypoint.sh, which gives each only
+# the actions it needs); compose.yaml gives each its S3_ACCESS_KEY_<NAME> and S3_SECRET_KEY_<NAME>
+S3_SERVICES = (
+    "web-api",
+    "file-enrichment",
+    "document-conversion",
+    "agents",
+    "decompiler",
+    "dotnet",
+    "titus",
+    "housekeeping",
+)
 _ENDPOINT_RE = re.compile(r"(https?)://([A-Za-z0-9._-]+)(:([0-9]{1,5}))?/?")
+
+
+def s3_service_keys(backend: str, access_key: str, secret_key: str) -> dict[str, str]:
+    """Each service's S3 keys, S3_ACCESS_KEY_<NAME> and S3_SECRET_KEY_<NAME>. The bundled SeaweedFS: the service's own
+    identity, access key "<S3_ACCESS_KEY>-<service>" and secret key the SHA-256 (hex) of "<service>:<S3_SECRET_KEY>"
+    (infra/seaweedfs/entrypoint.sh derives the same), so no service holds the admin key or another service's. An
+    external store: its own keys, the same for every service."""
+    keys: dict[str, str] = {}
+    for service in S3_SERVICES:
+        suffix = service.upper().replace("-", "_")
+        if backend == "seaweedfs":
+            keys[f"S3_ACCESS_KEY_{suffix}"] = f"{access_key}-{service}"
+            keys[f"S3_SECRET_KEY_{suffix}"] = hashlib.sha256(f"{service}:{secret_key}".encode()).hexdigest()
+        else:
+            keys[f"S3_ACCESS_KEY_{suffix}"] = access_key
+            keys[f"S3_SECRET_KEY_{suffix}"] = secret_key
+    return keys
 
 
 def storage_environment(env_file: Path, environ: Mapping[str, str]) -> tuple[str, dict[str, str]]:
     """The object store's backend ("seaweedfs" or "s3"), and what compose needs for it (like
     tools/lib/env_secrets.sh export_storage_environment):
+    - each service's S3 keys (s3_service_keys);
     - the bundled SeaweedFS: no proxy, and no storage user on the egress proxy;
     - an external store: S3_PROXY_URL (the proxy's storage listener, as the storage user), and the storage role's
       allowlist and ports from S3_ENDPOINT's host and port unless EGRESS_PROXY_STORAGE_ALLOW / _PORTS are set.
@@ -300,17 +337,20 @@ def storage_environment(env_file: Path, environ: Mapping[str, str]) -> tuple[str
             f"S3_ENDPOINT must be an http:// or https:// URL with a host and optional port, got '{endpoint}'"
         )
     scheme, host, port = m.group(1), m.group(2).lower(), m.group(4)
+    keys = s3_service_keys(
+        backend, current_value(env_file, "S3_ACCESS_KEY", environ), current_value(env_file, "S3_SECRET_KEY", environ)
+    )
     if backend == "seaweedfs":
         if host != "seaweedfs":
             raise EnvFileError(
                 "STORAGE_BACKEND=seaweedfs is the bundled store: S3_ENDPOINT must be http://seaweedfs:8333 "
                 "(set STORAGE_BACKEND=s3 for an external store)"
             )
-        return backend, {"S3_PROXY_URL": "", "EGRESS_PROXY_STORAGE_ALLOW": ""}
+        return backend, keys | {"S3_PROXY_URL": "", "EGRESS_PROXY_STORAGE_ALLOW": ""}
     if host == "seaweedfs":
         raise EnvFileError("STORAGE_BACKEND=s3 is an external store: set S3_ENDPOINT to its URL")
     password = current_value(env_file, "EGRESS_PROXY_STORAGE_PASSWORD", environ)
-    env = {"S3_PROXY_URL": f"http://storage:{url_encode(password)}@egress-proxy:{STORAGE_PROXY_PORT}"}
+    env = keys | {"S3_PROXY_URL": f"http://storage:{url_encode(password)}@egress-proxy:{STORAGE_PROXY_PORT}"}
     if not current_value(env_file, "EGRESS_PROXY_STORAGE_ALLOW", environ):
         env["EGRESS_PROXY_STORAGE_ALLOW"] = host
     if not current_value(env_file, "EGRESS_PROXY_STORAGE_PORTS", environ):
@@ -340,66 +380,6 @@ def url_encoded_credentials(env_file: Path, names: Iterable[str], environ: Mappi
             f"{' '.join(bad)} contain(s) '$', which docker compose expands inside .env values. Use a value without '$'."
         )
     return encoded
-
-
-_APR1_ALPHABET = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-
-
-def apr1(password: str, salt: str) -> str:
-    """Apache's MD5-based htpasswd hash ($apr1$), as `openssl passwd -apr1 -salt SALT` computes it."""
-    pw, salt_b, magic = password.encode(), salt.encode()[:8], b"$apr1$"
-    ctx = hashlib.md5(pw + magic + salt_b)
-    alternate = hashlib.md5(pw + salt_b + pw).digest()
-    for remaining in range(len(pw), 0, -16):
-        ctx.update(alternate[: min(16, remaining)])
-    bits = len(pw)
-    while bits:
-        ctx.update(b"\0" if bits & 1 else pw[:1])
-        bits >>= 1
-    digest = ctx.digest()
-    for i in range(1000):
-        round_ = hashlib.md5(pw if i & 1 else digest)
-        if i % 3:
-            round_.update(salt_b)
-        if i % 7:
-            round_.update(pw)
-        round_.update(digest if i & 1 else pw)
-        digest = round_.digest()
-
-    def to64(value: int, length: int) -> str:
-        out = ""
-        for _ in range(length):
-            out += _APR1_ALPHABET[value & 0x3F]
-            value >>= 6
-        return out
-
-    d = digest
-    encoded = (
-        to64((d[0] << 16) | (d[6] << 8) | d[12], 4)
-        + to64((d[1] << 16) | (d[7] << 8) | d[13], 4)
-        + to64((d[2] << 16) | (d[8] << 8) | d[14], 4)
-        + to64((d[3] << 16) | (d[9] << 8) | d[15], 4)
-        + to64((d[4] << 16) | (d[10] << 8) | d[5], 4)
-        + to64(d[11], 2)
-    )
-    return f"$apr1${salt_b.decode()}${encoded}"
-
-
-def nemesis_login_htpasswd(env_file: Path, environ: Mapping[str, str]) -> str:
-    """NEMESIS_LOGIN_HTPASSWD for Traefik's basic auth: "<user>:<apr1 hash>" from NEMESIS_USER and
-    NEMESIS_PASSWORD (environment first, then .env), like tools/lib/env_secrets.sh.
-
-    apr1 rather than bcrypt: Traefik checks the hash on every request, and bcrypt costs ~50 ms of CPU each. The
-    salt derives from the password, so the value is the same at every start and Traefik isn't recreated.
-    """
-    user = current_value(env_file, "NEMESIS_USER", environ)
-    password = current_value(env_file, "NEMESIS_PASSWORD", environ)
-    if not user or not password:
-        raise EnvFileError("NEMESIS_USER and NEMESIS_PASSWORD must be set")
-    if ":" in user:
-        raise EnvFileError("NEMESIS_USER can't contain ':'")
-    salt = hashlib.sha256(f"nemesis-login:{password}".encode("utf-8", "surrogateescape")).hexdigest()[:8]
-    return f"{user}:{apr1(password, salt)}"
 
 
 def placeholders_for_compose_down(

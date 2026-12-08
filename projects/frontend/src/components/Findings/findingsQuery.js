@@ -18,6 +18,9 @@ export const TRIAGE_STATES = [
 export const TRIAGE_SOURCES = ['all', 'automated', 'human'];
 export const SORT_COLUMNS = ['severity', 'created_at', 'finding_name', 'category', 'origin_name', 'file_path', 'triage_value'];
 
+/** @typedef {import('../../hooks/pagedList.js').BoolExp} BoolExp */
+
+/** @type {Record<string, { _gte?: number, _lte?: number }>} */
 const SEVERITY_RANGES = {
   critical: { _gte: 9 },
   high: { _gte: 7, _lte: 8 },
@@ -33,6 +36,10 @@ const TRIAGED = { triage_id: { _is_null: false } };
 const AUTOMATED = { triage_automated: { _eq: true } };
 const HUMAN = { _and: [TRIAGED, { triage_automated: { _eq: false } }] };
 
+/**
+ * @param {string | null | undefined} state
+ * @returns {BoolExp | null}
+ */
 export const triageStateCondition = (state) => {
   switch (state) {
     case 'untriaged':
@@ -51,13 +58,23 @@ export const triageStateCondition = (state) => {
   }
 };
 
+/**
+ * @param {string | null | undefined} source
+ * @returns {BoolExp | null}
+ */
 export const triageSourceCondition = (source) => {
   if (source === 'automated') return AUTOMATED;
   if (source === 'human') return HUMAN;
   return null;
 };
 
+/**
+ * @param {{ categories?: string[], severities?: string[], search?: string, triageState?: string | null,
+ *   triageSource?: string | null, objectId?: string }} filters
+ * @returns {BoolExp}
+ */
 export const buildFindingsWhere = ({ categories, severities, search, triageState, triageSource, objectId }) => {
+  /** @type {BoolExp[]} */
   const and = [];
   if (categories && categories.length > 0 && categories.length < ALL_CATEGORIES.length) {
     and.push({ category: { _in: categories } });
@@ -89,7 +106,11 @@ export const buildFindingsWhere = ({ categories, severities, search, triageState
   return and.length === 0 ? {} : and.length === 1 ? and[0] : { _and: and };
 };
 
-// Order-by list for a sort column; always ends with finding_id so paging is stable
+/**
+ * Order-by list for a sort column; always ends with finding_id so paging is stable
+ * @param {string | null | undefined} column
+ * @param {string | null | undefined} direction
+ */
 export const buildFindingsOrderBy = (column, direction) => {
   const dir = direction === 'asc' ? 'asc' : 'desc';
   const tie = { finding_id: dir };
@@ -112,6 +133,11 @@ export const buildFindingsOrderBy = (column, direction) => {
 
 // Would a finding still match the triage filters after the current user triages it with `value`?
 // (A human triage becomes the latest entry, so this is exact.) Used to drop rows optimistically.
+/**
+ * @param {string} value
+ * @param {string | null | undefined} triageState
+ * @param {string | null | undefined} triageSource
+ */
 export const matchesAfterHumanTriage = (value, triageState, triageSource) => {
   if (triageSource === 'automated') return false;
   switch (triageState) {

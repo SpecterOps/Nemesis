@@ -2,7 +2,7 @@ import asyncio
 import importlib.util
 import sys
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import ClassVar, Protocol, runtime_checkable
 from uuid import UUID
 
 import asyncpg
@@ -20,7 +20,7 @@ class EnrichmentModule(Protocol):
     """
 
     name: str
-    dependencies: list[str]
+    dependencies: ClassVar[list[str]]
     asyncpg_pool: asyncpg.Pool | None  # Optional connection pool for database operations
 
     async def should_process(self, object_id: UUID, file_path: str | None = None) -> bool:
@@ -68,7 +68,7 @@ class ModuleLoader:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await process.communicate()
+            _stdout, stderr = await process.communicate()
 
             if process.returncode != 0:
                 logger.error("Failed to install dependencies", stderr=stderr.decode())

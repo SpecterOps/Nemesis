@@ -1116,6 +1116,9 @@ CREATE TABLE IF NOT EXISTS auth.users (
     failed_logins INTEGER NOT NULL DEFAULT 0,
     locked_until TIMESTAMP WITH TIME ZONE,
     last_login_at TIMESTAMP WITH TIME ZONE,
+    -- The project the web interface last worked in, so every browser and sign-in starts there (deleting the
+    -- project clears it; web-api ignores it once the user can no longer reach the project)
+    active_project VARCHAR(255) REFERENCES projects(name) ON DELETE SET NULL,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CHECK ((oidc_issuer IS NULL) = (oidc_subject IS NULL)),
@@ -1123,6 +1126,18 @@ CREATE TABLE IF NOT EXISTS auth.users (
     UNIQUE (oidc_issuer, oidc_subject)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_users_username ON auth.users (lower(username));
+
+-- Wrong passwords per account and client address. Repeated failures lock out that address for that account only, so
+-- nobody can keep someone else from signing in by guessing their name; failed_logins and locked_until on auth.users
+-- are a much higher ceiling over all addresses, against guessing from many.
+CREATE TABLE IF NOT EXISTS auth.login_failures (
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    source VARCHAR(64) NOT NULL,
+    failures INTEGER NOT NULL,
+    locked_until TIMESTAMP WITH TIME ZONE,
+    last_failure_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, source)
+);
 CREATE INDEX IF NOT EXISTS idx_auth_users_role ON auth.users (role_id);
 
 -- The account that automated finding triage is recorded under (findings_triage_history.username; the agents
@@ -1141,6 +1156,15 @@ CREATE TABLE IF NOT EXISTS auth.sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth.sessions (user_id);
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth.sessions (expires_at);
+
+-- The cookie a browser session gets to open the operations tools (web_api/auth/operations.py). It ends with its
+-- session: signing out, a password change or a removed account delete the session and, with it, this row.
+CREATE TABLE IF NOT EXISTS auth.operations_passes (
+    token_sha256 CHAR(64) PRIMARY KEY,
+    session_sha256 CHAR(64) NOT NULL REFERENCES auth.sessions(token_sha256) ON DELETE CASCADE,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_operations_passes_session ON auth.operations_passes (session_sha256);
 
 -- Single sign-on in progress. A row lives for minutes and is used once.
 --   oidc_logins: a browser was sent to the identity provider; the callback needs the PKCE verifier and the nonce.
@@ -1185,6 +1209,45 @@ CREATE TABLE IF NOT EXISTS auth.delegated_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_auth_delegated_tokens_expires ON auth.delegated_tokens (expires_at);
 
+-- The command-line tool's sign-ins (`nemesis login`, docs/authentication.md "The command-line tool"), OAuth's
+-- authorization code flow with PKCE:
+--   cli_codes:         a signed-in user allowed a CLI in the web interface; the CLI exchanges the code, with the
+--                      verifier of `code_challenge`, once and within minutes. Kept, used or not, for 30 days
+--                      after it runs out, so that a challenge is allowed once (a reloaded /cli-login page)
+--   cli_logins:        one CLI's sign-in, until revoked or unused for a while. Holds the current refresh token; the
+--                      one it replaced is kept to recognise a stolen copy being used (the sign-in is then revoked)
+--   cli_access_tokens: the short-lived bearer tokens a sign-in hands out; valid only while their sign-in is
+CREATE TABLE IF NOT EXISTS auth.cli_codes (
+    code_sha256 CHAR(64) PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    code_challenge VARCHAR(128) NOT NULL UNIQUE,
+    redirect_uri TEXT,  -- NULL: the code was shown to be pasted into the terminal
+    name VARCHAR(255) NOT NULL,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    used_at TIMESTAMP WITH TIME ZONE  -- when the CLI exchanged it
+);
+CREATE TABLE IF NOT EXISTS auth.cli_logins (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    name VARCHAR(255) NOT NULL CHECK (btrim(name) <> ''),
+    refresh_sha256 CHAR(64) NOT NULL UNIQUE,
+    previous_refresh_sha256 CHAR(64),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    refreshed_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_used_at TIMESTAMP WITH TIME ZONE,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,  -- the refresh token's end: moves on with each refresh
+    revoked_at TIMESTAMP WITH TIME ZONE
+);
+CREATE INDEX IF NOT EXISTS idx_auth_cli_logins_user ON auth.cli_logins (user_id);
+CREATE INDEX IF NOT EXISTS idx_auth_cli_logins_previous ON auth.cli_logins (previous_refresh_sha256);
+CREATE TABLE IF NOT EXISTS auth.cli_access_tokens (
+    token_sha256 CHAR(64) PRIMARY KEY,
+    login_id UUID NOT NULL REFERENCES auth.cli_logins(id) ON DELETE CASCADE,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_cli_access_tokens_login ON auth.cli_access_tokens (login_id);
+CREATE INDEX IF NOT EXISTS idx_auth_cli_access_tokens_expires ON auth.cli_access_tokens (expires_at);
+
 -- Other systems the agents can use as the user who asked (docs/authentication.md, "Connectors").
 --   connectors:       what an administrator set up. kind 'mcp_oauth': an MCP server users connect to by signing in
 --                     there (OAuth 2.1); `oauth` holds what was discovered about its authorization server and the
@@ -1210,6 +1273,8 @@ CREATE TABLE IF NOT EXISTS auth.user_connections (
     user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
     connector_id UUID NOT NULL REFERENCES auth.connectors(id) ON DELETE CASCADE,
     secret BYTEA NOT NULL,
+    -- Set while one web-api request renews the access token in SECRET, so that no other renews it too
+    refresh_claimed_until TIMESTAMP WITH TIME ZONE,
     connected_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (user_id, connector_id)
@@ -1466,8 +1531,11 @@ GRANT SELECT ON file_listings, file_linkings TO nemesis_api;
 -- A workflow is visible when its file is (files, not files_enriched: a workflow starts before the file is enriched)
 ALTER TABLE workflows ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS project_access ON workflows;
+-- An extracted file has no files row (only files_enriched), and an upload has no files_enriched row until its workflow
+-- has started: a workflow is visible through either
 CREATE POLICY project_access ON workflows FOR SELECT TO nemesis_api
-    USING (EXISTS (SELECT 1 FROM files f WHERE f.object_id = workflows.object_id));
+    USING (EXISTS (SELECT 1 FROM files f WHERE f.object_id = workflows.object_id)
+        OR EXISTS (SELECT 1 FROM files_enriched fe WHERE fe.object_id = workflows.object_id));
 GRANT SELECT ON workflows TO nemesis_api;
 
 -- A project's own row (its description, whether it is archived) is visible to those who can access the project

@@ -44,8 +44,8 @@ data:
         send_batch_max_size: 1024
 
     exporters:
-      otlp_grpc/jaeger:
-        endpoint: "jaeger:4317"
+      otlp_grpc/tempo:
+        endpoint: "tempo:4317"
         tls:
           insecure: true
         sending_queue:
@@ -59,11 +59,18 @@ data:
       telemetry:
         metrics:
           level: basic
+          # On the pod's address for Prometheus (the default is localhost only)
+          readers:
+            - pull:
+                exporter:
+                  prometheus:
+                    host: "0.0.0.0"
+                    port: 8888
       pipelines:
         traces:
           receivers: [otlp]
           processors: [memory_limiter, filter/noise, batch]
-          exporters: [otlp_grpc/jaeger]
+          exporters: [otlp_grpc/tempo]
 ---
 apiVersion: apps/v1
 kind: Deployment

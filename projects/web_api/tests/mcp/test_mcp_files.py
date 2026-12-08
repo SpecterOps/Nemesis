@@ -600,7 +600,7 @@ def test_search_files_with_enrichment_contains_and_no_rows_runs_no_excerpt_query
 
 def test_get_file_with_nothing_attached_has_empty_sections(run):
     results = [[file_row(findings_count=0)], [], [(0,)], [], [], [], [], [], []]
-    text, executed = run(
+    text, _executed = run(
         files.get_file, results[:4] + [[], [], [], [], []], object_id=str(OID),
         include=["enrichments", "transforms", "findings", "related"],
     )  # fmt: skip

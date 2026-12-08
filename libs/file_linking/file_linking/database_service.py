@@ -206,7 +206,7 @@ class FileLinkingDatabaseService:
                 SELECT 'file_linkings' as table_name, file_path_2 as path
                 FROM file_linkings
                 WHERE project = $1 AND source = $2 AND ({placeholder_conditions_linkings})
-            """
+            """  # noqa: S608  # placeholder names are constants
 
             # Use asyncpg for async operations
             async with self.pool.acquire() as conn:

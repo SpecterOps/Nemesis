@@ -211,7 +211,7 @@ export const sqlSummaryQueries = (table, column, where, topN = 10) => {
 /**
  * Builds a ColumnSummary from the two summary query results.
  * @param {unknown[]} stats one row: [rows, empty, distinct, numericCount, min, max, avg]
- * @param {unknown[][]} top rows of [value, count]
+ * @param {(string | number | Uint8Array | null)[][]} top rows of [value, count], as sql.js returns them
  * @returns {ColumnSummary}
  */
 export const summaryFromSql = (stats, top) => {

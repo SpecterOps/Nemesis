@@ -1,4 +1,7 @@
-import { apiFetch } from '@/utils/api';
+import { useFeatures } from '@/hooks/useFeatures';
+import { apiFetch, apiJson, readError } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -25,6 +28,26 @@ import MarkdownRenderer from '@/components/shared/MarkdownRenderer';
 
 const COLORS = ['#3B82F6', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#EC4899'];
 
+/**
+ * GET /api/reports/system (only the fields read by the reporting pages)
+ * @typedef {object} SystemReport
+ * @property {{ total_sources: number, total_files: number, total_findings: number, verified_true_positives: number }} summary
+ * @property {import('./ReportingPage').SourceSummary[]} sources
+ * @property {Record<string, number>} findings_by_category
+ * @property {Record<string, number>} findings_by_severity
+ */
+
+/**
+ * POST /api/reports/{source,system}/synthesize once `success` is true
+ * @typedef {object} LlmSynthesis
+ * @property {boolean} success
+ * @property {string | null} [report_markdown]
+ * @property {string | null} [risk_level] 'high' | 'medium' | 'low'
+ * @property {number | null} [token_usage]
+ * @property {string | null} [error]
+ */
+
+/** @param {{ title: string, children: React.ReactNode, action?: React.ReactNode }} props */
 const DashboardSection = ({ title, children, action = null }) => (
   <div className="bg-gray-50 dark:bg-gray-900 p-4 rounded-lg shadow border border-gray-200 dark:border-gray-800">
     <div className="flex justify-between items-center mb-4">
@@ -37,32 +60,28 @@ const DashboardSection = ({ title, children, action = null }) => (
 
 const SystemReportPage = () => {
   const navigate = useNavigate();
-  const [report, setReport] = useState(null);
+  const [report, setReport] = useState(/** @type {SystemReport | null} */ (null));
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [llmReport, setLlmReport] = useState(null);
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
+  const [features] = useFeatures();
+  const [llmReport, setLlmReport] = useState(/** @type {LlmSynthesis | null} */ (null));
   const [llmLoading, setLlmLoading] = useState(false);
-  const [llmError, setLlmError] = useState(null);
+  const [llmError, setLlmError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
+  const [pdfError, setPdfError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
 
   useEffect(() => {
     const fetchReport = async () => {
       try {
-        const response = await apiFetch('/api/reports/system');
-
-        if (!response.ok) {
-          throw new Error(`Failed to fetch report: ${response.status}`);
-        }
-
-        const data = await response.json();
+        /** @type {SystemReport} */
+        const data = await apiJson('/api/reports/system');
         setReport(data);
       } catch (err) {
-        console.error('Error fetching report:', err);
-        setError(err.message);
+        setError(reportFailure(err, "Couldn't load the system report"));
       } finally {
         setLoading(false);
       }
     };
-    fetchReport();
+    void fetchReport();
   }, []);
 
   const handleGenerateAIReport = async () => {
@@ -70,15 +89,8 @@ const SystemReportPage = () => {
       setLlmError(null);
       setLlmLoading(true);
 
-      const response = await apiFetch('/api/reports/system/synthesize', {
-        method: 'POST'
-      });
-
-      if (!response.ok) {
-        throw new Error(`Failed to generate AI report: ${response.status}`);
-      }
-
-      const data = await response.json();
+      /** @type {LlmSynthesis} */
+      const data = await apiJson('/api/reports/system/synthesize', { method: 'POST' });
 
       if (!data.success) {
         throw new Error(data.error || 'AI synthesis failed');
@@ -86,19 +98,20 @@ const SystemReportPage = () => {
 
       setLlmReport(data);
     } catch (err) {
-      console.error('Error generating AI report:', err);
-      setLlmError(err.message);
+      setLlmError(reportFailure(err, 'AI risk assessment failed'));
     } finally {
       setLlmLoading(false);
     }
   };
 
   const handleDownloadPDF = async () => {
+    setPdfError(null);
     try {
       const response = await apiFetch('/api/reports/system/pdf');
 
       if (!response.ok) {
-        throw new Error(`Failed to generate PDF: ${response.status}`);
+        const { message, details } = await readError(response);
+        throw Object.assign(new Error(message), { status: response.status, details });
       }
 
       // Get filename from Content-Disposition header or use default
@@ -122,8 +135,7 @@ const SystemReportPage = () => {
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
     } catch (err) {
-      console.error('Error downloading PDF:', err);
-      alert(`Failed to download PDF: ${err.message}`);
+      setPdfError(reportFailure(err, "Couldn't download the PDF"));
     }
   };
 
@@ -138,10 +150,7 @@ const SystemReportPage = () => {
   if (error) {
     return (
       <div className="p-6">
-        <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2">
-          <AlertCircle className="w-5 h-5 text-red-500 dark:text-red-400" />
-          <span className="text-red-600 dark:text-red-400">Error loading report: {error}</span>
-        </div>
+        <ErrorNotice variant="banner" message={error.message} details={error.details} />
       </div>
     );
   }
@@ -167,7 +176,7 @@ const SystemReportPage = () => {
       <div className="flex flex-wrap gap-3 items-center justify-between">
         <div className="flex items-center space-x-4">
           <button
-            onClick={() => navigate('/reporting')}
+            onClick={() => void navigate('/reporting')}
             className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors"
           >
             <ArrowLeft className="w-5 h-5 text-gray-600 dark:text-gray-400" />
@@ -178,25 +187,28 @@ const SystemReportPage = () => {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {/* The risk assessment needs the LLM services (--llm) */}
+          {features.llm && (
+            <button
+              onClick={() => void handleGenerateAIReport()}
+              disabled={llmLoading}
+              className="px-4 py-2 bg-purple-600 hover:bg-purple-700 disabled:bg-gray-400 text-white rounded-lg flex items-center space-x-2 transition-colors"
+            >
+              {llmLoading ? (
+                <>
+                  <LoadingSpinner size="small" />
+                  <span>Generating...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-5 h-5" />
+                  <span>Generate AI Risk Assessment</span>
+                </>
+              )}
+            </button>
+          )}
           <button
-            onClick={handleGenerateAIReport}
-            disabled={llmLoading}
-            className="px-4 py-2 bg-purple-600 hover:bg-purple-700 disabled:bg-gray-400 text-white rounded-lg flex items-center space-x-2 transition-colors"
-          >
-            {llmLoading ? (
-              <>
-                <LoadingSpinner size="small" />
-                <span>Generating...</span>
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-5 h-5" />
-                <span>Generate AI Risk Assessment</span>
-              </>
-            )}
-          </button>
-          <button
-            onClick={handleDownloadPDF}
+            onClick={() => void handleDownloadPDF()}
             className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg flex items-center space-x-2 transition-colors"
           >
             <Download className="w-5 h-5" />
@@ -204,6 +216,8 @@ const SystemReportPage = () => {
           </button>
         </div>
       </div>
+
+      {pdfError && <ErrorNotice variant="banner" message={pdfError.message} details={pdfError.details} />}
 
       {/* Summary Stats */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
@@ -251,7 +265,7 @@ const SystemReportPage = () => {
                     dataKey="value"
                   >
                     {findingsByCategoryData.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+                      <Cell key={entry.name} fill={COLORS[index % COLORS.length]} />
                     ))}
                   </Pie>
                   <RechartsTooltip />
@@ -305,7 +319,7 @@ const SystemReportPage = () => {
                     </td>
                     <td className="px-4 py-2 text-sm">
                       <button
-                        onClick={() => navigate(`/reporting/source/${encodeURIComponent(source.source)}`)}
+                        onClick={() => void navigate(`/reporting/source/${encodeURIComponent(source.source)}`)}
                         className="text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 flex items-center space-x-1"
                       >
                         <span>View Report</span>
@@ -322,10 +336,7 @@ const SystemReportPage = () => {
 
       {/* AI Risk Assessment Section */}
       {llmError && (
-        <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2">
-          <AlertCircle className="w-5 h-5 text-red-500 dark:text-red-400" />
-          <span className="text-red-600 dark:text-red-400">AI synthesis error: {llmError}</span>
-        </div>
+        <ErrorNotice variant="banner" message={llmError.message} details={llmError.details} />
       )}
 
       {llmReport && (

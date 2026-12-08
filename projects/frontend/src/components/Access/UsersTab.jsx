@@ -1,28 +1,72 @@
 import { KeyRound, UserPlus, Users } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useAuth } from '@/contexts/AuthContext';
+import { useUser } from '@/contexts/UserContext';
 import { apiJson } from '@/utils/api';
 
-import { Button, cellClass, ErrorNote, formatDate, headClass, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
+import { accountProjects } from './accountProjects.js';
+
+import { Button, cellClass, formatDate, headClass, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
 import TokenList from './TokenList';
+
+/**
+ * A service account's tokens, which can be limited to the projects it reaches (not the signed-in user's). Its
+ * projects are read from project memberships, which takes projects:Manage: without it, the signed-in user's projects
+ * are offered and the server refuses one the account isn't assigned to.
+ * @param {{ account: { id: string, permissions: string[] } }} props
+ */
+const ServiceAccountTokens = ({ account }) => {
+  const { can } = useAuth();
+  const { projects, projectsLoaded } = useUser();
+  const canListMembers = can('projects:Manage');
+  const [reachable, setReachable] = useState(/** @type {any[] | null} */ (null));
+
+  useEffect(() => {
+    if (!projectsLoaded) return undefined;
+    let cancelled = false;
+    /** @param {string} name */
+    const listMembers = (name) => apiJson(`/api/projects/${encodeURIComponent(name)}/members`);
+    void (async () => {
+      let found = projects;
+      if (canListMembers || account.permissions.includes('projects:AccessAll')) {
+        try {
+          found = await accountProjects(account, projects, listMembers);
+        } catch {
+          // Offer the signed-in user's projects; the server checks the choice
+        }
+      }
+      if (!cancelled) setReachable(found);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [account, projects, projectsLoaded, canListMembers]);
+
+  return <TokenList path={`/api/users/${account.id}/tokens`} projects={reachable} />;
+};
 
 const EMPTY = { username: '', kind: 'user', display_name: '', email: '', role: '', password: '' };
 
 const UsersTab = () => {
   const { user: me } = useAuth();
-  const users = useRows('/api/users');
-  const roles = useRows('/api/roles');
+  const users = useRows('/api/users', "Couldn't load the accounts");
+  const roles = useRows('/api/roles', "Couldn't load the roles");
   const [form, setForm] = useState(EMPTY);
   const [tokensFor, setTokensFor] = useState(/** @type {string | null} */ (null));
+  const tokenAccount = users.rows.find((u) => u.id === tokensFor);
   const action = useAction();
   const confirm = useConfirm();
 
-  const set = (field) => (e) => setForm((f) => ({ ...f, [field]: e.target.value }));
+  /** @param {keyof typeof EMPTY} field */
+  const set = (field) => (/** @type {import('react').ChangeEvent<HTMLInputElement | HTMLSelectElement>} */ e) => setForm((f) => ({ ...f, [field]: e.target.value }));
 
+  /** @param {import('react').FormEvent} e */
   const create = async (e) => {
     e.preventDefault();
-    const ok = await action.run(async () => {
+    const ok = await action.run("Couldn't create the account", async () => {
+      /** @type {{ username: string, kind: string, display_name: string, email?: string, role?: string, password?: string }} */
       const body = { username: form.username.trim(), kind: form.kind, display_name: form.display_name.trim() };
       if (form.email.trim()) body.email = form.email.trim();
       if (form.role) body.role = form.role;
@@ -33,17 +77,26 @@ const UsersTab = () => {
     if (ok) setForm(EMPTY);
   };
 
-  const update = (id, body) =>
-    action.run(async () => {
-      await apiJson(`/api/users/${id}`, { method: 'PATCH', body });
+  /**
+   * @param {{ id: string, username: string }} u
+   * @param {{ role?: string | null, disabled?: boolean, password?: string }} body
+   */
+  const update = (u, body) => {
+    const what =
+      body.password !== undefined ? 'set the password of' : body.disabled !== undefined ? (body.disabled ? 'disable' : 'enable') : 'change the role of';
+    return action.run(`Couldn't ${what} ${u.username}`, async () => {
+      await apiJson(`/api/users/${u.id}`, { method: 'PATCH', body });
       await users.reload();
     });
-
-  const resetPassword = (u) => {
-    const password = window.prompt(`New password for ${u.username} (at least 12 characters). Their sessions are ended.`);
-    if (password) update(u.id, { password });
   };
 
+  /** @param {{ id: string, username: string }} u */
+  const resetPassword = (u) => {
+    const password = window.prompt(`New password for ${u.username} (at least 12 characters). Their sessions are ended.`);
+    if (password) void update(u, { password });
+  };
+
+  /** @param {{ id: string, username: string }} u */
   const remove = async (u) => {
     const sure = await confirm.ask({
       title: `Delete ${u.username}?`,
@@ -51,17 +104,19 @@ const UsersTab = () => {
       confirmLabel: 'Delete account',
     });
     if (!sure) return;
-    action.run(async () => {
+    void action.run(`Couldn't delete ${u.username}`, async () => {
       await apiJson(`/api/users/${u.id}`, { method: 'DELETE' });
       await users.reload();
     });
   };
 
+  const failure = action.error ?? users.error ?? roles.error;
+
   return (
     <div className="space-y-6">
       {confirm.dialog}
       <Panel title="New account" icon={UserPlus}>
-        <form onSubmit={create} className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+        <form onSubmit={(e) => void create(e)} className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
           <div>
             <label htmlFor="user-kind" className={labelClass}>Kind</label>
             <select id="user-kind" value={form.kind} onChange={set('kind')} className={inputClass}>
@@ -101,7 +156,7 @@ const UsersTab = () => {
       </Panel>
 
       <Panel title="Accounts" icon={Users}>
-        <ErrorNote>{action.error || users.error || roles.error}</ErrorNote>
+        {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
         <div className="overflow-x-auto">
           <table className="min-w-full">
             <thead>
@@ -130,7 +185,7 @@ const UsersTab = () => {
                         aria-label={`Role of ${u.username}`}
                         value={u.role ?? ''}
                         disabled={self || action.busy}
-                        onChange={(e) => update(u.id, { role: e.target.value || null })}
+                        onChange={(e) => void update(u, { role: e.target.value || null })}
                         className={inputClass}
                       >
                         <option value="">No role</option>
@@ -148,10 +203,10 @@ const UsersTab = () => {
                       {u.kind === 'user' && !self && <Button size="sm" disabled={action.busy} onClick={() => resetPassword(u)}>Set password</Button>}
                       {!self && (
                         <>
-                          <Button size="sm" disabled={action.busy} onClick={() => update(u.id, { disabled: !u.disabled })}>
+                          <Button size="sm" disabled={action.busy} onClick={() => void update(u, { disabled: !u.disabled })}>
                             {u.disabled ? 'Enable' : 'Disable'}
                           </Button>
-                          <Button size="sm" kind="danger" disabled={action.busy} onClick={() => remove(u)}>Delete</Button>
+                          <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void remove(u)}>Delete</Button>
                         </>
                       )}
                     </td>
@@ -163,9 +218,9 @@ const UsersTab = () => {
         </div>
       </Panel>
 
-      {tokensFor && (
-        <Panel icon={KeyRound} title={`API tokens of ${users.rows.find((u) => u.id === tokensFor)?.username ?? 'the service account'}`}>
-          <TokenList key={tokensFor} path={`/api/users/${tokensFor}/tokens`} />
+      {tokenAccount && (
+        <Panel icon={KeyRound} title={`API tokens of ${tokenAccount.username}`}>
+          <ServiceAccountTokens key={tokenAccount.id} account={tokenAccount} />
         </Panel>
       )}
     </div>

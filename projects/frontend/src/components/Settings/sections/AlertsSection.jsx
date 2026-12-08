@@ -1,9 +1,14 @@
-import { AlertTriangle, Bell } from 'lucide-react';
+import { useFeatures } from '@/hooks/useFeatures';
+import { Bell } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { Panel } from '@/components/Access/shared';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useAuth } from '@/contexts/AuthContext';
-import { apiFetch } from '@/utils/api';
+import { apiFetch, apiJson } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
+
+/** @typedef {import('@/utils/failure').Failure} Failure */
 
 // Which findings are sent as alerts (settings:Manage), and the channels they go to (system:Read)
 const AlertsSection = () => {
@@ -12,11 +17,13 @@ const AlertsSection = () => {
   const canReadSystem = can('system:Read');
 
   // Alert information state
-  const [alertInfo, setAlertInfo] = useState(null);
-  const [alertInfoError, setAlertInfoError] = useState(false);
+  // The alerting service's Slack channels (apprise-info); null until there is at least one
+  const [alertInfo, setAlertInfo] = useState(/** @type {{ channels: Array<{ name: string, type: 'main', tag?: undefined } | { name: string, type: 'tagged', tag: string }> } | null} */ (null));
+  const [alertInfoError, setAlertInfoError] = useState(/** @type {Failure | null} */ (null));
 
   // Alert settings state
   // minimum_severity holds the raw <input> string while editing; it is parsed to an int on save
+  const [features] = useFeatures();
   const [alertSettings, setAlertSettings] = useState(/** @type {{alerting_enabled: boolean, minimum_severity: number | string, category_excluded: string[], category_included: string[], file_path_excluded_regex: string[], file_path_included_regex: string[], llm_triage_values_to_alert: string[]}} */ ({
     alerting_enabled: true,
     minimum_severity: 4,
@@ -29,26 +36,23 @@ const AlertsSection = () => {
   const [alertSettingsLoaded, setAlertSettingsLoaded] = useState(false);
   const [alertSettingsSaving, setAlertSettingsSaving] = useState(false);
   const [alertSettingsSaved, setAlertSettingsSaved] = useState(false);
-  const [alertSettingsError, setAlertSettingsError] = useState('');
+  const [alertSettingsError, setAlertSettingsError] = useState(/** @type {Failure | null} */ (null));
 
   // Fetch alert information on component mount
   useEffect(() => {
     if (!canReadSystem) return;
     const fetchAlertInfo = async () => {
       try {
-        const response = await apiFetch('/api/system/apprise-info');
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = await response.json();
+        const data = await apiJson('/api/system/apprise-info');
         if (data.channels && data.channels.length > 0) {
           setAlertInfo(data);
         }
       } catch (error) {
-        console.error('Failed to fetch alert info:', error);
-        setAlertInfoError(true);
+        setAlertInfoError(reportFailure(error, "Couldn't load the alert channels"));
       }
     };
 
-    fetchAlertInfo();
+    void fetchAlertInfo();
   }, [canReadSystem]);
 
   // Fetch alert settings on component mount
@@ -96,14 +100,13 @@ const AlertsSection = () => {
           setAlertSettingsLoaded(true);
         }
       } catch (error) {
-        console.error('Failed to fetch alert settings:', error);
-        setAlertSettingsError('Failed to load alert settings');
+        setAlertSettingsError(reportFailure(error, "Couldn't load the alert settings"));
         // Still mark as loaded so user can save default values
         setAlertSettingsLoaded(true);
       }
     };
 
-    fetchAlertSettings();
+    void fetchAlertSettings();
   }, [manage]);
 
   // Handler for toggling alerting enabled (auto-saves)
@@ -143,7 +146,7 @@ const AlertsSection = () => {
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP error! Status: ${response.status}`);
+        throw new Error(`HTTP ${response.status}`);
       }
 
       const result = await response.json();
@@ -151,17 +154,16 @@ const AlertsSection = () => {
         throw new Error(result.errors[0].message);
       }
     } catch (error) {
-      console.error('Error saving alerting enabled setting:', error);
       // Revert local state on error
       setAlertSettings({ ...alertSettings, alerting_enabled: !newValue });
-      setAlertSettingsError('Failed to save alerting enabled setting');
+      setAlertSettingsError(reportFailure(error, `Couldn't ${newValue ? 'turn on' : 'turn off'} alerting`));
     }
   };
 
   // Handler for saving alert settings
   const handleAlertSettingsSave = async () => {
     setAlertSettingsSaving(true);
-    setAlertSettingsError('');
+    setAlertSettingsError(null);
 
     try {
       const response = await apiFetch('/hasura/v1/graphql', {
@@ -221,7 +223,7 @@ const AlertsSection = () => {
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP error! Status: ${response.status}`);
+        throw new Error(`HTTP ${response.status}`);
       }
 
       const result = await response.json();
@@ -232,8 +234,7 @@ const AlertsSection = () => {
       setAlertSettingsSaved(true);
       setTimeout(() => setAlertSettingsSaved(false), 3000);
     } catch (error) {
-      console.error('Error saving alert settings:', error);
-      setAlertSettingsError('Failed to save alert settings');
+      setAlertSettingsError(reportFailure(error, "Couldn't save the alert settings"));
     } finally {
       setAlertSettingsSaving(false);
     }
@@ -254,7 +255,7 @@ const AlertsSection = () => {
               </div>
               <button
                 type="button"
-                onClick={handleAlertingEnabledToggle}
+                onClick={() => void handleAlertingEnabledToggle()}
                 className={`px-4 py-2 rounded-md font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 ${alertSettings.alerting_enabled
                   ? 'bg-green-600 hover:bg-green-700 dark:bg-green-600 dark:hover:bg-green-700 text-white focus:ring-green-500'
                   : 'bg-red-600 hover:bg-red-700 dark:bg-red-600 dark:hover:bg-red-700 text-white focus:ring-red-500'
@@ -268,7 +269,7 @@ const AlertsSection = () => {
             </p>
 
             <div className="space-y-4">
-              {/* Row 1: Minimum Severity and LLM Triage Values */}
+              {/* Row 1: Minimum Severity and (with the LLM services) LLM Triage Values */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
                 {/* Minimum Severity */}
                 <div>
@@ -289,59 +290,61 @@ const AlertsSection = () => {
                   />
                 </div>
 
-                {/* LLM Triage Values to Alert */}
-                <div>
-                  <div id="llm_triage_values_label" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    LLM Triage Values to Alert On
+                {/* LLM Triage Values to Alert: only with the LLM services (--llm), which do the triage */}
+                {features.llm && (
+                  <div>
+                    <div id="llm_triage_values_label" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                      LLM Triage Values to Alert On
+                    </div>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
+                      Only alert on findings the LLM triaged as one of these
+                    </p>
+                    <div className="flex flex-wrap gap-x-4 gap-y-2" role="group" aria-labelledby="llm_triage_values_label">
+                      <label className="flex items-center space-x-2">
+                        <input
+                          type="checkbox"
+                          checked={alertSettings.llm_triage_values_to_alert.includes('true_positive')}
+                          onChange={(e) => {
+                            const newValues = e.target.checked
+                              ? [...alertSettings.llm_triage_values_to_alert, 'true_positive']
+                              : alertSettings.llm_triage_values_to_alert.filter(v => v !== 'true_positive');
+                            setAlertSettings({ ...alertSettings, llm_triage_values_to_alert: newValues });
+                          }}
+                          className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
+                        />
+                        <span className="text-sm text-gray-700 dark:text-gray-300">True Positive</span>
+                      </label>
+                      <label className="flex items-center space-x-2">
+                        <input
+                          type="checkbox"
+                          checked={alertSettings.llm_triage_values_to_alert.includes('needs_review')}
+                          onChange={(e) => {
+                            const newValues = e.target.checked
+                              ? [...alertSettings.llm_triage_values_to_alert, 'needs_review']
+                              : alertSettings.llm_triage_values_to_alert.filter(v => v !== 'needs_review');
+                            setAlertSettings({ ...alertSettings, llm_triage_values_to_alert: newValues });
+                          }}
+                          className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
+                        />
+                        <span className="text-sm text-gray-700 dark:text-gray-300">Needs Review</span>
+                      </label>
+                      <label className="flex items-center space-x-2">
+                        <input
+                          type="checkbox"
+                          checked={alertSettings.llm_triage_values_to_alert.includes('false_positive')}
+                          onChange={(e) => {
+                            const newValues = e.target.checked
+                              ? [...alertSettings.llm_triage_values_to_alert, 'false_positive']
+                              : alertSettings.llm_triage_values_to_alert.filter(v => v !== 'false_positive');
+                            setAlertSettings({ ...alertSettings, llm_triage_values_to_alert: newValues });
+                          }}
+                          className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
+                        />
+                        <span className="text-sm text-gray-700 dark:text-gray-300">False Positive</span>
+                      </label>
+                    </div>
                   </div>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
-                    When LLM functionality is enabled, only alert on findings with these triage values
-                  </p>
-                  <div className="flex flex-wrap gap-x-4 gap-y-2" role="group" aria-labelledby="llm_triage_values_label">
-                    <label className="flex items-center space-x-2">
-                      <input
-                        type="checkbox"
-                        checked={alertSettings.llm_triage_values_to_alert.includes('true_positive')}
-                        onChange={(e) => {
-                          const newValues = e.target.checked
-                            ? [...alertSettings.llm_triage_values_to_alert, 'true_positive']
-                            : alertSettings.llm_triage_values_to_alert.filter(v => v !== 'true_positive');
-                          setAlertSettings({ ...alertSettings, llm_triage_values_to_alert: newValues });
-                        }}
-                        className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
-                      />
-                      <span className="text-sm text-gray-700 dark:text-gray-300">True Positive</span>
-                    </label>
-                    <label className="flex items-center space-x-2">
-                      <input
-                        type="checkbox"
-                        checked={alertSettings.llm_triage_values_to_alert.includes('needs_review')}
-                        onChange={(e) => {
-                          const newValues = e.target.checked
-                            ? [...alertSettings.llm_triage_values_to_alert, 'needs_review']
-                            : alertSettings.llm_triage_values_to_alert.filter(v => v !== 'needs_review');
-                          setAlertSettings({ ...alertSettings, llm_triage_values_to_alert: newValues });
-                        }}
-                        className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
-                      />
-                      <span className="text-sm text-gray-700 dark:text-gray-300">Needs Review</span>
-                    </label>
-                    <label className="flex items-center space-x-2">
-                      <input
-                        type="checkbox"
-                        checked={alertSettings.llm_triage_values_to_alert.includes('false_positive')}
-                        onChange={(e) => {
-                          const newValues = e.target.checked
-                            ? [...alertSettings.llm_triage_values_to_alert, 'false_positive']
-                            : alertSettings.llm_triage_values_to_alert.filter(v => v !== 'false_positive');
-                          setAlertSettings({ ...alertSettings, llm_triage_values_to_alert: newValues });
-                        }}
-                        className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
-                      />
-                      <span className="text-sm text-gray-700 dark:text-gray-300">False Positive</span>
-                    </label>
-                  </div>
-                </div>
+                )}
               </div>
 
               {/* Row 2: Category Included and Excluded */}
@@ -435,12 +438,7 @@ const AlertsSection = () => {
               </div>
 
               {/* Status Messages */}
-              {alertSettingsError && (
-                <div className="flex items-center gap-2 text-red-600 dark:text-red-400">
-                  <AlertTriangle className="w-4 h-4" />
-                  <span className="text-sm">{alertSettingsError}</span>
-                </div>
-              )}
+              {alertSettingsError && <ErrorNotice message={alertSettingsError.message} details={alertSettingsError.details} />}
 
               {alertSettingsSaved && (
                 <div className="text-sm text-green-600 dark:text-green-400">
@@ -450,7 +448,7 @@ const AlertsSection = () => {
 
               {/* Save Button */}
               <button
-                onClick={handleAlertSettingsSave}
+                onClick={() => void handleAlertSettingsSave()}
                 disabled={alertSettingsSaving || !alertSettingsLoaded}
                 className="px-4 py-2 bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
               >
@@ -463,9 +461,7 @@ const AlertsSection = () => {
         {/* Alert Information section - shown when alert channels are configured, or when they couldn't be read */}
         {alertInfoError && (
           <Panel icon={Bell} title="Alert Information">
-            <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
-              Alert channel information is unavailable (the request to the API failed).
-            </p>
+            <ErrorNotice variant="banner" message={alertInfoError.message} details={alertInfoError.details} />
           </Panel>
         )}
         {alertInfo && alertInfo.channels && alertInfo.channels.length > 0 && (
@@ -474,8 +470,8 @@ const AlertsSection = () => {
             title="Alert Information"
           >
             <div className="space-y-2 text-sm">
-              {alertInfo.channels.map((channel, index) => (
-                <div key={index} className="flex justify-between">
+              {alertInfo.channels.map((channel) => (
+                <div key={`${channel.type}:${channel.tag ?? ''}:${channel.name}`} className="flex justify-between">
                   <span className="text-gray-500 dark:text-gray-400">
                     {channel.type === 'main' ? 'Main Alert Channel' : `${channel.tag.charAt(0).toUpperCase() + channel.tag.slice(1)} Channel`}
                   </span>

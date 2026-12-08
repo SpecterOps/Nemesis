@@ -16,7 +16,7 @@ spec:
       labels:
         {{- include "nemesis.selectorLabels" (dict "name" "web-api" "context" .) | nindent 8 }}
       annotations:
-        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.webApi.dapr.appId "appPort" (toString .Values.webApi.port) "config" .Values.webApi.dapr.config "sidecarImage" .Values.dapr.sidecarImage "maxRequestSizeMB" "1024") | nindent 8 }}
+        {{- include "nemesis.daprAnnotations" (dict "appId" .Values.webApi.dapr.appId "appPort" (toString .Values.webApi.port) "config" .Values.webApi.dapr.config "sidecarImage" .Values.dapr.sidecarImage "maxRequestSizeMB" "1024" "appTokenSecret" "nemesis-dapr-app-token") | nindent 8 }}
     spec:
       {{- include "nemesis.podDns" $ | nindent 6 }}
       serviceAccountName: web-api
@@ -40,7 +40,7 @@ spec:
             - name: APP_API_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: nemesis-dapr-api-token
+                  name: nemesis-dapr-app-token
                   key: token
             - name: DAPR_HTTP_PORT
               value: "3500"
@@ -77,6 +77,8 @@ spec:
               value: {{ .Values.auth.localLogin | quote }}
             - name: NEMESIS_SESSION_TTL_HOURS
               value: {{ .Values.auth.sessionTtlHours | quote }}
+            - name: NEMESIS_ALLOW_HTTP_AUTH
+              value: {{ .Values.auth.allowHttpAuth | quote }}
             # Single sign-on (auth.oidc): off while the issuer URL is empty. The identity provider sends browsers back
             # to NEMESIS_URL, and is reached only through the egress proxy (role sso)
             - name: NEMESIS_URL
@@ -129,6 +131,9 @@ spec:
             {{- end }}
             - name: NEMESIS_MONITORING
               value: {{ ternary "enabled" "disabled" .Values.monitoring.enabled | quote }}
+            # The agents, chatbot and report synthesis routes, and the features the web interface shows
+            - name: NEMESIS_LLM
+              value: {{ ternary "enabled" "disabled" .Values.llm.enabled | quote }}
             - name: LOG_LEVEL
               value: {{ .Values.nemesis.logLevel | quote }}
             - name: DEFAULT_EXPIRATION_DAYS
@@ -140,7 +145,7 @@ spec:
             - name: SEAWEEDFS_METRICS_URL
               value: {{ .Values.webApi.env.seaweedfsMetricsUrl | quote }}
             {{- include "nemesis.postgresEnv" . | nindent 12 }}
-            {{- include "nemesis.s3Env" . | nindent 12 }}
+            {{- include "nemesis.s3Env" (dict "context" . "service" "web-api") | nindent 12 }}
             {{- include "nemesis.rabbitmqEnv" . | nindent 12 }}
             - name: HASURA_ADMIN_SECRET
               valueFrom:
@@ -151,15 +156,16 @@ spec:
             - name: CLEANUP_CONTAINERS_AFTER_PROCESSING
               value: {{ .Values.mountedContainers.cleanupAfterProcessing | quote }}
             {{- end }}
+          # /healthz needs no credentials (/system/health needs system:Read)
           readinessProbe:
             httpGet:
-              path: /system/health
+              path: /healthz
               port: http
             initialDelaySeconds: 10
             periodSeconds: 10
           livenessProbe:
             httpGet:
-              path: /system/health
+              path: /healthz
               port: http
             initialDelaySeconds: 30
             periodSeconds: 15

@@ -82,8 +82,11 @@ the Nemesis and C2 connections. Any connector setting can also be set with an en
 the config file: `NEMESIS_MYTHIC__`, `NEMESIS_OUTFLANK__` or `NEMESIS_COBALTSTRIKE__` followed by the setting's keys
 joined by `__` (e.g. `NEMESIS_MYTHIC__NETWORKING__VALIDATE_HTTPS_CERTS=false`, `NEMESIS_OUTFLANK__CONN_TIMEOUT_SEC=60`).
 
-**Disabling verification is insecure:** anyone positioned on the network path can intercept the Basic-auth credentials
+**Disabling verification is insecure:** anyone positioned on the network path can intercept the API token
 and every uploaded file. Prefer a CA file or a trusted certificate on Nemesis.
+
+If Nemesis's certificate isn't trusted, a command stops before uploading anything with one error that says so and
+names both fixes.
 
 ### Trusting a specific CA or self-signed certificate
 
@@ -113,20 +116,41 @@ does this for you through `NEMESIS_CA_FILE` and `MYTHIC_CA_FILE`, which override
 
 ## Authentication
 
-`submit`, `monitor` and the connectors authenticate to Nemesis with an **API token** (`nem_...`), sent as a bearer
-token. A token acts as its owner, with the owner's current role and projects (see [authentication](authentication.md)).
+`submit` and `monitor` act as you, either through a browser sign-in (`nemesis login`) or with an **API token**
+(`nem_...`). The connectors use API tokens. Either way the CLI acts with your current role (see
+[authentication](authentication.md)).
 
-- **For yourself** (`submit`, `monitor`): in the web interface open **Settings > API tokens** and create a token. Pass
-  it with `-t/--token`, or better, set `NEMESIS_API_TOKEN` so it stays off the command line and out of shell history.
-  `./tools/submit.sh` and `./tools/monitor_folder.sh` pass `NEMESIS_API_TOKEN` on to the container.
+- **Sign in through the browser** (`submit`, `monitor` on your own machine):
+
+  ```bash
+  nemesis login -h nemesis.example.com:7443
+  nemesis submit -h nemesis.example.com:7443 --project my-project /path/to/file
+  ```
+
+  `nemesis login` opens Nemesis in the browser, where you sign in (password or single sign-on) and allow the CLI. It
+  then keeps an access token (an hour) and a refresh token for that host in `$XDG_CONFIG_HOME/nemesis/credentials.json`
+  (default `~/.config/nemesis/`, readable by you alone), and renews them as they run out, so a long `monitor` keeps
+  working. `submit` and `monitor` use them when no token is given. The sign-in reaches all of your projects; unused
+  for 30 days it ends, and changing your password ends it too. **Settings > API tokens** lists it under "CLI sign-ins",
+  where you can end it; `nemesis logout -h HOST` ends it from the terminal. Without a display (over SSH), or with
+  `--no-browser`, it prints the address to open in any browser, and the page there shows a code to paste back. It
+  first checks the sign-in already kept for the host: while Nemesis still accepts it, `nemesis login` says so and
+  keeps it (`--force` signs in again and ends the old one).
+- **With an API token** (scripts, containers, or a token limited to some projects): in the web interface open
+  **Settings > API tokens** and create a token. Pass it with `-t/--token`, or better, set `NEMESIS_API_TOKEN` so it
+  stays off the command line and out of shell history; it is used instead of a sign-in. `./tools/submit.sh` and
+  `./tools/monitor_folder.sh` pass `NEMESIS_API_TOKEN` on to the container (they don't see the sign-in, which is kept
+  on the host).
 - **For an unattended connector** (Mythic, Cobalt Strike, Outflank, Velociraptor): under **Settings > Accounts** create a
   service account, add it to the connector's project (**Settings > Projects**), and create a token for it. Limit the
   token to that project, so a leaked token reaches nothing else. Put it in the connector's config as
   `nemesis.credential.token`.
 
 The project given with `--project` (or in a connector's config) must already exist in Nemesis, and the token must
-reach it: an upload to any other project is refused, and the command reports the server's reason. A token is shown
-once when it is created; revoke it on the same page.
+reach it. `submit` and `monitor` check this once before uploading anything (a token limited to some projects sees
+only those) and stop with one message if the project is missing, out of reach or archived; if Nemesis still refuses an
+upload partway through, the run stops there and reports the server's reason. A token is shown once when it is
+created; revoke it on the same page.
 
 ```bash
 export NEMESIS_API_TOKEN='nem_...'
@@ -185,9 +209,10 @@ uv run python -m nemesis_cli submit /data/file --project my-project
 **See all ./tools/submit.sh options:**
 ```bash
 % ./tools/submit.sh --help
-Usage: python -m nemesis_cli submit [OPTIONS] PATHS...
+Usage: python -m nemesis_cli submit [OPTIONS] [PATHS]...
 
-  Submit files to Nemesis for processing
+  Submit files to Nemesis for processing: PATHS (files or directories), or one
+  file with -f
 
 Options:
   --debug                Enable debug logging
@@ -200,11 +225,10 @@ Options:
                          NEMESIS_API_TOKEN; required]
   -j, --project TEXT     Project to submit to: it must exist and the token
                          must reach it  [required]
-  --source TEXT          Source name for metadata (e.g., 'host://HOST1')
-  --agent-id TEXT        Agent ID for metadata  [default:
+  -s, --source TEXT      Source name for metadata (e.g., 'host://HOST1')
+  -a, --agent-id TEXT    Agent ID for metadata  [default:
                          submitunknown_user@docker-desktop]
-  -f, --file FILE        Path to single file to submit (alternative to PATHS
-                         for backwards compatibility)
+  -f, --file FILE        Path to a single file to submit, instead of PATHS
   --help                 Show this message and exit.
 ```
 
@@ -617,4 +641,3 @@ cli submit /data/files --debug
 
 - Adjust `timeout_sec` based on network conditions
 - Use `downloads_dir_path` for better performance with Outflank
-

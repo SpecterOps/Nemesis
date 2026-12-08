@@ -16,6 +16,19 @@ const HEADER_CHAR_PX = 8; // text-xs uppercase with letter spacing
 const CELL_PADDING_PX = 26; // px-3 on both sides plus the resize handle
 const SAMPLE_ROWS = 50;
 
+/**
+ * A non-BLOB cell value as text: objects as JSON, everything else via String().
+ * @param {unknown} value
+ */
+const valueText = (value) => {
+  if (typeof value === 'object') return JSON.stringify(value);
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') return String(value);
+  // Not produced by sql.js or the CSV parser: a symbol, function or undefined
+  const other = /** @type {symbol | Function | undefined} */ (value);
+  return String(other);
+};
+
 /** @param {unknown} value */
 export const isBlob = (value) => value instanceof Uint8Array;
 
@@ -38,7 +51,7 @@ export const cellDisplay = (value) => {
     const clipped = value.length > MAX_DISPLAY_BYTES;
     return { text: toHex(value, MAX_DISPLAY_BYTES) + (clipped ? '…' : ''), note: `${value.length} B`, clipped };
   }
-  const text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+  const text = valueText(value);
   return text.length > MAX_DISPLAY_CHARS
     ? { text: `${text.slice(0, MAX_DISPLAY_CHARS)}…`, clipped: true }
     : { text, clipped: false };
@@ -51,7 +64,7 @@ export const cellDisplay = (value) => {
 export const cellCopyText = (value) => {
   if (value === null || value === undefined) return '';
   if (isBlob(value)) return toHex(value);
-  return typeof value === 'object' ? JSON.stringify(value) : String(value);
+  return valueText(value);
 };
 
 /** @param {number} width */
@@ -85,4 +98,3 @@ export const fitColumnWidth = (column, rows, index, max = MAX_AUTO_COLUMN_WIDTH,
  */
 export const initialColumnWidths = (columns, rows, headerExtraPx = 0) =>
   columns.map((c, i) => fitColumnWidth(c, rows, i, MAX_AUTO_COLUMN_WIDTH, headerExtraPx));
-

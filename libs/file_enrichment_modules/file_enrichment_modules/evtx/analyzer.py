@@ -16,8 +16,10 @@ import tempfile
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from datetime import datetime, timedelta
+from typing import ClassVar
 from uuid import UUID
 
+import defusedxml.ElementTree as SafeET
 import evtx as evtx_lib
 from common.helpers import nesting_limit_reached
 from common.logger import get_logger
@@ -269,7 +271,7 @@ def summarize_task_xml(task_xml: str) -> str:
         return text[:TASK_SUMMARY_MAX_LENGTH]
     try:
         # The declaration usually says UTF-16, which no longer matches the already-decoded text: drop it
-        root = ET.fromstring(re.sub(r"^\ufeff?<\?xml[^>]*\?>", "", text))
+        root = SafeET.fromstring(re.sub(r"^\ufeff?<\?xml[^>]*\?>", "", text))
     except (ET.ParseError, ValueError):
         return text[:TASK_SUMMARY_MAX_LENGTH]
 
@@ -332,7 +334,7 @@ def _is_noise_user(user: str, sid: str = "") -> bool:
 
 class EVTXAnalyzer(EnrichmentModule):
     name: str = "evtx_analyzer"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()
@@ -820,7 +822,7 @@ class EVTXAnalyzer(EnrichmentModule):
                             if e_dt >= cutoff_dt:
                                 recent_power.append(e)
                         except Exception:
-                            pass
+                            logger.debug("Power event time unreadable", exc_info=True)
                 except Exception:
                     recent_power = parsed["power_events"]
             else:

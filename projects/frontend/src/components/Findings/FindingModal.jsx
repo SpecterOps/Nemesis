@@ -4,6 +4,10 @@ import { useEffect, useRef, useState } from 'react';
 import { trapDialogTab } from './keyboardNavigation';
 import { useFileNavigation } from './navigation';
 
+/**
+ * @param {{ isOpen: boolean, onClose: () => void,
+ *   finding: ({ object_id: string, [field: string]: any }) | null }} props finding: a findings row (+ its data), any as it comes from Hasura
+ */
 const FindingModal = ({
   isOpen,
   onClose,
@@ -13,7 +17,7 @@ const FindingModal = ({
   const [wordWrapEnabled, setWordWrapEnabled] = useState(false);
 
   const handleFileNavigation = () => {
-    navigateToFile(finding);
+    if (finding) navigateToFile(finding);
   };
 
   const contentRef = useRef(null);
@@ -34,7 +38,7 @@ const FindingModal = ({
     };
   }, [visible]);
 
-  if (!visible) return null;
+  if (!visible || !finding) return null;
 
   // The list doesn't download finding data; it is loaded when the modal opens (undefined until then).
   // findings.data is an array of objects (one per FileObject); the first one is shown.

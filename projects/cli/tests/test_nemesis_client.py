@@ -11,7 +11,7 @@ import httpx
 import pytest
 from nemesis_cli.config import NemesisConfig, StrictHttpUrl, TokenCredential
 from nemesis_cli.nemesis_client import NemesisClient, PreviewNemesisClient, PreviewUploadResult
-from nemesis_cli.shared.api import ErrorResponse, FileMetadata
+from nemesis_cli.shared.api import ErrorResponse, FileMetadata, HealthResponse
 
 
 class CapturingTransport(httpx.AsyncBaseTransport):
@@ -86,7 +86,7 @@ async def test_upload_streams_multipart_and_preserves_caller_stream():
     captured = {}
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/health"):
+        if request.url.path in {"/api/system/upload-health", "/api/system/health"}:
             return httpx.Response(404)
         captured["body"] = await request.aread()
         captured["type"] = request.headers["content-type"]
@@ -107,6 +107,26 @@ async def test_upload_streams_multipart_and_preserves_caller_stream():
     assert b"file contents" in captured["body"]
     assert b"application/json" in captured["body"]
     assert result.object_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 403, 404])
+async def test_connector_health_asks_upload_readiness_only(status):
+    paths = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        return httpx.Response(status, json={"status": "healthy"})
+
+    async with NemesisClient(make_config(), transport=httpx.MockTransport(handler)) as client:
+        result = await client.get_health()
+
+    assert paths == ["/api/system/upload-health"]
+    if status == 200:
+        assert isinstance(result, HealthResponse)
+        assert result.status == "healthy"
+    else:
+        assert result == ErrorResponse(detail=f"Error getting health status: {status}")
 
 
 @pytest.mark.asyncio
@@ -557,3 +577,90 @@ async def test_preview_upload_waits_for_hash_thread_before_propagating_cancellat
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+# --- error responses carry the server's reason; certificate failures say how to fix them ---
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (
+            httpx.Response(409, json={"detail": "Project 'old' is archived and takes no new data"}),
+            "Error uploading file to Nemesis: HTTP 409: Project 'old' is archived and takes no new data",
+        ),
+        (httpx.Response(502, text="Bad Gateway"), "Error uploading file to Nemesis: HTTP 502: Bad Gateway"),
+        (httpx.Response(500, json={"no": "detail"}), "Error uploading file to Nemesis: HTTP 500"),
+    ],
+)
+async def test_upload_error_carries_the_server_reason(tmp_path, answer, expected):
+    file_path = tmp_path / "payload.bin"
+    file_path.write_bytes(b"payload")
+
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return answer
+
+    async with NemesisClient(make_config(), transport=httpx.MockTransport(handler)) as client:
+        result = await client.post_file(file_path, make_metadata())
+    assert result == ErrorResponse(detail=expected)
+
+
+@pytest.mark.asyncio
+async def test_health_error_carries_the_server_reason():
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={"detail": "Missing permission: files:upload"})
+
+    async with NemesisClient(make_config(), transport=httpx.MockTransport(handler)) as client:
+        result = await client.get_health()
+    assert result == ErrorResponse(detail="Error getting health status: 403: Missing permission: files:upload")
+
+
+def _certificate_error(request: httpx.Request) -> httpx.ConnectError:
+    import ssl
+
+    try:
+        raise ssl.SSLCertVerificationError("certificate verify failed: self-signed certificate")
+    except ssl.SSLError as cause:
+        error = httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED]", request=request)
+        error.__cause__ = cause
+        return error
+
+
+@pytest.mark.asyncio
+async def test_untrusted_certificate_is_not_retried_and_says_how_to_fix_it(monkeypatch, caplog):
+    async def no_wait(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise _certificate_error(request)
+
+    async with NemesisClient(make_config(), transport=httpx.MockTransport(handler)) as client:
+        result = await client.get_health()
+    assert calls == 1
+    assert isinstance(result, ErrorResponse)
+    assert "certificate verification failed for https://nemesis.local:8080" in result.detail
+    assert "nemesis.ca_file" in result.detail and "--ignore-cert-errors" in result.detail
+    assert "Traceback" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_unreachable_nemesis_health_says_so(monkeypatch):
+    async def no_wait(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("Connection refused", request=request)
+
+    async with NemesisClient(make_config(), transport=httpx.MockTransport(handler)) as client:
+        result = await client.get_health()
+    assert isinstance(result, ErrorResponse)
+    assert result.detail.startswith("Could not connect to Nemesis at https://nemesis.local:8080")
+    assert "Connection refused" in result.detail

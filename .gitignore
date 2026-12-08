@@ -179,8 +179,6 @@ old/
 projects/dotnet_service/obj/
 projects/dotnet_service/bin/
 
-projects/jupyter/notebooks/*.csv
-
 projects/frontend/public/env.js
 
 # Vim swap files
@@ -201,3 +199,6 @@ projects/titus_scanner/go.work.sum
 # TLS certificates (generated per deployment, or your own): never commit a private key
 infra/traefik/certs/*
 !infra/traefik/certs/README.md
+# The Dapr sidecars' CA and tokens (generated per deployment by nemesis-ctl)
+infra/dapr/pki/*
+!infra/dapr/pki/README.md

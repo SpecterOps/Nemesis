@@ -1,17 +1,20 @@
 import { FolderOpen, FolderPlus } from 'lucide-react';
 import { useState } from 'react';
 
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useAuth } from '@/contexts/AuthContext';
 import { useUser } from '@/contexts/UserContext';
 import { apiJson } from '@/utils/api';
 
-import { Button, ErrorNote, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
+import { Button, inputClass, labelClass, Panel, useAction, useConfirm, useRows } from './shared';
 
+/** @param {string} name */
 const projectPath = (name) => `/api/projects/${encodeURIComponent(name)}`;
 
+/** @param {{ project: string, onChange: () => Promise<void> }} props */
 const Members = ({ project, onChange }) => {
-  const members = useRows(`${projectPath(project)}/members`);
-  const people = useRows('/api/people');
+  const members = useRows(`${projectPath(project)}/members`, `Couldn't load the members of ${project}`);
+  const people = useRows('/api/people', "Couldn't load the people who can be added");
   const [adding, setAdding] = useState('');
   const action = useAction();
 
@@ -20,17 +23,20 @@ const Members = ({ project, onChange }) => {
   const candidates = people.rows.filter((p) => !memberIds.has(p.id) && !p.all_projects && !p.disabled);
   const everywhere = people.rows.filter((p) => p.all_projects && !p.disabled);
 
+  /** @param {'PUT' | 'DELETE'} method @param {string} userId */
   const change = (method, userId) =>
-    action.run(async () => {
+    action.run(method === 'PUT' ? "Couldn't add the member" : "Couldn't remove the member", async () => {
       await apiJson(`${projectPath(project)}/members/${userId}`, { method });
       setAdding('');
       await members.reload();
-      onChange();
+      void onChange();
     });
+
+  const failure = action.error ?? members.error ?? people.error;
 
   return (
     <div className="space-y-3 border-t dark:border-gray-700 pt-3">
-      <ErrorNote>{action.error || members.error || people.error}</ErrorNote>
+      {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
       {members.rows.length === 0 && everywhere.length === 0 && !members.loading && (
         <p className="text-sm text-gray-600 dark:text-gray-400">No members yet.</p>
       )}
@@ -49,7 +55,7 @@ const Members = ({ project, onChange }) => {
             <span>
               {m.display_name || m.username} <span className="text-gray-500 dark:text-gray-400">({m.username}, {m.role ?? 'no role'}{m.kind === 'service' ? ', service account' : ''})</span>
             </span>
-            <Button size="sm" kind="danger" disabled={action.busy} onClick={() => change('DELETE', m.id)}>Remove</Button>
+            <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void change('DELETE', m.id)}>Remove</Button>
           </li>
         ))}
       </ul>
@@ -60,7 +66,7 @@ const Members = ({ project, onChange }) => {
             <option key={p.id} value={p.id}>{p.display_name || p.username} ({p.username})</option>
           ))}
         </select>
-        <Button size="sm" kind="primary" disabled={!adding || action.busy} onClick={() => change('PUT', adding)}>Add</Button>
+        <Button size="sm" kind="primary" disabled={!adding || action.busy} onClick={() => void change('PUT', adding)}>Add</Button>
       </div>
     </div>
   );
@@ -70,7 +76,7 @@ const ProjectsTab = () => {
   const { can } = useAuth();
   const { reloadProjects } = useUser();
   const manage = can('projects:Manage');
-  const projects = useRows('/api/projects');
+  const projects = useRows('/api/projects', "Couldn't load the projects");
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [open, setOpen] = useState(/** @type {string | null} */ (null));
@@ -82,9 +88,10 @@ const ProjectsTab = () => {
     await Promise.all([projects.reload(), reloadProjects()]);
   };
 
+  /** @param {import('react').FormEvent} e */
   const create = async (e) => {
     e.preventDefault();
-    const ok = await action.run(async () => {
+    const ok = await action.run("Couldn't create the project", async () => {
       await apiJson('/api/projects', { method: 'POST', body: { name: name.trim(), description: description.trim() } });
       await reload();
     });
@@ -94,12 +101,14 @@ const ProjectsTab = () => {
     }
   };
 
+  /** @param {string} project @param {{ archived: boolean }} body */
   const update = (project, body) =>
-    action.run(async () => {
+    action.run(`Couldn't ${body.archived ? 'archive' : 'reopen'} ${project}`, async () => {
       await apiJson(projectPath(project), { method: 'PATCH', body });
       await reload();
     });
 
+  /** @param {string} project */
   const remove = async (project) => {
     const sure = await confirm.ask({
       title: `Delete ${project}?`,
@@ -107,19 +116,21 @@ const ProjectsTab = () => {
       confirmLabel: 'Delete project',
     });
     if (!sure) return;
-    action.run(async () => {
+    void action.run(`Couldn't delete ${project}`, async () => {
       await apiJson(projectPath(project), { method: 'DELETE' });
       if (open === project) setOpen(null);
       await reload();
     });
   };
 
+  const failure = action.error ?? projects.error;
+
   return (
     <div className="space-y-6">
       {confirm.dialog}
       {manage && (
         <Panel title="New project" icon={FolderPlus}>
-          <form onSubmit={create} className="flex flex-wrap items-end gap-3">
+          <form onSubmit={(e) => void create(e)} className="flex flex-wrap items-end gap-3">
             <div className="flex-1 min-w-48">
               <label htmlFor="project-name" className={labelClass}>Name</label>
               <input id="project-name" value={name} onChange={(e) => setName(e.target.value)} className={inputClass} placeholder="ASSESS-123" required maxLength={255} />
@@ -134,7 +145,7 @@ const ProjectsTab = () => {
       )}
 
       <Panel title="Projects" icon={FolderOpen}>
-        <ErrorNote>{action.error || projects.error}</ErrorNote>
+        {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
         {!projects.loading && projects.rows.length === 0 && (
           <p className="text-sm text-gray-600 dark:text-gray-400">
             {manage ? 'No projects yet. Data can only be uploaded to a project.' : 'You are not a member of any project.'}
@@ -156,10 +167,10 @@ const ProjectsTab = () => {
                 {manage && (
                   <div className="flex gap-2">
                     <Button size="sm" onClick={() => setOpen(open === p.name ? null : p.name)} aria-expanded={open === p.name}>Members</Button>
-                    <Button size="sm" disabled={action.busy} onClick={() => update(p.name, { archived: !p.archived })}>
+                    <Button size="sm" disabled={action.busy} onClick={() => void update(p.name, { archived: !p.archived })}>
                       {p.archived ? 'Reopen' : 'Archive'}
                     </Button>
-                    <Button size="sm" kind="danger" disabled={action.busy} onClick={() => remove(p.name)}>Delete</Button>
+                    <Button size="sm" kind="danger" disabled={action.busy} onClick={() => void remove(p.name)}>Delete</Button>
                   </div>
                 )}
               </div>

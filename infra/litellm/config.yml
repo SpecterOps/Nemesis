@@ -6,7 +6,7 @@ model_list:
       aws_access_key_id: os.environ/AWS_ACCESS_KEY_ID
       aws_secret_access_key: os.environ/AWS_SECRET_ACCESS_KEY
       aws_region_name: "us-east-1"
-      
+
   # # used to triage findings and determine their validity
   # - model_name: triage
   #   litellm_params:
@@ -18,6 +18,6 @@ model_list:
 general_settings:
   database_connection_pool_limit: 30
   database_connection_timeout: 60
-  # The /llm route is behind the Nemesis basic auth, which uses the Authorization header, so LiteLLM
-  # clients (UI included) send their key as "x-litellm-api-key: Bearer sk-..." instead.
+  # Scripts reach /llm with their Nemesis API token in the Authorization header (the operations sign-in), so
+  # LiteLLM clients (UI included) send their key as "x-litellm-api-key: Bearer sk-..." instead.
   litellm_key_header_name: x-litellm-api-key

@@ -12,6 +12,7 @@ Handles MAM-compressed prefetch files (Windows 10+) via libscca.
 """
 
 import tempfile
+from typing import ClassVar
 from uuid import UUID
 
 import pyscca
@@ -40,7 +41,7 @@ FORMAT_VERSION_MAP = {
 
 class PrefetchAnalyzer(EnrichmentModule):
     name: str = "prefetch_analyzer"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()
@@ -121,7 +122,7 @@ rule Windows_Prefetch_File
                     if creation_time and creation_time.year > 1601:
                         vol_data["creation_time"] = creation_time.isoformat()
                 except Exception:
-                    pass
+                    logger.debug("Prefetch volume creation time unreadable", exc_info=True)
                 data["volumes"].append(vol_data)
 
             # Extract filenames (files/DLLs accessed during execution)

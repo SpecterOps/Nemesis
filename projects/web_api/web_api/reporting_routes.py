@@ -147,7 +147,7 @@ def _source_stats(
         FROM file_stats fs
         LEFT JOIN finding_stats fi ON fi.source_key = fs.source_key
         ORDER BY fs.last_activity DESC NULLS LAST, fs.source
-        """,
+        """,  # noqa: S608  # LiteralString clauses and constant CTEs; values are parameters
         params + params,
     )
     return cur.fetchall()
@@ -230,7 +230,7 @@ def get_triage_summary(pool: ScopedPool) -> dict[str, Any]:
                 f"""
                 WITH {LATEST_TRIAGE_CTE}
                 SELECT value, COUNT(*) FROM latest_triage GROUP BY value
-                """
+                """  # noqa: S608  # LiteralString clauses and constant CTEs; values are parameters
             )
             counts: dict[str, int] = {row[0]: row[1] for row in cur.fetchall()}
             cur.execute(
@@ -281,7 +281,7 @@ def get_source_report_data(
                 FROM files_enriched fe
                 WHERE {where}
                 GROUP BY GROUPING SETS ((), (fe.extension), (DATE(fe.created_at)))
-                """,
+                """,  # noqa: S608  # LiteralString clauses and constant CTEs; values are parameters
                 params,
             )
             total_files, total_size, first_seen, last_seen = 0, 0, None, None
@@ -315,7 +315,7 @@ def get_source_report_data(
                     WHERE {where}
                 ) x
                 GROUP BY GROUPING SETS ((), (x.category), (x.severity_level), (x.origin_name), (x.triage_value), (x.day))
-                """,
+                """,  # noqa: S608  # LiteralString clauses and constant CTEs; values are parameters
                 params,
             )
             total_findings = 0
@@ -404,7 +404,7 @@ def get_source_report_data(
                 FROM top t
                 JOIN files_enriched fe ON fe.object_id = t.object_id
                 ORDER BY (t.triage_state = 'true_positive') IS NOT TRUE, t.severity DESC, t.created_at DESC
-                """,
+                """,  # noqa: S608  # LiteralString clauses and constant CTEs; values are parameters
                 params,
             )
             top_findings = cur.fetchall()
@@ -421,7 +421,7 @@ def get_source_report_data(
                 FROM workflows w
                 JOIN files_enriched fe ON w.object_id = fe.object_id
                 WHERE UPPER(fe.source) = %s
-            """,
+            """,  # noqa: S608  # LiteralString clauses and constant CTEs; values are parameters
                 [source_name_upper],
             )
             workflow_row = cur.fetchone() or (0, 0, 0, None, None)
@@ -557,7 +557,7 @@ def get_system_report_data(
                     WHERE {where}
                 ) x
                 GROUP BY GROUPING SETS ((x.category), (x.severity_level))
-                """,
+                """,  # noqa: S608  # LiteralString clauses and constant CTEs; values are parameters
                 params,
             )
             by_category: list[tuple[str, int]] = []
@@ -579,7 +579,7 @@ def get_system_report_data(
                 FROM files_enriched fe
                 WHERE fe.created_at >= {timeline_start} AND {where}
                 GROUP BY 1
-                """,
+                """,  # noqa: S608  # LiteralString clauses and constant CTEs; values are parameters
                 params,
             )
             files_per_day: dict[date, int] = dict(cur.fetchall())
@@ -590,7 +590,7 @@ def get_system_report_data(
                 JOIN files_enriched fe ON fe.object_id = f.object_id
                 WHERE f.created_at >= {timeline_start} AND {where}
                 GROUP BY 1
-                """,
+                """,  # noqa: S608  # LiteralString clauses and constant CTEs; values are parameters
                 params,
             )
             findings_per_day: dict[date, int] = dict(cur.fetchall())
@@ -609,7 +609,7 @@ def get_system_report_data(
                 FROM workflows w
                 JOIN files_enriched fe ON w.object_id = fe.object_id
                 WHERE {where}
-            """,
+            """,  # noqa: S608  # LiteralString clauses and constant CTEs; values are parameters
                 params,
             )
             enrichment_row = cur.fetchone() or (0, 0, 0, None)

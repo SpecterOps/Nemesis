@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CLI is a pip package, `specterops-nemesis` (Python 3.13+), with one `nemesis` command
 - `nemesis start/stop/clean/status/logs` replace `tools/nemesis-ctl.sh`, with `--wait` and CPU-sized file-enrichment replicas
 - `nemesis init` deploys prod without a repo checkout ([docs](projects/cli/README.md#deploying-without-a-checkout))
-- `nemesis.toml` holds every setting (no `.env` editing) and `nemesis config init/show` ([where each setting lives](docs/configuration.md))
+- `nemesis.toml` holds every setting (no `.env` editing) and `nemesis config init/show`
 - Release-tagged images (`vX.Y.Z`); `nemesis init` pins them
 - CLI support for macOS
 - Connectors find `settings_<connector>.yaml` without `--config`; `--showconfig` prints an example
@@ -28,7 +28,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - UI: server-side paging for Files, Findings, Chromium and DPAPI; shared data table; low-storage warning; queue health on the dashboard
 - `YARA_MAX_MATCHES_PER_PATTERN` (default 10000)
 - Helm: NetworkPolicies, a ServiceAccount per app, `fileEnrichment.extraEnv`
-- Opt-in smoke test suite (`tests/smoke`)
 - User accounts with sign-in, roles and permissions: built-in Operator, Manager and Admin roles plus custom roles ([docs](docs/authentication.md))
 - Projects with assigned members; a user sees only their projects' data, in the UI, the API and GraphQL
 - A `default` project in a new deployment; the web interface works in one active project at a time (chosen on the Dashboard), and every page, the chatbot included, shows only its data; a link to a file in another project offers to switch
@@ -37,10 +36,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - API tokens (optionally limited to projects) and service accounts for the CLI, C2 connectors and scripts
 - Optional acceptance of access tokens issued by the identity provider (`OIDC_ACCEPT_ACCESS_TOKENS`)
 - Connectors: the chatbot can use outside MCP servers as the asking user (OAuth or a pasted token)
+- [Scripting](docs/scripting.md) docs: the REST and GraphQL APIs from your own code with an API token
+- Grafana searches traces (Explore, Tempo data source); **Help > Grafana Dashboard > Traces**
+- Docker Compose: the Dapr sidecars and Scheduler use mTLS, each sidecar with a certificate for its own app ID only (Sentry, per-deployment CA and tokens in `infra/dapr/pki`); no app may operate on another app's workflows (Compose and Helm); each app may be invoked only by its callers; web-api's sidecar token is its own secret, `DAPR_APP_API_TOKEN` ([docs](docs/network.md#dapr-sidecar-identities))
+- Each service has its own S3 identity in the bundled SeaweedFS, allowed only what it does on the bucket; SeaweedFS serves only S3 and metrics on the network ([docs](docs/network.md#object-store-identities))
 - MCP server at `/api/mcp` for outside AI clients: read tools over files, content, findings and extracted browser data, plus a read-only SQL tool (`mcp:RunSql`); same tokens, roles and projects as the API ([docs](docs/mcp.md))
 
 ### Changed
 
+- The web interface explains errors in plain words, with the underlying error under **Details**, and logs them to the browser console; web-api logs failed AI and decompiler requests. A failed download, AI action or decompilation can be dismissed
+- Smaller service images (up to 350 MB less): locked `uv sync` installs, no pip, pytest or Rust; stripped genai-toolbox, .NET runtime only
+- OCR languages are a runtime setting: English is built in, others come from the `ocr-languages` image (pulled only for them); no rebuild
+- PII detection's spaCy model is a separate `pii-model` image, pulled only with PII detection on (file-enrichment is ~350 MB smaller)
+- Prod containers run as a non-root user; base images are pinned by digest (Dependabot keeps them current)
+- The Python base images build with the services (`docker buildx bake`, compose): no separate base-image step; published images use zstd layers
+- The bundled SeaweedFS creates its bucket itself: no aws-cli init container and no admin S3 identity
+- RabbitMQ runs on Alpine; third-party images are pinned by digest in compose and Helm
+- One SemVer version for all of Nemesis, the Helm chart included; the web API reports it
 - `tools/nemesis-ctl.sh` is deprecated
 - Every setting is required and listed in `env.example`; no hidden defaults
 - Microsoft's symbol store is an explicit `SYMBOL_STORES` entry
@@ -54,12 +66,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Alerting starts without waiting for Hasura or agents
 - Settings use pydantic-settings; connectors no longer use dynaconf
 - `DOCUMENTCONVERSION_WORKERS` is now `DOCUMENTCONVERSION_MAX_PARALLEL_WORKFLOWS`; `MCP_MAX_RESULTS` defaults to 100
-- Grafana Alloy replaces Promtail; neither Alloy nor Traefik mounts the Docker socket
-- Dapr 1.19.2, Debian 13, Java 21, Node 24, Go 1.27, .NET 11, Tika 4.2.0, Titus v1.3.0, Traefik v3.8.0, Gotenberg 9.9.0 and other upgrades
+- Without `--llm` (Helm: `llm.enabled`), the LLM features are hidden in the web interface and refused by the API, and no service calls the agents (findings alert at once) ([docs](docs/agents.md#setup)); `GET /system/features` replaces `/system/available-services`
+- Grafana Tempo replaces Jaeger for traces (72h, as before); Tempo has no UI or route: Grafana searches it
+- Grafana Alloy replaces Promtail, node-exporter and cAdvisor (same Prometheus jobs and dashboards); Traefik doesn't mount the Docker socket, Alloy in Compose does (read-only) only to name containers in their metrics
+- Dapr 1.19.3, Debian 13, Java 21, Node 24, Go 1.27, .NET 11, Tika 4.2.0, Titus v1.3.0, Traefik v3.8.0, Gotenberg 9.9.0 and other upgrades
 - Workflow, database and UI performance work
 - CLI `submit`/`monitor` and the C2 connectors authenticate with an API token (`--token` / `NEMESIS_API_TOKEN`) and need `--project`; basic-auth credentials are no longer accepted
 - A project must be created (Settings > Projects) before data is submitted to it
-- `NEMESIS_USER`/`NEMESIS_PASSWORD` is the first administrator account; proxy basic auth now guards only the operations tools
+- `NEMESIS_USER`/`NEMESIS_PASSWORD` is the first administrator account
+- The operations tools (Grafana, RabbitMQ, LiteLLM, Phoenix, Hasura's console) need a Nemesis user with `system:Operate` instead of a separate basic-auth login ([docs](docs/authentication.md#the-operations-tools)); RabbitMQ's UI then asks for its own account and keeps an encrypted token (`RABBITMQ_UI_TOKEN_KEY`) in the browser, not the password
+- Grafana has no accounts: its default `admin`/`admin` login, login form and basic auth are gone; everyone is its anonymous Editor, so Explore works
 - AI agents act with the access of the user who started them; automatic triage is recorded as `triage-agent`
 - GraphQL clients send a session or API token; `username` fields are set by the server
 
@@ -69,18 +85,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tools/tests` scripts, `/llm_enrichments` route, `file_enriched` topic, unused env vars, unrouted Agents and Titus pages
 - The old external `/mcp` endpoint and `tools/mcp_bridge.py` (replaced by the MCP server at `/api/mcp`)
 - Self-declared username and free-text project prompt in the UI
+- HTTP basic auth at the proxy, with `BASIC_AUTH_USERS` and Helm's `credentials.basicAuthUsers`
+- Jupyter (the `jupyter` profile, `JUPYTER_PASSWORD`, its egress-proxy role); see [Scripting](docs/scripting.md) instead
+- The `/prometheus` and `/jaeger` routes; Grafana shows the metrics and traces
+- `tools/jaeger_perf_stats.sh`; `tools/trace_perf_stats.sh` reads the same span durations from Tempo with an API token
 
 ### Fixed
 
+- Document conversion on arm64 (`JAVA_HOME` named the amd64 JRE); prod Python images now install exactly the locked packages
 - Many parser fixes (Chromium, DPAPI, EVTX, PDF, Office, keytab, KeePass, PuTTY, SAM/LSA, certificates, .NET and more; see the linked issues in the history)
 - Findings are stored and alerted once on redelivery
 - Titus and .NET no longer retry hopeless files forever
 - Bulk enrichment failed every task
 - JSON views rounded integers above 2^53
+- AI actions on a file (summarize, extract credentials, .NET analysis, translate) that failed looked started forever; the file page now shows the failure and why as it happens, with **Retry**. A rejected LLM API key fails at once instead of being retried for minutes
+- File page: CSV transforms opened empty, files with a UTF-32 byte-order mark didn't load, a path linked twice showed an empty badge, and a text transform without a file name crashed the page
+- Leaving the chatbot or clearing its history didn't stop a streaming reply
+- Web interface crashes on missing data: search results with no extension or text, YARA rules with no source, keyboard shortcuts while a file loads, ZIP archives holding a file and a folder of the same name, empty chatbot replies
+- The markdown views and chatbot no longer rebuild the whole message on every update (lost text selection while a reply streamed)
 - SeaweedFS used up to 200% CPU while idle (#120)
 - File page tab bar overflowed with many tabs (#110)
 - Various UI bugs
 - C2 connectors ignored unexpected HTTP statuses
+- Helm: Alloy crash-looped (its storage path), and Prometheus couldn't scrape the OpenTelemetry collector
+- Workflows of files extracted from archives were hidden from every user (GraphQL and the API)
 
 ### Security
 
@@ -94,11 +122,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - All internet egress goes through the authenticated, allowlisted egress proxy
 - Gotenberg is sandboxed; a PDF-report SSRF and a Java4Shell-vulnerable JRE are fixed
 - Crafted files can no longer hang or exhaust enrichment (archive, decompression-bomb, KDF and ReDoS limits)
+- XML from collected files is parsed without entity expansion or external entities
 - Helm: no ServiceAccount reads Secrets; pods don't mount API tokens
 - Debug ports bind to localhost; `.env` stays out of the frontend; SVG previews open as text
 - Every API route requires a signed-in user and a permission; Hasura no longer serves unauthenticated requests
 - Project access is enforced in the database (row-level security) for the API and by the same rule in Hasura
 - Other audit and Dependabot fixes
+
+### Development
+
+- Git hooks with [prek](https://prek.j178.dev) (`prek.toml`): lint and file checks on commit, type checks on push; CI runs the commit hooks
+- Stricter checks: TypeScript `strict` and typed ESLint in the frontend, ty in CI, and more ruff and ESLint rules; warnings fail
+- Frontend tests run on Vitest, with component tests against a stubbed API
+- A **Release** workflow: `tools/version.py` picks the next version from the changelog's Unreleased headings and writes it everywhere, then the release is tagged, published and its images built
+- `start dev` rebuilds a service when its dependencies or Dockerfile change; alerting reloads code in dev
+- Dev images keep their dependency layers across code edits; the venv lives at `/venv`
+- Opt-in smoke test suite (`tests/smoke`)
+- web_api's tests run in CI (`web-api-tests.yml`), with a PostgreSQL service for the row-level security and MCP tests
 
 ## [2.2.3]
 

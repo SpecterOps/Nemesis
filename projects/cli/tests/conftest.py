@@ -26,3 +26,18 @@ def isolated_deployment_state(request, tmp_path, monkeypatch):
         # The bundled object store (env.example's default), for the test checkouts' minimal .env files
         monkeypatch.setenv("STORAGE_BACKEND", "seaweedfs")
         monkeypatch.setenv("S3_ENDPOINT", "http://seaweedfs:8333")
+
+
+@pytest.fixture(autouse=True)
+def spawned(monkeypatch):
+    """The dev watcher (`docker compose watch` in the background): recorded, never run. A pid no process has."""
+    recorded: list[tuple[list[str], dict[str, str]]] = []
+
+    def fake_spawner(argv, env, cwd, log):
+        recorded.append((list(argv), dict(env)))
+        return 2**22 + 1  # above Linux's pid_max default
+
+    from nemesis_cli.ctl import devwatch
+
+    monkeypatch.setattr(devwatch, "subprocess_spawner", fake_spawner)
+    return recorded

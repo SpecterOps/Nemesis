@@ -52,6 +52,18 @@ class Db:
     def __init__(self, *results):
         self.results, self.executed, self.commits = list(results), [], 0
         self.connection = self
+        self.open = False  # whether a transaction taken through connect() is open
+
+    @contextmanager
+    def connect(self):
+        """As get_db_pool().connection: commits when the block ends, rolls back on an exception."""
+        assert not self.open, "a second connection while one is held"
+        self.open = True
+        try:
+            yield self
+        finally:
+            self.open = False
+        self.commits += 1
 
     def cursor(self):
         return self
@@ -84,7 +96,8 @@ class Db:
         return [(sql, params) for sql, params in self.executed if sql.startswith(start)]
 
 
-def provider(**overrides):
+def provider(db=None, **overrides):
+    """The identity provider. Given DB, every call to it checks that no connection of DB is held meanwhile."""
     fake = MagicMock()
     fake.issuer = ISSUER
     fake.authorization_url.return_value = f"{ISSUER}/auth?state=x"
@@ -92,15 +105,30 @@ def provider(**overrides):
     fake.verify_id_token.return_value = {"sub": "subject-1", "preferred_username": "alice"}
     for name, value in overrides.items():
         setattr(fake, name, value)
+    if db is not None:
+        for name in ("authorization_url", "exchange_code", "verify_id_token"):
+            method = getattr(fake, name)
+            method.side_effect = _not_while_held(db, method.side_effect, method.return_value)
     return fake
+
+
+def _not_while_held(db, side_effect, return_value):
+    def call(*args, **kwargs):
+        assert not db.open, "the provider was asked while a database connection was held"
+        if isinstance(side_effect, Exception):
+            raise side_effect
+        return return_value
+
+    return call
 
 
 # --- start ---------------------------------------------------------------------------------------------------
 
 
 def test_start_stores_the_state_hashed_with_the_verifier_and_nonce():
-    db, idp = Db([], []), provider()
-    url, state = sso.start(db, idp, config())
+    db = Db([], [])
+    idp = provider(db)
+    url, state = sso.start(db.connect, idp, config())
 
     assert url == f"{ISSUER}/auth?state=x"
     redirect, sent_state, nonce, challenge, scopes = idp.authorization_url.call_args.args
@@ -110,11 +138,12 @@ def test_start_stores_the_state_hashed_with_the_verifier_and_nonce():
     assert stored_state == token_hash(state) and state not in db.executed[1][1]
     assert stored_nonce == nonce and verifier != challenge and len(state) >= 43
     assert timedelta(minutes=9) < expires - datetime.now(UTC) <= timedelta(minutes=10)
+    assert db.commits == 1
 
 
 def test_each_sign_in_gets_its_own_state_and_nonce():
     idp = provider()
-    first, second = sso.start(Db([], []), idp, config()), sso.start(Db([], []), idp, config())
+    first, second = sso.start(Db([], []).connect, idp, config()), sso.start(Db([], []).connect, idp, config())
     assert first[1] != second[1]
     assert idp.authorization_url.call_args_list[0].args[2] != idp.authorization_url.call_args_list[1].args[2]
 
@@ -246,32 +275,34 @@ def test_a_role_map_naming_an_unknown_role_refuses_the_sign_in():
 
 
 def test_complete_redeems_the_code_checks_the_token_and_returns_a_one_time_code():
-    db, idp = Db([("verifier", "nonce", True)], [(UID, False)], [], []), provider()
-    one_time = sso.complete(db, idp, config(), state="the-state", code="the-code")
+    db = Db([("verifier", "nonce", True)], [(UID, False)], [], [])
+    idp = provider(db)
+    one_time = sso.complete(db.connect, idp, config(), state="the-state", code="the-code")
 
     idp.exchange_code.assert_called_once_with("the-code", REDIRECT, "verifier")
     idp.verify_id_token.assert_called_once_with("the-id-token", "nonce")
     insert = db.statements("INSERT INTO auth.sso_codes")[0][1]
     assert insert[0] == token_hash(one_time) and insert[1] == UID and one_time not in insert
     assert timedelta(seconds=50) < insert[2] - datetime.now(UTC) <= timedelta(seconds=60)
-    assert db.commits == 1  # the state was spent for good before the provider was asked anything
+    # The state was spent for good before the provider was asked anything; the user and the code come after
+    assert db.commits == 2
 
 
 @pytest.mark.parametrize("rows", [[], [("verifier", "nonce", False)]], ids=["unknown-or-replayed", "expired"])
 def test_complete_with_a_spent_or_expired_state_never_reaches_the_provider(rows):
     idp = provider()
     with pytest.raises(sso.SsoDenied) as e:
-        sso.complete(Db(rows), idp, config(), state="the-state", code="the-code")
+        sso.complete(Db(rows).connect, idp, config(), state="the-state", code="the-code")
     assert e.value.reason == "expired"
     idp.exchange_code.assert_not_called()
 
 
 @pytest.mark.parametrize("failing", ["exchange_code", "verify_id_token"])
 def test_complete_refuses_when_the_code_or_the_token_is_not_accepted(failing):
-    idp = provider(**{failing: MagicMock(side_effect=OidcError("nonce mismatch"))})
     db = Db([("verifier", "nonce", True)])
+    idp = provider(db, **{failing: MagicMock(side_effect=OidcError("nonce mismatch"))})
     with pytest.raises(sso.SsoDenied) as e:
-        sso.complete(db, idp, config(), state="the-state", code="the-code")
+        sso.complete(db.connect, idp, config(), state="the-state", code="the-code")
     assert e.value.reason == "failed"
     assert db.commits == 1 and not db.statements("INSERT")
 
@@ -362,12 +393,19 @@ def test_login_with_the_provider_down_returns_to_the_sign_in_page(test_client, f
     assert "set-cookie" not in response.headers
 
 
-def test_callback_hands_the_page_a_one_time_code_in_the_fragment(test_client, flow):
+def test_callback_hands_the_browser_a_one_time_code_in_a_cookie(test_client, flow):
     response = get(test_client, "/auth/oidc/callback?state=the-state&code=the-code", cookie="the-state")
-    assert response.status_code == 302 and response.headers["location"] == f"{NEMESIS}login#sso=one-time-code"
+    assert response.status_code == 302 and response.headers["location"] == f"{NEMESIS}login#sso=done"
     assert flow.steps.complete.call_args.kwargs == {"state": "the-state", "code": "the-code"}
     assert response.headers["cache-control"] == "no-store" and response.headers["referrer-policy"] == "no-referrer"
-    assert f'{routes.STATE_COOKIE}=""' in response.headers["set-cookie"]  # the cookie is removed
+    cookies = response.headers.get_list("set-cookie")
+    assert any(c.startswith(f'{routes.STATE_COOKIE}=""') for c in cookies)  # the state cookie is removed
+    # The code goes only to this browser, where no page can read it and no other site can plant one: never in the URL
+    (code_cookie,) = [c for c in cookies if c.startswith("__Host-nemesis_sso=")]
+    assert code_cookie.startswith("__Host-nemesis_sso=one-time-code;")
+    for attribute in ("HttpOnly", "Secure", "SameSite=lax", "Path=/;", "Max-Age="):
+        assert attribute in code_cookie, attribute
+    assert "one-time-code" not in response.headers["location"]
     assert not urlsplit(response.headers["location"]).query  # nothing the server would log or forward
 
 
@@ -393,6 +431,39 @@ def test_callback_with_an_error_from_the_provider_spends_the_state(test_client, 
     assert flow.steps.complete.call_count == 0
 
 
+def test_callback_with_an_error_commits_the_spent_state_before_refusing(test_client, flow, monkeypatch):
+    """The refusal must not roll back the DELETE that spends the state."""
+    outcomes = []
+
+    @contextmanager
+    def connection():
+        try:
+            yield MagicMock()
+        except BaseException:
+            outcomes.append("rolled back")
+            raise
+        outcomes.append("committed")
+
+    monkeypatch.setattr(routes, "get_db_pool", lambda: SimpleNamespace(connection=connection))
+    response = get(test_client, "/auth/oidc/callback?state=the-state&error=access_denied", cookie="the-state")
+    assert response.headers["location"] == f"{NEMESIS}login#sso_error=denied"
+    assert flow.steps.take_login.call_count == 1 and outcomes == ["committed"]
+
+
+def test_callback_hands_complete_a_way_to_take_connections_not_a_held_one(test_client, flow):
+    get(test_client, "/auth/oidc/callback?state=the-state&code=the-code", cookie="the-state")
+    connect = flow.steps.complete.call_args.args[0]
+    assert connect is routes.get_db_pool().connection
+
+
+@pytest.mark.parametrize("query", ["state=the-state&code=the-code", "state=the-state&error=x"])
+def test_callback_removes_the_state_cookie_with_the_attributes_it_was_set_with(test_client, flow, query):
+    response = get(test_client, f"/auth/oidc/callback?{query}", cookie="the-state")
+    (removal,) = [c for c in response.headers.get_list("set-cookie") if c.startswith(f'{routes.STATE_COOKIE}=""')]
+    for attribute in ("Secure", "HttpOnly", "Path=/api/auth/oidc", "SameSite=lax", "Max-Age=0"):
+        assert attribute in removal, attribute
+
+
 def test_callback_reports_a_refusal_as_a_short_code_without_details(test_client, flow):
     flow.steps.complete.side_effect = sso.SsoDenied("not_allowed", "User 123 is disabled")
     response = get(test_client, "/auth/oidc/callback?state=the-state&code=the-code", cookie="the-state")
@@ -400,21 +471,43 @@ def test_callback_reports_a_refusal_as_a_short_code_without_details(test_client,
     assert "disabled" not in response.headers["location"]
 
 
-def test_sso_token_exchanges_the_code_for_a_session(test_client, flow):
+def test_sso_token_exchanges_the_code_in_the_cookie_for_a_session(test_client, flow):
     flow.steps.redeem.return_value = ("nms_token", NOW)
     with signed_in_as(None):
-        response = test_client.post("/auth/sso/token", json={"code": "one-time-code"})
+        response = test_client.post("/auth/sso/token", headers={"Cookie": "__Host-nemesis_sso=one-time-code"})
     assert response.status_code == 200
     assert response.json() == {"token": "nms_token", "expires_at": "2026-01-01T00:00:00Z"}
     assert flow.steps.redeem.call_args.args[1:] == ("one-time-code", 8)
+    removal = response.headers["set-cookie"]
+    assert removal.startswith('__Host-nemesis_sso="";')  # spent: the cookie goes too
+    # Browsers ignore a removal of a __Host- cookie that isn't Secure itself
+    for attribute in ("Secure", "Path=/", "HttpOnly", "SameSite=lax", "Max-Age=0"):
+        assert attribute in removal, attribute
+
+
+def test_sso_token_over_plain_http_uses_the_cookie_without_the_prefix(test_client, flow):
+    flow.settings.nemesis_url = "http://localhost:7443/"
+    flow.steps.redeem.return_value = ("nms_token", NOW)
+    with signed_in_as(None):
+        response = test_client.post("/auth/sso/token", headers={"Cookie": "nemesis_sso=one-time-code"})
+    assert response.status_code == 200
+    removal = response.headers["set-cookie"]
+    assert removal.startswith('nemesis_sso="";') and "Secure" not in removal
 
 
 def test_sso_token_refuses_a_code_that_is_not_good(test_client, flow):
     flow.steps.redeem.return_value = None
     with signed_in_as(None):
-        assert test_client.post("/auth/sso/token", json={"code": "used"}).status_code == 401
-        assert test_client.post("/auth/sso/token", json={}).status_code == 422
-        assert test_client.post("/auth/sso/token", json={"code": ""}).status_code == 422
+        assert test_client.post("/auth/sso/token", headers={"Cookie": "__Host-nemesis_sso=used"}).status_code == 401
+
+
+def test_sso_token_ignores_a_code_in_the_body(test_client, flow):
+    """A code another site gets a victim's page to send (the attacker's own sign-in) is not taken: only the cookie
+    the callback set in this browser counts."""
+    flow.steps.redeem.return_value = ("nms_token", NOW)
+    with signed_in_as(None):
+        assert test_client.post("/auth/sso/token", json={"code": "attackers-code"}).status_code == 401
+    assert flow.steps.redeem.call_count == 0
 
 
 # --- the check at startup ------------------------------------------------------------------------------------

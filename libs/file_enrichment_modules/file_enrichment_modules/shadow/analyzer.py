@@ -3,6 +3,7 @@ import re
 import tempfile
 import textwrap
 from pathlib import Path
+from typing import ClassVar
 from uuid import UUID
 
 import yara_x
@@ -34,7 +35,7 @@ def split_password_field(password_field: str) -> tuple[str | None, bool]:
 
 class ShadowParser(EnrichmentModule):
     name: str = "shadow_parser"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

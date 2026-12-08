@@ -117,10 +117,10 @@ def test_a_hidden_tool_with_an_unknown_argument_is_still_just_unknown(server_and
 
 def test_known_arguments_reach_the_tool_unchanged(server_and_client, tokens, ran):
     _, client = server_and_client
-    text, error = ask(client, tokens, "echo", {"names": ["a"], "count": 3})
+    _text, error = ask(client, tokens, "echo", {"names": ["a"], "count": 3})
     assert not error and ran == [{"names": ["a"], "count": 3}]
     # A list sent as JSON text (Claude Desktop does this) still passes, as the SDK accepts it
-    text, error = ask(client, tokens, "echo", {"names": '["b"]'})
+    _text, error = ask(client, tokens, "echo", {"names": '["b"]'})
     assert not error and ran[-1] == {"names": ["b"], "count": 1}
 
 

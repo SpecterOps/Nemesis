@@ -1,3 +1,4 @@
+from typing import ClassVar
 from uuid import UUID
 
 from common.logger import get_logger
@@ -10,7 +11,7 @@ logger = get_logger(__name__)
 
 class FilenameScanner(EnrichmentModule):
     name: str = "filename_scanner"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.workflows = ["default"]

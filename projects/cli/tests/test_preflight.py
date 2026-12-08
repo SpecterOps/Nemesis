@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from nemesis_cli.nemesis_client import NemesisClient, PreviewNemesisClient
-from nemesis_cli.preflight import check_nemesis_availability
+from nemesis_cli.preflight import PreflightError, check_nemesis_availability
 from nemesis_cli.shared.api import ErrorResponse, HealthResponse
 
 LOGGER = logging.getLogger(__name__)
@@ -47,3 +47,10 @@ async def test_preview_client_fails_locally_before_network_access(monkeypatch):
     with pytest.raises(RuntimeError, match="Preview uploads have no Nemesis health endpoint"):
         await check_nemesis_availability(client, timeout=1, logger=LOGGER)  # type: ignore[arg-type]
     get_health.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failure_is_a_preflight_error():
+    client = client_returning(ErrorResponse(detail="Could not connect"))
+    with pytest.raises(PreflightError):
+        await check_nemesis_availability(client, timeout=1, logger=LOGGER)

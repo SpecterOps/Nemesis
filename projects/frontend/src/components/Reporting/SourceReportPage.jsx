@@ -1,4 +1,7 @@
-import { apiFetch } from '@/utils/api';
+import { useFeatures } from '@/hooks/useFeatures';
+import { apiFetch, apiJson, readError } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
@@ -32,6 +35,34 @@ import MarkdownRenderer from '@/components/shared/MarkdownRenderer';
 
 const COLORS = ['#3B82F6', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#EC4899'];
 
+/** @typedef {import('./SystemReportPage').LlmSynthesis} LlmSynthesis */
+
+/**
+ * @typedef {{ finding_id: number, finding_name: string, category: string, severity: number,
+ *   triage_state: string | null, file_path: string | null, created_at: string }} TopFinding
+ */
+
+/**
+ * GET /api/reports/source (only the fields read here)
+ * @typedef {object} SourceReport
+ * @property {{ total_files: number, unique_extensions: number, total_findings: number, verified_true_positives: number,
+ *   verified_false_positives: number, needs_review_findings: number, untriaged_findings: number,
+ *   total_size_bytes: number }} summary
+ * @property {{ credentials: Record<string, number>, sensitive_data: Record<string, number> }} risk_indicators
+ * @property {{ by_category?: Record<string, number>, by_severity?: Record<string, number>,
+ *   triage_breakdown?: Record<string, number> }} findings_detail
+ * @property {TopFinding[]} top_findings
+ */
+
+/**
+ * @typedef {object} StatCardProps
+ * @property {string} title
+ * @property {React.ReactNode} value
+ * @property {React.ElementType} [icon]
+ * @property {string} [className]
+ */
+
+/** @param {StatCardProps} props */
 const StatCard = ({ title, value, icon: Icon, className = '' }) => {
   return (
     <div
@@ -50,6 +81,7 @@ const StatCard = ({ title, value, icon: Icon, className = '' }) => {
   );
 };
 
+/** @param {{ title: string, children: React.ReactNode, action?: React.ReactNode }} props */
 const DashboardSection = ({ title, children, action = null }) => (
   <div className="bg-gray-50 dark:bg-gray-900 p-4 rounded-lg shadow border border-gray-200 dark:border-gray-800">
     <div className="flex justify-between items-center mb-4">
@@ -61,14 +93,17 @@ const DashboardSection = ({ title, children, action = null }) => (
 );
 
 const SourceReportPage = () => {
-  const { sourceName } = useParams();
+  // The route is /reporting/source/:sourceName, so the param is always present
+  const sourceName = /** @type {string} */ (useParams().sourceName);
   const navigate = useNavigate();
-  const [report, setReport] = useState(null);
+  const [report, setReport] = useState(/** @type {SourceReport | null} */ (null));
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [llmReport, setLlmReport] = useState(null);
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
+  const [features] = useFeatures();
+  const [llmReport, setLlmReport] = useState(/** @type {LlmSynthesis | null} */ (null));
   const [llmLoading, setLlmLoading] = useState(false);
-  const [llmError, setLlmError] = useState(null);
+  const [llmError, setLlmError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
+  const [pdfError, setPdfError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
 
   // Reset per-source state when navigating to a different source (adjusted during render, not in an effect).
   // Clearing the AI report also stops a previous source's synthesis from being shown or put in this PDF.
@@ -79,28 +114,23 @@ const SourceReportPage = () => {
     setError(null);
     setLlmReport(null);
     setLlmError(null);
+    setPdfError(null);
   }
 
   useEffect(() => {
     let cancelled = false;
     const fetchReport = async () => {
       try {
-        const response = await apiFetch(`/api/reports/source?source=${encodeURIComponent(sourceName)}`);
-
-        if (!response.ok) {
-          throw new Error(`Failed to fetch report: ${response.status}`);
-        }
-
-        const data = await response.json();
+        /** @type {SourceReport} */
+        const data = await apiJson(`/api/reports/source?source=${encodeURIComponent(sourceName)}`);
         if (!cancelled) setReport(data);
       } catch (err) {
-        console.error('Error fetching report:', err);
-        if (!cancelled) setError(err.message);
+        if (!cancelled) setError(reportFailure(err, "Couldn't load the source report"));
       } finally {
         if (!cancelled) setLoading(false);
       }
     };
-    fetchReport();
+    void fetchReport();
     return () => {
       cancelled = true;
     };
@@ -111,15 +141,8 @@ const SourceReportPage = () => {
       setLlmError(null);
       setLlmLoading(true);
 
-      const response = await apiFetch(`/api/reports/source/synthesize?source=${encodeURIComponent(sourceName)}`, {
-        method: 'POST'
-      });
-
-      if (!response.ok) {
-        throw new Error(`Failed to generate AI report: ${response.status}`);
-      }
-
-      const data = await response.json();
+      /** @type {LlmSynthesis} */
+      const data = await apiJson(`/api/reports/source/synthesize?source=${encodeURIComponent(sourceName)}`, { method: 'POST' });
 
       if (!data.success) {
         throw new Error(data.error || 'AI synthesis failed');
@@ -127,14 +150,14 @@ const SourceReportPage = () => {
 
       setLlmReport(data);
     } catch (err) {
-      console.error('Error generating AI report:', err);
-      setLlmError(err.message);
+      setLlmError(reportFailure(err, 'AI risk assessment failed'));
     } finally {
       setLlmLoading(false);
     }
   };
 
   const handleDownloadPDF = async () => {
+    setPdfError(null);
     try {
       // Prepare AI synthesis data if it exists
       const requestBody = llmReport ? {
@@ -153,7 +176,8 @@ const SourceReportPage = () => {
       });
 
       if (!response.ok) {
-        throw new Error(`Failed to generate PDF: ${response.status}`);
+        const { message, details } = await readError(response);
+        throw Object.assign(new Error(message), { status: response.status, details });
       }
 
       // Get filename from Content-Disposition header or use default
@@ -177,8 +201,7 @@ const SourceReportPage = () => {
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
     } catch (err) {
-      console.error('Error downloading PDF:', err);
-      alert(`Failed to download PDF: ${err.message}`);
+      setPdfError(reportFailure(err, "Couldn't download the PDF"));
     }
   };
 
@@ -193,10 +216,7 @@ const SourceReportPage = () => {
   if (error) {
     return (
       <div className="p-6">
-        <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2">
-          <AlertCircle className="w-5 h-5 text-red-500 dark:text-red-400" />
-          <span className="text-red-600 dark:text-red-400">Error loading report: {error}</span>
-        </div>
+        <ErrorNotice variant="banner" message={error.message} details={error.details} />
       </div>
     );
   }
@@ -227,7 +247,7 @@ const SourceReportPage = () => {
       <div className="flex items-center justify-between">
         <div className="flex items-center space-x-4">
           <button
-            onClick={() => navigate('/reporting')}
+            onClick={() => void navigate('/reporting')}
             className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors"
           >
             <ArrowLeft className="w-5 h-5 text-gray-600 dark:text-gray-400" />
@@ -238,25 +258,28 @@ const SourceReportPage = () => {
           </div>
         </div>
         <div className="flex items-center space-x-2">
+          {/* The risk assessment needs the LLM services (--llm) */}
+          {features.llm && (
+            <button
+              onClick={() => void handleGenerateAIReport()}
+              disabled={llmLoading}
+              className="px-4 py-2 bg-purple-600 hover:bg-purple-700 disabled:bg-gray-400 text-white rounded-lg flex items-center space-x-2 transition-colors"
+            >
+              {llmLoading ? (
+                <>
+                  <LoadingSpinner size="small" />
+                  <span>Generating...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-5 h-5" />
+                  <span>Generate AI Risk Assessment</span>
+                </>
+              )}
+            </button>
+          )}
           <button
-            onClick={handleGenerateAIReport}
-            disabled={llmLoading}
-            className="px-4 py-2 bg-purple-600 hover:bg-purple-700 disabled:bg-gray-400 text-white rounded-lg flex items-center space-x-2 transition-colors"
-          >
-            {llmLoading ? (
-              <>
-                <LoadingSpinner size="small" />
-                <span>Generating...</span>
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-5 h-5" />
-                <span>Generate AI Risk Assessment</span>
-              </>
-            )}
-          </button>
-          <button
-            onClick={handleDownloadPDF}
+            onClick={() => void handleDownloadPDF()}
             className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg flex items-center space-x-2 transition-colors"
           >
             <Download className="w-5 h-5" />
@@ -264,6 +287,8 @@ const SourceReportPage = () => {
           </button>
         </div>
       </div>
+
+      {pdfError && <ErrorNotice variant="banner" message={pdfError.message} details={pdfError.details} />}
 
       {/* Summary Stats */}
       <DashboardSection title="Summary Statistics">
@@ -370,7 +395,7 @@ const SourceReportPage = () => {
                     dataKey="value"
                   >
                     {findingsByCategoryData.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+                      <Cell key={entry.name} fill={COLORS[index % COLORS.length]} />
                     ))}
                   </Pie>
                   <RechartsTooltip />
@@ -455,7 +480,7 @@ const SourceReportPage = () => {
                         {finding.triage_state || 'Untriaged'}
                       </span>
                     </td>
-                    <td className="px-4 py-2 text-sm text-gray-600 dark:text-gray-400 truncate max-w-md" title={finding.file_path}>
+                    <td className="px-4 py-2 text-sm text-gray-600 dark:text-gray-400 truncate max-w-md" title={finding.file_path ?? undefined}>
                       {finding.file_path}
                     </td>
                   </tr>
@@ -468,10 +493,7 @@ const SourceReportPage = () => {
 
       {/* AI Risk Assessment Section */}
       {llmError && (
-        <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2">
-          <AlertCircle className="w-5 h-5 text-red-500 dark:text-red-400" />
-          <span className="text-red-600 dark:text-red-400">AI synthesis error: {llmError}</span>
-        </div>
+        <ErrorNotice variant="banner" message={llmError.message} details={llmError.details} />
       )}
 
       {llmReport && (

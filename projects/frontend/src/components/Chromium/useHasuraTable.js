@@ -1,4 +1,5 @@
-import { apiFetch } from '../../utils/api.js';
+import { apiFetch, httpError } from '../../utils/api.js';
+import { reportFailure } from '../../utils/failure.js';
 import { useEffect, useRef, useState } from 'react';
 import { summarizeColumn } from '../FileViewer/tableModel.js';
 import {
@@ -15,6 +16,13 @@ const SUMMARY_TOP_N = 10;
 /** Columns with at most this many distinct values get exact table-wide top values (one count per value) */
 const SUMMARY_EXACT_DISTINCT = 100;
 
+/**
+ * POST a GraphQL query to Hasura and return its `data`, throwing on HTTP or GraphQL errors.
+ * @param {string} query
+ * @param {object} variables
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<any>} the `data` JSON, shaped by the query (no schema types on the client)
+ */
 export async function hasuraQuery(query, variables, signal) {
   const response = await apiFetch('/hasura/v1/graphql', {
     method: 'POST',
@@ -25,7 +33,7 @@ export async function hasuraQuery(query, variables, signal) {
     signal,
   });
   if (!response.ok) {
-    throw new Error(`Network response error: ${response.status}`);
+    throw await httpError(response);
   }
   const result = await response.json();
   if (result.errors) {
@@ -37,11 +45,15 @@ export async function hasuraQuery(query, variables, signal) {
 /**
  * Fetch one page of `table` plus its total count in a single round-trip. The count is only re-queried when the
  * filter changes (not on page/sort changes). Rows of the previous page stay until the new ones arrive.
- * @param {{table: string, fields: string, where: object, orderBy: object[], currentPage: number, pageSize: number}} args
+ * @param {{table: string, label: string, fields: string, where: object, orderBy: object[], currentPage: number,
+ *   pageSize: number}} args label: what the rows are, in words (e.g. "chromium cookies"), for the failure message
  */
-export function useHasuraTable({ table, fields, where, orderBy, currentPage, pageSize }) {
-  const [state, setState] = useState({ records: [], totalCount: 0, isLoading: true, error: null });
-  const countCache = useRef({ key: null, count: 0 });
+export function useHasuraTable({ table, label, fields, where, orderBy, currentPage, pageSize }) {
+  const [state, setState] = useState(
+    /** @type {{records: HasuraRow[], totalCount: number, isLoading: boolean, error: import('../../utils/failure.js').Failure | null}} */
+    ({ records: [], totalCount: 0, isLoading: true, error: null }),
+  );
+  const countCache = useRef(/** @type {{key: string | null, count: number}} */ ({ key: null, count: 0 }));
 
   const whereKey = JSON.stringify(where);
   const orderKey = JSON.stringify(orderBy);
@@ -73,12 +85,11 @@ export function useHasuraTable({ table, fields, where, orderBy, currentPage, pag
       }
     };
 
-    run().catch((err) => {
-      if (cancelled || err.name === 'AbortError') return;
-      console.error(`Error fetching ${table}:`, err);
+    run().catch((/** @type {unknown} */ err) => {
+      if (cancelled || (err instanceof Error && err.name === 'AbortError')) return;
       // Force a recount next time in case the failure was in the count.
       countCache.current = { key: null, count: 0 };
-      setState((s) => ({ ...s, isLoading: false, error: err.message }));
+      setState((s) => ({ ...s, isLoading: false, error: reportFailure(err, `Couldn't load the ${label}`) }));
     });
 
     return () => {
@@ -87,12 +98,13 @@ export function useHasuraTable({ table, fields, where, orderBy, currentPage, pag
     };
     // where/orderBy are new objects every render; their JSON keys stand in for them
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [table, fields, whereKey, orderKey, currentPage, pageSize]);
+  }, [table, label, fields, whereKey, orderKey, currentPage, pageSize]);
 
   return state;
 }
 
 /** @typedef {import('./hasuraTableQuery').QueryColumn} QueryColumn */
+/** @typedef {import('./hasuraTableQuery').HasuraRow} HasuraRow */
 /** @typedef {import('./hasuraTableQuery').TableQuery} TableQuery */
 
 /**
@@ -137,7 +149,8 @@ export async function summarizeHasuraColumn({ table, columns, colIndex, query, k
   const base = { rows, empty: emptyCount, distinctCapped: false, numeric };
   if (data.values.length <= SUMMARY_EXACT_DISTINCT) {
     // Few enough values: count each one as the table shows it (the same condition its filter uses)
-    const values = displayedValues(column, data.values.map(r => r[f]));
+    const values = displayedValues(column, data.values.map((/** @type {HasuraRow} */ r) => r[f]));
+    /** @type {{value: string, count: number}[]} */
     let counts = [];
     if (values.length) {
       const counted = await hasuraQuery(
@@ -165,6 +178,7 @@ export async function summarizeHasuraColumn({ table, columns, colIndex, query, k
   };
 }
 
+/** @param {import('./hasuraTableQuery').HasuraScalar} value */
 const csvEscape = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
 export { csvEscape };
 
@@ -173,6 +187,9 @@ export { csvEscape };
  * time so the browser never holds one giant GraphQL response or one giant string.
  * `toCsvRow(record)` returns an array of already-formatted cell strings.
  * Returns the number of exported rows.
+ * @param {{table: string, fields: string, where: object, orderBy: object[], headers: string[],
+ *   toCsvRow: (record: HasuraRow) => (string | number | boolean)[], filename: string, onProgress?: (rows: number) => void}} args
+ * @returns {Promise<number>}
  */
 export async function exportHasuraTableToCsv({ table, fields, where, orderBy, headers, toCsvRow, filename, onProgress }) {
   const parts = [headers.join(',') + '\n'];
@@ -187,7 +204,7 @@ export async function exportHasuraTableToCsv({ table, fields, where, orderBy, he
     );
     const rows = data.rows;
     if (rows.length > 0) {
-      parts.push(rows.map((r) => toCsvRow(r).join(',')).join('\n') + '\n');
+      parts.push(rows.map((/** @type {HasuraRow} */ r) => toCsvRow(r).join(',')).join('\n') + '\n');
     }
     total += rows.length;
     offset += rows.length;

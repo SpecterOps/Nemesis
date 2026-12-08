@@ -41,7 +41,7 @@ def create_incorrect_backup_key(correct_key_data: bytes) -> bytes:
     ensuring the backup key will pass all validation checks but fail to decrypt.
     """
     # Parse the original PVK header to get the structure
-    magic, version, key_spec, encrypt_type, encrypt_data_size, pvk_size = struct.unpack("<6I", correct_key_data[:24])
+    magic, version, key_spec, encrypt_type, encrypt_data_size, _pvk_size = struct.unpack("<6I", correct_key_data[:24])
 
     # Generate a new RSA key with the same size (2048 bits is typical for DPAPI)
     # We'll use a smaller size for faster generation in the example

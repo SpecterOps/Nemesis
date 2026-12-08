@@ -13,7 +13,7 @@ checks that:
 - every setting is settable in compose and Helm, or in `code_only` (with a reason: e.g. a tuning knob passed through
   Helm's extraEnv or a compose override).
 
-The shared sections of common.settings (logging, tracing, Dapr, DB pool, storage, workflow runtime) are exempt from
+The shared sections of common.settings (logging, tracing, LLM, Dapr, DB pool, storage, workflow runtime) are exempt from
 the last two rules: their defaults suit every deployment. Their values are still compared.
 
 Test-only: PyYAML is imported when used, and the Helm side is skipped (pytest.skip) when `helm` isn't installed.
@@ -32,14 +32,12 @@ from common.settings import CONTAINER_ONLY, env_name
 from pydantic_settings import BaseSettings
 
 # Helm values rendering every optional component (the same flags as k8s/helm/tests/*_render.sh)
-HELM_RENDER_ARGS = (
-    "--set", "llm.enabled=true", "--set", "jupyter.enabled=true", "--set", "monitoring.enabled=true",
-    "--set-string", "credentials.basicAuthUsers=contract:$apr1$contract$test",
-)  # fmt: skip
+HELM_RENDER_ARGS = ("--set", "llm.enabled=true", "--set", "monitoring.enabled=true")
 FROM_SECRET = object()  # a Helm variable set with valueFrom (a secret or field reference)
 _DEFAULT = re.compile(r"^\$\{(\w+):?-([^${}]*)\}$")  # ${NAME:-default} / ${NAME-default}, the whole value
-# Values each deployment chooses for itself (compose: a port per service; Helm: one per pod; monitoring on or off)
-_DEPLOYMENT = {"DAPR_HTTP_PORT", "DAPR_GRPC_PORT", "APP_ID", "NEMESIS_MONITORING", "LOG_LEVEL"}
+# Values each deployment chooses for itself (compose: a port per service; Helm: one per pod; monitoring and the LLM
+# services on or off)
+_DEPLOYMENT = {"DAPR_HTTP_PORT", "DAPR_GRPC_PORT", "APP_ID", "NEMESIS_MONITORING", "NEMESIS_LLM", "LOG_LEVEL"}
 
 
 def repo_root(start: Path | None = None) -> Path | None:

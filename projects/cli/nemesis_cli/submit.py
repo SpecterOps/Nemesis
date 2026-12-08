@@ -6,6 +6,7 @@ import ssl
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
@@ -15,7 +16,7 @@ import click
 import colorlog
 import httpx
 from nemesis_cli.file_details import local_file_details
-from nemesis_cli.shared.log_safety import mask
+from nemesis_cli.http_errors import connection_error_message, describe_status, error_detail, is_tls_error
 from nemesis_cli.tls_trust import httpx_verify
 from tqdm import tqdm
 
@@ -73,6 +74,7 @@ class UploadTracker:
         self.bytes_uploaded = 0
         self.failures = []  # (path, error) tuples
         self.successes = []  # (path, bytes) tuples
+        self.refusal: str | None = None  # why Nemesis refused an upload, stopping the run
         self.lock = threading.Lock()
         self.start_time = time.perf_counter()
 
@@ -93,6 +95,14 @@ class UploadTracker:
         with self.lock:
             self.failed += 1
             self.failures.append((path, error))
+
+    def refuse(self, reason: str) -> bool:
+        """Record the refusal that stops the run; True for the first one."""
+        with self.lock:
+            if self.refusal is not None:
+                return False
+            self.refusal = reason
+            return True
 
     def format_bytes(self) -> str:
         """Convert bytes to human readable format"""
@@ -312,7 +322,7 @@ def submit_main(
             paths = (file_path,)
 
         if not paths:
-            logger.error("No files or paths specified")
+            logger.error("No files or paths specified: pass PATHS... or -f FILE")
             sys.exit(1)
 
         # Validate times parameter
@@ -358,9 +368,21 @@ def submit_main(
         if not success:
             sys.exit(1)
 
+    except SubmissionRefused as e:
+        logger.error(str(e))  # noqa: TRY400  # the message says what to do; no traceback
+        sys.exit(1)
     except Exception as e:
         click.echo(f"Error: {str(e)}", err=True)
         sys.exit(1)
+
+
+def normalize_host(host: str) -> str:
+    """HOST:PORT from what the user typed: any scheme and trailing slash dropped (Nemesis is always https://)."""
+    host = host.rstrip("/")
+    for scheme in ("https://", "http://"):
+        if host.startswith(scheme):
+            return host[len(scheme) :]
+    return host
 
 
 def submit_files(
@@ -386,14 +408,11 @@ def submit_files(
 
     ``ca_file`` is a PEM bundle of CAs to trust for Nemesis instead of the system store; it is ignored when
     ``verify_ssl`` is False. ``timeout`` is the per-request timeout for uploads.
-    """
 
-    # Normalize host: strip scheme if provided (we always use https://)
-    host = host.rstrip("/")
-    if host.startswith("https://"):
-        host = host[len("https://") :]
-    elif host.startswith("http://"):
-        host = host[len("http://") :]
+    Returns True when every file was uploaded. Raises SubmissionRefused when Nemesis refuses the token or the
+    project, before the first upload or at the first refused one.
+    """
+    host = normalize_host(host)
 
     # Validate that filters are only used with container mode
     if file_filters and not container:
@@ -443,8 +462,8 @@ def _submit_with_client(
     folder: str | None,
     max_files: int | None,
 ) -> bool:
-    # Validate authentication before starting uploads
-    if not validate_auth(client, host, token):
+    # Check the token and the project once, rather than failing every upload the same way
+    if not check_access(client, host, token, project):
         return False
 
     # Total submissions = times (which now represents total, not additional)
@@ -527,6 +546,12 @@ def _submit_with_client(
 
     # Display final metrics
     overall_tracker.display_summary()
+    if overall_tracker.refusal is not None:
+        not_sent = total_operations - overall_tracker.total_files
+        raise SubmissionRefused(
+            f"Stopped: Nemesis refused an upload, and would refuse the rest the same way "
+            f"({not_sent:,} not attempted). {overall_tracker.refusal}"
+        )
     return overall_tracker.failed == 0
 
 
@@ -566,38 +591,61 @@ def stream_files(paths: list[Path], recursive: bool, file_queue: Queue, max_file
     return total_files
 
 
-def _is_tls_error(exc: BaseException) -> bool:
-    """True if ``exc`` (or an exception it was raised from) is a TLS/certificate error."""
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
-        if isinstance(current, ssl.SSLError):
-            return True
-        seen.add(id(current))
-        current = current.__cause__ or current.__context__
-    return "CERTIFICATE_VERIFY_FAILED" in str(exc)
-
-
-def _tls_error_message(host_port: str, exc: BaseException) -> str:
-    return (
-        f"HTTPS certificate verification failed for {host_port}: {exc}. "
-        "If the server uses a self-signed certificate, pass --ignore-cert-errors "
-        "(or set NEMESIS_IGNORE_CERT_ERRORS=1)."
-    )
-
-
-def bearer_headers(token: str | None) -> dict[str, str]:
-    """The Authorization header for a Nemesis API token (nem_...); nothing without one."""
+def bearer_headers(token: str | Callable[[], str] | None) -> dict[str, str]:
+    """The Authorization header for a Nemesis API token (nem_...), or for the sign-in `nemesis login` kept (a
+    callable giving its current access token, renewed as it runs out); nothing without one."""
+    if token is not None and not isinstance(token, str):
+        token = token()
     return {"Authorization": f"Bearer {token}"} if token else {}
 
 
-def _error_detail(response: httpx.Response) -> str | None:
-    """The reason Nemesis gave for refusing a request (the `detail` of its JSON answer), if it gave one."""
+class SubmissionRefused(Exception):  # noqa: N818  # a refusal, not a bug
+    """Nemesis refused the token or the project: every further upload would be refused the same way.
+
+    The message says why and what to do; nothing has been logged for it yet.
+    """
+
+
+class UploadRefused(str):
+    """The error message of an upload Nemesis refused (401, 403, 409): the run stops, as every other upload would
+    be refused the same way."""
+
+    __slots__ = ()
+
+
+TOKEN_REFUSED = (
+    "Authentication failed: the token was not accepted (wrong, expired or revoked). "
+    "Sign in again with `nemesis login`, or pass an API token with --token or NEMESIS_API_TOKEN."
+)
+PROJECT_HELP = "Managers create projects and assign people to them under Settings > Projects."
+
+
+def _check_request(
+    client: httpx.Client, host_port: str, path: str, token: str | None, timeout: httpx.Timeout, what: str
+) -> httpx.Response | None:
+    """GET ``path`` for a pre-upload check; None (after logging why) when there was no usable answer.
+
+    Raises SubmissionRefused when Nemesis refuses the token (401) or its permissions (403).
+    """
     try:
-        detail = response.json().get("detail")
-    except (ValueError, AttributeError):
+        response = client.get(f"https://{host_port}{path}", headers=bearer_headers(token), timeout=timeout)
+    except httpx.TimeoutException:
+        logger.error(f"Timed out waiting for {host_port} when {what}")  # noqa: TRY400  # the message says what to do; no traceback
         return None
-    return detail if isinstance(detail, str) and detail else None
+    except httpx.ConnectError as e:
+        logger.error(connection_error_message(host_port, e))  # noqa: TRY400  # the message says what to do; no traceback
+        return None
+    except httpx.HTTPError as e:
+        logger.error(f"Error when {what}: {type(e).__name__}: {e}")  # noqa: TRY400  # the message says what to do; no traceback
+        return None
+    if response.status_code == 401:
+        raise SubmissionRefused(TOKEN_REFUSED)
+    if response.status_code == 403:
+        raise SubmissionRefused(f"Authorization failed: {error_detail(response) or 'the token may not do this'}")
+    if response.status_code >= 400:
+        logger.error(f"Nemesis answered {describe_status(response)} when {what}")
+        return None
+    return response
 
 
 def validate_auth(
@@ -606,39 +654,70 @@ def validate_auth(
     token: str | None = None,
     timeout: httpx.Timeout = AUTH_CHECK_TIMEOUT,
 ) -> bool:
+    """Check the API token before starting uploads.
+
+    Returns True if Nemesis accepts it, False (after logging why) when there was no usable answer: no connection,
+    an untrusted certificate, a timeout, a server error. Raises SubmissionRefused when Nemesis refuses the token.
     """
-    Check the API token before starting uploads.
-    Returns True if Nemesis accepts it, False otherwise (including when the server doesn't answer within
-    ``timeout``).
+    # Answers any authenticated caller, whatever their role
+    return _check_request(client, host_port, "/api/auth/me", token, timeout, "testing authentication") is not None
+
+
+def validate_project(
+    client: httpx.Client,
+    host_port: str,
+    token: str | None,
+    project: str,
+    timeout: httpx.Timeout = AUTH_CHECK_TIMEOUT,
+) -> bool:
+    """Check, before uploading, that ``project`` exists, the token reaches it and it isn't archived.
+
+    GET /api/projects answers any authenticated caller with the projects they can reach (a token limited to some
+    projects sees only those). Returns True if the project takes data, False (after logging why) when there was no
+    usable answer. Raises SubmissionRefused when the project is missing, out of reach or archived.
     """
+    response = _check_request(client, host_port, "/api/projects", token, timeout, "looking up the project")
+    if response is None:
+        return False
     try:
-        # Answers any authenticated caller, whatever their role
-        response = client.get(f"https://{host_port}/api/auth/me", headers=bearer_headers(token), timeout=timeout)
-        if response.status_code == 401:
-            logger.error(
-                "Authentication failed: the token was not accepted (wrong, expired or revoked). "
-                "Pass an API token with --token or NEMESIS_API_TOKEN."
-            )
-            return False
-        elif response.status_code == 403:
-            logger.error(f"Authorization failed: {_error_detail(response) or 'the token may not do this'}")
-            return False
-        elif response.status_code >= 400:
-            logger.error(f"Unexpected server error during auth check: {response.status_code}")
-            return False
-        return True
-    except httpx.TimeoutException:
-        logger.exception(f"Timed out waiting for {host_port} when testing authentication")
+        projects = {p["name"]: p for p in response.json()}
+    except (ValueError, TypeError, KeyError):
+        logger.error(f"Nemesis answered the project list with something unexpected: {describe_status(response)}")  # noqa: TRY400  # the message says what to do; no traceback
         return False
-    except httpx.ConnectError as e:
-        if _is_tls_error(e):
-            logger.exception(_tls_error_message(host_port, e))
-        else:
-            logger.exception(f"Could not connect to server when testing authentication: {host_port}")
-        return False
-    except httpx.HTTPError as e:
-        logger.exception(f"Error during auth check: {str(e)}")
-        return False
+    found = projects.get(project)
+    if found is None:
+        active = sorted(name for name, p in projects.items() if not p.get("archived"))
+        reachable = (
+            f"Projects this token can submit to: {', '.join(active)}."
+            if active
+            else ("This token reaches no active project.")
+        )
+        raise SubmissionRefused(
+            f"Project '{project}' does not exist or this token can't reach it. {reachable} {PROJECT_HELP}"
+        )
+    if found.get("archived"):
+        raise SubmissionRefused(
+            f"Project '{project}' is archived and takes no new data. Reopen it under Settings > Projects, or "
+            "submit to another project."
+        )
+    return True
+
+
+def check_access(
+    client: httpx.Client, host_port: str, token: str | None, project: str, timeout: httpx.Timeout = AUTH_CHECK_TIMEOUT
+) -> bool:
+    """``validate_auth`` then ``validate_project``: True if uploads to ``project`` can start."""
+    return validate_auth(client, host_port, token, timeout) and validate_project(
+        client, host_port, token, project, timeout
+    )
+
+
+def preflight_access(
+    host: str, token: str | None, project: str, verify_ssl: bool = True, ca_file: str | None = None
+) -> bool:
+    """``check_access`` on a client of its own, for commands that check once and upload later (monitor)."""
+    with create_http_client(max_workers=1, verify=httpx_verify(verify_ssl, ca_file)) as client:
+        return check_access(client, normalize_host(host), token, project)
 
 
 def calculate_metadata_path(file_path: Path, base_paths: list[Path] | None, folder: str | None) -> str:
@@ -881,27 +960,18 @@ def upload_file(
         except FileNotFoundError:
             return False, f"File not found: {file_path}", 0
         except httpx.HTTPStatusError as e:
-            # Response bodies are masked in debug output
-            error_msg = f"Upload failed: {file_path} - HTTP {e.response.status_code}"
+            status = e.response.status_code
+            if status == 401:
+                return False, UploadRefused(f"Upload failed: {file_path} - HTTP 401: {TOKEN_REFUSED}"), 0
+            error_msg = f"Upload failed: {file_path} - {describe_status(e.response)}"
             # Refused, not broken: the project doesn't exist, isn't the caller's or is archived, or the token lacks
-            # the permission. Nemesis says which, and trying again changes nothing.
-            if e.response.status_code in (401, 403, 409):
-                reason = _error_detail(e.response)
-                if e.response.status_code == 401:
-                    reason = "the token was not accepted (wrong, expired or revoked)"
-                if reason:
-                    return False, f"{error_msg}: {reason}", 0
-            if logger.isEnabledFor(logging.DEBUG):
-                try:
-                    response_body = e.response.text
-                    if response_body:
-                        error_msg += f"\nResponse body: {mask(response_body)}"
-                except Exception:
-                    pass  # If we can't get the response body, just use the original error
+            # the permission. Nemesis says which, and every other upload would be refused the same way.
+            if status in (403, 409):
+                return False, UploadRefused(error_msg), 0
             return False, error_msg, 0
         except RETRYABLE_ERRORS as e:
-            if isinstance(e, httpx.ConnectError) and _is_tls_error(e):
-                return False, f"Upload failed: {file_path} - {_tls_error_message(host_port, e)}", 0
+            if isinstance(e, httpx.ConnectError) and is_tls_error(e):
+                return False, f"Upload failed: {file_path} - {connection_error_message(host_port, e)}", 0
             if not last_try:
                 delay = _retry_delay(attempt)
                 logger.debug(
@@ -955,54 +1025,15 @@ def concurrent_worker(
                 logger.debug(f"✓ {file_path} submission #{submission_num} ({bytes_uploaded:,} bytes)")
         else:
             tracker.add_failure(file_path, error)
-            if error:
+            if isinstance(error, UploadRefused):
+                # Other workers' uploads in flight may be refused too; say it once
+                if tracker.refuse(error):
+                    stop_event.set()
+                    error_queue.put(error)
+                    logger.error(f"✗ {error}")
+            elif error:
                 error_queue.put(error)
                 logger.warning(f"✗ {file_path} submission #{submission_num}: {error}")
-
-        progress_bar.update(1)
-        progress_bar.set_description(
-            f"Uploading (✓:{tracker.successful} ✗:{tracker.failed} | {tracker.format_bytes()})"
-        )
-        queue.task_done()
-
-
-def worker(
-    queue: Queue,
-    host_port: str,
-    client: httpx.Client,
-    tracker: UploadTracker,
-    progress_bar: tqdm,
-    error_queue: Queue,
-    stop_event: Event,
-    verbose: bool,
-    token: str | None = None,
-    project: str = "",
-    agent_id: str = "submit.sh",
-    container: bool = False,
-    source: str | None = None,
-    file_filters: dict | None = None,
-    base_paths: list[Path] | None = None,
-    folder: str | None = None,
-):
-    """Worker thread to process files from the queue"""
-    while not stop_event.is_set():
-        try:
-            file_path = queue.get_nowait()
-        except Empty:
-            break
-
-        success, error, bytes_uploaded = upload_file(
-            file_path, host_port, client, token, project, agent_id, container, source, file_filters, base_paths, folder
-        )
-        if success:
-            tracker.add_success(file_path, bytes_uploaded)
-            if verbose:
-                logger.debug(f"✓ {file_path} ({bytes_uploaded:,} bytes)")
-        else:
-            tracker.add_failure(file_path, error)
-            if error:
-                error_queue.put(error)
-                logger.warning(error)
 
         progress_bar.update(1)
         progress_bar.set_description(

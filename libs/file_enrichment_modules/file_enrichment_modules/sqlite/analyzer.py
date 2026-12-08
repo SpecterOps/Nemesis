@@ -2,7 +2,7 @@
 import base64
 import sqlite3
 import tempfile
-from typing import Any
+from typing import Any, ClassVar
 from uuid import UUID
 
 from common.logger import get_logger
@@ -58,7 +58,7 @@ def get_table_data(cursor: sqlite3.Cursor, table: str, sample_size: int = 3) -> 
         column_types = [c[2] for c in col_data]
 
         # Get sample rows with proper type handling
-        cursor.execute(f"SELECT * FROM {quote_identifier(table)} LIMIT {sample_size};")
+        cursor.execute(f"SELECT * FROM {quote_identifier(table)} LIMIT {sample_size};")  # noqa: S608  # table name quoted by quote_identifier; sample_size an int
         raw_data = cursor.fetchall()
 
         # Convert each value safely to string
@@ -120,7 +120,7 @@ def read_database(conn: sqlite3.Connection) -> dict:
 
 class SqliteParser(EnrichmentModule):
     name: str = "sqlite_parser"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

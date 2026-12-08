@@ -32,6 +32,11 @@ done
 
 echo ""
 echo "✅ All uv projects processed successfully!"
+
+# Git hooks (prek.toml): ruff, tombi, file hygiene and the version check on every commit
+echo ""
+echo "🪝 Installing the git hooks with prek..."
+(cd "$BASE_DIR" && uvx prek install)
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "🧩 VS Code environment cache cleanup recommended:"

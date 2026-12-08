@@ -1,6 +1,8 @@
-import { apiFetch } from '@/utils/api';
+import { apiFetch, readError } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useState } from 'react';
-import { ChevronDown, Send, CheckCircle, XCircle } from 'lucide-react';
+import { ChevronDown, Send, CheckCircle } from 'lucide-react';
 import { ActiveProjectField, useActiveProjectOpen } from '@/components/shared/ProjectSelect';
 import { useUser } from '@/contexts/UserContext';
 
@@ -18,7 +20,7 @@ const DpapiSubmitCredential = () => {
   const [browser, setBrowser] = useState('chrome');
   const [username, setUsername] = useState('UNKNOWN');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [message, setMessage] = useState(/** @type {{ type: string, text: string, details?: any }} */ ({ type: '', text: '', details: null }));
+  const [message, setMessage] = useState(/** @type {{ type: '' | 'success' | 'error', text: string, details?: any }} */ ({ type: '', text: '', details: null }));
   const [showDetails, setShowDetails] = useState(false);
 
   const credentialTypes = [
@@ -108,8 +110,11 @@ const DpapiSubmitCredential = () => {
   const requiresBrowser = selectedType?.requiresBrowser || false;
   const supportsUsername = selectedType?.supportsUsername || false;
 
+  /** @param {import('react').FormEvent} e */
   const handleSubmit = async (e) => {
     e.preventDefault();
+    // credentialType only ever holds a value from credentialTypes (the type select's options)
+    if (!selectedType) return;
 
     if (isStructuredValue) {
       if (!masterKeyData.trim()) {
@@ -232,41 +237,12 @@ const DpapiSubmitCredential = () => {
         setBrowser('chrome');
         setUsername('UNKNOWN');
       } else {
-        let errorMessage = `HTTP ${response.status}`;
-        let errorDetails = null;
-        try {
-          const errorData = await response.json();
-          if (errorData.message) {
-            errorMessage = errorData.message;
-          } else if (errorData.detail) {
-            // Handle validation errors (array of error objects)
-            if (Array.isArray(errorData.detail)) {
-              errorMessage = 'Validation error';
-              // FastAPI validation errors carry the submitted value in `input`: keep only where and why
-              errorDetails = errorData.detail.map((/** @type {any} */ d) => ({ loc: d?.loc, msg: d?.msg }));
-            } else {
-              errorMessage = errorData.detail;
-            }
-          } else if (errorData.error) {
-            errorMessage = errorData.error;
-          } else {
-            errorMessage = `${errorMessage} - ${response.statusText}`;
-          }
-        } catch {
-          // If JSON parsing fails, include status text
-          errorMessage = `${errorMessage} - ${response.statusText}`;
-        }
-        setMessage({
-          type: 'error',
-          text: `Failed to submit credential: ${errorMessage}`,
-          details: errorDetails
-        });
+        const { message: explanation, details } = await readError(response);
+        throw Object.assign(new Error(explanation), { status: response.status, details });
       }
-    } catch (error) {
-      setMessage({
-        type: 'error',
-        text: `Network error: ${error.message}`
-      });
+    } catch (err) {
+      const failure = reportFailure(err, "Couldn't submit the credential");
+      setMessage({ type: 'error', text: failure.message, details: failure.details });
     } finally {
       setIsSubmitting(false);
     }
@@ -286,7 +262,7 @@ const DpapiSubmitCredential = () => {
         </div>
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="space-y-6">
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-6">
           {/* Credential Type Dropdown */}
           <div>
             <label htmlFor="credential-type" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
@@ -522,34 +498,21 @@ const DpapiSubmitCredential = () => {
         </form>
 
         {/* Success/Error Messages */}
-        {message.text && (
-          <div className={`mt-4 rounded-md ${
-            message.type === 'success'
-              ? 'bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-700'
-              : 'bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700'
-          }`}>
+        {message.type === 'error' && message.text && (
+          <ErrorNotice variant="banner" className="mt-4" message={message.text} details={message.details} />
+        )}
+        {message.type === 'success' && message.text && (
+          <div className="mt-4 rounded-md bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-700">
             <div className="p-4 flex items-center">
-              {message.type === 'success' ? (
-                <CheckCircle className="h-5 w-5 text-green-600 dark:text-green-400 mr-2 flex-shrink-0" />
-              ) : (
-                <XCircle className="h-5 w-5 text-red-600 dark:text-red-400 mr-2 flex-shrink-0" />
-              )}
+              <CheckCircle className="h-5 w-5 text-green-600 dark:text-green-400 mr-2 flex-shrink-0" />
               <div className="flex-1">
-                <p className={`text-sm ${
-                  message.type === 'success'
-                    ? 'text-green-800 dark:text-green-200'
-                    : 'text-red-800 dark:text-red-200'
-                }`}>
+                <p className="text-sm text-green-800 dark:text-green-200">
                   {message.text}
                 </p>
                 {message.details && (
                   <button
                     onClick={() => setShowDetails(!showDetails)}
-                    className={`mt-2 text-xs underline hover:no-underline ${
-                      message.type === 'success'
-                        ? 'text-green-600 dark:text-green-400'
-                        : 'text-red-600 dark:text-red-400'
-                    }`}
+                    className="mt-2 text-xs underline hover:no-underline text-green-600 dark:text-green-400"
                   >
                     {showDetails ? 'Hide' : 'Show'} response details
                   </button>
@@ -557,16 +520,8 @@ const DpapiSubmitCredential = () => {
               </div>
             </div>
             {message.details && showDetails && (
-              <div className={`px-4 pb-4 border-t ${
-                message.type === 'success'
-                  ? 'border-green-200 dark:border-green-700'
-                  : 'border-red-200 dark:border-red-700'
-              }`}>
-                <pre className={`text-xs mt-2 whitespace-pre-wrap font-mono ${
-                  message.type === 'success'
-                    ? 'text-green-700 dark:text-green-300'
-                    : 'text-red-700 dark:text-red-300'
-                }`}>
+              <div className="px-4 pb-4 border-t border-green-200 dark:border-green-700">
+                <pre className="text-xs mt-2 whitespace-pre-wrap font-mono text-green-700 dark:text-green-300">
                   {JSON.stringify(message.details, null, 2)}
                 </pre>
               </div>

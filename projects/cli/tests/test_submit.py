@@ -4,9 +4,11 @@ import json
 import tempfile
 from pathlib import Path
 from queue import Queue
+from unittest.mock import patch
 
 import httpx
 import pytest
+from nemesis_cli import submit as submit_module
 from nemesis_cli.submit import (
     DEFAULT_CONNECT_TIMEOUT,
     DEFAULT_READ_TIMEOUT,
@@ -368,3 +370,49 @@ class TestCreateHttpClient:
     def test_custom_max_workers(self):
         with create_http_client(max_workers=50) as client:
             assert client is not None
+
+
+class TestSubmitMain:
+    def _run(self, tmp_path, **kwargs):
+        target = tmp_path / "f.txt"
+        target.write_text("x")
+        args = {"paths": (str(target),), "file_path": None}
+        args.update(kwargs)
+        submit_module.submit_main(
+            False, args["paths"], "h:1", False, 1, "nem_t", "proj", "agent", args["file_path"], False, source="s"
+        )
+
+    def test_refusal_is_one_error_line_and_exit_1(self, tmp_path):
+        refusal = submit_module.SubmissionRefused("Project 'proj' is archived and takes no new data.")
+        with (
+            patch.object(submit_module, "submit_files", side_effect=refusal),
+            patch.object(submit_module, "logger") as logger,
+            pytest.raises(SystemExit) as exited,
+        ):
+            self._run(tmp_path)
+        assert exited.value.code == 1
+        logger.error.assert_called_once_with("Project 'proj' is archived and takes no new data.")
+
+    def test_file_option_alone_is_enough(self, tmp_path):
+        target = tmp_path / "one.bin"
+        target.write_bytes(b"1")
+        with patch.object(submit_module, "submit_files", return_value=True) as submit_files:
+            self._run(tmp_path, paths=(), file_path=str(target))
+        assert submit_files.call_args.kwargs["paths"] == [target]
+
+    def test_file_option_and_paths_together_are_refused(self, tmp_path):
+        with patch.object(submit_module, "submit_files") as submit_files, pytest.raises(SystemExit):
+            self._run(tmp_path, file_path=str(tmp_path / "f.txt"))
+        submit_files.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("typed", "expected"),
+    [
+        ("nemesis:7443", "nemesis:7443"),
+        ("https://nemesis:7443/", "nemesis:7443"),
+        ("http://nemesis:7443", "nemesis:7443"),
+    ],
+)
+def test_normalize_host(typed, expected):
+    assert submit_module.normalize_host(typed) == expected

@@ -16,7 +16,7 @@ error() { echo -e "${RED}[-]${NC} $*" >&2; }
 
 # Services to build (name:dockerfile_path:context)
 # Most use repo root as context (Dockerfiles COPY from ./libs, ./projects).
-# Frontend and titus-scanner use their own project dir as context.
+# Frontend, pii-model and ocr-languages use their own directory as context.
 SERVICES=(
     "web-api:projects/web_api/Dockerfile:."
     "file-enrichment:projects/file_enrichment/Dockerfile:."
@@ -28,7 +28,8 @@ SERVICES=(
     "housekeeping:projects/housekeeping/Dockerfile:."
     "frontend:projects/frontend/Dockerfile:projects/frontend"
     "agents:projects/agents/Dockerfile:."
-    "jupyter:projects/jupyter/Dockerfile:."
+    "pii-model:infra/docker/pii_model/Dockerfile:infra/docker/pii_model"
+    "ocr-languages:infra/docker/ocr_languages/Dockerfile:infra/docker/ocr_languages"
 )
 
 usage() {
@@ -79,7 +80,7 @@ cd "$REPO_ROOT"
 
 # Build base images first
 log "Building base images..."
-docker compose -f compose.base.yaml build
+docker compose -f compose.base.yaml build python-base-dev python-base-prod
 
 # Generate version.json
 if [[ -f "$REPO_ROOT/tools/generate-version.sh" ]]; then

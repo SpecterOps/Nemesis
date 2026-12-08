@@ -2,6 +2,7 @@
 import csv
 import sqlite3
 import tempfile
+from typing import ClassVar
 from uuid import UUID
 
 from chromium import convert_chromium_timestamp, process_chromium_history
@@ -42,7 +43,7 @@ def _read_report_data(conn: sqlite3.Connection) -> dict:
 
 class ChromeHistoryParser(EnrichmentModule):
     name: str = "chrome_history_parser"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

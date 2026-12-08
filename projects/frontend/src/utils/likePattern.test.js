@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import { containsLike, escapeLike, filterToLike, wildcardToLike } from './likePattern.js';
 
 test('escapeLike escapes backslash, percent and underscore', () => {
@@ -36,7 +36,7 @@ test('filterToLike uses wildcards when given, substring otherwise', () => {
 
 // What Postgres LIKE does with the escaped pattern (backslash escape), so the tests check the meaning of
 // the patterns and not only their spelling.
-const likeToRegExp = (pattern) => {
+const likeToRegExp = (/** @type {string} */ pattern) => {
   let re = '';
   for (let i = 0; i < pattern.length; i++) {
     const c = pattern[i];

@@ -14,7 +14,7 @@ from common.dapr_auth import dapr_api_headers
 from common.helpers import sanitize_file_path
 from common.logger import get_logger
 from common.models import Alert, FindingAlert, FindingCategory
-from common.settings import DaprSettings, load_settings
+from common.settings import DaprSettings, LlmSettings, load_settings
 
 logger = get_logger(__name__)
 
@@ -105,8 +105,16 @@ class LlmStatus:
 _llm_status = LlmStatus()
 
 
+def llm_deployed() -> bool:
+    """Whether this deployment has the LLM services (NEMESIS_LLM: --llm, Helm's llm.enabled). Without them the agents
+    service is never probed: every finding alerts at once."""
+    return load_settings(LlmSettings).llm_enabled
+
+
 async def is_llm_enabled() -> bool:
     """Whether the agents service (LLM triage) is available; never waits on more than one probe."""
+    if not llm_deployed():
+        return False
     return await _llm_status.get()
 
 

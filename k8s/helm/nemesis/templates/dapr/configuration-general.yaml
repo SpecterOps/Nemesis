@@ -9,6 +9,7 @@ spec:
   # For apps that read no secrets (titus-scanner, dotnet-service): the secrets API refuses every secret.
   # Components still resolve their own secretKeyRefs.
   {{- include "nemesis.daprSecretsApiScopes" (list) | nindent 2 }}
+  {{- include "nemesis.daprAccessControl" (dict "context" . "apps" (list "titus-scanner" "dotnet-service")) | nindent 2 }}
   metric:
     enabled: true
     http:

@@ -1,10 +1,11 @@
 # enrichment_modules/filezilla/analyzer.py
 import base64
 import tempfile
-import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import ClassVar
 from uuid import UUID
 
+import defusedxml.ElementTree as SafeET
 import yara_x
 from common.logger import get_logger
 from common.models import EnrichmentResult, FileObject, Finding, FindingCategory, FindingOrigin, Transform
@@ -55,7 +56,7 @@ LOGON_TYPE_NAMES = {
 
 class FileZillaParser(EnrichmentModule):
     name: str = "filezilla_parser"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()
@@ -166,7 +167,7 @@ rule Detect_FileZilla_Config {
         """Parse the FileZilla XML content and extract server configurations."""
         servers = []
         try:
-            root = ET.fromstring(xml_content)
+            root = SafeET.fromstring(xml_content)
 
             # Find all Server elements
             server_elements = root.findall(".//Server")

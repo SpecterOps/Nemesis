@@ -20,14 +20,14 @@ const LoadingComponent = () => (
  * truncated content, "load full file" on the right.
  * @param {{content: string, language: string, onLanguageChange: (lang: string) => void, showLanguageSelect?: boolean,
  *   isTruncated?: boolean, onShowFullContent?: (() => void) | null, isLoadingFullContent?: boolean,
- *   statusItems?: any}} props
+ *   statusItems?: import('react').ReactNode}} props
  */
 const MonacoContentViewer = ({
   content, language, onLanguageChange, showLanguageSelect = true, isTruncated = false, onShowFullContent = null,
   isLoadingFullContent = false, statusItems = null,
 }) => {
   const { isDark } = useTheme();
-  const editorRef = useRef(null);
+  const editorRef = useRef(/** @type {import('monaco-editor').editor.IStandaloneCodeEditor | null} */ (null));
   const mountCleanupRef = useRef(/** @type {(() => void) | null} */ (null));
   // Layout lifecycle of the mounted editor (resize listener + observers + one coalesced delayed layout)
   const layoutRef = useRef(/** @type {{schedule: () => void, dispose: () => void} | null} */ (null));

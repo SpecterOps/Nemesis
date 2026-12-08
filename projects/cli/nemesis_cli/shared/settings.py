@@ -112,6 +112,25 @@ class TracingSettings(ServiceSettings):
         return self.nemesis_monitoring == "enabled"
 
 
+class LlmSettings(ServiceSettings):
+    """Whether the LLM services (agents, LiteLLM; --llm, Helm's llm.enabled) are deployed. Off (also when unset), the
+    services don't call or wait on the agents, and the web interface hides the features that need them."""
+
+    nemesis_llm: str = ""  # "enabled" or "disabled" (compose and Helm set one)
+
+    @field_validator("nemesis_llm")
+    @classmethod
+    def _llm(cls, value: str) -> str:
+        value = value.strip().lower()
+        if value not in ("", "enabled", "disabled"):
+            raise ValueError("must be enabled or disabled")
+        return value
+
+    @property
+    def llm_enabled(self) -> bool:
+        return self.nemesis_llm == "enabled"
+
+
 class DaprSettings(ServiceSettings):
     dapr_http_port: int = 3500
     dapr_grpc_port: int = 50001
@@ -138,6 +157,9 @@ class StorageSettings(ServiceSettings):
     s3_region: str = "us-east-1"  # the signing region (AWS: the bucket's region)
     s3_bucket: str = "files"
     s3_proxy_url: str = ""  # http://user:password@host:port, or empty for a direct connection
+    # This service's own keys (the bundled store gives each service an identity with only the access it needs)
+    s3_access_key: str = ""
+    s3_secret_key: str = Field(default="", repr=False)
 
     @field_validator("s3_endpoint")
     @classmethod
@@ -222,8 +244,6 @@ CONTAINER_ONLY: dict[str, str] = {
             "POSTGRES_PORT",
             "POSTGRES_DB",
             "POSTGRES_PARAMETERS",
-            "S3_ACCESS_KEY",
-            "S3_SECRET_KEY",
             "RABBITMQ_USER",
             "RABBITMQ_PASSWORD",
             "RABBITMQ_CONNECTION_STRING",

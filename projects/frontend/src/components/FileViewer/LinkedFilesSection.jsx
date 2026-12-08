@@ -1,4 +1,6 @@
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { apiFetch } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
 import {
   Card,
   CardContent,
@@ -15,25 +17,38 @@ const MAX_LINKINGS = 1000;
 const INITIAL_VISIBLE = 50;
 const VISIBLE_STEP = 200;
 
+/**
+ * A file_linkings row.
+ * @typedef {{linking_id: number, file_path_1: string, file_path_2: string, link_type: string | null,
+ *   created_at: string}} Linking
+ * A linked path's file_listings row, keyed by the lowercased path.
+ * @typedef {{status: string, object_id: string | null, originalPath: string}} LinkStatus
+ * Linkings to one path (any case), merged.
+ * @typedef {{linkedPath: string, directions: Set<string>, linkTypes: Set<string>, linkingId: number}} LinkGroup
+ */
+
+/** @param {Linking} linking @param {string} currentPath */
 const getLinkedFilePath = (linking, currentPath) => {
   return linking.file_path_1.toLowerCase() === currentPath.toLowerCase() ? linking.file_path_2 : linking.file_path_1;
 };
 
+/** @param {Linking} linking @param {string} currentPath */
 const getRelationshipDirection = (linking, currentPath) => {
   return linking.file_path_1.toLowerCase() === currentPath.toLowerCase() ? 'outbound' : 'inbound';
 };
 
 // Links and listings belong to one project: the same source name in another project is a different host
+/** @param {{filePath?: string, source?: string, project?: string}} props */
 const LinkedFilesSection = ({ filePath, source, project }) => {
-  const [linkedFiles, setLinkedFiles] = useState([]);
+  const [linkedFiles, setLinkedFiles] = useState(/** @type {Linking[]} */ ([]));
   const [totalLinkings, setTotalLinkings] = useState(0);
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE);
-  const [fileStatusMap, setFileStatusMap] = useState(new Map());
-  const statusRequestedRef = useRef(new Set());
+  const [fileStatusMap, setFileStatusMap] = useState(/** @type {Map<string, LinkStatus>} */ (new Map()));
+  const statusRequestedRef = useRef(/** @type {Set<string>} */ (new Set()));
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
-  const [linkingToDelete, setLinkingToDelete] = useState(null);
+  const [linkingToDelete, setLinkingToDelete] = useState(/** @type {number | null} */ (null));
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -82,7 +97,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
         });
 
         if (!response.ok) {
-          throw new Error('Network response was not ok');
+          throw new Error(`HTTP ${response.status}`);
         }
 
         const result = await response.json();
@@ -98,18 +113,18 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
         setTotalLinkings(result.data.file_linkings_aggregate?.aggregate?.count ?? linkedFilesResult.length);
         setLinkedFiles(linkedFilesResult);
       } catch (err) {
-        setError(err.message);
-        console.error('Error fetching linked files:', err);
+        setError(reportFailure(err, "Couldn't load the linked files"));
       } finally {
         setLoading(false);
       }
     };
 
-    fetchLinkedFiles();
+    void fetchLinkedFiles();
   }, [filePath, source, project]);
 
   // Group linked files by path to merge entries with different directions (case-insensitive)
   const groupedFiles = useMemo(() => {
+    /** @type {Map<string, LinkGroup>} */
     const groups = new Map();
     if (!filePath) return [];
     linkedFiles.forEach((linking) => {
@@ -117,15 +132,16 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
       const direction = getRelationshipDirection(linking, filePath);
       const pathKey = linkedPath.toLowerCase();
 
-      if (groups.has(pathKey)) {
-        const existing = groups.get(pathKey);
+      const existing = groups.get(pathKey);
+      if (existing) {
         existing.directions.add(direction);
-        existing.linkTypes.add(linking.link_type);
+        // Skipped like the first linking's: a null type would show as an empty badge
+        if (linking.link_type) existing.linkTypes.add(linking.link_type);
       } else {
         groups.set(pathKey, {
           linkedPath,
           directions: new Set([direction]),
-          linkTypes: new Set([linking.link_type].filter(Boolean)),
+          linkTypes: new Set(linking.link_type ? [linking.link_type] : []),
           linkingId: linking.linking_id
         });
       }
@@ -137,16 +153,16 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
 
   // Fetch collection status only for the linked files currently rendered
   useEffect(() => {
-    if (!source) return;
+    if (!source) return undefined;
     const paths = visibleGroups
       .map(g => g.linkedPath.toLowerCase())
       .filter(p => !statusRequestedRef.current.has(p));
-    if (paths.length === 0) return;
+    if (paths.length === 0) return undefined;
     paths.forEach(p => statusRequestedRef.current.add(p));
 
     let cancelled = false;
     let done = false;
-    (async () => {
+    void (async () => {
       try {
         const statusResponse = await apiFetch('/hasura/v1/graphql', {
           method: 'POST',
@@ -177,6 +193,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
         if (cancelled) return;
         done = true;
         if (statusResult.errors) return;
+        /** @type {Array<{path: string, status: string, object_id: string | null}>} */
         const fileListingsResult = statusResult.data.file_listings || [];
         if (fileListingsResult.length === 0) return;
         setFileStatusMap(prev => {
@@ -202,11 +219,12 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
     };
   }, [visibleGroups, source, project]);
 
+  /** @param {string} targetPath @param {LinkStatus | undefined} linkInfo */
   const handleFileClick = async (targetPath, linkInfo) => {
     try {
       if (linkInfo?.status === 'collected' && linkInfo?.object_id) {
         // File is collected and has an object_id, navigate directly
-        navigate(`/files/${linkInfo.object_id}`, {
+        await navigate(`/files/${linkInfo.object_id}`, {
           state: { from: 'file' }
         });
       } else {
@@ -217,6 +235,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
     }
   };
 
+  /** @param {number} linkingId */
   const handleDeleteClick = (linkingId) => {
     setLinkingToDelete(linkingId);
     setShowDeleteDialog(true);
@@ -246,7 +265,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
       });
 
       if (!response.ok) {
-        throw new Error('Network response was not ok');
+        throw new Error(`HTTP ${response.status}`);
       }
 
       const result = await response.json();
@@ -260,8 +279,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
       setShowDeleteDialog(false);
       setLinkingToDelete(null);
     } catch (err) {
-      console.error('Error deleting linking:', err);
-      setError(err.message);
+      setError(reportFailure(err, "Couldn't remove the link"));
       setShowDeleteDialog(false);
       setLinkingToDelete(null);
     }
@@ -295,9 +313,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
           <CardTitle className="text-gray-900 dark:text-gray-100">Linked Files</CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg">
-            <p className="text-red-600 dark:text-red-400 text-sm">Error loading linked files: {error}</p>
-          </div>
+          <ErrorNotice variant="banner" message={error.message} details={error.details} />
         </CardContent>
       </Card>
     );
@@ -353,7 +369,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
                           }`} />
                         {isCollected && (
                           <button
-                            onClick={() => handleFileClick(group.linkedPath, fileInfo)}
+                            onClick={() => void handleFileClick(group.linkedPath, fileInfo)}
                             className="text-green-600 hover:text-green-800 dark:text-green-400 dark:hover:text-green-200 cursor-pointer mt-2"
                             title="Navigate to linked file"
                           >
@@ -393,7 +409,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
                           <button
                             type="button"
                             className="block w-full text-left text-xs truncate mt-1 text-green-600 dark:text-green-400 cursor-pointer hover:text-green-800 dark:hover:text-green-200 hover:underline"
-                            onClick={() => handleFileClick(group.linkedPath, fileInfo)}
+                            onClick={() => void handleFileClick(group.linkedPath, fileInfo)}
                             title="Click to navigate to file"
                           >
                             {group.linkedPath}
@@ -442,7 +458,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
               No
             </button>
             <button
-              onClick={handleConfirmDelete}
+              onClick={() => void handleConfirmDelete()}
               className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
             >
               Yes

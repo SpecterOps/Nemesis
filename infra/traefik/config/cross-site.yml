@@ -1,7 +1,7 @@
 # Refuse requests that a page on another site makes a logged-in browser send (CSRF).
 #
-# Browsers attach the cached Nemesis basic-auth login to requests other sites trigger: a form POST,
-# a script-loaded resource, a WebSocket. Every modern browser labels those with
+# Browsers attach cookies (the operations tools' sign-in, the tools' own sessions) to requests other sites trigger:
+# a form POST, a script-loaded resource, a WebSocket. Every modern browser labels those with
 # `Sec-Fetch-Site: cross-site` (or `same-site` for a sibling subdomain); the Nemesis UI's own requests
 # are `same-origin`, and typed URLs and bookmarks are `none`. `Origin: null` comes from sandboxed
 # frames and data: URLs. API clients (CLI, connectors, curl) send neither header and are unaffected.
@@ -9,6 +9,8 @@
 # Plain link-clicks into the UI (GET/HEAD navigations) stay allowed so links from chat or docs still
 # open Nemesis. They can't change anything: /api is excluded from that allowance (web-api also runs the
 # full check itself, see projects/web_api/web_api/cross_site.py), and other routes' writes need POST.
+# The exceptions under /api are the two sign-in callbacks, where an identity provider or a connector's
+# authorization server on another site sends the browser back; their handlers check their own state cookie.
 http:
   routers:
     block-cross-site:
@@ -16,7 +18,7 @@ http:
       tls: {}
       rule: >-
         (HeaderRegexp(`Sec-Fetch-Site`, `(?i)^\s*(cross-site|same-site)\s*$`) || HeaderRegexp(`Origin`, `(?i)^\s*null\s*$`))
-        && !((Method(`GET`) || Method(`HEAD`)) && Header(`Sec-Fetch-Mode`, `navigate`) && !PathPrefix(`/api`))
+        && !((Method(`GET`) || Method(`HEAD`)) && Header(`Sec-Fetch-Mode`, `navigate`) && (!PathPrefix(`/api`) || (Header(`Sec-Fetch-Dest`, `document`) && (Path(`/api/auth/oidc/callback`) || PathRegexp(`^/api/connectors/oauth/callback/[a-z0-9][a-z0-9_-]*$`)))))
       # Above every other router, so it is checked before the login and before any service
       priority: 100000
       middlewares: [deny-all]

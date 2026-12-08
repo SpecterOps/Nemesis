@@ -7,6 +7,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 import web_api.main as main
 import web_api.queue_monitor as queue_monitor
+from auth_helpers import make_principal, signed_in_as
+from common.auth.permissions import Permission
+from common.auth.tokens import TokenKind
 
 
 @pytest.fixture(autouse=True)
@@ -24,6 +27,21 @@ def checks(monkeypatch):
 
 
 class TestSystemHealth:
+    def test_upload_readiness_returns_only_status_to_an_upload_only_token(self, client, checks):
+        uploader = make_principal(Permission.FILES_UPLOAD, credential=TokenKind.API, token_projects=("alpha",))
+        with signed_in_as(uploader):
+            assert client.get("/system/health").status_code == 403
+            response = client.get("/system/upload-health")
+        assert response.status_code == 200
+        assert response.json() == {"status": "healthy"}
+
+    @pytest.mark.parametrize("permissions", [(), (Permission.FILES_READ,)])
+    def test_upload_readiness_requires_upload_permission(self, client, checks, permissions):
+        with signed_in_as(make_principal(*permissions)):
+            assert client.get("/system/upload-health").status_code == 403
+        checks[0].assert_not_called()
+        checks[1].assert_not_called()
+
     def test_healthy_when_dependencies_reachable(self, client, checks):
         response = client.get("/system/health")
         assert response.status_code == 200
@@ -56,6 +74,8 @@ class TestSystemHealth:
     def test_healthz_liveness_does_not_touch_dependencies(self, client, checks):
         response = client.head("/healthz")
         assert response.status_code == 200
+        # Kubernetes' httpGet probes send GET
+        assert client.get("/healthz").status_code == 200
         checks[0].assert_not_called()
         checks[1].assert_not_called()
 

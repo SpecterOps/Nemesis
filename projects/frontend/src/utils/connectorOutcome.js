@@ -1,6 +1,7 @@
 // How connecting to a connector reports back: web-api sends the browser to /settings/connections with the outcome in the URL
 // fragment, either `#connector=<name>` or `#connector_error=<reason>`.
 
+/** @type {Record<string, string>} */
 const MESSAGES = {
   expired: 'Connecting took too long or was started in another browser. Try again.',
   denied: 'The server did not approve the connection.',
@@ -9,8 +10,9 @@ const MESSAGES = {
 };
 
 /**
- * @param {string} hash location.hash
- * @returns {{ connected?: string, error?: string } | null} exactly one of the two; null when the fragment is not an outcome
+ * @param {string | undefined} hash location.hash
+ * @returns {{ connected: string, error?: undefined } | { error: string, connected?: undefined } | null} null when the
+ *   fragment is not an outcome
  */
 export function connectorOutcome(hash) {
   const params = new URLSearchParams((hash || '').replace(/^#/, ''));

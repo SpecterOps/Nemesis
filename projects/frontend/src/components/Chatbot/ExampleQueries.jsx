@@ -1,5 +1,6 @@
 import { Lightbulb } from 'lucide-react';
 
+/** @param {{ onExampleClick: (query: string) => void }} props */
 const ExampleQueries = ({ onExampleClick }) => {
   const examples = [
     {
@@ -27,9 +28,9 @@ const ExampleQueries = ({ onExampleClick }) => {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {examples.map((example, idx) => (
+        {examples.map((example) => (
           <button
-            key={idx}
+            key={example.query}
             onClick={() => onExampleClick(example.query)}
             className="text-left p-4 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg hover:border-blue-500 dark:hover:border-blue-400 hover:shadow-md transition-all group"
           >

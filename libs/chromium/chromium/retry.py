@@ -199,9 +199,9 @@ def _pending_rows_query(
                    {value_column}, project, source, username, browser{extra}
             FROM chromium.{table}
             WHERE is_decrypted = FALSE
-    """
+    """  # noqa: S608  # table and columns from callers' constants
     if state_key_scope is not None:
-        return select + (
+        return select + (  # noqa: S608  # table and columns from callers' constants
             "AND encryption_type IN ('key', 'abe') AND source = $1 AND source <> 'unknown://unknown' "
             "AND username IS NOT DISTINCT FROM $2 AND browser = $3 AND project = $4"
         )

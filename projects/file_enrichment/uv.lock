@@ -430,7 +430,7 @@ wheels = [
 
 [[package]]
 name = "chromium"
-version = "0.1.0"
+version = "2.2.3"
 source = { editable = "../../libs/chromium" }
 dependencies = [
     { name = "asyncpg" },
@@ -441,7 +441,6 @@ dependencies = [
     { name = "nemesis-dpapi" },
     { name = "pyasn1" },
     { name = "pycryptodome" },
-    { name = "pytest" },
     { name = "structlog" },
 ]
 
@@ -455,7 +454,6 @@ requires-dist = [
     { name = "nemesis-dpapi", editable = "../../libs/nemesis_dpapi" },
     { name = "pyasn1", specifier = ">=0.6.3" },
     { name = "pycryptodome", specifier = ">=3.23.0" },
-    { name = "pytest", specifier = ">=9.2.0" },
     { name = "structlog", specifier = ">=20.0.0,<30.0.0" },
 ]
 
@@ -520,7 +518,7 @@ wheels = [
 
 [[package]]
 name = "common"
-version = "0.1.0"
+version = "2.2.3"
 source = { editable = "../../libs/common" }
 dependencies = [
     { name = "async-lru" },
@@ -548,7 +546,6 @@ dependencies = [
     { name = "pydantic-core" },
     { name = "pydantic-settings" },
     { name = "pyjwt", extra = ["crypto"] },
-    { name = "pytest" },
     { name = "structlog" },
     { name = "urllib3" },
 ]
@@ -580,7 +577,6 @@ requires-dist = [
     { name = "pydantic-core", specifier = ">=2.41.5" },
     { name = "pydantic-settings", specifier = ">=2.16.3,<3" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10" },
-    { name = "pytest", specifier = ">=9.2.0" },
     { name = "structlog", specifier = ">=25.1.0,<26.0.0" },
     { name = "urllib3", specifier = ">=2.8.0" },
 ]
@@ -734,6 +730,15 @@ wheels = [
 ]
 
 [[package]]
+name = "defusedxml"
+version = "0.7.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/0f/d5/c66da9b79e5bdb124974bfe172b4daf3c984ebd9c2a06e2b8a4dc7331c72/defusedxml-0.7.1.tar.gz", hash = "sha256:1bb3032db185915b62d7c6209c5a8792be6a32ab2fedacc84e01b52c51aa3e69", size = 75520, upload-time = "2021-03-08T10:59:26.269Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/07/6c/aa3f2f849e01cb6a001cd8554a88d4c77c5c1a31c95bdf1cf9301e6d9ef4/defusedxml-0.7.1-py2.py3-none-any.whl", hash = "sha256:a352e7e428770286cc899e2542b6cdaedb2b4953ff269a210103ec58f6198a61", size = 25604, upload-time = "2021-03-08T10:59:24.45Z" },
+]
+
+[[package]]
 name = "deprecation"
 version = "2.1.0"
 source = { registry = "https://pypi.org/simple" }
@@ -830,7 +835,7 @@ wheels = [
 
 [[package]]
 name = "file-enrichment"
-version = "0.1.0"
+version = "2.2.3"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
@@ -899,7 +904,7 @@ dev = [
 
 [[package]]
 name = "file-enrichment-modules"
-version = "0.1.0"
+version = "2.2.3"
 source = { editable = "../../libs/file_enrichment_modules" }
 dependencies = [
     { name = "aiowinreg" },
@@ -908,6 +913,7 @@ dependencies = [
     { name = "common" },
     { name = "cryptography" },
     { name = "dapr" },
+    { name = "defusedxml" },
     { name = "dnfile" },
     { name = "evtx" },
     { name = "file-linking" },
@@ -947,6 +953,7 @@ requires-dist = [
     { name = "common", editable = "../../libs/common" },
     { name = "cryptography", specifier = ">=50.0.2" },
     { name = "dapr", specifier = "==1.19.0" },
+    { name = "defusedxml", specifier = ">=0.7.1" },
     { name = "dnfile", specifier = ">=0.15.1,<0.16.0" },
     { name = "evtx", specifier = ">=0.11.0" },
     { name = "file-linking", editable = "../../libs/file_linking" },
@@ -988,14 +995,13 @@ dev = [
 
 [[package]]
 name = "file-linking"
-version = "0.1.0"
+version = "2.2.3"
 source = { editable = "../../libs/file_linking" }
 dependencies = [
     { name = "asyncpg" },
     { name = "common" },
     { name = "dapr" },
     { name = "psycopg", extra = ["binary"] },
-    { name = "pytest" },
     { name = "pyyaml" },
     { name = "structlog" },
 ]
@@ -1006,7 +1012,6 @@ requires-dist = [
     { name = "common", editable = "../../libs/common" },
     { name = "dapr", specifier = "==1.19.0" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.0.0,<4.0.0" },
-    { name = "pytest", specifier = ">=9.2.0" },
     { name = "pyyaml", specifier = ">=6.0.3,<7.0.0" },
     { name = "structlog", specifier = ">=20.0.0,<30.0.0" },
 ]
@@ -1021,11 +1026,11 @@ dev = [
 
 [[package]]
 name = "filelock"
-version = "4.2.12"
+version = "4.3.3"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/52/aa/8ccff8da9a27e089727fcffd3c5b61708383217e47eb1e1b8af37b1dd166/filelock-4.2.12.tar.gz", hash = "sha256:7e7da24d3ac39268b0f156e56870001de44886318f092f9d851e692f7114d6dd", size = 680837, upload-time = "2026-11-18T01:20:03.951Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/40/b8/a74f3f881abc18a1c5a79db682eeaef2913703dc9c1b7abb39b880285f5b/filelock-4.3.3.tar.gz", hash = "sha256:91d2427a74e2a5e78a1c94fc348dc8803b5f3f64dc5d6e6bab10bad29278650f", size = 746439, upload-time = "2026-12-04T18:20:48.789Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8a/c9/eb6b6528c7edb958d4c24ac47a8b94113d9de36e4cfc6eecd599b1a4f349/filelock-4.2.12-py3-none-any.whl", hash = "sha256:21decfec02f116ed4c954433cdb31f28c3b346b784543177b6d7059da2702ee9", size = 222442, upload-time = "2026-11-18T01:20:02.439Z" },
+    { url = "https://files.pythonhosted.org/packages/89/27/26e0ff3ad56081f0b33527ca308ff7ca75bbb6783013f63ba4f1f6cfa894/filelock-4.3.3-py3-none-any.whl", hash = "sha256:a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3", size = 245561, upload-time = "2026-12-04T18:20:47.249Z" },
 ]
 
 [[package]]
@@ -1494,7 +1499,7 @@ wheels = [
 
 [[package]]
 name = "nemesis-dpapi"
-version = "0.1.0"
+version = "2.2.3"
 source = { editable = "../../libs/nemesis_dpapi" }
 dependencies = [
     { name = "asyncpg" },
@@ -1506,7 +1511,6 @@ dependencies = [
     { name = "pyasn1" },
     { name = "pycryptodome" },
     { name = "pydantic" },
-    { name = "pytest" },
 ]
 
 [package.metadata]
@@ -1520,7 +1524,6 @@ requires-dist = [
     { name = "pyasn1", specifier = ">=0.6.3" },
     { name = "pycryptodome", specifier = ">=3.23.0,<4.0.0" },
     { name = "pydantic", specifier = ">=2.0.0,<3.0.0" },
-    { name = "pytest", specifier = ">=9.2.0" },
 ]
 
 [package.metadata.requires-dev]

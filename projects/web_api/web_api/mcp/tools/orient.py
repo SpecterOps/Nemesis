@@ -111,7 +111,7 @@ def _overview_data(project: str | None, with_findings: bool) -> dict[str, Any]:
         projects_where.equals("p.name", filters.project)
     with read_connection() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT p.name, p.archived, count(fe.object_id), min(fe.timestamp), max(fe.timestamp) "
+            "SELECT p.name, p.archived, count(fe.object_id), min(fe.timestamp), max(fe.timestamp) "  # noqa: S608  # LiteralString clauses; values are parameters
             "FROM projects p LEFT JOIN files_enriched fe ON fe.project = p.name "
             f"WHERE {projects_where.sql()} GROUP BY p.name, p.archived "
             "ORDER BY count(fe.object_id) DESC, p.name LIMIT %(n)s",
@@ -138,7 +138,7 @@ def _overview_data(project: str | None, with_findings: bool) -> dict[str, Any]:
             findings_where = apply_filters(Where(), filters, FINDINGS) if filters.project else Where()
             join = " JOIN files_enriched fe ON fe.object_id = f.object_id" if filters.project else ""
             cur.execute(
-                "SELECT f.category, count(*), "
+                "SELECT f.category, count(*), "  # noqa: S608  # LiteralString clauses; values are parameters
                 "count(*) FILTER (WHERE f.triage_value IS NULL OR f.triage_value = 'not_triaged') "
                 f"FROM findings f{join} WHERE {findings_where.sql()} GROUP BY f.category ORDER BY 2 DESC, 1",
                 findings_where.params,

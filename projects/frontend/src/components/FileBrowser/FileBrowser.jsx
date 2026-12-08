@@ -1,4 +1,6 @@
-import { apiFetch } from '@/utils/api';
+import { apiJson } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -16,8 +18,12 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
-// Status badge component
+/**
+ * Status badge component
+ * @param {{status: string, count?: number | null}} props
+ */
 const StatusBadge = ({ status, count = null }) => {
+  /** @type {Record<string, {icon: import('lucide-react').LucideIcon, className: string, label: string}>} */
   const configs = {
     collected: { icon: CheckCircle, className: 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200', label: 'Collected' },
     needs_to_be_collected: { icon: Clock, className: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200', label: 'Needs Collection' },
@@ -34,7 +40,7 @@ const StatusBadge = ({ status, count = null }) => {
         <Icon className="w-3 h-3 mr-1" />
         {config.label}
       </span>
-      {count && (
+      {count != null && count > 0 && (
         <span className="text-sm font-semibold text-gray-600 dark:text-gray-400">
           {count.toLocaleString()}
         </span>
@@ -44,6 +50,7 @@ const StatusBadge = ({ status, count = null }) => {
 };
 
 // Keyboard activation (Enter/Space) for clickable non-button elements
+/** @param {() => void} handler @returns {(e: React.KeyboardEvent) => void} */
 const onActivateKey = (handler) => (e) => {
   if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault();
@@ -52,7 +59,9 @@ const onActivateKey = (handler) => (e) => {
 };
 
 // Source card component
+/** @param {SourceSummary & {onSourceClick: (project: string, source: string) => void}} props */
 const SourceCard = ({ project, source, totalFiles, statusCounts, onSourceClick }) => {
+  /** @param {number} num */
   const formatNumber = (num) => {
     if (num >= 1000000) return `${(num / 1000000).toFixed(1)}M`;
     if (num >= 1000) return `${(num / 1000).toFixed(1)}K`;
@@ -90,6 +99,7 @@ const SourceCard = ({ project, source, totalFiles, statusCounts, onSourceClick }
 };
 
 // Breadcrumb navigation
+/** @param {{currentPath: string, onNavigate: (path: string) => void}} props */
 const Breadcrumb = ({ currentPath, onNavigate }) => {
   const pathParts = currentPath ? currentPath.split('/').filter(Boolean) : [];
 
@@ -108,7 +118,7 @@ const Breadcrumb = ({ currentPath, onNavigate }) => {
         const isLast = index === pathParts.length - 1;
 
         return (
-          <React.Fragment key={index}>
+          <React.Fragment key={partialPath}>
             <ChevronRight className="w-4 h-4" />
             <button
               onClick={() => !isLast && onNavigate(partialPath)}
@@ -125,6 +135,7 @@ const Breadcrumb = ({ currentPath, onNavigate }) => {
 };
 
 // File/Folder item component
+/** @param {{item: BrowserItem, onItemClick: (path: string) => void, onFileClick: (objectId: string) => void}} props */
 const FileItem = ({ item, onItemClick, onFileClick }) => {
   const isFile = item.item_type === 'file';
   const Icon = isFile ? File : Folder;
@@ -144,7 +155,7 @@ const FileItem = ({ item, onItemClick, onFileClick }) => {
       onClick={handleClick}
       onKeyDown={onActivateKey(handleClick)}
       className={`
-        flex items-center justify-between p-3 border-b border-gray-200 dark:border-gray-700 
+        flex items-center justify-between p-3 border-b border-gray-200 dark:border-gray-700
         cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors
         ${isFile && item.status === 'collected' && item.object_id ? 'hover:bg-blue-50 dark:hover:bg-blue-900/20' : ''}
       `}
@@ -162,9 +173,11 @@ const FileItem = ({ item, onItemClick, onFileClick }) => {
 };
 
 // Simple file path item for collection list view
+/** @param {{pathData: CollectionPath}} props */
 const FilePathItem = ({ pathData }) => {
   const { path, linkings } = pathData;
 
+  /** @param {string | null} objectId */
   const handleFileClick = (objectId) => {
     if (objectId) {
       window.open(`/files/${objectId}`, '_blank');
@@ -180,8 +193,8 @@ const FilePathItem = ({ pathData }) => {
           </div>
           {linkings && linkings.length > 0 && (
             <div className="space-y-1 mt-2">
-              {linkings.map((linking, idx) => (
-                <div key={idx} className="text-xs text-gray-600 dark:text-gray-400 pl-3 border-l-2 border-yellow-300 dark:border-yellow-600">
+              {linkings.map((linking) => (
+                <div key={linking.requiredBy} className="text-xs text-gray-600 dark:text-gray-400 pl-3 border-l-2 border-yellow-300 dark:border-yellow-600">
                   <div className="font-medium text-yellow-700 dark:text-yellow-400">
                     Collection reason: {linking.reason}
                   </div>
@@ -211,21 +224,18 @@ const FilePathItem = ({ pathData }) => {
 const PAGE_SIZE = 200;
 const SEARCH_DEBOUNCE_MS = 300;
 
-const fetchJson = async (url, signal) => {
-  const response = await apiFetch(url, { signal });
-  if (!response.ok) {
-    let detail = '';
-    try {
-      detail = (await response.json()).detail || '';
-    } catch {
-      // ignore non-JSON error bodies
-    }
-    throw new Error(`Network response error: ${response.status}${detail ? ` - ${detail}` : ''}`);
-  }
-  return response.json();
-};
+/**
+ * @param {string} url
+ * @param {AbortSignal} signal
+ * @returns {Promise<any>} the endpoint's JSON, unchecked
+ */
+const fetchJson = (url, signal) => apiJson(url, { signal });
 
 // Prev/next pager with a "showing X-Y of N" summary
+/**
+ * @param {{start: number, count: number, total: number, canPrev: boolean, canNext: boolean, onPrev: () => void,
+ *   onNext: () => void, noun?: string}} props
+ */
 const Pager = ({ start, count, total, canPrev, canNext, onPrev, onNext, noun = 'files' }) => {
   if (!total) return null;
   return (
@@ -261,33 +271,38 @@ const Pager = ({ start, count, total, canPrev, canNext, onPrev, onNext, noun = '
 // All tree navigation is server-side (web_api /file-browser/*): one folder level per request,
 // files paged with a keyset cursor, so very wide folders (100k+ entries) and deep trees only ever
 // transfer and render one page.
+/** @typedef {{project: string, source: string, totalFiles: number, statusCounts: Record<string, number>}} SourceSummary */
+/** A folder or file entry as /file-browser/children returns it, plus item_type. @typedef {Record<string, any>} BrowserItem */
+/** @typedef {{requiredBy: string, requiredByObjectId: string | null, reason: string}} CollectionLinking */
+/** A path to collect as /file-browser/collection returns it. @typedef {{path: string, linkings: CollectionLinking[]}} CollectionPath */
+
 const FileBrowser = () => {
-  const [sources, setSources] = useState([]);
+  const [sources, setSources] = useState(/** @type {SourceSummary[]} */ ([]));
   // A source is a host within one project: the same name in two projects is two sources
-  const [selectedProject, setSelectedProject] = useState(null);
-  const [selectedSource, setSelectedSource] = useState(null);
+  const [selectedProject, setSelectedProject] = useState(/** @type {string | null} */ (null));
+  const [selectedSource, setSelectedSource] = useState(/** @type {string | null} */ (null));
   const [currentPath, setCurrentPath] = useState('');
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const [searchTerm, setSearchTerm] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [showCollectionList, setShowCollectionList] = useState(false);
 
   // Tree view state: folders of the current level + current page of files
-  const [folders, setFolders] = useState([]);
+  const [folders, setFolders] = useState(/** @type {BrowserItem[]} */ ([]));
   const [foldersTruncated, setFoldersTruncated] = useState(false);
-  const [files, setFiles] = useState([]);
+  const [files, setFiles] = useState(/** @type {BrowserItem[]} */ ([]));
   const [totalFiles, setTotalFiles] = useState(0);
-  const [nextCursor, setNextCursor] = useState(null);
+  const [nextCursor, setNextCursor] = useState(/** @type {string | null} */ (null));
   // cursorStack[i] = cursor used to load page i (null for the first page)
-  const [cursorStack, setCursorStack] = useState([null]);
+  const [cursorStack, setCursorStack] = useState(/** @type {(string | null)[]} */ ([null]));
 
   // Collection view state
-  const [collectionPaths, setCollectionPaths] = useState([]);
+  const [collectionPaths, setCollectionPaths] = useState(/** @type {CollectionPath[]} */ ([]));
   const [collectionTotal, setCollectionTotal] = useState(0);
   const [collectionOffset, setCollectionOffset] = useState(0);
 
-  const requestRef = useRef(null);
+  const requestRef = useRef(/** @type {AbortController | null} */ (null));
   const startRequest = () => {
     requestRef.current?.abort();
     const controller = new AbortController();
@@ -320,17 +335,19 @@ const FileBrowser = () => {
       setLoading(true);
       setError(null);
       const data = await fetchJson('/api/file-browser/sources', controller.signal);
-      setSources(data.map(s => ({ project: s.project, source: s.source, totalFiles: s.total_files, statusCounts: s.status_counts })));
+      setSources(data.map((/** @type {any} raw JSON row */ s) => ({ project: s.project, source: s.source, totalFiles: s.total_files, statusCounts: s.status_counts })));
     } catch (err) {
-      if (err.name === 'AbortError') return;
-      console.error('Error fetching sources:', err);
-      setError(err.message);
+      if (err instanceof Error && err.name === 'AbortError') return;
+      setError(reportFailure(err, "Couldn't load the sources"));
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
   }, []);
 
-  const fetchPathContents = useCallback(async (project, source, path, cursor, search) => {
+  const fetchPathContents = useCallback(async (
+    /** @type {string} */ project, /** @type {string} */ source, /** @type {string} */ path,
+    /** @type {string | null} */ cursor, /** @type {string} */ search,
+  ) => {
     const controller = startRequest();
     try {
       setLoading(true);
@@ -340,22 +357,23 @@ const FileBrowser = () => {
       if (search) params.set('search', search);
       const data = await fetchJson(`/api/file-browser/children?${params}`, controller.signal);
       if (!cursor) {
-        setFolders(data.folders.map(f => ({ ...f, item_type: 'folder', status: 'folder' })));
+        setFolders(data.folders.map((/** @type {BrowserItem} */ f) => ({ ...f, item_type: 'folder', status: 'folder' })));
         setFoldersTruncated(data.folders_truncated);
       }
-      setFiles(data.files.map(f => ({ ...f, item_type: 'file' })));
+      setFiles(data.files.map((/** @type {BrowserItem} */ f) => ({ ...f, item_type: 'file' })));
       setTotalFiles(data.total_files);
       setNextCursor(data.next_cursor);
     } catch (err) {
-      if (err.name === 'AbortError') return;
-      console.error('Error fetching path contents:', err);
-      setError(err.message);
+      if (err instanceof Error && err.name === 'AbortError') return;
+      setError(reportFailure(err, "Couldn't load this folder"));
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
   }, []);
 
-  const fetchCollectionPaths = useCallback(async (project, source, offset, search) => {
+  const fetchCollectionPaths = useCallback(async (
+    /** @type {string} */ project, /** @type {string} */ source, /** @type {number} */ offset, /** @type {string} */ search,
+  ) => {
     const controller = startRequest();
     try {
       setLoading(true);
@@ -366,9 +384,8 @@ const FileBrowser = () => {
       setCollectionPaths(data.paths);
       setCollectionTotal(data.total);
     } catch (err) {
-      if (err.name === 'AbortError') return;
-      console.error('Error fetching collection paths:', err);
-      setError(err.message);
+      if (err instanceof Error && err.name === 'AbortError') return;
+      setError(reportFailure(err, "Couldn't load the collection paths"));
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
@@ -377,17 +394,18 @@ const FileBrowser = () => {
   // Effects and handlers
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- data fetch on source deselect; sets loading state before the request
-    if (!selectedSource) fetchSources();
+    if (!selectedSource) void fetchSources();
   }, [selectedSource, fetchSources]);
 
   const currentCursor = cursorStack[cursorStack.length - 1];
   useEffect(() => {
-    if (!selectedSource) return;
+    // Project and source are set together
+    if (selectedProject === null || !selectedSource) return;
     if (showCollectionList) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- data fetch keyed on view/paging state; sets loading state before the request
-      fetchCollectionPaths(selectedProject, selectedSource, collectionOffset, debouncedSearch);
+      void fetchCollectionPaths(selectedProject, selectedSource, collectionOffset, debouncedSearch);
     } else {
-      fetchPathContents(selectedProject, selectedSource, currentPath, currentCursor, debouncedSearch);
+      void fetchPathContents(selectedProject, selectedSource, currentPath, currentCursor, debouncedSearch);
     }
   }, [selectedProject, selectedSource, currentPath, showCollectionList, debouncedSearch, currentCursor, collectionOffset, fetchPathContents, fetchCollectionPaths]);
 
@@ -401,6 +419,7 @@ const FileBrowser = () => {
     setFoldersTruncated(false);
   };
 
+  /** @param {string} project @param {string} source */
   const handleSourceClick = (project, source) => {
     resetLevel();
     setSelectedProject(project);
@@ -418,6 +437,7 @@ const FileBrowser = () => {
     setCollectionTotal(0);
   };
 
+  /** @param {string} path */
   const navigateTo = (path) => {
     if (path === currentPath) return;
     resetLevel();
@@ -426,6 +446,7 @@ const FileBrowser = () => {
     setCurrentPath(path);
   };
 
+  /** @param {string} objectId */
   const handleFileClick = (objectId) => {
     window.open(`/files/${objectId}`, '_blank');
   };
@@ -443,13 +464,7 @@ const FileBrowser = () => {
   if (error) {
     return (
       <div className="space-y-6 p-6">
-        <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2">
-          <AlertTriangle className="w-5 h-5 text-red-500 dark:text-red-400" />
-          <div className="flex flex-col">
-            <span className="text-red-600 dark:text-red-400">Error loading file browser: {error}</span>
-            <span className="text-sm text-red-500 dark:text-red-400">Check browser console for details</span>
-          </div>
-        </div>
+        <ErrorNotice variant="banner" message={error.message} details={error.details} />
       </div>
     );
   }
@@ -576,8 +591,8 @@ const FileBrowser = () => {
               </div>
             ) : showCollectionList ? (
               collectionPaths.length > 0 ? (
-                collectionPaths.map((pathData, index) => (
-                  <FilePathItem key={`${pathData.path}-${index}`} pathData={pathData} />
+                collectionPaths.map((pathData) => (
+                  <FilePathItem key={pathData.path} pathData={pathData} />
                 ))
               ) : (
                 <div className="text-center py-8 text-gray-500 dark:text-gray-400">

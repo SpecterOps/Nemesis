@@ -1,5 +1,7 @@
 import DataTable from '@/components/FileViewer/DataTable';
-import { AlertTriangle, Download } from 'lucide-react';
+import ErrorNotice from '@/components/shared/ErrorNotice';
+import { reportFailure } from '@/utils/failure';
+import { Download } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -21,7 +23,7 @@ const DEFAULT_PAGE_SIZE = 250;
  */
 /** @typedef {import('./hasuraTableQuery').TableQuery} TableQuery */
 
-/** @param {{value: unknown}} props */
+/** @param {{value: import('./hasuraTableQuery').HasuraScalar}} props */
 const YesNoBadge = ({ value }) => (
   <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
     value === 'Yes'
@@ -40,7 +42,8 @@ const YesNoBadge = ({ value }) => (
  * parent's tab bar through `renderActions` when given, else into the table toolbar.
  * @param {{table: string, columns: PageColumn[], defaultSort: {field: string, desc: boolean}, keyField?: string,
  *   label: string, emptyMessage: string,
- *   csv?: {headers: string[], toCsvRow: (record: any) => (string | number)[], filename: () => string,
+ *   csv?: {headers: string[], toCsvRow: (record: import('./hasuraTableQuery').HasuraRow) => (string | number | boolean)[],
+ *     filename: () => string,
  *     extraFields?: string[]},
  *   renderActions?: (node: any) => void}} props
  */
@@ -52,6 +55,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
+  const [exportError, setExportError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
 
   // Keep the URL in step with the query (replace: typing a filter shouldn't add history entries)
   useEffect(() => {
@@ -65,7 +69,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
   const where = useMemo(() => buildHasuraWhere(columns, query, keyField), [columns, query, keyField]);
   const orderBy = useMemo(() => buildHasuraOrderBy(columns, query.sorting, defaultSort, keyField), [columns, query, defaultSort, keyField]);
   const { records, totalCount, isLoading, error } = useHasuraTable({
-    table, fields, where, orderBy, currentPage: page, pageSize,
+    table, label, fields, where, orderBy, currentPage: page, pageSize,
   });
 
   const columnNames = useMemo(() => columns.map(c => c.label), [columns]);
@@ -75,7 +79,9 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
   const initialWidths = useMemo(() => columns.map(c => c.width), [columns]);
   const defaultHidden = useMemo(() => columns.flatMap((c, i) => (c.hidden ? [i] : [])), [columns]);
 
-  const renderCell = useCallback((value, colIndex) => {
+  const renderCell = useCallback((/** @type {unknown} */ cell, /** @type {number} */ colIndex) => {
+    // Cells are the cellValue()s built into `rows` above
+    const value = /** @type {import('./hasuraTableQuery').HasuraScalar} */ (cell);
     const c = columns[colIndex];
     if (c.type === 'bool') return <YesNoBadge value={value} />;
     const empty = value === null || value === undefined || value === '';
@@ -90,9 +96,9 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
     return c.mono ? <span className="font-mono text-xs">{String(value)}</span> : undefined;
   }, [columns]);
 
-  const onQueryChange = useCallback((q) => { setQuery(q); setPage(1); }, []);
+  const onQueryChange = useCallback((/** @type {TableQuery} */ q) => { setQuery(q); setPage(1); }, []);
   const summarize = useCallback(
-    (colIndex, q) => summarizeHasuraColumn({ table, columns, colIndex, query: q, keyField, pageRows: rowsRef.current }),
+    (/** @type {number} */ colIndex, /** @type {TableQuery} */ q) => summarizeHasuraColumn({ table, columns, colIndex, query: q, keyField, pageRows: rowsRef.current }),
     [table, columns, keyField],
   );
   const manual = useMemo(() => ({ totalRows: totalCount, loading: isLoading, onQueryChange, summarize }), [totalCount, isLoading, onQueryChange, summarize]);
@@ -101,12 +107,14 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
     pageSize,
     onPageChange: setPage,
     pageSizes: PAGE_SIZES,
-    onPageSizeChange: (n) => { setPageSize(n); setPage(1); },
+    onPageSizeChange: (/** @type {number} */ n) => { setPageSize(n); setPage(1); },
   }), [page, pageSize]);
 
   const handleExportCSV = async () => {
+    if (!csv) return; // the export button only renders with csv
     setIsExporting(true);
     setExportProgress(0);
+    setExportError(null);
     try {
       // Stream ALL rows matching the current filters in chunks (tables can hold millions of rows)
       const exported = await exportHasuraTableToCsv({
@@ -120,8 +128,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
         alert('No data to export');
       }
     } catch (err) {
-      console.error('Error exporting CSV:', err);
-      alert(`Error exporting CSV: ${err.message}`);
+      setExportError(reportFailure(err, 'CSV export failed'));
     } finally {
       setIsExporting(false);
     }
@@ -135,7 +142,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
   const exportButton = csv ? (
     <button
       type="button"
-      onClick={() => exportRef.current()}
+      onClick={() => void exportRef.current()}
       disabled={isExporting || isLoading || totalCount === 0}
       className={renderActions
         ? 'flex items-center space-x-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white text-sm font-medium rounded-lg transition-colors disabled:cursor-not-allowed'
@@ -169,14 +176,11 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
 
   return (
     <div className="flex flex-col h-[calc(100dvh-158px)] md:h-[calc(100vh-110px)] min-h-[320px]">
-      {error && (
-        <div className="p-2 m-2 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2" role="alert">
-          <AlertTriangle className="w-5 h-5 text-red-500 dark:text-red-400" />
-          <div className="flex flex-col">
-            <span className="text-red-600 dark:text-red-400">Error loading {label}: {error}</span>
-            <span className="text-sm text-red-500 dark:text-red-400">Check browser console for details</span>
-          </div>
-        </div>
+      {error && <ErrorNotice variant="banner" className="m-2" message={error.message} details={error.details} />}
+      {exportError && (
+        <ErrorNotice variant="banner" className="m-2" message={exportError.message} details={exportError.details}>
+          <button type="button" onClick={() => setExportError(null)} className="underline">Dismiss</button>
+        </ErrorNotice>
       )}
       <DataTable
         className={`flex-1 ${isLoading ? '[&_tbody]:opacity-60' : ''}`}

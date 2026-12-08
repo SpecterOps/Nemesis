@@ -274,7 +274,7 @@ wheels = [
 
 [[package]]
 name = "common"
-version = "0.1.0"
+version = "2.2.3"
 source = { editable = "../../libs/common" }
 dependencies = [
     { name = "async-lru" },
@@ -302,7 +302,6 @@ dependencies = [
     { name = "pydantic-core" },
     { name = "pydantic-settings" },
     { name = "pyjwt", extra = ["crypto"] },
-    { name = "pytest" },
     { name = "structlog" },
     { name = "urllib3" },
 ]
@@ -334,7 +333,6 @@ requires-dist = [
     { name = "pydantic-core", specifier = ">=2.41.5" },
     { name = "pydantic-settings", specifier = ">=2.16.3,<3" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10" },
-    { name = "pytest", specifier = ">=9.2.0" },
     { name = "structlog", specifier = ">=25.1.0,<26.0.0" },
     { name = "urllib3", specifier = ">=2.8.0" },
 ]
@@ -1017,7 +1015,7 @@ wheels = [
 
 [[package]]
 name = "nemesis-dpapi"
-version = "0.1.0"
+version = "2.2.3"
 source = { editable = "../../libs/nemesis_dpapi" }
 dependencies = [
     { name = "asyncpg" },
@@ -1029,7 +1027,6 @@ dependencies = [
     { name = "pyasn1" },
     { name = "pycryptodome" },
     { name = "pydantic" },
-    { name = "pytest" },
 ]
 
 [package.metadata]
@@ -1043,7 +1040,6 @@ requires-dist = [
     { name = "pyasn1", specifier = ">=0.6.3" },
     { name = "pycryptodome", specifier = ">=3.23.0,<4.0.0" },
     { name = "pydantic", specifier = ">=2.0.0,<3.0.0" },
-    { name = "pytest", specifier = ">=9.2.0" },
 ]
 
 [package.metadata.requires-dev]
@@ -2131,7 +2127,7 @@ wheels = [
 
 [[package]]
 name = "web-api"
-version = "0.1.0"
+version = "2.2.3"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
@@ -2154,7 +2150,6 @@ dependencies = [
     { name = "psycopg-pool" },
     { name = "pyasn1" },
     { name = "pydantic" },
-    { name = "pytest" },
     { name = "python-multipart" },
     { name = "pytsk3" },
     { name = "pyyaml" },
@@ -2196,7 +2191,6 @@ requires-dist = [
     { name = "psycopg-pool", specifier = ">=3.3.0" },
     { name = "pyasn1", specifier = ">=0.6.3" },
     { name = "pydantic", specifier = ">=2.10.4,<3.0.0" },
-    { name = "pytest", specifier = ">=9.2.0" },
     { name = "python-multipart", specifier = ">=0.0.26,<0.1.0" },
     { name = "pytsk3", specifier = ">=20250312" },
     { name = "pyyaml", specifier = ">=6.0.2,<7.0.0" },

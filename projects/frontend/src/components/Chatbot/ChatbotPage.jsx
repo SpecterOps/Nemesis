@@ -1,19 +1,25 @@
-import { apiFetch } from '@/utils/api';
+import ErrorNotice from '@/components/shared/ErrorNotice';
+import { apiFetch, readError } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
 import { AlertCircle, Bot, Send, Settings as SettingsIcon, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import ExampleQueries from './ExampleQueries';
 import MessageBubble from './MessageBubble';
 
+/** @import { ChatMessage } from './MessageBubble' */
+/** @import { Failure } from '@/utils/failure' */
+
 const MESSAGES_STORAGE_KEY = 'chatbot_messages';
 const TOKEN_WARNING_THRESHOLD = 50000;
 
 // Rough token estimation: ~4 characters per token
+/** @param {string} text */
 const estimateTokens = (text) => {
   return Math.ceil(text.length / 4);
 };
 
 const ChatbotPage = () => {
-  const [messages, setMessages] = useState(() => {
+  const [messages, setMessages] = useState(/** @returns {ChatMessage[]} */ () => {
     // Load messages from localStorage on mount
     try {
       const saved = localStorage.getItem(MESSAGES_STORAGE_KEY);
@@ -26,19 +32,19 @@ const ChatbotPage = () => {
   const [isStreaming, setIsStreaming] = useState(false);
   const [useHistory, setUseHistory] = useState(true);
   const [temperature, setTemperature] = useState(0.7);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(/** @type {Failure | null} */ (null));
   const [showSettings, setShowSettings] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState('');
   const [originalPrompt, setOriginalPrompt] = useState('');
   const [savingPrompt, setSavingPrompt] = useState(false);
-  const [promptError, setPromptError] = useState(null);
-  const [spendData, setSpendData] = useState(null);
+  const [promptError, setPromptError] = useState(/** @type {Failure | null} */ (null));
+  const [spendData, setSpendData] = useState(/** @type {{ spend: number | null, total_tokens: number | null } | null} */ (null));
   // The messages array the token warning was dismissed for; any new message re-arms the warning
-  const [tokenWarningDismissedFor, setTokenWarningDismissedFor] = useState(null);
+  const [tokenWarningDismissedFor, setTokenWarningDismissedFor] = useState(/** @type {unknown[] | null} */ (null));
 
-  const messagesEndRef = useRef(null);
-  const abortControllerRef = useRef(null);
-  const textareaRef = useRef(null);
+  const messagesEndRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+  const abortControllerRef = useRef(/** @type {AbortController | null} */ (null));
+  const textareaRef = useRef(/** @type {HTMLTextAreaElement | null} */ (null));
 
   // Auto-scroll to bottom when messages change
   const scrollToBottom = () => {
@@ -48,6 +54,9 @@ const ChatbotPage = () => {
   useEffect(() => {
     scrollToBottom();
   }, [messages]);
+
+  // Leaving the page stops a reply still streaming, rather than reading it into a page that is gone
+  useEffect(() => () => abortControllerRef.current?.abort(), []);
 
   // Save messages to localStorage whenever they change
   useEffect(() => {
@@ -106,7 +115,7 @@ const ChatbotPage = () => {
         body: JSON.stringify(query)
       });
 
-      if (!response.ok) throw new Error('Network response error');
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const result = await response.json();
       if (result.errors) throw new Error(result.errors[0].message);
 
@@ -114,8 +123,7 @@ const ChatbotPage = () => {
       setSystemPrompt(prompt);
       setOriginalPrompt(prompt);
     } catch (err) {
-      console.error('Error fetching system prompt:', err);
-      setPromptError('Failed to load system prompt');
+      setPromptError(reportFailure(err, "Couldn't load the system prompt"));
     }
   };
 
@@ -123,7 +131,7 @@ const ChatbotPage = () => {
   useEffect(() => {
     if (showSettings && !systemPrompt) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- async fetch; state is set after the request resolves
-      fetchSystemPrompt();
+      void fetchSystemPrompt();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only (re)load when the panel opens, not while the user edits/clears the prompt
   }, [showSettings]);
@@ -131,7 +139,7 @@ const ChatbotPage = () => {
   // Fetch spend data on mount
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- async fetch; state is set after the request resolves
-    fetchSpendData();
+    void fetchSpendData();
   }, []);
 
   // Token usage estimate; the warning shows once it passes the threshold until dismissed
@@ -178,15 +186,14 @@ const ChatbotPage = () => {
         body: JSON.stringify(mutation)
       });
 
-      if (!response.ok) throw new Error('Network response error');
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const result = await response.json();
       if (result.errors) throw new Error(result.errors[0].message);
 
       setOriginalPrompt(systemPrompt);
       alert('System prompt saved successfully!');
     } catch (err) {
-      console.error('Error saving system prompt:', err);
-      setPromptError('Failed to save system prompt');
+      setPromptError(reportFailure(err, "Couldn't save the system prompt"));
     } finally {
       setSavingPrompt(false);
     }
@@ -197,9 +204,11 @@ const ChatbotPage = () => {
     setPromptError(null);
   };
 
+  /** @param {string} messageText */
   const sendMessage = async (messageText) => {
     if (!messageText.trim() || isStreaming) return;
 
+    /** @type {ChatMessage} */
     const userMessage = { role: 'user', content: messageText.trim() };
     setMessages(prev => [...prev, userMessage]);
     setCurrentMessage('');
@@ -207,7 +216,8 @@ const ChatbotPage = () => {
     setError(null);
 
     // Create abort controller for this request
-    abortControllerRef.current = new AbortController();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     try {
       const response = await apiFetch('/api/chatbot/stream', {
@@ -219,13 +229,18 @@ const ChatbotPage = () => {
           use_history: useHistory,
           temperature: temperature
         }),
-        signal: abortControllerRef.current.signal
+        signal: controller.signal
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        // web-api's explanation, if it gave one, and its details
+        const { message, details } = await readError(response);
+        throw Object.assign(new Error(message), { status: response.status, details });
       }
 
+      if (!response.body) {
+        throw new Error('The response had no body');
+      }
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let assistantMessage = '';
@@ -252,11 +267,8 @@ const ChatbotPage = () => {
       }
 
     } catch (err) {
-      if (err.name === 'AbortError') {
-        console.log('Request aborted');
-      } else {
-        console.error('Streaming error:', err);
-        setError(err.message || 'Failed to get response from chatbot');
+      if ((/** @type {{ name?: unknown }} */ (err))?.name !== 'AbortError') {
+        setError(reportFailure(err, "Couldn't get an answer from the chatbot"));
 
         // Remove the empty assistant message if there was an error
         setMessages(prev => prev.filter(msg => msg.content !== ''));
@@ -265,21 +277,25 @@ const ChatbotPage = () => {
       setIsStreaming(false);
       abortControllerRef.current = null;
       // Refresh spend data after response completes
-      fetchSpendData();
+      void fetchSpendData();
     }
   };
 
+  /** @param {{ preventDefault: () => void }} e a form submit, or Enter in the prompt box */
   const handleSubmit = (e) => {
     e.preventDefault();
-    sendMessage(currentMessage);
+    void sendMessage(currentMessage);
   };
 
+  /** @param {string} example */
   const handleExampleClick = (example) => {
     setCurrentMessage(example);
   };
 
   const clearHistory = () => {
     if (window.confirm('Clear all conversation history?')) {
+      // A reply still streaming would add itself back to the cleared conversation
+      abortControllerRef.current?.abort();
       setMessages([]);
       setError(null);
       // Clear from localStorage as well
@@ -291,6 +307,7 @@ const ChatbotPage = () => {
     }
   };
 
+  /** @param {React.KeyboardEvent<HTMLTextAreaElement>} e */
   const handleKeyPress = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -400,11 +417,7 @@ const ChatbotPage = () => {
             <div className="pt-4 border-t border-gray-200 dark:border-gray-700">
               <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2">System Prompt</h4>
 
-              {promptError && (
-                <div className="mb-3 p-2 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded text-sm text-red-600 dark:text-red-400">
-                  {promptError}
-                </div>
-              )}
+              {promptError && <ErrorNotice className="mb-3" message={promptError.message} details={promptError.details} />}
 
               <textarea
                 value={systemPrompt}
@@ -415,7 +428,7 @@ const ChatbotPage = () => {
 
               <div className="flex space-x-2 mt-3">
                 <button
-                  onClick={saveSystemPrompt}
+                  onClick={() => void saveSystemPrompt()}
                   disabled={savingPrompt || systemPrompt === originalPrompt}
                   className="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed transition-colors"
                 >
@@ -437,14 +450,7 @@ const ChatbotPage = () => {
       {/* Scrollable Content Area */}
       <div className="flex-1 overflow-y-auto space-y-4 min-h-0">
         {/* Error Display */}
-        {error && (
-          <div className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg flex items-start space-x-2">
-            <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
-            <div className="flex-1">
-              <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
-            </div>
-          </div>
-        )}
+        {error && <ErrorNotice variant="banner" message={error.message} details={error.details} />}
 
         {/* Example Queries (show when no messages) */}
         {messages.length === 0 && (
@@ -455,6 +461,7 @@ const ChatbotPage = () => {
         <div className="space-y-4 px-2">
           {messages.map((msg, idx) => (
             <MessageBubble
+              // eslint-disable-next-line react/no-array-index-key -- messages have no id (they are stored and sent as role/content); the list only grows at the end
               key={idx}
               message={msg}
               isStreaming={isStreaming && idx === messages.length - 1}

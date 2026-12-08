@@ -1,5 +1,7 @@
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { copyText } from '@/utils/clipboard';
-import { AlertCircle, Check, Copy, Download, Filter, Server } from 'lucide-react';
+import { reportFailure } from '@/utils/failure';
+import { Check, Copy, Download, Filter, Server } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { downloadBlob } from './blobUrl';
 import DataTable from './DataTable';
@@ -18,7 +20,7 @@ const CopyMessageButton = ({ text }) => {
   return (
     <button
       type="button"
-      onClick={async () => { if (await copyText(text)) setCopied(true); }}
+      onClick={() => { void copyText(text).then((ok) => { if (ok) setCopied(true); }); }}
       className="inline-flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 hover:text-blue-600 dark:hover:text-blue-400"
     >
       {copied ? <Check className="w-3.5 h-3.5 text-green-600" /> : <Copy className="w-3.5 h-3.5" />}
@@ -27,11 +29,23 @@ const CopyMessageButton = ({ text }) => {
   );
 };
 
-// Parse the log content into structured data
+/**
+ * One parsed log entry.
+ * @typedef {{message: string, time: string, date: string, component: string, context: string, type: number,
+ *   thread: string, file: string, raw: string, index: number}} LogEntry
+ * @typedef {{error: boolean, warning: boolean, info: boolean}} SeverityFilters
+ */
+
+/**
+ * Parse the log content into structured data.
+ * @param {string | null | undefined} content
+ * @returns {LogEntry[]}
+ */
 const parseLogContent = (content) => {
   if (!content) return [];
 
   const logRegex = /<!\[LOG\[(.*?)\]LOG\]!><time="(.*?)" date="(.*?)" component="(.*?)" context="(.*?)" type="(.*?)" thread="(.*?)" file="(.*?)">/g;
+  /** @type {LogEntry[]} */
   const parsedLogs = [];
   let match;
 
@@ -56,6 +70,11 @@ const parseLogContent = (content) => {
 };
 
 // Apply the severity and component filters (search, sorting and column filters are the table's)
+/**
+ * @param {LogEntry[]} allLogs
+ * @param {SeverityFilters} severityFilters
+ * @param {string[]} components
+ */
 const filterLogs = (allLogs, severityFilters, components) => {
   if (!allLogs) return [];
   const componentSet = new Set(components);
@@ -67,19 +86,25 @@ const filterLogs = (allLogs, severityFilters, components) => {
   });
 };
 
+/** @type {Record<number, string>} */
 const SEVERITY = { 3: 'Error', 2: 'Warning', 1: 'Information' };
 const COLUMNS = ['Time', 'Severity', 'Component', 'Message', 'Thread', 'Source file', 'Context'];
 // Thread, source file and context start hidden (Columns menu); they're also in the details panel
 const DEFAULT_HIDDEN = [4, 5, 6];
 
 // Format the log's date/time for display (MM-DD-YYYY and HH:MM:SS.mmm±TZ in the file)
+/** @param {string} date @param {string} time */
 const formatDateTime = (date, time) => {
   if (!date || !time) return '';
   const [month, day, year] = date.split('-');
   return `${month}/${day}/${year} ${time.split('-')[0]}`;
 };
 
-// Parse a whole log file; returns the entries and their sorted unique component names
+/**
+ * Parse a whole log file; returns the entries and their sorted unique component names.
+ * @param {string | null | undefined} fileContent
+ * @returns {{logs: LogEntry[], components: string[], error: import('@/utils/failure').Failure | null}}
+ */
 const parseLogFile = (fileContent) => {
   if (!fileContent) return { logs: [], components: [], error: null };
   try {
@@ -87,18 +112,18 @@ const parseLogFile = (fileContent) => {
     const components = [...new Set(parsedLogs.map(log => log.component))].sort();
     return { logs: parsedLogs, components, error: null };
   } catch (err) {
-    console.error('Error parsing log file:', err);
-    return { logs: [], components: [], error: `Failed to parse log file: ${err.message}` };
+    return { logs: [], components: [], error: reportFailure(err, "Couldn't read this SCCM log") };
   }
 };
 
+/** @param {{fileContent: string | null, fileName?: string}} props */
 const SCCMLogViewer = ({ fileContent, fileName }) => {
   const { logs, components: availableComponents, error } = useMemo(() => parseLogFile(fileContent), [fileContent]);
-  const [selectedSeverityFilters, setSelectedSeverityFilters] = useState({
+  const [selectedSeverityFilters, setSelectedSeverityFilters] = useState(/** @type {SeverityFilters} */ ({
     error: true,
     warning: true,
     info: true
-  });
+  }));
 
   // Default to showing all components (reset whenever a new file is parsed)
   const [selectedComponents, setSelectedComponents] = useState(availableComponents);
@@ -108,7 +133,7 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
     setSelectedComponents(availableComponents);
   }
 
-  const [selectedLogEntry, setSelectedLogEntry] = useState(null);
+  const [selectedLogEntry, setSelectedLogEntry] = useState(/** @type {LogEntry | null} */ (null));
 
   const filteredLogs = useMemo(
     () => filterLogs(logs, selectedSeverityFilters, selectedComponents),
@@ -121,6 +146,7 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
   ]), [filteredLogs]);
 
   // Toggle a severity filter
+  /** @param {keyof SeverityFilters} severity */
   const toggleSeverityFilter = (severity) => {
     setSelectedSeverityFilters(prev => ({
       ...prev,
@@ -129,6 +155,7 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
   };
 
   // Toggle a component filter
+  /** @param {string} component */
   const toggleComponent = (component) => {
     setSelectedComponents(prev => {
       if (prev.includes(component)) {
@@ -150,6 +177,7 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
   };
 
   // Get CSS class for severity level
+  /** @param {number} type */
   const getSeverityClass = (type) => {
     switch (type) {
       case 3: return 'text-red-600 dark:text-red-400';
@@ -159,6 +187,7 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
   };
 
   // Severity tint per row; the entry shown in the details panel is highlighted
+  /** @param {string} rowId */
   const rowClassName = (rowId) => {
     const log = filteredLogs[Number(rowId)];
     if (!log) return '';
@@ -170,10 +199,7 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
 
   if (error) {
     return (
-      <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center">
-        <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 mr-2" />
-        <p className="text-red-600 dark:text-red-400">{error}</p>
-      </div>
+      <ErrorNotice variant="banner" message={error.message} details={error.details} />
     );
   }
 
@@ -184,7 +210,7 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
         <div className="flex items-center space-x-2">
           <button
             onClick={() => {
-              downloadBlob(new Blob([fileContent], { type: 'text/plain' }), fileName);
+              downloadBlob(new Blob([fileContent ?? ''], { type: 'text/plain' }), fileName ?? '');
             }}
             className="p-1 rounded-md bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-300 dark:hover:bg-gray-600"
             title="Download log file"

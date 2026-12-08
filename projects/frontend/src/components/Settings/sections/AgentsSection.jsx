@@ -1,11 +1,23 @@
-import { AlertTriangle, Bot, Edit3, Save, X } from 'lucide-react';
+import { Bot, Edit3, Save, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { Panel } from '@/components/Access/shared';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useAuth } from '@/contexts/AuthContext';
-import { apiFetch } from '@/utils/api';
+import { apiFetch, apiJson } from '@/utils/api';
+import { reportFailure } from '@/utils/failure';
+
+/**
+ * An agent as /api/agents lists it
+ * @typedef {{ name: string, type?: string, description: string, enabled: boolean, has_prompt: boolean }} Agent
+ */
+/**
+ * LLM spend totals (from /api/agents/spend-data)
+ * @typedef {{ sum: { spend?: number, total_tokens?: number, prompt_tokens?: number, completion_tokens?: number }, count?: number }} SpendData
+ */
 
 // Status badge component for agents
+/** @param {{ enabled: boolean, hasPrompt: boolean }} props */
 const StatusBadge = ({ enabled, hasPrompt }) => {
   if (!enabled) {
     return (
@@ -31,6 +43,11 @@ const StatusBadge = ({ enabled, hasPrompt }) => {
 
 
 // Agent card component
+/**
+ * @param {{ agent: Agent, editable: boolean, onEditClick: (agent: Agent) => Promise<void>, isEditing: boolean,
+ *   editedPrompt: string, onPromptChange: (prompt: string) => void, onSaveClick: () => Promise<void>,
+ *   onCancelClick: () => void, saving: boolean }} props
+ */
 const AgentCard = ({ agent, editable, onEditClick, isEditing, editedPrompt, onPromptChange, onSaveClick, onCancelClick, saving }) => {
   return (
     <div className="bg-white dark:bg-gray-800 rounded-lg shadow-md border border-gray-200 dark:border-gray-700 p-4">
@@ -51,7 +68,7 @@ const AgentCard = ({ agent, editable, onEditClick, isEditing, editedPrompt, onPr
           <StatusBadge enabled={agent.enabled} hasPrompt={agent.has_prompt} />
           {editable && agent.has_prompt && (
             <button
-              onClick={() => onEditClick(agent)}
+              onClick={() => void onEditClick(agent)}
               disabled={isEditing || saving}
               className="flex items-center gap-1 px-2 py-1 text-xs bg-blue-600 text-white hover:bg-blue-700 disabled:bg-gray-400 rounded transition-colors"
             >
@@ -94,7 +111,7 @@ const AgentCard = ({ agent, editable, onEditClick, isEditing, editedPrompt, onPr
               Cancel
             </button>
             <button
-              onClick={onSaveClick}
+              onClick={() => void onSaveClick()}
               disabled={saving || !editedPrompt.trim()}
               className="flex items-center gap-1 px-3 py-1 text-xs bg-green-600 text-white hover:bg-green-700 disabled:bg-gray-400 rounded transition-colors"
             >
@@ -119,14 +136,16 @@ const AgentsSection = () => {
   const canReadSystem = can('system:Read');
 
   // Agent settings state
-  const [agents, setAgents] = useState([]);
+  const [agents, setAgents] = useState(/** @type {Agent[]} */ ([]));
   const [agentsLoading, setAgentsLoading] = useState(true);
-  const [agentsError, setAgentsError] = useState(null);
-  const [editingAgent, setEditingAgent] = useState(null);
+  const [agentsError, setAgentsError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
+  // Name of the agent whose prompt is being edited
+  const [editingAgent, setEditingAgent] = useState(/** @type {string | null} */ (null));
   const [editedPrompt, setEditedPrompt] = useState('');
   const [agentSaving, setAgentSaving] = useState(false);
-  const [spendData, setSpendData] = useState(null);
+  const [spendData, setSpendData] = useState(/** @type {SpendData | null} */ (null));
   const [spendLoading, setSpendLoading] = useState(canReadSystem);
+  const [spendError, setSpendError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
 
   // Fetch agents on component mount
   useEffect(() => {
@@ -135,24 +154,17 @@ const AgentsSection = () => {
         setAgentsLoading(true);
         setAgentsError(null);
 
-        const response = await apiFetch('/api/agents');
-
-        if (!response.ok) {
-          throw new Error('Failed to fetch agents');
-        }
-
-        const data = await response.json();
+        const data = await apiJson('/api/agents');
         setAgents(data.agents || []);
 
       } catch (err) {
-        console.error('Error fetching agents:', err);
-        setAgentsError(err.message);
+        setAgentsError(reportFailure(err, "Couldn't load the agents"));
       } finally {
         setAgentsLoading(false);
       }
     };
 
-    fetchAgents();
+    void fetchAgents();
   }, []);
 
   // Fetch spend data on component mount
@@ -162,10 +174,7 @@ const AgentsSection = () => {
       try {
         setSpendLoading(true);
 
-        const response = await apiFetch('/api/agents/spend-data');
-
-        if (!response.ok) throw new Error('Network response error');
-        const result = await response.json();
+        const result = await apiJson('/api/agents/spend-data');
 
         // Transform the API response to match the expected format
         setSpendData({
@@ -179,99 +188,92 @@ const AgentsSection = () => {
         });
 
       } catch (err) {
-        console.error('Error fetching spend data:', err);
-        // Don't set error state for spend data to avoid breaking the main page
+        // Shown in the usage card only, not over the agents
+        setSpendError(reportFailure(err, "Couldn't load the LLM usage"));
       } finally {
         setSpendLoading(false);
       }
     };
 
-    fetchSpendData();
+    void fetchSpendData();
   }, [canReadSystem]);
 
   // Agent-related handlers
+  /** @param {string} agentName @returns {Promise<string>} */
   const fetchCurrentPrompt = async (agentName) => {
-    try {
-      const query = {
-        query: `
-          query GetAgentPrompt($name: String!) {
-            agent_prompts_by_pk(name: $name) {
-              name
-              description
-              prompt
-              enabled
-            }
+    const query = {
+      query: `
+        query GetAgentPrompt($name: String!) {
+          agent_prompts_by_pk(name: $name) {
+            name
+            description
+            prompt
+            enabled
           }
-        `,
-        variables: { name: agentName }
-      };
-
-      const response = await apiFetch('/hasura/v1/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(query)
-      });
-
-      if (!response.ok) throw new Error('Network response error');
-      const result = await response.json();
-      if (result.errors) throw new Error(result.errors[0].message);
-
-      return result.data.agent_prompts_by_pk?.prompt || '';
-    } catch (err) {
-      console.error('Error fetching current prompt:', err);
-      throw err;
-    }
-  };
-
-  const savePrompt = async (agentName, prompt, description) => {
-    try {
-      const mutation = {
-        query: `
-          mutation UpsertAgentPrompt($name: String!, $prompt: String!, $description: String) {
-            insert_agent_prompts_one(
-              object: {
-                name: $name,
-                prompt: $prompt,
-                description: $description,
-                enabled: true
-              },
-              on_conflict: {
-                constraint: agent_prompts_pkey,
-                update_columns: [prompt, description, updated_at]
-              }
-            ) {
-              name
-            }
-          }
-        `,
-        variables: {
-          name: agentName,
-          prompt: prompt,
-          description: description
         }
-      };
+      `,
+      variables: { name: agentName }
+    };
 
-      const response = await apiFetch('/hasura/v1/graphql', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(mutation)
-      });
+    const response = await apiFetch('/hasura/v1/graphql', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(query)
+    });
 
-      if (!response.ok) throw new Error('Network response error');
-      const result = await response.json();
-      if (result.errors) throw new Error(result.errors[0].message);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const result = await response.json();
+    if (result.errors) throw new Error(result.errors[0].message);
 
-      return true;
-    } catch (err) {
-      console.error('Error saving prompt:', err);
-      throw err;
-    }
+    return result.data.agent_prompts_by_pk?.prompt || '';
   };
 
+  /** @param {string} agentName @param {string} prompt @param {string} description */
+  const savePrompt = async (agentName, prompt, description) => {
+    const mutation = {
+      query: `
+        mutation UpsertAgentPrompt($name: String!, $prompt: String!, $description: String) {
+          insert_agent_prompts_one(
+            object: {
+              name: $name,
+              prompt: $prompt,
+              description: $description,
+              enabled: true
+            },
+            on_conflict: {
+              constraint: agent_prompts_pkey,
+              update_columns: [prompt, description, updated_at]
+            }
+          ) {
+            name
+          }
+        }
+      `,
+      variables: {
+        name: agentName,
+        prompt: prompt,
+        description: description
+      }
+    };
+
+    const response = await apiFetch('/hasura/v1/graphql', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(mutation)
+    });
+
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const result = await response.json();
+    if (result.errors) throw new Error(result.errors[0].message);
+
+    return true;
+  };
+
+  /** @param {Agent} agent */
   const handleEditClick = async (agent) => {
     try {
       setAgentsLoading(true);
@@ -279,7 +281,7 @@ const AgentsSection = () => {
       setEditedPrompt(currentPrompt);
       setEditingAgent(agent.name);
     } catch (err) {
-      setAgentsError(`Failed to load current prompt: ${err.message}`);
+      setAgentsError(reportFailure(err, `Couldn't load the prompt of ${agent.name}`));
     } finally {
       setAgentsLoading(false);
     }
@@ -291,12 +293,12 @@ const AgentsSection = () => {
 
     try {
       setAgentSaving(true);
-      await savePrompt(editingAgent, editedPrompt, agent.description);
+      await savePrompt(agent.name, editedPrompt, agent.description);
       setEditingAgent(null);
       setEditedPrompt('');
       setAgentsError(null);
     } catch (err) {
-      setAgentsError(`Failed to save prompt: ${err.message}`);
+      setAgentsError(reportFailure(err, `Couldn't save the prompt of ${agent.name}`));
     } finally {
       setAgentSaving(false);
     }
@@ -311,12 +313,7 @@ const AgentsSection = () => {
   return (
         <Panel icon={Bot} title="Agents" description="The AI agents, and the prompts of the LLM-based ones">
           {agentsError && (
-            <div className="mb-4 p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center space-x-2">
-              <AlertTriangle className="w-5 h-5 text-red-500 dark:text-red-400" />
-              <div className="flex flex-col">
-                <span className="text-red-600 dark:text-red-400">Error: {agentsError}</span>
-              </div>
-            </div>
+            <ErrorNotice variant="banner" className="mb-4" message={agentsError.message} details={agentsError.details} />
           )}
 
           <div className="space-y-6">
@@ -448,6 +445,8 @@ const AgentsSection = () => {
                         </div>
                       </div>
                     </>
+                  ) : spendError ? (
+                    <ErrorNotice message={spendError.message} details={spendError.details} />
                   ) : (
                     <div className="text-center py-4 text-gray-500 dark:text-gray-400">
                       No usage data available

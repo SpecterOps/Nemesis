@@ -19,7 +19,9 @@ COMPOSE_FILES = [REPO / "compose.yaml", REPO / "compose.override.yaml"]
 pytestmark = pytest.mark.skipif(not ENV_EXAMPLE.is_file(), reason="not in a Nemesis checkout")
 
 # Compose variables the start scripts compute (never in env.example or nemesis.toml)
-COMPUTED = {"NEMESIS_LOGIN_HTPASSWD", "NEMESIS_TLS_CERT_SHA256", "NEMESIS_MONITORING", "S3_PROXY_URL"}
+COMPUTED = {"NEMESIS_TLS_CERT_SHA256", "DAPR_TRUST_ANCHORS", "NEMESIS_MONITORING", "NEMESIS_LLM", "S3_PROXY_URL"} | set(
+    envfile.s3_service_keys("seaweedfs", "", "")
+)
 
 
 def _example_names() -> list[str]:
@@ -28,12 +30,18 @@ def _example_names() -> list[str]:
     ]
 
 
+def _compose_refs(line: str, pattern: str) -> list[str]:
+    """The variables a compose line takes from the environment: "$$" is compose's escape for a literal "$" (a variable
+    the container's shell expands, such as LiteLLM's $${PROXY_BASE_URL%/}), not a setting."""
+    return re.findall(pattern, line.replace("$$", ""))
+
+
 def _compose_names() -> set[str]:
     names = set()
     for path in COMPOSE_FILES:
         for line in path.read_text().splitlines():
             if not line.lstrip().startswith("#"):
-                names |= set(re.findall(r"\$\{([A-Z][A-Z0-9_]*)", line))
+                names |= set(_compose_refs(line, r"\$\{([A-Z][A-Z0-9_]*)"))
     return {n for n in names if not n.endswith("_URLENC")} - COMPUTED
 
 
@@ -51,7 +59,7 @@ def test_compose_has_no_default_for_a_setting():
         for number, line in enumerate(path.read_text().splitlines(), 1):
             if line.lstrip().startswith("#"):
                 continue
-            for name in re.findall(r"\$\{([A-Z][A-Z0-9_]*):?-", line):
+            for name in _compose_refs(line, r"\$\{([A-Z][A-Z0-9_]*):?-"):
                 assert name.endswith("_URLENC") or name in COMPUTED, f"{path.name}:{number}: {name} has a default"
 
 
@@ -160,7 +168,7 @@ def test_ocr_off_is_empty_for_compose():
 
 
 def test_an_environment_variable_sets_a_service_setting():
-    [(label, values)] = [layer for layer in environment_layers({"LOG_LEVEL": "DEBUG"}) if layer[0] == "$LOG_LEVEL"]
+    [(_label, values)] = [layer for layer in environment_layers({"LOG_LEVEL": "DEBUG"}) if layer[0] == "$LOG_LEVEL"]
     assert values == {"service": {"LOG_LEVEL": "DEBUG"}}
     with pytest.raises(ConfigError, match=r"\$DECOMPILER_JOBS is not a valid int"):
         environment_layers({"DECOMPILER_JOBS": "two"})
@@ -210,3 +218,12 @@ def test_a_missing_env_example_is_reported(tmp_path):
 
     with pytest.raises(CtlError, match=r"env\.example not found"):
         Controller(tmp_path, environ={}, echo=lambda _m: None).ensure_env_file()
+
+
+@pytest.mark.parametrize(
+    "url", ["https://nemesis.example.com", "https://nemesis.example.com/", "https://nemesis.example.com//"]
+)
+def test_url_reaches_compose_with_one_trailing_slash(url):
+    """compose appends paths to NEMESIS_URL (Grafana's root URL is ${NEMESIS_URL}grafana)."""
+    setting = next(s for s in registry.SETTINGS if s.env == "NEMESIS_URL")
+    assert registry.render(setting, url) == "https://nemesis.example.com/"

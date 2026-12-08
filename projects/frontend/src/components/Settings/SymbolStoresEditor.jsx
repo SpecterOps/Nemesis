@@ -1,5 +1,9 @@
 import { Plus, Save, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+
+import ErrorNotice from '@/components/shared/ErrorNotice';
+import { reportFailure } from '@/utils/failure';
+
 import {
   AUTH_TYPES,
   DELETE_STORE,
@@ -17,6 +21,13 @@ const INPUT =
 // Form values are strings (as inputs give them); priority is converted when saved
 const EMPTY = { name: '', url: '', priority: '100', auth_type: 'none', secret: '', enabled: false };
 
+/**
+ * A symbol_stores row as LIST_STORES returns it
+ * @typedef {{ name: string, url: string, enabled: boolean, priority: number, auth_type: string, has_secret: boolean,
+ *   last_status: string | null, last_error: string | null, last_checked_at: string | null }} SymbolStore
+ */
+
+/** @type {Record<string, string>} */
 const statusStyle = {
   found: 'text-green-700 dark:text-green-400',
   missing: 'text-gray-600 dark:text-gray-400',
@@ -24,10 +35,13 @@ const statusStyle = {
   blocked: 'text-amber-700 dark:text-amber-400',
 };
 
-const FieldError = ({ text }) =>
-  text ? <p className="mt-1 text-xs text-red-600 dark:text-red-400">{text}</p> : null;
+/** @typedef {import('@/utils/failure').Failure} Failure */
+
+/** @param {{ text?: string }} props */
+const FieldError = ({ text }) => (text ? <ErrorNotice message={text} className="mt-1" /> : null);
 
 // One store: edit its URL, priority and authentication, enable/disable it, set or clear its secret, delete it
+/** @param {{ store: SymbolStore, onSaved: (saved: SymbolStore) => void, onDeleted: (name: string) => void }} props */
 const StoreRow = ({ store, onSaved, onDeleted }) => {
   const [draft, setDraft] = useState({
     url: store.url,
@@ -37,26 +51,28 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
   });
   const [errors, setErrors] = useState(/** @type {Record<string, string>} */ ({}));
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState(null);
+  const [failure, setFailure] = useState(/** @type {Failure | null} */ (null));
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const changed =
     draft.url !== store.url || Number(draft.priority) !== store.priority || draft.auth_type !== store.auth_type || draft.secret;
 
-  const run = async (operation) => {
+  /** @param {string} context @param {() => Promise<void>} operation */
+  const run = async (context, operation) => {
     setBusy(true);
-    setMessage(null);
+    setFailure(null);
     try {
       await operation();
     } catch (error) {
-      setMessage(`Could not save: ${error.message}`);
+      setFailure(reportFailure(error, context));
     } finally {
       setBusy(false);
     }
   };
 
+  /** @param {{ enabled?: boolean, url?: string, priority?: number, auth_type?: string, auth_secret?: string | null }} changes */
   const save = (changes) =>
-    run(async () => {
+    run(`Couldn't save the symbol store ${store.name}`, async () => {
       const data = await hasura(UPDATE_STORE, { name: store.name, changes });
       onSaved(data.update_symbol_stores_by_pk);
       setDraft((d) => ({ ...d, secret: '' }));
@@ -66,14 +82,15 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
     const found = validateStore({ url: draft.url, priority: draft.priority, auth_type: draft.auth_type });
     setErrors(found);
     if (Object.keys(found).length) return;
+    /** @type {{ url: string, priority: number, auth_type: string, auth_secret?: string | null }} */
     const changes = { url: draft.url.trim().replace(/\/+$/, ''), priority: Number(draft.priority), auth_type: draft.auth_type };
     if (draft.auth_type === 'none') changes.auth_secret = null;
     else if (draft.secret) changes.auth_secret = draft.secret;
-    save(changes);
+    void save(changes);
   };
 
   const handleDelete = () =>
-    run(async () => {
+    run(`Couldn't delete the symbol store ${store.name}`, async () => {
       await hasura(DELETE_STORE, { name: store.name });
       onDeleted(store.name);
     });
@@ -87,13 +104,13 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
               type="checkbox"
               checked={store.enabled}
               disabled={busy}
-              onChange={() => save({ enabled: !store.enabled })}
+              onChange={() => void save({ enabled: !store.enabled })}
               aria-label={`Enable ${store.name}`}
             />
             {store.name}
           </label>
           {store.last_status && (
-            <span className={`text-xs ${statusStyle[store.last_status] || ''}`} title={store.last_checked_at || ''}>
+            <span className={`text-xs ${statusStyle[store.last_status ?? ''] || ''}`} title={store.last_checked_at || ''}>
               last lookup: {store.last_status}
             </span>
           )}
@@ -101,7 +118,7 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
         {confirmDelete ? (
           <span className="flex items-center gap-2 text-sm">
             Delete {store.name}?
-            <button type="button" onClick={handleDelete} disabled={busy} className="text-red-600 dark:text-red-400 font-medium">
+            <button type="button" onClick={() => void handleDelete()} disabled={busy} className="text-red-600 dark:text-red-400 font-medium">
               Delete
             </button>
             <button type="button" onClick={() => setConfirmDelete(false)} className="text-gray-600 dark:text-gray-400">
@@ -120,7 +137,7 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
         )}
       </div>
       {store.last_error && (
-        <p className={`text-xs break-words ${statusStyle[store.last_status] || ''}`}>{store.last_error}</p>
+        <p className={`text-xs break-words ${statusStyle[store.last_status ?? ''] || ''}`}>{store.last_error}</p>
       )}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
         <div className="md:col-span-6">
@@ -169,7 +186,7 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
         >
           <Save className="w-3 h-3" /> Save
         </button>
-        {message && <span role="alert" className="text-sm text-red-600 dark:text-red-400">{message}</span>}
+        {failure && <ErrorNotice message={failure.message} details={failure.details} />}
       </div>
     </div>
   );
@@ -177,12 +194,12 @@ const StoreRow = ({ store, onSaved, onDeleted }) => {
 
 // The symbol stores the decompiler service queries for PDBs (one symbol_stores row each)
 const SymbolStoresEditor = () => {
-  const [stores, setStores] = useState(null);
-  const [loadError, setLoadError] = useState(null);
+  const [stores, setStores] = useState(/** @type {SymbolStore[] | null} */ (null));
+  const [loadError, setLoadError] = useState(/** @type {Failure | null} */ (null));
   const [draft, setDraft] = useState(EMPTY);
   const [errors, setErrors] = useState(/** @type {Record<string, string>} */ ({}));
   const [adding, setAdding] = useState(false);
-  const [addError, setAddError] = useState(null);
+  const [addError, setAddError] = useState(/** @type {Failure | null} */ (null));
 
   useEffect(() => {
     let cancelled = false;
@@ -190,14 +207,15 @@ const SymbolStoresEditor = () => {
       .then((data) => {
         if (!cancelled) setStores(data.symbol_stores);
       })
-      .catch((error) => {
-        if (!cancelled) setLoadError(error.message);
+      .catch((/** @type {unknown} */ error) => {
+        if (!cancelled) setLoadError(reportFailure(error, "Couldn't load the symbol stores"));
       });
     return () => {
       cancelled = true;
     };
   }, []);
 
+  /** @param {SymbolStore[]} list */
   const sortStores = (list) => [...list].sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name));
 
   const handleAdd = async () => {
@@ -211,14 +229,14 @@ const SymbolStoresEditor = () => {
       setStores((list) => sortStores([...(list || []), data.insert_symbol_stores_one]));
       setDraft(EMPTY);
     } catch (error) {
-      setAddError(error.message);
+      setAddError(reportFailure(error, "Couldn't add the symbol store"));
     } finally {
       setAdding(false);
     }
   };
 
   if (loadError) {
-    return <p role="alert" className="text-sm text-red-600 dark:text-red-400">Could not load the symbol stores: {loadError}</p>;
+    return <ErrorNotice variant="banner" message={loadError.message} details={loadError.details} />;
   }
   if (!stores) return <p className="text-sm text-gray-500 dark:text-gray-400">Loading…</p>;
 
@@ -237,8 +255,8 @@ const SymbolStoresEditor = () => {
         <StoreRow
           key={store.name}
           store={store}
-          onSaved={(saved) => setStores((list) => sortStores(list.map((s) => (s.name === saved.name ? saved : s))))}
-          onDeleted={(name) => setStores((list) => list.filter((s) => s.name !== name))}
+          onSaved={(saved) => setStores((list) => sortStores((list || []).map((s) => (s.name === saved.name ? saved : s))))}
+          onDeleted={(name) => setStores((list) => (list || []).filter((s) => s.name !== name))}
         />
       ))}
       <div className="border border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-3 space-y-2">
@@ -284,13 +302,13 @@ const SymbolStoresEditor = () => {
           </label>
           <button
             type="button"
-            onClick={handleAdd}
+            onClick={() => void handleAdd()}
             disabled={adding}
             className="inline-flex items-center gap-1 text-sm px-3 py-1 rounded bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white"
           >
             <Plus className="w-3 h-3" /> Add
           </button>
-          {addError && <span role="alert" className="text-sm text-red-600 dark:text-red-400">Could not add: {addError}</span>}
+          {addError && <ErrorNotice message={addError.message} details={addError.details} />}
         </div>
       </div>
     </div>

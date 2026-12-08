@@ -136,19 +136,27 @@ required_compose_settings() {
     sed -E 's/^\$\{([A-Za-z0-9_]+)(:?)\?$/\1\2/' | sort -u
 }
 
-# Settings the start scripts compute (not read from .env), and the ones only they read (the login they hash)
-COMPUTED_SETTINGS=" NEMESIS_LOGIN_HTPASSWD "
-SCRIPT_SETTINGS="NEMESIS_USER: NEMESIS_PASSWORD:"
+# The settings compose requires that the start scripts derive after check_required_settings (each service's S3 keys
+# and the S3 proxy from the object store settings, the Dapr trust anchors from infra/dapr/pki): never in .env.
+# Like nemesis_cli/ctl/envfile.py is_derived_setting.
+# Usage: is_derived_setting NAME
+is_derived_setting() {
+  case "$1" in
+    S3_ACCESS_KEY_* | S3_SECRET_KEY_* | S3_PROXY_URL | DAPR_TRUST_ANCHORS) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 
-# Fail, naming each one, when a setting compose (or the login) requires has no value in the environment or
+# Fail, naming each one, when a setting compose requires has no value in the environment or
 # ENV_FILE: Nemesis has no hidden defaults, env.example lists every one with its value.
 # Usage: check_required_settings ENV_FILE COMPOSE_FILE
 check_required_settings() {
   local env_file=$1 compose_file=$2 entry name missing=" " list=""
   # shellcheck disable=SC2046  # one name per word
-  for entry in $(required_compose_settings "$compose_file") $SCRIPT_SETTINGS; do
+  for entry in $(required_compose_settings "$compose_file"); do
     name="${entry%:}"
-    [[ "$COMPUTED_SETTINGS" == *" $name "* || "$missing" == *" $name "* ]] && continue
+    [[ "$missing" == *" $name "* ]] && continue
+    is_derived_setting "$name" && continue
     if [[ "$entry" == *: ]]; then
       [ -n "${!name:-}" ] && continue
       [ -f "$env_file" ] && [ -n "$(env_file_value "$env_file" "$name")" ] && continue
@@ -215,8 +223,35 @@ export_url_encoded_credentials() {
 # environment or ENV_FILE, so a deployment that never started (or has no .env) can still be torn down.
 # Nothing is written to ENV_FILE and nothing is generated there.
 # Usage: export_placeholders_for_compose_down ENV_FILE NAME...
+# The services with their own identity in the bundled SeaweedFS (infra/seaweedfs/entrypoint.sh, which gives each only
+# the actions it needs); compose.yaml gives each its S3_ACCESS_KEY_<NAME> and S3_SECRET_KEY_<NAME>
+S3_SERVICES=(web-api file-enrichment document-conversion agents decompiler dotnet titus housekeeping)
+
+# Export each service's S3 keys, S3_ACCESS_KEY_<NAME> and S3_SECRET_KEY_<NAME>, like nemesis_cli/ctl/envfile.py
+# s3_service_keys. The bundled SeaweedFS: the service's own identity, access key "<S3_ACCESS_KEY>-<service>" and secret
+# key the SHA-256 (hex) of "<service>:<S3_SECRET_KEY>" (the entrypoint derives the same), so no service holds the admin
+# key or another service's. An external store: its own keys, the same for every service.
+# Usage: export_s3_service_keys ENV_FILE BACKEND
+export_s3_service_keys() {
+  local env_file=$1 backend=$2 access secret service suffix
+  access="${S3_ACCESS_KEY:-}"
+  [ -n "$access" ] || access="$(env_file_value "$env_file" S3_ACCESS_KEY)"
+  secret="${S3_SECRET_KEY:-}"
+  [ -n "$secret" ] || secret="$(env_file_value "$env_file" S3_SECRET_KEY)"
+  for service in "${S3_SERVICES[@]}"; do
+    suffix="$(printf '%s' "$service" | tr 'a-z-' 'A-Z_')"
+    if [ "$backend" = seaweedfs ]; then
+      export "S3_ACCESS_KEY_${suffix}=${access}-${service}"
+      export "S3_SECRET_KEY_${suffix}=$(printf '%s:%s' "$service" "$secret" | openssl dgst -sha256 -r | cut -d' ' -f1)"
+    else
+      export "S3_ACCESS_KEY_${suffix}=${access}" "S3_SECRET_KEY_${suffix}=${secret}"
+    fi
+  done
+}
+
 # The object store (STORAGE_BACKEND), like nemesis_cli/ctl/envfile.py storage_environment. Sets STORAGE_SEAWEEDFS
 # (true: run the bundled SeaweedFS, its compose profile) and exports what compose needs:
+# - each service's S3 keys (export_s3_service_keys);
 # - the bundled SeaweedFS: no proxy, and no storage user on the egress proxy;
 # - an external store: S3_PROXY_URL (the egress proxy's storage listener, as the storage user), and the storage
 #   role's allowlist and ports from S3_ENDPOINT's host and port unless EGRESS_PROXY_STORAGE_ALLOW / _PORTS are set.
@@ -249,6 +284,7 @@ export_storage_environment() {
     fi
     STORAGE_SEAWEEDFS=true
     export S3_PROXY_URL="" EGRESS_PROXY_STORAGE_ALLOW=""
+    export_s3_service_keys "$env_file" "$backend"
     return 0
   fi
   if [ "$host" = seaweedfs ]; then
@@ -256,6 +292,7 @@ export_storage_environment() {
     return 1
   fi
   STORAGE_SEAWEEDFS=false
+  export_s3_service_keys "$env_file" "$backend"
   password="${EGRESS_PROXY_STORAGE_PASSWORD:-}"
   [ -n "$password" ] || password="$(env_file_value "$env_file" EGRESS_PROXY_STORAGE_PASSWORD)"
   export S3_PROXY_URL="http://storage:$(url_encode "$password")@egress-proxy:${STORAGE_PROXY_PORT}"
@@ -269,33 +306,6 @@ export_storage_environment() {
     fi
     export EGRESS_PROXY_STORAGE_PORTS="$port"
   fi
-}
-
-# Export NEMESIS_LOGIN_HTPASSWD, the Nemesis login for Traefik's basic auth: "<user>:<apr1 hash>" from
-# NEMESIS_USER and NEMESIS_PASSWORD (shell environment first, then ENV_FILE).
-# apr1 rather than bcrypt: Traefik checks the hash on every request, and bcrypt costs ~50 ms of CPU each.
-# The salt derives from the password, so the value is the same at every start and Traefik isn't recreated.
-export_nemesis_login() {
-  local env_file=$1 user password salt hash
-  user="${NEMESIS_USER:-}"
-  [ -n "$user" ] || user="$(env_file_value "$env_file" NEMESIS_USER)"
-  password="${NEMESIS_PASSWORD:-}"
-  [ -n "$password" ] || password="$(env_file_value "$env_file" NEMESIS_PASSWORD)"
-  if [ -z "$user" ] || [ -z "$password" ]; then
-    echo "Error: NEMESIS_USER and NEMESIS_PASSWORD must be set" >&2
-    return 1
-  fi
-  if [[ "$user" == *:* ]]; then
-    echo "Error: NEMESIS_USER can't contain ':'" >&2
-    return 1
-  fi
-  salt="$(printf 'nemesis-login:%s' "$password" | openssl dgst -sha256 -r | cut -c1-8)"
-  hash="$(printf '%s\n' "$password" | openssl passwd -apr1 -salt "$salt" -stdin)"
-  if [ -z "$salt" ] || [[ "$hash" != '$apr1$'* ]]; then
-    echo "Error: could not hash NEMESIS_PASSWORD (is openssl installed?)" >&2
-    return 1
-  fi
-  export "NEMESIS_LOGIN_HTPASSWD=${user}:${hash}"
 }
 
 # stop/clean: throwaway values for the required settings that have none (compose interpolates the whole file even for

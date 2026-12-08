@@ -265,6 +265,8 @@ Use this template, adapting based on the reference module that matches your patt
 
 ```python
 # enrichment_modules/{module_name}/analyzer.py
+from typing import ClassVar
+
 from common.logger import get_logger
 from common.models import EnrichmentResult, FileObject, Finding, FindingCategory, FindingOrigin, Transform
 from common.state_helpers import get_file_enriched_async
@@ -276,7 +278,7 @@ logger = get_logger(__name__)
 
 class {ModuleName}Analyzer(EnrichmentModule):
     name: str = "{module_name}_analyzer"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []  # names of modules that must run first
 
     def __init__(self):
         self.storage = StorageS3()

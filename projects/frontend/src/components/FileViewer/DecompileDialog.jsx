@@ -1,7 +1,12 @@
 import { useState } from 'react';
 import Dialog from '../ui/dialog';
 import { DECOMPILER_OPTIONS_KEY, PREFERRED_DECOMPILER_KEY, initialOptions } from './decompilation.js';
+import ErrorNotice from '@/components/shared/ErrorNotice';
 
+/**
+ * @param {string} key
+ * @returns {unknown}
+ */
 const readJson = (key) => {
   try {
     return JSON.parse(window.localStorage.getItem(key) || 'null');
@@ -10,6 +15,10 @@ const readJson = (key) => {
   }
 };
 
+/**
+ * @param {string} key
+ * @param {unknown} value
+ */
 const store = (key, value) => {
   try {
     window.localStorage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value));
@@ -18,22 +27,29 @@ const store = (key, value) => {
   }
 };
 
-const rememberedOptions = (name) => readJson(`${DECOMPILER_OPTIONS_KEY}.${name}`);
+/**
+ * Written by store() above as {option: value}; a hand-edited value that isn't an object just matches no option
+ * @param {string} name
+ */
+const rememberedOptions = (name) =>
+  /** @type {Record<string, string> | null} */ (readJson(`${DECOMPILER_OPTIONS_KEY}.${name}`));
 
 const selectClass =
   'w-full text-sm py-1.5 px-2 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-dark-secondary text-gray-900 dark:text-gray-100';
 
+/** @typedef {import('@/utils/failure').Failure} Failure */
+
 /**
  * The Decompile dialog: pick a decompiler and its options (each backend lists its own: kuna's effort and output
  * language), and whether to resolve a PE's symbols. Submits through `onSubmit({decompiler, options,
- * resolveSymbols})`, which resolves to an error message or null; the last choices are remembered per decompiler.
+ * resolveSymbols})`, which resolves to a failure ({message, details}) or null; the last choices are remembered per decompiler.
  * @param {{open: boolean, onClose: () => void, fileName: string, format: string,
  *   decompilers: Array<{name: string, display_name: string, available: boolean, version?: string | null,
  *     options?: Array<{name: string, label: string, description?: string | null, default: string,
  *       choices: Array<{value: string, label: string, description?: string | null}>}>}>,
  *   initialDecompiler: string | null,
  *   onSubmit: (request: {decompiler: string, options: Record<string, string>, resolveSymbols: boolean}) =>
- *     Promise<string | null>}} props
+ *     Promise<Failure | null>}} props
  */
 const DecompileDialog = ({ open, onClose, fileName, format, decompilers, initialDecompiler, onSubmit }) => {
   const [selected, setSelected] = useState(initialDecompiler);
@@ -41,14 +57,16 @@ const DecompileDialog = ({ open, onClose, fileName, format, decompilers, initial
   const [options, setOptions] = useState(() => initialOptions(info, selected ? rememberedOptions(selected) : null));
   const [resolveSymbols, setResolveSymbols] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState(/** @type {string | null} */ (null));
+  const [error, setError] = useState(/** @type {Failure | null} */ (null));
 
+  /** @param {string} name */
   const choose = (name) => {
     setSelected(name);
     setOptions(initialOptions(decompilers.find((d) => d.name === name), rememberedOptions(name)));
     setError(null);
   };
 
+  /** @param {import('react').FormEvent<HTMLFormElement>} event */
   const submit = async (event) => {
     event.preventDefault();
     if (!info?.available || submitting) return;
@@ -63,8 +81,8 @@ const DecompileDialog = ({ open, onClose, fileName, format, decompilers, initial
   };
 
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!next && !submitting) onClose(); }}>
-      <form onSubmit={submit} aria-labelledby="decompile-dialog-title" className="space-y-4 text-gray-900 dark:text-gray-100">
+    <Dialog open={open} onOpenChange={(/** @type {boolean} */ next) => { if (!next && !submitting) onClose(); }}>
+      <form onSubmit={(event) => void submit(event)} aria-labelledby="decompile-dialog-title" className="space-y-4 text-gray-900 dark:text-gray-100">
         <div>
           <h2 id="decompile-dialog-title" className="text-lg font-semibold">Decompile</h2>
           <p className="text-sm text-gray-600 dark:text-gray-400 break-all">{fileName}</p>
@@ -137,7 +155,7 @@ const DecompileDialog = ({ open, onClose, fileName, format, decompilers, initial
           </label>
         )}
 
-        {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+        {error && <ErrorNotice message={error.message} details={error.details} />}
 
         <div className="flex justify-end gap-2 pt-2">
           <button

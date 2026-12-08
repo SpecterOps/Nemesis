@@ -13,10 +13,12 @@ import { escapeLike } from '../../utils/likePattern.js';
 import { parseFilter } from '../FileViewer/tableModel.js';
 
 /** @typedef {'text' | 'int' | 'bool' | 'timestamp' | 'uuid' | 'bytea'} ColumnType */
+/** A value of one of those columns as Hasura's JSON holds it. @typedef {string | number | boolean | null | undefined} HasuraScalar */
 /**
  * @typedef {{field: string, label: string, type?: ColumnType, urlParam?: string}} QueryColumn
  * Column of a server-paged table; `urlParam` names its filter in the page URL (default: the field).
  */
+/** A row of a Hasura table, keyed by field. @typedef {Record<string, HasuraScalar>} HasuraRow */
 /** @typedef {import('../FileViewer/tableModel').SortRule} SortRule */
 /** @typedef {import('../FileViewer/tableModel').ColumnFilter} ColumnFilter */
 /** @typedef {{sorting: SortRule[], globalFilter: string, columnFilters: ColumnFilter[]}} TableQuery */
@@ -28,11 +30,12 @@ const HEX_RE = /^[0-9a-f]*$/i;
 const INT_RE = /^-?\d+$/;
 const TIMESTAMP_PREFIX_RE = /^(\d{4})(?:-(\d{2})(?:-(\d{2})(?:[ T](\d{2})(?::(\d{2})(?::(\d{2}))?)?)?)?)?$/;
 
+/** @param {number} n */
 const pad2 = (n) => String(n).padStart(2, '0');
 
 /**
  * A timestamp as the tables show it: "YYYY-MM-DD HH:MM:SS" in UTC (sub-seconds dropped).
- * @param {unknown} value ISO string from Hasura
+ * @param {HasuraScalar} value ISO string from Hasura
  * @returns {string | null}
  */
 export const formatTimestamp = (value) => {
@@ -45,7 +48,7 @@ export const formatTimestamp = (value) => {
     + `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}`;
 };
 
-/** Hasura's bytea text ("\\x0a1b...") as lower-case hex. @param {unknown} value */
+/** Hasura's bytea text ("\\x0a1b...") as lower-case hex. @param {HasuraScalar} value */
 export const formatBytea = (value) => {
   if (value === null || value === undefined) return null;
   const s = String(value);
@@ -55,8 +58,8 @@ export const formatBytea = (value) => {
 /**
  * The value a cell holds (what it shows, copies and is filtered on) for a raw Hasura value.
  * @param {QueryColumn} column
- * @param {unknown} raw
- * @returns {unknown}
+ * @param {HasuraScalar} raw
+ * @returns {HasuraScalar}
  */
 export const cellValue = (column, raw) => {
   switch (column.type) {
@@ -105,7 +108,7 @@ export const hexPrefixRange = (prefix) => {
   const low = hex.length % 2 ? `${hex}0` : hex;
   const high = hex.length % 2 ? `${hex}f` : hex;
   // Smallest byte string greater than every extension of `high`: increment its last byte that isn't ff
-  const bytes = high.match(/../g).map(b => parseInt(b, 16));
+  const bytes = (high.match(/../g) ?? []).map(b => parseInt(b, 16));
   while (bytes.length && bytes[bytes.length - 1] === 0xff) bytes.pop();
   if (bytes.length) bytes[bytes.length - 1] += 1;
   const lt = bytes.length ? `\\x${bytes.map(b => b.toString(16).padStart(2, '0')).join('')}` : null;
@@ -150,6 +153,7 @@ export const columnCondition = (column, filter) => {
     }
     case 'bool': {
       const t = text.trim().toLowerCase();
+      /** @param {string[]} words */
       const matches = (words) => (f.exact ? words[0] === t : t !== '' && words.some(w => w.startsWith(t)));
       const isTrue = matches(BOOL_WORDS.true);
       const isFalse = matches(BOOL_WORDS.false);
@@ -182,6 +186,7 @@ export const columnCondition = (column, filter) => {
   }
 };
 
+/** @type {Partial<Record<ColumnType, string>>} */
 const TYPE_HINTS = {
   int: 'a whole number',
   bool: 'Yes or No',
@@ -194,13 +199,13 @@ const TYPE_HINTS = {
  * Why no row can match: the column filters whose text can't match their column's type, e.g.
  * "Times Used needs a whole number". Empty when every filter can match something.
  * @param {QueryColumn[]} columns
- * @param {ColumnFilter[]} columnFilters
+ * @param {ColumnFilter[] | undefined} columnFilters
  * @returns {string[]}
  */
 export const unmatchableFilters = (columns, columnFilters) => (columnFilters ?? [])
   .map(({ id, value }) => ({ column: columns[Number(id)], value }))
   .filter(({ column, value }) => column && columnCondition(column, value) === NO_MATCH)
-  .map(({ column }) => `${column.label} needs ${TYPE_HINTS[column.type] ?? 'a different value'}`);
+  .map(({ column }) => `${column.label} needs ${(column.type && TYPE_HINTS[column.type]) ?? 'a different value'}`);
 
 /**
  * Hasura `where` for a table query: the search (any column matches) AND every column filter.
@@ -211,9 +216,11 @@ export const unmatchableFilters = (columns, columnFilters) => (columnFilters ?? 
  */
 export const buildHasuraWhere = (columns, { globalFilter, columnFilters }, keyField = 'id') => {
   const none = { [keyField]: { _is_null: true } };
+  /** @type {object[]} */
   const conditions = [];
   if (parseFilter(globalFilter)) {
-    const any = columns.map(c => columnCondition(c, globalFilter)).filter(c => c && c !== NO_MATCH);
+    const any = columns.map(c => columnCondition(c, globalFilter))
+      .filter(/** @returns {c is object} */ (c) => c !== null && c !== NO_MATCH);
     if (!any.length) return none;
     conditions.push(any.length === 1 ? any[0] : { _or: any });
   }
@@ -249,6 +256,7 @@ export const buildHasuraOrderBy = (columns, sorting, defaultSort, keyField = 'id
 // ---- URL parameters ----
 
 /** Old links used * as a wildcard; a leading/trailing one means "contains", which is now the default. */
+/** @param {string} value */
 const fromLegacyPattern = (value) => value.replace(/^\*+|\*+$/g, '');
 
 /**
@@ -261,6 +269,7 @@ const fromLegacyPattern = (value) => value.replace(/^\*+|\*+$/g, '');
  * @returns {TableQuery}
  */
 export const queryFromParams = (params, columns, defaultSort) => {
+  /** @type {ColumnFilter[]} */
   const columnFilters = [];
   columns.forEach((c, i) => {
     const v = params.get(c.urlParam ?? c.field);
@@ -268,6 +277,7 @@ export const queryFromParams = (params, columns, defaultSort) => {
   });
   const fields = (params.get('sort_column') ?? '').split(',').filter(Boolean);
   const dirs = (params.get('sort_direction') ?? '').split(',');
+  /** @type {SortRule[]} */
   const sorting = [];
   fields.forEach((field, n) => {
     const i = columns.findIndex(c => c.field === field);
@@ -334,10 +344,11 @@ export const andWhere = (where, extra) => {
  * Distinct raw values grouped by the cell they show as (e.g. NULL and false both show as No; timestamps that
  * differ below a second show the same), dropping empty cells.
  * @param {QueryColumn} column
- * @param {unknown[]} rawValues
+ * @param {HasuraScalar[]} rawValues
  * @returns {string[]} distinct displayed values
  */
 export const displayedValues = (column, rawValues) => {
+  /** @type {Set<string>} */
   const out = new Set();
   for (const raw of rawValues) {
     const v = cellValue(column, raw);

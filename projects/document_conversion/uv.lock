@@ -262,7 +262,7 @@ wheels = [
 
 [[package]]
 name = "common"
-version = "0.1.0"
+version = "2.2.3"
 source = { editable = "../../libs/common" }
 dependencies = [
     { name = "async-lru" },
@@ -290,7 +290,6 @@ dependencies = [
     { name = "pydantic-core" },
     { name = "pydantic-settings" },
     { name = "pyjwt", extra = ["crypto"] },
-    { name = "pytest" },
     { name = "structlog" },
     { name = "urllib3" },
 ]
@@ -322,7 +321,6 @@ requires-dist = [
     { name = "pydantic-core", specifier = ">=2.41.5" },
     { name = "pydantic-settings", specifier = ">=2.16.3,<3" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10" },
-    { name = "pytest", specifier = ">=9.2.0" },
     { name = "structlog", specifier = ">=25.1.0,<26.0.0" },
     { name = "urllib3", specifier = ">=2.8.0" },
 ]
@@ -426,7 +424,7 @@ wheels = [
 
 [[package]]
 name = "document-conversion"
-version = "0.1.0"
+version = "2.2.3"
 source = { editable = "." }
 dependencies = [
     { name = "asyncpg" },
@@ -442,7 +440,6 @@ dependencies = [
     { name = "psycopg", extra = ["pool"] },
     { name = "pydantic" },
     { name = "pymupdf" },
-    { name = "pytest" },
     { name = "requests" },
     { name = "structlog" },
     { name = "typing-extensions" },
@@ -474,7 +471,6 @@ requires-dist = [
     { name = "psycopg", extras = ["pool"], specifier = ">=3.2.9,<4.0.0" },
     { name = "pydantic", specifier = ">=2.10.4,<3.0.0" },
     { name = "pymupdf", specifier = ">=1.26.6,<2.0.0" },
-    { name = "pytest", specifier = ">=9.2.0" },
     { name = "requests", specifier = ">=2.32.3,<3.0.0" },
     { name = "structlog", specifier = ">=25.1.0,<26.0.0" },
     { name = "typing-extensions", specifier = ">=4.12.2,<5.0.0" },

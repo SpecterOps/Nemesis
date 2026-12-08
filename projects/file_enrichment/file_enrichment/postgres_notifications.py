@@ -71,7 +71,7 @@ async def postgres_notify_listener(asyncpg_pool: asyncpg.Pool) -> None:
                 try:
                     await conn.remove_listener("nemesis_yara_reload", notification_handler)
                 except Exception:
-                    pass
+                    logger.debug("Could not remove the YARA reload listener", exc_info=True)
                 break
 
         except asyncio.CancelledError:
@@ -92,7 +92,8 @@ async def postgres_notify_listener(asyncpg_pool: asyncpg.Pool) -> None:
                 try:
                     await conn.execute("UNLISTEN *")
                 except Exception:
-                    pass  # a broken connection is discarded by the pool anyway
+                    # A broken connection is discarded by the pool anyway
+                    logger.debug("UNLISTEN failed on a broken connection", exc_info=True)
                 try:
                     await asyncpg_pool.release(conn)
                     logger.debug("Released PostgreSQL connection back to pool")

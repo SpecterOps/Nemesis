@@ -1,7 +1,28 @@
-import { apiFetch } from '../utils/api.js';
+import { apiFetch, httpError } from '../utils/api.js';
 // Shared helpers for the server-paginated Files / Findings lists: Hasura paging and keyboard
 // paging (PageUp / PageDown) math.
 
+/**
+ * A Hasura `<table>_bool_exp` condition
+ * @typedef {Record<string, unknown>} BoolExp
+ */
+/**
+ * A Hasura order_by: a direction, a column (or relation) to its order, or a list of those. The list is its own
+ * typedef: written inline, tsc rejects the recursion.
+ * @typedef {string | OrderByList | { [column: string]: OrderBy }} OrderBy
+ * @typedef {OrderBy[]} OrderByList
+ */
+/**
+ * The parts of an element the key-target checks read (an EventTarget is cast to it; tests pass plain objects)
+ * @typedef {{ tagName?: string, isContentEditable?: boolean, closest?: (selector: string) => unknown }} TargetLike
+ */
+
+/**
+ * POST a GraphQL query to Hasura and return its `data` (shaped by the query).
+ * @param {string} query
+ * @param {Record<string, unknown>} [variables]
+ * @param {AbortSignal} [signal]
+ */
 export const hasuraRequest = async (query, variables, signal) => {
   const response = await apiFetch('/hasura/v1/graphql', {
     method: 'POST',
@@ -11,12 +32,13 @@ export const hasuraRequest = async (query, variables, signal) => {
     body: JSON.stringify({ query, variables }),
     signal,
   });
-  if (!response.ok) throw new Error(`Network response error: ${response.status}`);
+  if (!response.ok) throw await httpError(response);
   const result = await response.json();
   if (result.errors) throw new Error(result.errors[0].message);
   return result.data;
 };
 
+/** @type {Record<string, string>} */
 const REVERSED = {
   asc: 'desc',
   desc: 'asc',
@@ -26,7 +48,11 @@ const REVERSED = {
   desc_nulls_first: 'asc_nulls_last',
 };
 
-// Exact reverse of a Hasura order_by (including nulls placement)
+/**
+ * Exact reverse of a Hasura order_by (including nulls placement)
+ * @param {OrderBy} orderBy
+ * @returns {OrderBy}
+ */
 export const reverseOrderBy = (orderBy) => {
   if (Array.isArray(orderBy)) return orderBy.map(reverseOrderBy);
   if (typeof orderBy === 'string') return REVERSED[orderBy] || orderBy;
@@ -41,14 +67,14 @@ export const reverseOrderBy = (orderBy) => {
  * @param {object} args
  * @param {string} args.table
  * @param {string} args.fields
- * @param {object} args.where
- * @param {any} args.orderBy
+ * @param {BoolExp} args.where
+ * @param {OrderBy} args.orderBy
  * @param {number} args.offset
  * @param {number} args.limit
  * @param {number} [args.knownTotal]
  * @param {boolean} [args.withCount]
  * @param {string} [args.varDefs]
- * @param {object} [args.vars]
+ * @param {Record<string, unknown>} [args.vars]
  * @param {AbortSignal} [args.signal]
  * @returns {Promise<{rows: any[], total: number | undefined}>}
  */
@@ -78,24 +104,32 @@ export const fetchPage = async ({
   return { rows, total: withCount ? data.total.aggregate.count : undefined };
 };
 
-// Keyboard shortcuts shouldn't fire while typing
-export const isEditableTarget = (target) =>
-  !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT'
+/**
+ * Keyboard shortcuts shouldn't fire while typing
+ * @param {TargetLike | EventTarget | null | undefined} eventTarget
+ */
+export const isEditableTarget = (eventTarget) => {
+  const target = /** @type {TargetLike | null | undefined} */ (eventTarget);
+  return !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT'
     || !!target.isContentEditable
     // Monaco types through a focused <div> (EditContext), not a textarea, in current browsers
     || !!(typeof target.closest === 'function' && target.closest('.monaco-editor')));
+};
 
 // Focused controls (buttons, links, tabs, menu items) own Space/Enter/arrows/Tab; page shortcuts must not also fire
 const CONTROL_SELECTOR = 'button,a[href],summary,[role="button"],[role="tab"],[role="menuitem"],[role="option"],'
   + '[role="checkbox"],[role="switch"],[role="radio"],[role="combobox"],[role="slider"]';
-export const isControlTarget = (target) =>
-  !!(target && typeof target.closest === 'function' && target.closest(CONTROL_SELECTOR));
+/** @param {TargetLike | EventTarget | null | undefined} eventTarget */
+export const isControlTarget = (eventTarget) => {
+  const target = /** @type {TargetLike | null | undefined} */ (eventTarget);
+  return !!(target && typeof target.closest === 'function' && target.closest(CONTROL_SELECTOR));
+};
 
 /**
  * A control (button, link, tab…) that got focus from the keyboard: it owns Space/Enter/arrow keys. A control
  * that was clicked keeps focus too, but page shortcuts should still work then. `keyboardFocused` is the element
  * that last received keyboard focus (utils/inputModality.js), passed in so this stays a pure function.
- * @param {any} el
+ * @param {TargetLike | EventTarget | null | undefined} el
  * @param {EventTarget | null | undefined} keyboardFocused
  */
 export const isKeyboardFocusedControl = (el, keyboardFocused) =>
@@ -103,6 +137,11 @@ export const isKeyboardFocusedControl = (el, keyboardFocused) =>
 
 // Triage-mode row highlight: checked rows get the filled background, the active (keyboard
 // cursor) row an inset ring (no layout change) plus a light background only when not checked
+/**
+ * @param {boolean} isTriageMode
+ * @param {boolean} isChecked
+ * @param {boolean} isActive
+ */
 export const triageRowClasses = (isTriageMode, isChecked, isActive) => {
   if (!isTriageMode) return '';
   const bg = isChecked ? '!bg-blue-100 dark:!bg-blue-900/30' : isActive ? '!bg-blue-50 dark:!bg-blue-900/20' : '';
@@ -110,13 +149,22 @@ export const triageRowClasses = (isTriageMode, isChecked, isActive) => {
   return `${bg} ${ring}`;
 };
 
-// Rows a PageUp/PageDown moves the selection: floor(0.75 x fully visible rows), at least 1
+/**
+ * Rows a PageUp/PageDown moves the selection: floor(0.75 x fully visible rows), at least 1
+ * @param {Pick<HTMLElement, 'clientHeight'> | null} container
+ * @param {number} rowHeight
+ */
 export const pageJumpRows = (container, rowHeight) => {
   const visible = container ? Math.floor(container.clientHeight / rowHeight) : 10;
   return Math.max(1, Math.floor(0.75 * visible));
 };
 
-// Scroll a fixed-row-height list container just enough to show row `index` completely
+/**
+ * Scroll a fixed-row-height list container just enough to show row `index` completely
+ * @param {Pick<HTMLElement, 'scrollTop' | 'clientHeight'> | null} container
+ * @param {number} index
+ * @param {number} rowHeight
+ */
 export const scrollRowIntoView = (container, index, rowHeight) => {
   if (!container || index < 0) return;
   const rowTop = index * rowHeight;
@@ -130,6 +178,9 @@ export const scrollRowIntoView = (container, index, rowHeight) => {
 /**
  * Non-triage PageUp/PageDown: scroll the list by 3/4 of its visible height. Returns 'next' /
  * 'prev' when the list is already at its bottom / top, so the caller can move to the adjacent page.
+ * @param {Pick<HTMLElement, 'scrollTop' | 'clientHeight' | 'scrollHeight'> | null} container
+ * @param {number} direction 1 down, -1 up
+ * @returns {'next' | 'prev' | 'scrolled'}
  */
 export const scrollListByPage = (container, direction) => {
   if (!container) return direction > 0 ? 'next' : 'prev';
@@ -144,6 +195,7 @@ export const scrollListByPage = (container, direction) => {
 /**
  * Triage-mode PageUp/PageDown: move an absolute selection by `step` rows, clamped to
  * [0, total - 1], and split it into page (1-based) and row-in-page.
+ * @param {{ page: number, index: number, step: number, total: number, pageSize: number }} args
  */
 export const jumpSelection = ({ page, index, step, total, pageSize }) => {
   const current = (page - 1) * pageSize + Math.max(0, index);
@@ -158,13 +210,14 @@ export const jumpSelection = ({ page, index, step, total, pageSize }) => {
  * @param {object} args
  * @param {string} args.table
  * @param {string} args.idField
- * @param {object} args.where
+ * @param {BoolExp} args.where
  * @param {number} [args.chunkSize]
  * @param {(ids: any[]) => Promise<unknown>} args.onChunk
  * @param {AbortSignal} [args.signal]
  * @returns {Promise<number>}
  */
 export const forEachIdChunk = async ({ table, idField, where, chunkSize = 2000, onChunk, signal }) => {
+  /** @type {unknown} */
   let last = null;
   let done = 0;
   for (;;) {
@@ -176,7 +229,7 @@ export const forEachIdChunk = async ({ table, idField, where, chunkSize = 2000, 
       { where: chunkWhere, limit: chunkSize },
       signal,
     );
-    const ids = data[table].map((r) => r[idField]);
+    const ids = data[table].map((/** @type {Record<string, unknown>} */ r) => r[idField]);
     if (ids.length === 0) return done;
     await onChunk(ids);
     done += ids.length;

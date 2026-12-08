@@ -1,7 +1,9 @@
 import '@/utils/monacoSetup';
 import { useTheme } from '@/components/ThemeProvider';
 import Editor from "@monaco-editor/react";
-import { AlertCircle, Database, Download, ExternalLink, FileWarning, Info, ListTree, Play, RefreshCw, Table } from 'lucide-react';
+import ErrorNotice from '@/components/shared/ErrorNotice';
+import { reportFailure } from '@/utils/failure';
+import { Database, Download, ExternalLink, FileWarning, Info, ListTree, Play, RefreshCw, Table } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import initSQLJS from 'sql.js';
 import sqlWasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
@@ -13,40 +15,52 @@ import { sqlOrderBy, sqlSummaryQueries, sqlWhere, summaryFromSql } from './table
 /** @typedef {import('./DataTable').TableQuery} TableQuery */
 const EMPTY_QUERY = /** @type {TableQuery} */ ({ sorting: [], globalFilter: '', columnFilters: [] });
 
+/**
+ * sql.js types (from @types/sql.js), named for this viewer.
+ * @typedef {import('sql.js').SqlValue} SqlValue
+ * @typedef {import('sql.js').Database} SqlDatabase
+ * @typedef {import('sql.js').SqlJsStatic} SqlJsStatic
+ * @typedef {import('monaco-editor').editor.IStandaloneCodeEditor} MonacoEditor
+ * @typedef {{columns: string[], values: SqlValue[][], truncated: boolean}} QueryResult
+ */
+
 // Maximum number of rows to display at once
 const MAX_ROWS = 1000;
 
 // Helper function to escape SQL identifiers
+/** @param {string} identifier */
 const escapeSQLIdentifier = (identifier) => {
     // SQLite identifiers should be wrapped in double quotes if they contain special characters
     return `"${identifier.replace(/"/g, '""')}"`;
 };
 
+/** @param {{fileBuffer: ArrayBuffer | null, fileName?: string}} props */
 const SQLiteViewer = ({ fileBuffer, fileName }) => {
-    const [db, setDb] = useState(null);
-    const [tables, setTables] = useState([]);
-    const [views, setViews] = useState([]);
-    const [selectedTable, setSelectedTable] = useState(null);
+    const [db, setDb] = useState(/** @type {SqlDatabase | null} */ (null));
+    const [tables, setTables] = useState(/** @type {string[]} */ ([]));
+    const [views, setViews] = useState(/** @type {string[]} */ ([]));
+    const [selectedTable, setSelectedTable] = useState(/** @type {string | null} */ (null));
     const [sqlQuery, setSqlQuery] = useState('');
-    const [queryResult, setQueryResult] = useState(null);
+    const [queryResult, setQueryResult] = useState(/** @type {QueryResult | null} */ (null));
     const [loading, setLoading] = useState(true);
     const [queryLoading, setQueryLoading] = useState(false);
-    const [error, setError] = useState(null);
+    const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
     const [activeTab, setActiveTab] = useState('tables');
     // The table view's sort/search/filters, run as SQL over the whole table
     const [tableQuery, setTableQuery] = useState(EMPTY_QUERY);
     // Schema view: one table's schema (picked from the list) or, when null, the whole database's
     const [schemaFocus, setSchemaFocus] = useState(/** @type {string | null} */ (null));
     const [sqlJsInitialized, setSqlJsInitialized] = useState(false);
-    const sqlJsRef = useRef(null);
+    const sqlJsRef = useRef(/** @type {SqlJsStatic | null} */ (null));
 
-    const editorRef = useRef(null);
+    const editorRef = useRef(/** @type {MonacoEditor | null} */ (null));
+    /** @param {MonacoEditor} editor */
     const setEditorRef = (editor) => {
         editorRef.current = editor;
     };
 
     // Switching tables starts the table view's query over and points the SQL editor at the table
-    const selectTable = useCallback((name) => {
+    const selectTable = useCallback((/** @type {string} */ name) => {
         setSelectedTable(name);
         setTableQuery(EMPTY_QUERY);
         setSqlQuery(`SELECT * FROM ${escapeSQLIdentifier(name)} LIMIT 100;`);
@@ -64,12 +78,13 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                 sqlJsRef.current = SQL;
                 setSqlJsInitialized(true);
             } catch (err) {
-                console.error('Failed to initialize SQL.js:', err);
-                setError(`Failed to initialize SQL.js: ${err.message}`);
+                setError(reportFailure(err, "Couldn't start the SQLite viewer"));
+                // Otherwise the spinner would stay up and the error never show
+                setLoading(false);
             }
         };
 
-        loadSqlJs();
+        void loadSqlJs();
     }, []);
 
     // Extract file header to help diagnose file issues
@@ -84,8 +99,11 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
 
     // Then try to open the database with enhanced error handling
     useEffect(() => {
-        if (!sqlJsInitialized || !fileBuffer) return;
+        const SQL = sqlJsRef.current;
+        // sqlJsInitialized is set only after sqlJsRef is filled
+        if (!sqlJsInitialized || !SQL || !fileBuffer) return;
 
+        let context = "Couldn't open the database";
         try {
             // Before passing to SQL.js, validate that the file looks like a SQLite file
             // SQLite files start with "SQLite format 3\0" (magic number)
@@ -96,41 +114,35 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                 header[3] === 0x69;   // 'i'
 
             if (!isSQLiteHeader) {
-                throw new Error(`File doesn't appear to be a valid SQLite database. File header: ${fileHeaderHex}`);
+                context = "Couldn't open the database: this file doesn't look like a SQLite database";
+                throw new Error(`File header: ${fileHeaderHex}`);
             }
 
-            // New approach - wrap this in a try/catch and convert any errors
-            try {
-                const sqlDb = new sqlJsRef.current.Database(new Uint8Array(fileBuffer));
-                setDb(sqlDb);
+            const sqlDb = new SQL.Database(new Uint8Array(fileBuffer));
+            setDb(sqlDb);
 
-                // Get table list
-                const tableResult = sqlDb.exec("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
-                if (tableResult && tableResult.length > 0) {
-                    const tableNames = tableResult[0].values.flat();
-                    setTables(tableNames);
+            // Get table list
+            const tableResult = sqlDb.exec("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
+            if (tableResult && tableResult.length > 0) {
+                const tableNames = tableResult[0].values.flat().map(String);
+                setTables(tableNames);
 
-                    // Select first table by default
-                    if (tableNames.length > 0) {
-                        selectTable(tableNames[0]);
-                    }
+                // Select first table by default
+                if (tableNames.length > 0) {
+                    selectTable(tableNames[0]);
                 }
-
-                // Get view list
-                const viewResult = sqlDb.exec("SELECT name FROM sqlite_master WHERE type='view' ORDER BY name");
-                if (viewResult && viewResult.length > 0) {
-                    const viewNames = viewResult[0].values.flat();
-                    setViews(viewNames);
-                }
-
-                setLoading(false);
-            } catch (dbError) {
-                console.error('Error creating database:', dbError);
-                throw new Error(`Failed to read SQLite database: ${dbError.message}`);
             }
+
+            // Get view list
+            const viewResult = sqlDb.exec("SELECT name FROM sqlite_master WHERE type='view' ORDER BY name");
+            if (viewResult && viewResult.length > 0) {
+                const viewNames = viewResult[0].values.flat().map(String);
+                setViews(viewNames);
+            }
+
+            setLoading(false);
         } catch (err) {
-            console.error('Error initializing SQLite database:', err);
-            setError(`${err.message}`);
+            setError(reportFailure(err, context));
             setLoading(false);
         }
     }, [sqlJsInitialized, fileBuffer, fileHeaderHex, selectTable]);
@@ -202,8 +214,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                 error: null,
             };
         } catch (err) {
-            console.error('Error loading table:', err);
-            return { columns: [], rowCount: 0, error: `Failed to load table: ${err.message}` };
+            return { columns: [], rowCount: 0, error: reportFailure(err, "Couldn't load the table") };
         }
     }, [db, selectedTable]);
     const tableColumns = useMemo(() => tableInfo?.columns ?? [], [tableInfo]);
@@ -219,15 +230,17 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
             const dataResult = db.exec(`SELECT * FROM ${table} ${where.sql} ${orderBy} LIMIT ${MAX_ROWS}`, where.params);
             return { values: dataResult[0]?.values ?? [], matching: Number(countResult[0]?.values[0][0] ?? 0), error: null };
         } catch (err) {
-            console.error('Error loading table data:', err);
-            return { values: [], matching: 0, error: `Failed to load table data: ${err.message}` };
+            return { values: [], matching: 0, error: reportFailure(err, "Couldn't load the table's rows") };
         }
     }, [db, selectedTable, tableColumns, tableQuery]);
     const matchingCount = tableRows?.matching ?? 0;
+    const tableError = tableInfo?.error || tableRows?.error;
 
 
     // Column summary over every row of the table that matches the search and filters
-    const summarizeTableColumn = useCallback(async (colIndex, query) => {
+    const summarizeTableColumn = useCallback(async (/** @type {number} */ colIndex, /** @type {TableQuery} */ query) => {
+        // Only asked by the table view, which renders once a table of an open database is selected
+        if (!db || !selectedTable) throw new Error('No table is open');
         const where = sqlWhere(tableColumns, query.globalFilter, query.columnFilters);
         const q = sqlSummaryQueries(selectedTable, tableColumns[colIndex], where);
         const stats = db.exec(q.stats.sql, q.stats.params)[0]?.values[0] ?? [0, 0, 0, 0, null, null, null];
@@ -243,6 +256,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
 
     // Execute custom SQL query
     // Runs `text` (the editor's current content, from the Ctrl/Cmd+Enter command) or the query in state
+    /** @param {unknown} [text] */
     const executeQuery = (text) => {
         const query = typeof text === 'string' ? text : sqlQuery;
         if (!db || !query.trim()) return;
@@ -253,9 +267,11 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
         try {
             // Step through statements ourselves instead of db.exec() so an unbounded
             // SELECT on a huge table only materializes the first MAX_ROWS rows.
+            /** @type {QueryResult | null} */
             let firstResult = null;
             for (const stmt of db.iterateStatements(query)) {
                 const columns = stmt.getColumnNames();
+                /** @type {SqlValue[][]} */
                 const values = [];
                 let truncated = false;
                 while (stmt.step()) {
@@ -272,8 +288,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
             // Statements like INSERT, UPDATE, DELETE produce no result set
             setQueryResult(firstResult || { columns: [], values: [], truncated: false });
         } catch (err) {
-            console.error('Error executing SQL query:', err);
-            setError(`SQL error: ${err.message}`);
+            setError(reportFailure(err, 'The query failed'));
             setQueryResult(null);
         } finally {
             setQueryLoading(false);
@@ -298,10 +313,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
     if (error && !db) {
         return (
             <div className="flex flex-col space-y-4">
-                <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center">
-                    <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 mr-2" />
-                    <p className="text-red-600 dark:text-red-400">{error}</p>
-                </div>
+                <ErrorNotice variant="banner" message={error.message} details={error.details} />
 
                 {/* Show file analysis to help with debugging */}
                 {renderFileAnalysis()}
@@ -310,7 +322,9 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                 <div className="flex space-x-4 mt-4">
                     <button
                         onClick={() => {
-                            downloadBlob(new Blob([fileBuffer], { type: 'application/octet-stream' }), fileName);
+                            // Both are set whenever FileViewer renders this viewer (after the file loaded)
+                            if (!fileBuffer) return;
+                            downloadBlob(new Blob([fileBuffer], { type: 'application/octet-stream' }), fileName ?? '');
                         }}
                         className="inline-flex items-center px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700"
                     >
@@ -326,7 +340,9 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
     // Rest of your component (UI rendering for tabs, tables, etc.)
     // One table/view in the left list: the name opens its data (its schema while in the Schema view); the icon
     // opens its schema
+    /** @param {string} name */
     const openSchema = (name) => { setSchemaFocus(name); setActiveTab('schema'); };
+    /** @param {string} name */
     const renderSidebarItem = (name) => {
         const current = activeTab === 'schema' ? schemaFocus === name : selectedTable === name;
         return (
@@ -447,11 +463,8 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                             {selectedTable ? (
                                 <>
                                     {/* Collapsible Table Structure */}
-                                    {(tableInfo?.error || tableRows?.error) && (
-                                        <div className="m-4 p-3 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center">
-                                            <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 mr-2 flex-shrink-0" />
-                                            <p className="text-red-600 dark:text-red-400 text-sm">{tableInfo?.error || tableRows?.error}</p>
-                                        </div>
+                                    {tableError && (
+                                        <ErrorNotice variant="banner" className="m-4" message={tableError.message} details={tableError.details} />
                                     )}
 
                                     {/* Table data */}
@@ -511,10 +524,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                             </div>
 
                             {error && (
-                                <div className="m-4 p-3 bg-red-50 dark:bg-red-900/20 rounded-lg flex items-center">
-                                    <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 mr-2 flex-shrink-0" />
-                                    <p className="text-red-600 dark:text-red-400 text-sm">{error}</p>
-                                </div>
+                                <ErrorNotice variant="banner" className="m-4" message={error.message} details={error.details} />
                             )}
 
                             {/* Query results */}
@@ -555,7 +565,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
  * Editable Monaco editor for the SQL query. Ctrl/Cmd+Enter calls `onRun` with the editor's text: it's registered
  * as an editor command because Monaco handles that key itself (insert line below) before any page listener.
  * @param {{content: string, language: string, readOnly?: boolean, onChange?: (v: string) => void,
- *   editorRef?: (editor: any) => void, onRun?: (text: string) => void}} props
+ *   editorRef?: (editor: MonacoEditor) => void, onRun?: (text: string) => void}} props
  */
 const EditableMonacoViewer = ({ content, language, readOnly = true, onChange, editorRef, onRun }) => {
     const { isDark } = useTheme();
@@ -573,10 +583,11 @@ const EditableMonacoViewer = ({ content, language, readOnly = true, onChange, ed
         setValue(content);
     }
 
+    /** @param {string | undefined} newValue undefined only without a model, which this editor always has */
     const handleEditorChange = (newValue) => {
-        setValue(newValue);
+        setValue(newValue ?? '');
         if (onChange) {
-            onChange(newValue);
+            onChange(newValue ?? '');
         }
     };
 

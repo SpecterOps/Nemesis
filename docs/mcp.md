@@ -355,7 +355,7 @@ Requests refused with `401`, and calls to a tool the caller may not see that the
 
 ## Settings
 
-Set these like any other Nemesis setting (see [configuration.md](./configuration.md)). A key exists for each deployment style: the `.env` name, the `nemesis.toml` key under `[access]`, and the Helm value.
+Set these like any other Nemesis setting: in `nemesis.toml` with the [`nemesis` CLI](cli.md), in `.env` with the deprecated `tools/nemesis-ctl.sh`, or in the Helm chart's values (see [Kubernetes Deployment](kubernetes.md)). `env.example` and `nemesis.toml.example` list each one with its default. A key exists for each deployment style: the `.env` name, the `nemesis.toml` key under `[access]`, and the Helm value.
 
 | Setting | `nemesis.toml` | Helm | Default | Meaning |
 |---|---|---|---|---|

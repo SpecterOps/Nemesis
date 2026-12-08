@@ -112,7 +112,7 @@ class TestSubmit:
         target = tmp_path / "file.txt"
         target.write_text("data")
         with (
-            patch("nemesis_cli.submit.validate_auth", return_value=True),
+            patch("nemesis_cli.submit.check_access", return_value=True),
             patch("nemesis_cli.submit.create_http_client") as mock_client,
             patch("nemesis_cli.submit.upload_file", return_value=(True, None, 4)),
         ):
@@ -124,7 +124,7 @@ class TestSubmit:
         target = tmp_path / "file.txt"
         target.write_text("data")
         with (
-            patch("nemesis_cli.submit.validate_auth", return_value=False),
+            patch("nemesis_cli.submit.check_access", return_value=False),
             patch("nemesis_cli.submit.create_http_client") as mock_client,
             patch("nemesis_cli.submit.logger") as mock_logger,
         ):
@@ -178,10 +178,11 @@ class TestMonitor:
         handler.submit_path(Path("/tmp/new.txt"))
         assert mock_submit.call_args.kwargs["ca_file"] == str(ca_file)
 
+    @patch("nemesis_cli.monitor.preflight_access", return_value=True)
     @patch("nemesis_cli.monitor.Observer")
     @patch("nemesis_cli.monitor.time.sleep", side_effect=KeyboardInterrupt)
     @patch("nemesis_cli.monitor.submit_files", return_value=True)
-    def test_monitor_main_passes_ca_file(self, mock_submit, _sleep, mock_observer, tmp_path, ca_file):
+    def test_monitor_main_passes_ca_file(self, mock_submit, _sleep, mock_observer, _preflight, tmp_path, ca_file):
         monitor_main(str(tmp_path), False, "h:1", "nem_token", "proj", "agent", False, 1, False, ca_file=str(ca_file))
         assert mock_submit.call_args.kwargs["ca_file"] == str(ca_file)
         assert mock_observer.return_value.schedule.call_args.args[0].ca_file == str(ca_file)

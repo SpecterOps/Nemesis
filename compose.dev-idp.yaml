@@ -15,6 +15,8 @@ services:
       - OIDC_CLIENT_ID=nemesis
       - OIDC_DISPLAY_NAME=Keycloak (dev)
       - OIDC_PROXY_URL=
+      # The provider is served over plain HTTP
+      - NEMESIS_ALLOW_HTTP_AUTH=true
       # The realm adds the audience nemesis-api to its access tokens: accept them as API credentials
       - OIDC_ACCEPT_ACCESS_TOKENS=true
       # The realm's groups; the first entry with a group the user is in gives the role

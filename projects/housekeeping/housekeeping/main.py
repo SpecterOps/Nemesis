@@ -250,7 +250,7 @@ async def delete_expired_file_listings(expiration_date: datetime | None = None) 
                     DELETE FROM file_listings
                     WHERE NOT ({_SOURCE_HAS_LIVE_FILES.format(table="file_listings")})
                     RETURNING listing_id
-                    """,
+                    """,  # noqa: S608  # constant table names; values are parameters
                     comparison_date,
                 )
             else:
@@ -304,7 +304,7 @@ async def delete_expired_file_linkings(expiration_date: datetime | None = None) 
                     DELETE FROM file_linkings
                     WHERE NOT ({_SOURCE_HAS_LIVE_FILES.format(table="file_linkings")})
                     RETURNING linking_id
-                    """,
+                    """,  # noqa: S608  # constant table names; values are parameters
                     comparison_date,
                 )
             else:
@@ -378,7 +378,7 @@ async def delete_expired_dpapi_data(expiration_date: datetime | None = None) -> 
                                   OR EXISTS (SELECT 1 FROM files_enriched fe WHERE fe.project = d.project)
                                   OR d.updated_at < $2
                               )
-                            """,
+                            """,  # noqa: S608  # constant table names; values are parameters
                             comparison_date,
                             comparison_date - timedelta(days=DEFAULT_EXPIRATION_DAYS),
                         )
@@ -455,7 +455,7 @@ async def delete_expired_containers(expiration_date: datetime | None = None) -> 
 def _log_cleanup_result(result, success_msg: str, error_msg: str, round_num: int):
     """Helper function to log cleanup operation results."""
     if isinstance(result, Exception):
-        logger.exception(str(result), message=error_msg)
+        logger.error(str(result), message=error_msg, exc_info=result)
     elif result:
         logger.info(success_msg, round=round_num)
     else:

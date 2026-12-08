@@ -15,7 +15,6 @@ from uuid import UUID
 
 import certifi
 from common.settings import StorageSettings, load_settings
-from dapr.clients import DaprClient
 from fastapi import UploadFile
 from minio import Minio
 from minio.deleteobjects import DeleteObject
@@ -97,22 +96,16 @@ class StorageS3:
         *,
         minio_client: Minio | None = None,
     ) -> None:
-        """Reads the S3 credentials from the Dapr secret store (blocking; construct at startup), unless a ready
-        `minio_client` is given."""
+        """Uses the service's own S3 keys (S3_ACCESS_KEY, S3_SECRET_KEY), unless a ready `minio_client` is given."""
         settings = load_settings(StorageSettings)
 
         if minio_client is None:
-            with DaprClient() as client:
-                secret = client.get_secret(store_name="nemesis-secret-store", key="S3_ACCESS_KEY")
-                access_key = secret.secret["S3_ACCESS_KEY"]
-
-                secret = client.get_secret(store_name="nemesis-secret-store", key="S3_SECRET_KEY")
-                secret_key = secret.secret["S3_SECRET_KEY"]
-
+            if not settings.s3_access_key or not settings.s3_secret_key:
+                raise RuntimeError("S3_ACCESS_KEY and S3_SECRET_KEY must be set (this service's object store keys)")
             minio_client = Minio(
                 settings.s3_host,
-                access_key=access_key,
-                secret_key=secret_key,
+                access_key=settings.s3_access_key,
+                secret_key=settings.s3_secret_key,
                 secure=settings.s3_secure,
                 region=settings.s3_region,
                 http_client=s3_http_client(settings),

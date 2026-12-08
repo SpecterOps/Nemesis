@@ -181,7 +181,8 @@ services:
       - C=${C:-default}
       - URL=postgresql://${USER_URLENC:-${PG_USER:?}}@${HOST:?host}:5432
       - BOTH=${B:?}
-      - LOGIN=${NEMESIS_LOGIN_HTPASSWD:?}
+      - ADMIN=${NEMESIS_USER:?}
+      - ADMIN_PASSWORD=${NEMESIS_PASSWORD:?}
       - S3=${S3_KEY?}
 """
 
@@ -190,7 +191,8 @@ def test_required_compose_settings(tmp_path):
     compose = tmp_path / "compose.yaml"
     compose.write_text(COMPOSE_SAMPLE)
     assert envfile.required_compose_settings(compose) == {
-        "A": True, "B": True, "PG_USER": True, "HOST": True, "NEMESIS_LOGIN_HTPASSWD": True, "S3_KEY": False,
+        "A": True, "B": True, "PG_USER": True, "HOST": True, "NEMESIS_USER": True, "NEMESIS_PASSWORD": True,
+        "S3_KEY": False,
     }  # fmt: skip
     assert envfile.required_compose_settings(tmp_path / "none.yaml") == {}
 
@@ -243,6 +245,33 @@ def test_missing_settings(tmp_path, content, environ, missing):
         assert sorted(reported) == missing
 
 
+def test_settings_start_derives_are_not_required_in_env_file(tmp_path):
+    """compose requires the S3 keys, S3 proxy and Dapr trust anchors (a plain `docker compose up` must fail without
+    them), but start derives them after its check: neither check asks .env for them, both still ask for the rest."""
+    compose = tmp_path / "compose.yaml"
+    compose.write_text(
+        "    environment:\n"
+        "      - S3_ACCESS_KEY=${S3_ACCESS_KEY_WEB_API:?start Nemesis}\n"
+        "      - S3_SECRET_KEY=${S3_SECRET_KEY_WEB_API:?start Nemesis}\n"
+        "      - S3_PROXY_URL=${S3_PROXY_URL?start Nemesis}\n"
+        "      - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis}\n"
+        "      - S3_ACCESS_KEY_BASE=${S3_ACCESS_KEY:?S3_ACCESS_KEY must be set}\n"
+    )
+    env = tmp_path / ".env"
+    env.write_text("")
+    assert envfile.is_derived_setting("S3_SECRET_KEY_FILE_ENRICHMENT")
+    assert not envfile.is_derived_setting("S3_SECRET_KEY")
+    assert envfile.missing_settings(env, compose, {}) == ["S3_ACCESS_KEY"]
+    if shutil.which("bash") and ENV_SECRETS_SH.is_file():
+        result = subprocess.run(
+            ["bash", "-c", f'set -euo pipefail; source "{ENV_SECRETS_SH}"; check_required_settings "$1" "$2"', "bash",
+             str(env), str(compose)],
+            capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"}, check=False,
+        )  # fmt: skip
+        assert result.returncode == 1
+        assert [line.strip() for line in result.stderr.splitlines()[1:]] == ["S3_ACCESS_KEY"]
+
+
 def test_the_repo_env_example_has_every_required_setting():
     compose, example = REPO / "compose.yaml", REPO / "env.example"
     if not compose.is_file():
@@ -273,49 +302,6 @@ def test_warn_if_env_file_shared(tmp_path, capsys):
     env.chmod(0o600)
     envfile.warn_if_env_file_shared(env)
     assert capsys.readouterr().err == ""
-
-
-# --- the Nemesis login for Traefik ---
-
-
-@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl not installed")
-@pytest.mark.parametrize(
-    ("password", "salt"),
-    [("pw", "saltsalt"), ("correct horse", "9efa0ad6"), ("", "abc"), ("x" * 40, "12345678"), ("pässwörd", "zzzzzzzz")],
-)
-def test_apr1_matches_openssl(password, salt):
-    expected = subprocess.run(
-        ["openssl", "passwd", "-apr1", "-salt", salt, "-stdin"],
-        input=password + "\n",
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-    assert envfile.apr1(password, salt) == expected
-
-
-def test_login_is_stable(tmp_path):
-    env = tmp_path / ".env"
-    env.write_text('NEMESIS_USER="n"\nNEMESIS_PASSWORD="s3cret"\n')
-    login = envfile.nemesis_login_htpasswd(env, {})
-    assert login.startswith("n:$apr1$") and login == envfile.nemesis_login_htpasswd(env, {})
-    other = envfile.nemesis_login_htpasswd(env, {"NEMESIS_PASSWORD": "different", "NEMESIS_USER": "bob"})
-    assert other.startswith("bob:$apr1$") and other.split("$")[2] != login.split("$")[2]  # salt follows the password
-
-
-@pytest.mark.parametrize(
-    ("content", "message"),
-    [
-        ("", "NEMESIS_USER and NEMESIS_PASSWORD must be set"),
-        ('NEMESIS_PASSWORD="p"\n', "NEMESIS_USER and NEMESIS_PASSWORD must be set"),  # no default user
-        ('NEMESIS_USER="a:b"\nNEMESIS_PASSWORD="p"\n', "can't contain"),
-    ],
-)
-def test_login_errors(tmp_path, content, message):
-    env = tmp_path / ".env"
-    env.write_text(content)
-    with pytest.raises(envfile.EnvFileError, match=message):
-        envfile.nemesis_login_htpasswd(env, {})
 
 
 def test_renamed_names_warn_from_env_file_or_environment(tmp_path, capsys):
@@ -385,7 +371,32 @@ def _external(endpoint: str, extra: str = "") -> str:
 def test_storage_environment(tmp_path, content, environ, backend, env):
     env_file = tmp_path / ".env"
     env_file.write_text(content)
-    assert envfile.storage_environment(env_file, environ) == (backend, env)
+    got_backend, got = envfile.storage_environment(env_file, environ)
+    keys = {name: got.pop(name) for name in list(got) if name.startswith(("S3_ACCESS_KEY_", "S3_SECRET_KEY_"))}
+    assert (got_backend, got) == (backend, env)
+    assert keys == envfile.s3_service_keys(backend, "", "")
+
+
+def test_each_service_gets_its_own_s3_keys_from_the_bundled_store(tmp_path):
+    """The bundled store: access key "<S3_ACCESS_KEY>-<service>", secret key sha256("<service>:<S3_SECRET_KEY>"), the
+    entrypoint's derivation (checked against it in test_compose_security)."""
+    env_file = tmp_path / ".env"
+    env_file.write_text(BUNDLED + 'S3_ACCESS_KEY="nemesis"\nS3_SECRET_KEY="master123"\n')
+    _, env = envfile.storage_environment(env_file, {})
+    assert env["S3_ACCESS_KEY_WEB_API"] == "nemesis-web-api"
+    assert env["S3_SECRET_KEY_WEB_API"] == "22412a296eca19961fd90ffd6d97564395290420d4fcbe48c8fe558fee36ac8e"
+    assert env["S3_ACCESS_KEY_HOUSEKEEPING"] == "nemesis-housekeeping"
+    secrets = [env[f"S3_SECRET_KEY_{s.upper().replace('-', '_')}"] for s in envfile.S3_SERVICES]
+    assert len(set(secrets)) == len(envfile.S3_SERVICES) and "master123" not in secrets
+
+
+def test_an_external_store_gives_every_service_its_keys(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text(_external("https://s3.example") + 'S3_ACCESS_KEY="AKIA"\nS3_SECRET_KEY="shh"\n')
+    _, env = envfile.storage_environment(env_file, {"S3_SECRET_KEY": "from-env"})
+    for service in envfile.S3_SERVICES:
+        suffix = service.upper().replace("-", "_")
+        assert (env[f"S3_ACCESS_KEY_{suffix}"], env[f"S3_SECRET_KEY_{suffix}"]) == ("AKIA", "from-env")
 
 
 @pytest.mark.parametrize(
@@ -420,10 +431,11 @@ def test_storage_environment_errors(tmp_path, content, message):
 )
 def test_bash_prepares_storage_the_same_way(tmp_path, content):
     env_file = tmp_path / ".env"
-    env_file.write_text(content)
+    env_file.write_text(content + 'S3_ACCESS_KEY="nemesis"\nS3_SECRET_KEY="k3y"\n')
     script = (
         'export_storage_environment "$1" && printf "%s|%s|%s|%s|%s" "$STORAGE_SEAWEEDFS" "${S3_PROXY_URL-unset}" '
         '"${EGRESS_PROXY_STORAGE_ALLOW-unset}" "${EGRESS_PROXY_STORAGE_PORTS-unset}" ok'
+        ' && env | grep -E "^S3_(ACCESS|SECRET)_KEY_" | sort > "$1.keys"'
     )
     result = subprocess.run(
         ["bash", "-c", f'set -euo pipefail; source "{ENV_SECRETS_SH}"; {script}', "bash", str(env_file)],
@@ -450,6 +462,8 @@ def test_bash_prepares_storage_the_same_way(tmp_path, content):
         "ok",
     ]
     assert result.stdout.split("|") == expected
+    keys = {k: v for k, v in env.items() if k.startswith(("S3_ACCESS_KEY_", "S3_SECRET_KEY_"))}
+    assert (tmp_path / ".env.keys").read_text() == "".join(f"{k}={keys[k]}\n" for k in sorted(keys))
 
 
 def test_port_placeholders_are_numbers(tmp_path):

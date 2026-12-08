@@ -16,8 +16,8 @@ mythic:
 nemesis:
   url: "https://nemesis.local:7443/"
   credential:
-    # A Nemesis API token. In the web interface: Account > API tokens; for an unattended connector, create a
-    # service account under Access > Accounts and a token for it. Limit the token to this connector's project.
+    # A Nemesis API token. In the web interface: Settings > API tokens; for an unattended connector, create a
+    # service account under Settings > Accounts and a token for it. Limit the token to this connector's project.
     token: "nem_..."
   expiration_days: 100 # After how many days will uploaded files be deleted
   max_file_size: 1000000000 # 1GB

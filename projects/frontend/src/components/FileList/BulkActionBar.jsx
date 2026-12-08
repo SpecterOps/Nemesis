@@ -1,4 +1,9 @@
-// Confirmation / progress / result bar for bulk actions (see hooks/useBulkAction.js)
+import ErrorNotice from '@/components/shared/ErrorNotice';
+
+/**
+ * Confirmation / progress / result bar for bulk actions (see hooks/useBulkAction.js)
+ * @param {{bulk: import('@/hooks/useBulkAction').BulkState | null, onConfirm: () => Promise<void>, onCancel: () => void}} props
+ */
 const BulkActionBar = ({ bulk, onConfirm, onCancel }) => {
   if (!bulk) return null;
 
@@ -8,7 +13,7 @@ const BulkActionBar = ({ bulk, onConfirm, onCancel }) => {
         <span className="text-amber-800 dark:text-amber-300 font-medium">{bulk.message}</span>
         <span className="text-amber-700 dark:text-amber-400">Enter to confirm, Esc to cancel.</span>
         <span className="flex gap-2 ml-auto">
-          <button onClick={onConfirm} className="px-3 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white">Confirm</button>
+          <button onClick={() => void onConfirm()} className="px-3 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white">Confirm</button>
           <button onClick={onCancel} className="px-3 py-1 rounded bg-gray-200 hover:bg-gray-300 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-800 dark:text-gray-200">Cancel</button>
         </span>
       </div>
@@ -30,9 +35,14 @@ const BulkActionBar = ({ bulk, onConfirm, onCancel }) => {
     );
   }
 
-  const isError = bulk.phase === 'error';
+  if (bulk.phase === 'error') {
+    return (
+      <ErrorNotice variant="banner" className="rounded-none border-x-0 border-t-0" message={bulk.message} details={bulk.details} onDismiss={onCancel} />
+    );
+  }
+
   return (
-    <div role="status" className={`px-3 py-2 border-b text-sm flex items-center gap-2 ${isError ? 'bg-red-50 dark:bg-red-900/20 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300' : 'bg-green-50 dark:bg-green-900/20 border-green-200 dark:border-green-800 text-green-700 dark:text-green-300'}`}>
+    <div role="status" className="px-3 py-2 border-b text-sm flex items-center gap-2 bg-green-50 dark:bg-green-900/20 border-green-200 dark:border-green-800 text-green-700 dark:text-green-300">
       <span>{bulk.message}</span>
       <button onClick={onCancel} className="ml-auto underline">Dismiss</button>
     </div>

@@ -193,7 +193,7 @@ def test_a_write_tool_is_logged_once_at_startup_when_skipped(monkeypatch):
 
 
 def test_a_write_tool_is_registered_listed_and_callable_while_the_switch_is_on(monkeypatch, tokens):
-    app, srv, ran = build_with_write_tool(monkeypatch, True)
+    app, srv, _ran = build_with_write_tool(monkeypatch, True)
     assert "tag_file" in srv.tools and srv.skipped_write_tools == []
     with TestClient(app, base_url=BASE_URL) as c:
         assert "tag_file" in tool_names(c.post("/mcp", json=rpc("tools/list"), headers=headers(tokens.issue(WRITER))))

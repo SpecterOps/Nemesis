@@ -7,7 +7,7 @@ import ChromiumStateKeys from './ChromiumStateKeys';
 
 const Chromium = () => {
   const [activeTab, setActiveTab] = useState('history');
-  const [tabActions, setTabActions] = useState(null);
+  const [tabActions, setTabActions] = useState(/** @type {import('react').ReactNode} */ (null));
 
   const tabs = [
     { id: 'history', label: 'History', component: ChromiumHistory },
@@ -20,6 +20,7 @@ const Chromium = () => {
   const ActiveComponent = tabs.find(tab => tab.id === activeTab)?.component;
 
   // Clear actions when switching away from tabs that provide them
+  /** @param {string} tabId */
   const handleTabChange = (tabId) => {
     if (tabId !== activeTab && ['history', 'downloads', 'logins', 'cookies', 'stateKeys'].includes(activeTab)) {
       setTabActions(null);

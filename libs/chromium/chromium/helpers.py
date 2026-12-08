@@ -295,7 +295,8 @@ async def get_state_key_bytes(state_key_id: int, encryption_type: str, asyncpg_p
     try:
         async with asyncpg_pool.acquire() as conn:
             result = await conn.fetchrow(
-                f"SELECT {column_name}, {is_decrypted_col} FROM chromium.state_keys WHERE id = $1", state_key_id
+                f"SELECT {column_name}, {is_decrypted_col} FROM chromium.state_keys WHERE id = $1",  # noqa: S608
+                state_key_id,
             )
             if result and result[is_decrypted_col]:  # Check if is_decrypted is True
                 return result[column_name]

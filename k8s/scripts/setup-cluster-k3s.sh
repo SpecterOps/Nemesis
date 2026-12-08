@@ -107,12 +107,15 @@ install_traefik() {
         return
     fi
 
-    # k3s has built-in ServiceLB (Klipper), so we use LoadBalancer service type
+    # k3s has built-in ServiceLB (Klipper), so we use LoadBalancer service type. externalTrafficPolicy Local keeps
+    # each client's address (Cluster would show every client as a node): the rate limit and web-api's sign-in
+    # lockout count per client address
     helm install traefik traefik/traefik \
         --namespace kube-system \
         --version 43.0.0 \
         --set "image.tag=v3.8.0" \
         --set "service.spec.type=LoadBalancer" \
+        --set "service.spec.externalTrafficPolicy=Local" \
         --set "ports.websecure.expose.default=true" \
         --set "ports.websecure.exposedPort=7443" \
         --set "ports.web=null" \
@@ -140,7 +143,7 @@ install_dapr() {
     helm install dapr dapr/dapr \
         --namespace dapr-system \
         --create-namespace \
-        --version 1.19.2 \
+        --version 1.19.3 \
         --set global.logAsJson=true \
         --set global.scheduler.placement.enabled=true \
         --wait --timeout 5m

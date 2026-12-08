@@ -1,7 +1,7 @@
 # enrichment_modules/dpapi_masterkey/analyzer.py
 import posixpath
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 from uuid import UUID
 
 from common.helpers import get_drive_from_path
@@ -26,7 +26,7 @@ logger = get_logger(__name__)
 
 class DPAPIMasterkeyAnalyzer(EnrichmentModule):
     name: str = "dpapi_masterkey"
-    dependencies: list[str] = []
+    dependencies: ClassVar[list[str]] = []
 
     def __init__(self):
         self.storage = StorageMinio()

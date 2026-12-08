@@ -34,16 +34,42 @@ class CreateConnectorRequest(_Strict):
         "out for servers that register clients themselves (dynamic client registration)",
     )
     client_secret: str | None = Field(default=None, min_length=1, max_length=MAX_SECRET_LENGTH)
+    issuer: str | None = Field(
+        default=None,
+        max_length=2048,
+        description="`mcp_oauth` with a `client_id` only, and then required: the issuer of the authorization server "
+        "the client is registered at. Connecting fails if the MCP server names another one",
+    )
 
     @field_validator("url")
     @classmethod
     def _usable_url(cls, value: str) -> str:
-        parts = urlsplit(value)
-        if parts.scheme not in ("https", "http") or not parts.hostname or parts.fragment:
-            raise ValueError("must be an http(s) URL without a fragment")
-        if parts.username or parts.password:
-            raise ValueError("must not contain credentials")
+        return _http_url(value)
+
+    @field_validator("issuer")
+    @classmethod
+    def _usable_issuer(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = _http_url(value)
+        if urlsplit(value).query:
+            raise ValueError("must not have a query (RFC 8414)")
         return value
+
+
+def _http_url(value: str) -> str:
+    """VALUE as an http(s) URL with its scheme in lower case, as it is stored and compared; ValueError when it isn't
+    one. (Whether http:// is allowed at all is NEMESIS_ALLOW_HTTP_AUTH's to say, when the connector is created.)"""
+    if any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+        # urlsplit would quietly drop some of them, and the URL stored would not be the one checked
+        raise ValueError("must not contain spaces or control characters")
+    parts = urlsplit(value)
+    if parts.scheme not in ("https", "http") or not parts.hostname or parts.fragment:
+        raise ValueError("must be an http(s) URL without a fragment")
+    if parts.username or parts.password:
+        raise ValueError("must not contain credentials")
+    # urlsplit lowers the scheme it reports, so "HTTPS://" passed the check above; the stored URL must say it too
+    return parts.scheme + value[len(parts.scheme) :]
 
 
 class UpdateConnectorRequest(_Strict):

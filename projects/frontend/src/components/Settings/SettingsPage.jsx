@@ -1,7 +1,9 @@
-import { Binary, KeyRound, Plug, Search } from 'lucide-react';
+import { useFeatures } from '@/hooks/useFeatures';
+import { Binary, KeyRound, Plug, Search, Terminal } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Navigate, useNavigate, useParams } from 'react-router-dom';
 
+import CliLogins from '@/components/Access/CliLogins';
 import Connections from '@/components/Access/Connections';
 import ConnectorsTab from '@/components/Access/ConnectorsTab';
 import ProjectsTab from '@/components/Access/ProjectsTab';
@@ -9,7 +11,7 @@ import RolesTab from '@/components/Access/RolesTab';
 import { inputClass, Panel } from '@/components/Access/shared';
 import TokenList from '@/components/Access/TokenList';
 import UsersTab from '@/components/Access/UsersTab';
-import { useAuth } from '@/contexts/AuthContext';
+import { useAuth, useCurrentUser } from '@/contexts/AuthContext';
 
 import AboutSection from './sections/AboutSection';
 import AgentsSection from './sections/AgentsSection';
@@ -27,9 +29,14 @@ const ProfileAndPreferences = () => (
 );
 
 const TokensSection = () => (
-  <Panel title="API tokens" icon={KeyRound} description="For scripts, the CLI and connectors: a token acts as you">
-    <TokenList path="/api/tokens" />
-  </Panel>
+  <>
+    <Panel title="API tokens" icon={KeyRound} description="For scripts, the CLI and connectors: a token acts as you">
+      <TokenList path="/api/tokens" />
+    </Panel>
+    <Panel title="CLI sign-ins" icon={Terminal} description="Where nemesis login signed the command-line tool in as you">
+      <CliLogins />
+    </Panel>
+  </>
 );
 
 const ConnectionsSection = () => (
@@ -48,23 +55,33 @@ const SymbolStoresSection = () => (
   </Panel>
 );
 
-// Every section, grouped as listed; `show` decides from the user and their permissions, `keywords` help the search
+/**
+ * @typedef {{ group: string, id: string, title: string, keywords: string,
+ *   show: (user: import('@/contexts/AuthContext').CurrentUser, can: (...names: string[]) => boolean,
+ *     features: import('@/utils/features').Features) => boolean,
+ *   Component: import('react').ComponentType }} Section
+ */
+
+// Every section, grouped as listed; `show` decides from the user, their permissions and the deployment's features
+// (the chatbot, its connectors and the agents need the LLM services: --llm), `keywords` help the search
+/** @type {Section[]} */
 export const SECTIONS = [
   { group: 'Account', id: 'profile', title: 'Profile', keywords: 'user username role sign out active project theme dark light upload expiration days date preferences', show: () => true, Component: ProfileAndPreferences },
   { group: 'Account', id: 'password', title: 'Password', keywords: 'change password', show: (user) => user.has_password, Component: PasswordSection },
   { group: 'Account', id: 'tokens', title: 'API tokens', keywords: 'cli scripts token key', show: (_, can) => can('tokens:Manage'), Component: TokensSection },
-  { group: 'Account', id: 'connections', title: 'Connections', keywords: 'chatbot mcp connect oauth', show: (_, can) => can('chatbot:Use'), Component: ConnectionsSection },
+  { group: 'Account', id: 'connections', title: 'Connections', keywords: 'chatbot mcp connect oauth', show: (_, can, features) => features.llm && can('chatbot:Use'), Component: ConnectionsSection },
   { group: 'Access', id: 'projects', title: 'Projects', keywords: 'members project', show: () => true, Component: ProjectsTab },
   { group: 'Access', id: 'accounts', title: 'Accounts', keywords: 'users service accounts disable', show: (_, can) => can('users:Manage'), Component: UsersTab },
   { group: 'Access', id: 'roles', title: 'Roles', keywords: 'permissions operator manager admin', show: () => true, Component: RolesTab },
   { group: 'System', id: 'data', title: 'Data deletion', keywords: 'delete cleanup wipe', show: (_, can) => can('system:Cleanup'), Component: DataSection },
   { group: 'System', id: 'alerts', title: 'Alerts', keywords: 'severity notifications apprise channels', show: (_, can) => can('settings:Manage') || can('system:Read'), Component: AlertsSection },
-  { group: 'System', id: 'agents', title: 'Agents', keywords: 'llm prompts ai spend cost', show: (_, can) => can('agents:Run'), Component: AgentsSection },
+  { group: 'System', id: 'agents', title: 'Agents', keywords: 'llm prompts ai spend cost', show: (_, can, features) => features.llm && can('agents:Run'), Component: AgentsSection },
   { group: 'System', id: 'symbol-stores', title: 'Symbol stores', keywords: 'pdb symbols decompile symsrv', show: (_, can) => can('settings:Manage'), Component: SymbolStoresSection },
-  { group: 'System', id: 'connectors', title: 'Connectors', keywords: 'mcp servers oauth chatbot', show: (_, can) => can('connectors:Manage'), Component: ConnectorsTab },
+  { group: 'System', id: 'connectors', title: 'Connectors', keywords: 'mcp servers oauth chatbot', show: (_, can, features) => features.llm && can('connectors:Manage'), Component: ConnectorsTab },
   { group: 'About', id: 'version', title: 'Version', keywords: 'build commit about', show: () => true, Component: AboutSection },
 ];
 
+/** @param {Section} section @param {string} query */
 export const matches = (section, query) => {
   const q = query.trim().toLowerCase();
   return !q || `${section.group} ${section.title} ${section.keywords}`.toLowerCase().includes(q);
@@ -74,16 +91,21 @@ export const matches = (section, query) => {
 const SettingsPage = () => {
   const { section: current } = useParams();
   const navigate = useNavigate();
-  const { user, can } = useAuth();
+  const { can } = useAuth();
+  const user = useCurrentUser();
   const [query, setQuery] = useState('');
 
-  const visible = useMemo(() => SECTIONS.filter((s) => s.show(user, can)), [user, can]);
+  const [features, featuresLoaded] = useFeatures();
+  const visible = useMemo(() => SECTIONS.filter((s) => s.show(user, can, features)), [user, can, features]);
   const listed = visible.filter((s) => matches(s, query));
   const active = visible.find((s) => s.id === current);
 
+  // Wait for the features before redirecting: a link to an LLM section (a connector sign-in returning) must not be lost
+  if (!featuresLoaded) return null;
   if (!active) return <Navigate to={`/settings/${visible[0].id}`} replace />;
 
   const groups = [...new Set(listed.map((s) => s.group))];
+  /** @param {string} id */
   const go = (id) => navigate(`/settings/${id}`);
 
   return (
@@ -96,7 +118,7 @@ const SettingsPage = () => {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && listed.length > 0) go(listed[0].id);
+              if (e.key === 'Enter' && listed.length > 0) void go(listed[0].id);
             }}
             placeholder="Search settings"
             aria-label="Search settings"
@@ -108,7 +130,7 @@ const SettingsPage = () => {
         <select
           aria-label="Settings section"
           value={active.id}
-          onChange={(e) => go(e.target.value)}
+          onChange={(e) => void go(e.target.value)}
           className={`${inputClass} lg:hidden`}
         >
           {groups.map((group) => (
@@ -128,7 +150,7 @@ const SettingsPage = () => {
                   <li key={s.id}>
                     <button
                       type="button"
-                      onClick={() => go(s.id)}
+                      onClick={() => void go(s.id)}
                       aria-current={s.id === active.id ? 'page' : undefined}
                       className={`w-full text-left px-3 py-1.5 rounded-md text-sm transition-colors ${s.id === active.id
                         ? 'bg-blue-100 dark:bg-blue-600/30 text-blue-700 dark:text-blue-300 font-medium'

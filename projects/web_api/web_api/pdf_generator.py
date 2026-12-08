@@ -202,7 +202,7 @@ def convert_html_to_pdf(html_content: str) -> bytes:
         # Clean up temporary file
         try:
             os.unlink(temp_html_path)
-        except Exception:
+        except OSError:
             pass
 
 

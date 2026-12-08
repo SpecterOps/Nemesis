@@ -17,6 +17,12 @@ spec:
     scopes:
       - storeName: nemesis-secret-store
         defaultAccess: deny
+  # Service invocation of titus-scanner and dotnet-service is refused unless the caller's certificate (Sentry, mTLS) names one of these
+  # app IDs (k8s/helm/nemesis/templates/_helpers.tpl nemesis.daprInvokeCallers lists the same). Workflow and
+  # actor calls are not affected.
+  accessControl:
+    defaultAction: deny
+    trustDomain: public
   tracing:
     expandParams: true
     samplingRate: "1"

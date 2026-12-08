@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import { LosslessNumber, parseLossless, prettyJson, stringifyLossless } from './losslessJson.js';
 
 test('integers beyond 2^53 keep every digit', () => {
@@ -41,7 +41,7 @@ test('formatting matches JSON.stringify for ordinary data', () => {
 test('a __proto__ key is ordinary data, not the prototype', () => {
   const value = parseLossless('{"__proto__": {"polluted": true}}');
   assert.equal(Object.getPrototypeOf(value), Object.prototype);
-  assert.equal({}.polluted, undefined);
+  assert.equal(/** @type {Record<string, unknown>} */ ({}).polluted, undefined);
   assert.deepEqual(Object.keys(value), ['__proto__']);
 });
 
@@ -54,7 +54,7 @@ test('invalid JSON is rejected like JSON.parse', () => {
 
 test('very deep nesting is refused instead of overflowing the stack', () => {
   // A number that needs the exact path, under deep nesting
-  const deep = (n) => '['.repeat(n) + '1.0' + ']'.repeat(n);
+  const deep = (/** @type {number} */ n) => '['.repeat(n) + '1.0' + ']'.repeat(n);
   assert.throws(() => parseLossless(deep(20000)), SyntaxError);
   assert.equal(prettyJson(deep(5000)), deep(5000));
   assert.doesNotThrow(() => parseLossless(deep(900)));

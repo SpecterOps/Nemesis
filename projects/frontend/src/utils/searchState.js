@@ -6,6 +6,8 @@
 const FIELDS = /** @type {const} */ ({
   pathPattern: 'path', sourcePattern: 'source', agentPattern: 'agent', dateRange: 'date',
 });
+/** FIELDS' entries, typed: Object.entries widens the keys to string */
+const FIELD_ENTRIES = /** @type {[keyof SearchFilters, string][]} */ (Object.entries(FIELDS));
 const DATE_RANGES = new Set(['any', 'day', 'week', 'month']);
 
 /** @returns {SearchFilters} */
@@ -17,14 +19,14 @@ export const emptySearchFilters = () => ({ pathPattern: '', sourcePattern: '', a
  */
 export function readSearchFilters(params) {
   const filters = emptySearchFilters();
-  for (const [field, key] of Object.entries(FIELDS)) filters[field] = params.get(key) || filters[field];
+  for (const [field, key] of FIELD_ENTRIES) filters[field] = params.get(key) || filters[field];
   if (!DATE_RANGES.has(filters.dateRange)) filters.dateRange = 'any';
   return filters;
 }
 
 /** True when any advanced filter differs from its default. @param {SearchFilters} filters */
 export const hasSearchFilters = (filters) =>
-  Object.entries(emptySearchFilters()).some(([field, value]) => filters[field] !== value);
+  /** @type {[keyof SearchFilters, string][]} */ (Object.entries(emptySearchFilters())).some(([field, value]) => filters[field] !== value);
 
 /**
  * The URL params for a query plus filters; empty/default values are left out.
@@ -35,7 +37,7 @@ export const hasSearchFilters = (filters) =>
 export function writeSearchParams(query, filters) {
   const next = new URLSearchParams();
   if (query) next.set('q', query);
-  for (const [field, key] of Object.entries(FIELDS)) {
+  for (const [field, key] of FIELD_ENTRIES) {
     if (filters[field] && filters[field] !== 'any') next.set(key, filters[field]);
   }
   return next;

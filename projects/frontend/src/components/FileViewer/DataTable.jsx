@@ -1,4 +1,6 @@
+import ErrorNotice from '@/components/shared/ErrorNotice';
 import { copyText } from '@/utils/clipboard';
+import { reportFailure } from '@/utils/failure';
 import {
   columnFilteringFeature, columnSizingFeature, columnVisibilityFeature, createFilteredRowModel, createSortedRowModel,
   globalFilteringFeature, rowSortingFeature, tableFeatures, useTable,
@@ -161,10 +163,11 @@ const usePopoverClose = (open, close) => {
 
 /**
  * Per-column summary: counts, numeric range and the most common values (click one to filter on it).
- * @param {{column: string, summary: ColumnSummary | null, error?: string, scope: string,
+ * @param {{column: string, summary: ColumnSummary | null, error?: import('@/utils/failure').Failure, scope: string,
  *   onFilter: (value: string) => void, onClose: () => void}} props
  */
 const SummaryPanel = ({ column, summary, error, scope, onFilter, onClose }) => {
+  /** @param {number} n */
   const fmt = (n) => (Number.isInteger(n) ? n.toLocaleString() : n.toLocaleString(undefined, { maximumFractionDigits: 4 }));
   const topBase = summary?.topBase ?? summary?.rows;
   return (
@@ -178,7 +181,7 @@ const SummaryPanel = ({ column, summary, error, scope, onFilter, onClose }) => {
           <X className="w-4 h-4" />
         </button>
       </div>
-      {error && <p className="text-red-600 dark:text-red-400">{error}</p>}
+      {error && <ErrorNotice message={error.message} details={error.details} />}
       {!error && !summary && <p className="text-gray-500 dark:text-gray-400">Calculating…</p>}
       {summary && (
         <div className="flex flex-wrap gap-x-8 gap-y-2">
@@ -236,6 +239,7 @@ const Pager = ({ page, pageSize, totalRows, onPageChange, pageSizes, onPageSizeC
   const pages = Math.max(1, Math.ceil(totalRows / pageSize));
   const current = Math.min(Math.max(1, page), pages);
   const [draft, setDraft] = useState(/** @type {string | null} */ (null));
+  /** @param {number} p */
   const go = (p) => onPageChange(Math.min(Math.max(1, p), pages));
   const first = (current - 1) * pageSize + 1;
   const last = Math.min(current * pageSize, totalRows);
@@ -345,7 +349,7 @@ const CellTooltip = ({ tip }) => {
  * - `pagination` (manual mode): page controls below the table over `manual.totalRows`; the owner loads the page.
  * @param {{columns: string[], rows: unknown[][], emptyMessage?: string, stickyHeader?: boolean,
  *   uppercaseHeaders?: boolean, label?: string, toolbar?: boolean, note?: string, className?: string,
- *   toolbarExtra?: any, defaultHidden?: number[], rowClassName?: (rowId: string) => string,
+ *   toolbarExtra?: import('react').ReactNode, defaultHidden?: number[], rowClassName?: (rowId: string) => string,
  *   onRowClick?: (rowId: string) => void,
  *   manual?: {totalRows: number, loading?: boolean,
  *     onQueryChange: (q: TableQuery) => void,
@@ -370,7 +374,7 @@ const DataTable = ({
   const [showFilters, setShowFilters] = useState(() => (initialQuery?.columnFilters ?? []).some(f => f.value));
   const [columnsMenuOpen, setColumnsMenuOpen] = useState(false);
   const [summaryCol, setSummaryCol] = useState(/** @type {number | null} */ (null));
-  const [summary, setSummary] = useState(/** @type {{key?: string, summary: ColumnSummary | null, error?: string}} */ ({ summary: null }));
+  const [summary, setSummary] = useState(/** @type {{key?: string, summary: ColumnSummary | null, error?: import('@/utils/failure').Failure}} */ ({ summary: null }));
   const [visibleCount, setVisibleCount] = useState(ROWS_PER_PAGE);
   const [active, setActive] = useState(/** @type {{rowId: string, c: number} | null} */ (null));
   const [copied, setCopied] = useState(false);
@@ -415,8 +419,9 @@ const DataTable = ({
     minSize: MIN_COLUMN_WIDTH,
     maxSize: MAX_COLUMN_WIDTH,
     sortUndefined: /** @type {'last'} */ ('last'),
-    sortFn: (a, b, id) => compareCells(a.getValue(id), b.getValue(id)),
-    filterFn: (row, id, value) => matchesFilter(row.original[Number(id)], parseFilter(value)),
+    sortFn: (/** @type {{getValue(id: string): unknown}} */ a, /** @type {{getValue(id: string): unknown}} */ b, /** @type {string} */ id) =>
+      compareCells(a.getValue(id), b.getValue(id)),
+    filterFn: (/** @type {{original: unknown[]}} */ row, /** @type {string} */ id, /** @type {string} */ value) => matchesFilter(row.original[Number(id)], parseFilter(value)),
   })), [columns, autoWidths, initialWidths]);
 
   const table = useTable({
@@ -478,7 +483,7 @@ const DataTable = ({
     const t = setTimeout(() => {
       summarize(summaryCol, { sorting: [], globalFilter, columnFilters })
         .then(s => { if (!cancelled) setSummary({ key: summaryKey, summary: s }); })
-        .catch(err => { if (!cancelled) setSummary({ key: summaryKey, summary: null, error: String(err?.message ?? err) }); });
+        .catch(err => { if (!cancelled) setSummary({ key: summaryKey, summary: null, error: reportFailure(err, "Couldn't summarize the column") }); });
     }, QUERY_DEBOUNCE_MS);
     return () => { cancelled = true; clearTimeout(t); };
   }, [summarize, summaryCol, globalFilter, columnFilters, summaryKey]);
@@ -496,9 +501,13 @@ const DataTable = ({
     return () => clearTimeout(t);
   }, [copied]);
 
-  const select = useCallback((rowId, c) => { setActive({ rowId, c }); setCopied(false); }, []);
-  const copy = useCallback(async (value) => { if (await copyText(cellCopyText(value))) setCopied(true); }, []);
+  const select = useCallback((/** @type {string} */ rowId, /** @type {number} */ c) => { setActive({ rowId, c }); setCopied(false); }, []);
+  // copyText reports failure as false, never rejects
+  const copy = useCallback((/** @type {unknown} */ value) => {
+    void copyText(cellCopyText(value)).then((ok) => { if (ok) setCopied(true); });
+  }, []);
 
+  /** @param {number} colIndex @param {string} value */
   const setColumnFilter = (colIndex, value) => {
     const id = String(colIndex);
     setColumnFilters(prev => {
@@ -507,6 +516,7 @@ const DataTable = ({
     });
     setVisibleCount(ROWS_PER_PAGE);
   };
+  /** @param {number} colIndex */
   const filterValue = (colIndex) => columnFilters.find(f => f.id === String(colIndex))?.value ?? '';
   const activeFilterCount = columnFilters.filter(f => f.value).length;
 
@@ -517,8 +527,10 @@ const DataTable = ({
     setTip(null);
   }, []);
   useEffect(() => () => clearTimeout(tipTimer.current), []);
+  /** @param {import('react').MouseEvent<HTMLTableSectionElement>} e */
   const onBodyMouseOver = (e) => {
-    const td = /** @type {HTMLElement | null} */ (e.target.closest?.('td[data-col]'));
+    // Events on text nodes don't reach here: the target is an element
+    const td = /** @type {HTMLElement | null} */ (/** @type {Element} */ (e.target).closest?.('td[data-col]'));
     if (td === tipCell.current) return;
     hideTip();
     if (!td) return;
@@ -533,6 +545,7 @@ const DataTable = ({
     }, TOOLTIP_DELAY_MS);
   };
 
+  /** @param {import('react').KeyboardEvent} e */
   const onKeyDown = (e) => {
     if (e.key === 'Escape' && active) {
       setActive(null);
@@ -560,8 +573,9 @@ const DataTable = ({
   // No columns (e.g. an UPDATE): let the message row span the available width
   const tableStyle = columns.length ? { width: totalWidth, minWidth: totalWidth } : { width: '100%' };
 
-  const total = isManual ? manual.totalRows : rows.length;
-  const matching = isManual ? manual.totalRows : filteredRows.length;
+  const total = manual ? manual.totalRows : rows.length;
+  // filteredRows is set exactly when not in manual mode
+  const matching = manual || !filteredRows ? total : filteredRows.length;
   const filtered = Boolean(globalFilter || activeFilterCount);
   const hiddenCount = columns.length - cols.length;
 
@@ -776,7 +790,7 @@ const DataTable = ({
 
       {tip && <CellTooltip tip={tip} />}
 
-      {isManual && pagination && manual.totalRows > 0 && (
+      {manual && pagination && manual.totalRows > 0 && (
         <Pager {...pagination} totalRows={manual.totalRows} />
       )}
 

@@ -14,6 +14,7 @@ const COLUMNS = [
 
 const CSV = {
   headers: ['Object ID', 'Source', 'Username', 'Browser', 'Title', 'URL', 'Visit Count', 'Last Visit Time'],
+  /** @param {import('./hasuraTableQuery').HasuraRow} record */
   toCsvRow: (record) => [
     csvEscape(record.originating_object_id),
     csvEscape(record.source),
@@ -29,6 +30,7 @@ const CSV = {
 
 const DEFAULT_SORT = { field: 'last_visit_time', desc: true };
 
+/** @param {{renderActions?: (node: import('react').ReactNode) => void}} props */
 const ChromiumHistory = ({ renderActions = undefined }) => (
   <HasuraTablePage
     table="chromium_history"

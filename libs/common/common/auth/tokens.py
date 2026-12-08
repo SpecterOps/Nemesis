@@ -13,6 +13,9 @@ class TokenKind(StrEnum):
     SESSION = "nms"  # a browser login
     API = "nem"  # a long-lived token a user creates for scripts and connectors
     DELEGATED = "nmd"  # short-lived, minted by a service to act for a user at another service
+    CLI = "nmc"  # short-lived access token of a command-line sign-in (`nemesis login`), renewed with its refresh token
+    # The refresh token of a command-line sign-in: only ever sent to POST /auth/cli/token, never accepted as a bearer
+    CLI_REFRESH = "nmr"
     # Not a Nemesis token: an access token the identity provider issued (a JWT). Never a prefix: token_kind() does
     # not return it.
     EXTERNAL = "external"

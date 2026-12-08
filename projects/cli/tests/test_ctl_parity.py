@@ -6,15 +6,22 @@ settings from .env, the CLI from nemesis.toml (its defaults are env.example's va
 gives the script a .env line and the CLI the same value in nemesis.toml.
 """
 
+import base64
+import hashlib
+import json
 import os
 import re
 import shutil
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from nemesis_cli.main import cli
 
 REPO = Path(__file__).resolve().parents[3]
@@ -26,6 +33,7 @@ pytestmark = pytest.mark.skipif(
 
 RECORDED_VARS = [
     "NEMESIS_MONITORING",
+    "NEMESIS_LLM",
     "PHOENIX_ENABLED",
     "HASURA_ADMIN_SECRET",
     "LITELLM_SALT_KEY",
@@ -34,7 +42,7 @@ RECORDED_VARS = [
     "POSTGRES_PASSWORD_URLENC",
     "RABBITMQ_USER_URLENC",
     "RABBITMQ_PASSWORD_URLENC",
-    "NEMESIS_LOGIN_HTPASSWD",
+    "NEMESIS_PASSWORD",
     "NEMESIS_TLS_CERT_SHA256",
     "POSTGRES_PASSWORD",
     "RABBITMQ_PASSWORD",
@@ -44,9 +52,8 @@ RECORDED_VARS = [
     "EGRESS_PROXY_LLM_PASSWORD",
     "EGRESS_PROXY_ALERTING_PASSWORD",
     "EGRESS_PROXY_TITUS_PASSWORD",
-    "EGRESS_PROXY_JUPYTER_PASSWORD",
     "EGRESS_PROXY_LLM_PASSWORD_URLENC",
-    "EGRESS_PROXY_JUPYTER_PASSWORD_URLENC",
+    "EGRESS_PROXY_TITUS_PASSWORD_URLENC",
     "S3_PROXY_URL",
     "EGRESS_PROXY_STORAGE_ALLOW",
     "EGRESS_PROXY_STORAGE_PORTS",
@@ -56,7 +63,6 @@ RECORDED_VARS = [
     "NEMESIS_USER",
     "SYMBOL_STORES",
     "EGRESS_PROXY_SYMBOLS_ALLOW",
-    "EGRESS_PROXY_JUPYTER_ALLOW",
     "EGRESS_PROXY_ALLOWED_PORTS",
     "TIKA_USE_OCR",
     "PII_DETECTION_THRESHOLD",
@@ -106,6 +112,7 @@ def make_checkout(root: Path, env_content: str | None) -> Path:
     shutil.copy(REPO / "tools" / "nemesis-ctl.sh", root / "tools")
     shutil.copy(REPO / "tools" / "lib" / "env_secrets.sh", root / "tools" / "lib")
     shutil.copy(REPO / "tools" / "lib" / "tls_cert.sh", root / "tools" / "lib")
+    shutil.copy(REPO / "tools" / "lib" / "dapr_pki.sh", root / "tools" / "lib")
     # The start scripts check .env against the settings compose.yaml requires
     shutil.copy(REPO / "compose.yaml", root)
     shutil.copy(REPO / "env.example", root)
@@ -131,22 +138,18 @@ def stub_path(tmp_path):
     return bin_dir
 
 
-def mask_secrets(text: str, mask_logins: bool = True) -> str:
-    """Random secrets differ between runs (and so does the login hashed from a random password); keep their shape."""
+def mask_secrets(text: str) -> str:
+    """Random secrets differ between runs; keep their shape."""
     text = re.sub(r"(?<![A-Za-z0-9])[A-Za-z0-9]{32}(?![A-Za-z0-9])", "<random32>", text)
     # Each checkout gets its own certificate
-    text = re.sub(r"(?:[0-9A-F]{2}\\?:){31}[0-9A-F]{2}", "<cert-sha256>", text)
-    if not mask_logins:
-        return text
-    # printf %q escapes the $ signs of the hash in the stub log
-    return re.sub(r"(\\?\$apr1\\?\$)[0-9a-f]{8}(\\?\$)[./0-9A-Za-z]{22}", r"\1<salt>\2<hash>", text)
+    return re.sub(r"(?:[0-9A-F]{2}\\?:){31}[0-9A-F]{2}", "<cert-sha256>", text)
 
 
 # The recorded variables that are settings (the CLI passes nemesis.toml's; the script supplies placeholders for
 # stop/clean when .env lacks them)
 SETTING_VARS = {
     "LOG_LEVEL", "NEMESIS_IMAGE_TAG", "NEMESIS_USER", "SYMBOL_STORES", "EGRESS_PROXY_SYMBOLS_ALLOW",
-    "EGRESS_PROXY_JUPYTER_ALLOW", "EGRESS_PROXY_ALLOWED_PORTS", "TIKA_USE_OCR", "PII_DETECTION_THRESHOLD",
+    "EGRESS_PROXY_ALLOWED_PORTS", "TIKA_USE_OCR", "PII_DETECTION_THRESHOLD",
     "DISABLED_RULES", "AWS_ACCESS_KEY_ID", "STORAGE_BACKEND", "PHOENIX_ENABLED", "EGRESS_PROXY_STORAGE_ALLOW",
     "EGRESS_PROXY_STORAGE_PORTS",
 }  # fmt: skip
@@ -156,7 +159,28 @@ def without_settings(calls: str) -> str:
     return "\n".join(line for line in calls.splitlines() if line.strip().split("=", 1)[0] not in SETTING_VARS)
 
 
-def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, mask_logins=True, toml=None):
+def synchronous_spawner(argv, env, cwd, log):
+    """The CLI's dev watcher, run to completion against the stub docker (the script's runs in the background)."""
+    with log.open("wb") as out:
+        subprocess.run(list(argv), env=dict(env), cwd=cwd, stdout=out, stderr=subprocess.STDOUT, check=False)
+    return 2**22 + 1
+
+
+def wait_for_watcher(log: Path) -> None:
+    """The script starts the dev watcher in the background: wait until the stub has recorded its call."""
+    deadline = time.monotonic() + 10
+    while " watch --no-up" not in log.read_text() and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
+@pytest.fixture(autouse=True)
+def cli_watcher_runs_the_stub(monkeypatch):
+    from nemesis_cli.ctl import devwatch
+
+    monkeypatch.setattr(devwatch, "subprocess_spawner", synchronous_spawner)
+
+
+def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, toml=None):
     """Run the script and the CLI; `toml` is the CLI checkout's nemesis.toml (the same settings as env_content)."""
     results = {}
     for impl in ("bash", "python"):
@@ -184,6 +208,8 @@ def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, mask_log
                 check=False,
             )
             rc = proc.returncode
+            if rc == 0 and args[:2] == ["start", "dev"]:
+                wait_for_watcher(log)
         else:
             saved = os.environ.copy()
             os.environ.clear()
@@ -197,7 +223,7 @@ def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, mask_log
         env_file = checkout / ".env"
         results[impl] = {
             "rc": rc,
-            "calls": mask_secrets(log.read_text(), mask_logins),
+            "calls": mask_secrets(log.read_text()),
             "env": mask_secrets(env_file.read_text()) if env_file.exists() else None,
             "version": (checkout / "version.json").exists(),
         }
@@ -210,10 +236,10 @@ def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, mask_log
         ["start", "prod"],
         ["start", "prod", "--build"],
         ["start", "dev"],
-        ["start", "prod", "--monitoring", "--jupyter", "--llm"],
+        ["start", "prod", "--monitoring", "--llm"],
         ["start", "dev", "--llm"],
         ["stop", "prod"],
-        ["stop", "prod", "--monitoring", "--jupyter", "--llm"],
+        ["stop", "prod", "--monitoring", "--llm"],
         ["clean", "dev", "--monitoring"],
         ["clean", "prod", "--llm"],
     ],
@@ -235,30 +261,14 @@ def test_same_result_with_phoenix_env(tmp_path, stub_path):
     assert "PHOENIX_ENABLED=false" in bash["calls"]
 
 
-def test_same_login_hash_for_a_set_password(tmp_path, stub_path):
-    """With NEMESIS_PASSWORD (and NEMESIS_USER) in .env, both hash the login identically (compared unmasked)."""
-    env = re.sub(r"^NEMESIS_USER=.*$", 'NEMESIS_USER="alice"', env_template("x"), flags=re.M)
-    env = re.sub(r"^NEMESIS_PASSWORD=.*$", 'NEMESIS_PASSWORD="correct horse battery"', env, flags=re.M)
-    bash, py = run_both(
-        tmp_path, stub_path, ["start", "prod"], env_content=env, mask_logins=False, toml='[access]\nuser = "alice"\n'
-    )
-    assert bash["rc"] == 0 and py == bash
-    from nemesis_cli.ctl.envfile import nemesis_login_htpasswd
-
-    expected = nemesis_login_htpasswd(tmp_path / "python" / ".env", {})
-    assert expected.startswith("alice:$apr1$")
-    assert "NEMESIS_LOGIN_HTPASSWD=" + expected.replace("$", "\\$") in bash["calls"]
-
-
-def test_both_generate_the_login_and_supply_a_placeholder_on_stop(tmp_path, stub_path):
+def test_both_generate_the_admin_password_and_supply_a_placeholder_on_stop(tmp_path, stub_path):
     env = env_template("x")
     bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=env)
     assert py == bash
     assert 'NEMESIS_PASSWORD="<random32>"' in bash["env"]
-    assert "NEMESIS_LOGIN_HTPASSWD=nemesis:" in bash["calls"]
-    bash, py = run_both(tmp_path / "stop", stub_path, ["stop", "prod"], env_content=env)
-    assert py == bash
-    assert "NEMESIS_LOGIN_HTPASSWD=unused-by-compose-down" in bash["calls"]
+    bash, py = run_both(tmp_path / "stop", stub_path, ["stop", "prod"], env_content="")
+    assert without_settings(py["calls"]) == without_settings(bash["calls"])
+    assert "NEMESIS_PASSWORD=unused-by-compose-down" in bash["calls"]
 
 
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl not installed")
@@ -280,6 +290,40 @@ def test_both_create_the_same_certificate(tmp_path, stub_path):
     assert described[0] == described[1]
     # OpenSSL versions differ in spacing ("CN = host" vs "CN=host")
     assert re.search(r"CN ?= ?nemesis\.corp\.local", described[0]) and "DNS:nemesis.corp.local" in described[0]
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl not installed")
+def test_both_create_the_same_dapr_pki(tmp_path, stub_path):
+    bash, py = run_both(tmp_path, stub_path, ["start", "prod"], env_content=env_template("x"))
+    assert py == bash and bash["rc"] == 0
+    made = {}
+    for impl in ("bash", "python"):
+        pki = tmp_path / impl / "infra" / "dapr" / "pki"
+        assert pki.stat().st_mode & 0o777 == 0o700
+        made[impl] = {path.name: daprpki_identity(path) for path in sorted(pki.iterdir())}
+        assert all(path.stat().st_mode & 0o777 == 0o644 for path in pki.iterdir())
+    assert made["bash"] == made["python"]
+    assert made["bash"]["web-api.token"] == "spiffe://public/ns/default/web-api"
+    assert made["bash"]["issuer.crt"] == "O=spiffe://localhost/ns/default/dapr-sentry"
+
+
+def daprpki_identity(path: Path) -> str:
+    """What a PKI file is for: a certificate's subject, a token's subject (its signature checked against the JWKS
+    next to it), or the file's kind."""
+
+    def b64(part: str) -> bytes:
+        return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+
+    if path.suffix == ".crt":
+        return x509.load_pem_x509_certificate(path.read_bytes()).subject.rfc4514_string()
+    if path.suffix == ".token":
+        key = json.loads((path.parent / "jwks.json").read_text())["keys"][0]
+        public = rsa.RSAPublicNumbers(int.from_bytes(b64(key["e"])), int.from_bytes(b64(key["n"]))).public_key()
+        header, claims, signature = path.read_text().strip().split(".")
+        public.verify(b64(signature), f"{header}.{claims}".encode(), padding.PKCS1v15(), hashes.SHA256())
+        assert json.loads(b64(claims))["aud"] == "spiffe://localhost/ns/default/dapr-sentry"
+        return json.loads(b64(claims))["sub"]
+    return path.suffix
 
 
 def test_both_refuse_invalid_phoenix(tmp_path, stub_path):
@@ -332,7 +376,6 @@ GENERATED_CREDENTIALS = [
     "EGRESS_PROXY_LLM_PASSWORD",
     "EGRESS_PROXY_ALERTING_PASSWORD",
     "EGRESS_PROXY_TITUS_PASSWORD",
-    "EGRESS_PROXY_JUPYTER_PASSWORD",
 ]
 
 
@@ -342,7 +385,7 @@ def test_both_generate_every_credential_for_a_fresh_env_example(tmp_path, stub_p
     env = (REPO / "env.example").read_text()
     bash, py = run_both(tmp_path, stub_path, ["start", "prod", "--llm"], env_content=env)
     assert bash["rc"] == 0 and py == bash
-    for name in GENERATED_CREDENTIALS + ["HASURA_ADMIN_SECRET", "NEMESIS_PASSWORD", "JUPYTER_PASSWORD"]:
+    for name in GENERATED_CREDENTIALS + ["HASURA_ADMIN_SECRET", "NEMESIS_PASSWORD"]:
         assert f'{name}="<random32>"' in bash["env"], name
     assert 'LITELLM_SALT_KEY="sk-<random32>"' in bash["env"]
     assert "RANDOM_STRING" not in re.sub(r"(?m)^#.*$", "", bash["env"])
@@ -438,7 +481,170 @@ def test_both_refuse_a_misconfigured_external_store(tmp_path, stub_path, endpoin
 def test_both_stop_with_every_profile_and_an_old_env(tmp_path, stub_path, action):
     """A .env without the required settings (e.g. one from before they were required) can still be torn down."""
     bash, py = run_both(
-        tmp_path, stub_path, [action, "prod", "--monitoring", "--jupyter", "--llm"], env_content='DAPR_API_TOKEN="t"\n'
+        tmp_path, stub_path, [action, "prod", "--monitoring", "--llm"], env_content='DAPR_API_TOKEN="t"\n'
     )
     assert bash["rc"] == py["rc"] == 0, bash
     assert "--profile seaweedfs" in bash["calls"]
+
+
+def test_a_nemesis_url_without_trailing_slash_stops_the_script_not_the_cli(tmp_path, stub_path):
+    """Compose builds GF_SERVER_ROOT_URL as ${NEMESIS_URL}grafana. The CLI adds the missing "/" to nemesis.toml's
+    access.url; the script, which passes .env through, stops with an error before any docker call."""
+    env = re.sub(r"(?m)^NEMESIS_URL=.*$", 'NEMESIS_URL="https://nemesis.example.com:7443"', env_template("x"))
+    bash, py = run_both(
+        tmp_path,
+        stub_path,
+        ["start", "prod"],
+        env_content=env,
+        toml='[access]\nurl = "https://nemesis.example.com:7443"\n',
+    )
+    assert bash["rc"] != 0 and bash["calls"] == ""
+    assert py["rc"] == 0 and py["calls"]
+
+
+def test_both_refuse_a_nemesis_url_without_trailing_slash_from_the_environment(tmp_path, stub_path):
+    bash, py = run_both(
+        tmp_path,
+        stub_path,
+        ["start", "prod"],
+        env_content=env_template("x"),
+        extra_env={"NEMESIS_URL": "https://nemesis.example.com:7443"},
+    )
+    assert bash["rc"] != 0 and py["rc"] != 0
+    assert bash["calls"] == py["calls"] == ""
+
+
+def test_the_script_error_names_the_setting(tmp_path, stub_path):
+    checkout = make_checkout(
+        tmp_path / "bash",
+        re.sub(r"(?m)^NEMESIS_URL=.*$", 'NEMESIS_URL="https://h:7443"', env_template("x")),
+    )
+    proc = subprocess.run(
+        [str(checkout / "tools" / "nemesis-ctl.sh"), "start", "prod"],
+        env={"PATH": f"{stub_path}:/usr/bin:/bin", "HOME": str(tmp_path), "STUB_LOG": str(tmp_path / "log")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "NEMESIS_URL must end in '/', got 'https://h:7443'" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    ("action", "tail"), [("stop", "down --remove-orphans"), ("clean", "down --volumes --remove-orphans")]
+)
+def test_both_remove_orphans_on_down(tmp_path, stub_path, action, tail):
+    """Replicas `nemesis start` added through its own compose override go with every stop and clean."""
+    bash, py = run_both(tmp_path, stub_path, [action, "prod"], env_content=env_template("x"))
+    assert bash["rc"] == py["rc"] == 0
+    for result in (bash, py):
+        assert tail in result["calls"]
+
+
+def test_both_run_the_pii_model_service_only_with_pii_detection(tmp_path, stub_path):
+    # env.example leaves PII detection off: no pii profile on start
+    bash, py = run_both(tmp_path / "off", stub_path, ["start", "prod"], env_content=env_template("x"))
+    assert bash["rc"] == 0 and py == bash and "--profile pii" not in bash["calls"]
+    on = re.sub(r"^ENABLE_PII_DETECTION=.*$", "ENABLE_PII_DETECTION=true", env_template("x"), flags=re.M)
+    bash, py = run_both(
+        tmp_path / "on",
+        stub_path,
+        ["start", "prod"],
+        env_content=on,
+        toml="[processing]\nenable_pii_detection = true\n",
+    )
+    assert bash["rc"] == 0 and py == bash and "--profile pii" in bash["calls"]
+    # stop and clean always take its container down
+    bash, py = run_both(tmp_path / "stop", stub_path, ["stop", "prod"], env_content=env_template("x"))
+    assert bash["rc"] == 0 and py == bash and "--profile pii" in bash["calls"]
+
+
+def test_both_run_the_ocr_languages_service_only_for_ocr_beyond_english(tmp_path, stub_path):
+    # env.example leaves OCR off: no ocr profile on start
+    bash, py = run_both(tmp_path / "off", stub_path, ["start", "prod"], env_content=env_template("x"))
+    assert bash["rc"] == 0 and py == bash and "--profile ocr" not in bash["calls"]
+
+    def ocr(languages: str) -> str:
+        env = re.sub(r"^TIKA_USE_OCR=.*$", 'TIKA_USE_OCR="true"', env_template("x"), flags=re.M)
+        return re.sub(r"^TIKA_OCR_LANGUAGES=.*$", f'TIKA_OCR_LANGUAGES="{languages}"', env, flags=re.M)
+
+    # English only is built in
+    bash, py = run_both(
+        tmp_path / "eng", stub_path, ["start", "prod"], env_content=ocr("eng"), toml="[processing]\nocr = true\n"
+    )
+    assert bash["rc"] == 0 and py == bash and "--profile ocr" not in bash["calls"]
+    bash, py = run_both(
+        tmp_path / "deu",
+        stub_path,
+        ["start", "prod"],
+        env_content=ocr("eng deu"),
+        toml='[processing]\nocr = true\nocr_languages = "eng deu"\n',
+    )
+    assert bash["rc"] == 0 and py == bash and "--profile ocr" in bash["calls"]
+    # stop and clean always take its container down
+    bash, py = run_both(tmp_path / "stop", stub_path, ["stop", "prod"], env_content=env_template("x"))
+    assert bash["rc"] == 0 and py == bash and "--profile ocr" in bash["calls"]
+
+
+def test_both_watch_for_dependency_changes_after_a_dev_start_only(tmp_path, stub_path):
+    """Dev: `docker compose watch --no-up` with the start's profiles, after `up`; its pid where both tools look."""
+    bash, py = run_both(tmp_path / "dev", stub_path, ["start", "dev", "--llm"], env_content=env_template("x"))
+    assert bash["rc"] == 0 and py == bash
+    calls = [line for line in bash["calls"].splitlines() if line.startswith("docker ")]
+    assert calls[-2].endswith("up --build -d --remove-orphans")
+    assert calls[-1] == "docker compose --profile llm --profile seaweedfs watch --no-up"
+    for impl in ("bash", "python"):
+        checkout = (tmp_path / "dev" / impl).resolve()
+        key = hashlib.sha256(str(checkout).encode()).hexdigest()[:12]
+        state = tmp_path / "dev" / "state" / "nemesis" / "deployments" / key
+        assert (state / "dev-watch.pid").read_text().strip().isdigit(), impl
+        assert (state / "dev-watch.log").is_file(), impl
+    bash, py = run_both(tmp_path / "prod", stub_path, ["start", "prod"], env_content=env_template("x"))
+    assert bash["rc"] == 0 and py == bash and " watch " not in bash["calls"]
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "clean"])
+@pytest.mark.parametrize("impl", ["bash", "python"])
+def test_both_end_the_watcher_an_earlier_dev_start_left(tmp_path, stub_path, impl, action):
+    """Only that watcher: a pid that has since gone to another process is left alone."""
+    watcher = subprocess.Popen(["bash", "-c", 'exec -a "docker compose watch" sleep 60'])
+    other = subprocess.Popen(["sleep", "60"])
+    try:
+        for proc, name in ((watcher, "watcher"), (other, "other")):
+            checkout = make_checkout(tmp_path / name / impl, env_template("x"))
+            key = hashlib.sha256(str(checkout.resolve()).encode()).hexdigest()[:12]
+            state = tmp_path / name / "state" / "nemesis" / "deployments" / key
+            state.mkdir(parents=True)
+            (state / "dev-watch.pid").write_text(f"{proc.pid}\n")
+            env = {
+                "PATH": f"{stub_path}:/usr/bin:/bin",
+                "HOME": str(tmp_path),
+                "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
+                "XDG_STATE_HOME": str(tmp_path / name / "state"),
+                "STUB_LOG": str(tmp_path / f"{name}-{impl}.log"),
+                "NEMESIS_ENRICHMENT_REPLICAS": "1",
+            }
+            if impl == "bash":
+                rc = subprocess.run(
+                    [str(checkout / "tools" / "nemesis-ctl.sh"), action, "prod"],
+                    env=env,
+                    capture_output=True,
+                    check=False,
+                ).returncode
+            else:
+                saved = os.environ.copy()
+                os.environ.clear()
+                os.environ.update(env)
+                try:
+                    rc = CliRunner().invoke(cli, [action, "prod", "--project-dir", str(checkout)]).exit_code
+                finally:
+                    os.environ.clear()
+                    os.environ.update(saved)
+            assert rc == 0
+            assert not (state / "dev-watch.pid").exists()
+        assert watcher.wait(timeout=10) is not None
+        assert other.poll() is None
+    finally:
+        for proc in (watcher, other):
+            proc.kill()
+            proc.wait()

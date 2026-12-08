@@ -1,6 +1,7 @@
 """Tika 4 JSON config handling (no JVM needed)."""
 
 import json
+import os
 import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -83,6 +84,9 @@ def test_init_tika_loads_the_configured_file(tmp_path, monkeypatch):
     config.write_text((REPO / "infra/tika/tika-config-tesseract.json").read_text())
     monkeypatch.setenv("TIKA_CONFIG", str(config))
     monkeypatch.setenv("TIKA_OCR_LANGUAGES", "eng spa")
+    (tmp_path / "spa.traineddata").write_bytes(b"")
+    monkeypatch.setattr(extract_text, "OCR_LANGUAGES_DIR", tmp_path)
+    monkeypatch.delenv("TESSDATA_PREFIX", raising=False)
     seen = {}
 
     def fake_load(path):
@@ -107,3 +111,32 @@ def test_init_tika_fails_on_a_missing_config(tmp_path, monkeypatch):
     monkeypatch.setattr(extract_text, "init_jvm", lambda: None)
     with pytest.raises(FileNotFoundError):
         extract_text.init_tika()
+
+
+OCR_CONFIG = '{"text-recognizers": [{"tesseract-ocr-parser": {"language": "eng"}}]}'
+
+
+def test_other_languages_come_from_the_ocr_languages_volume(tmp_path, monkeypatch):
+    monkeypatch.setattr(extract_text, "OCR_LANGUAGES_DIR", tmp_path)
+    monkeypatch.delenv("TESSDATA_PREFIX", raising=False)
+    (tmp_path / "deu.traineddata").write_bytes(b"")
+    (tmp_path / "script").mkdir()
+    (tmp_path / "script" / "Latin.traineddata").write_bytes(b"")
+    extract_text.use_ocr_languages(OCR_CONFIG, "eng+deu+script/Latin")
+    assert os.environ["TESSDATA_PREFIX"] == str(tmp_path)
+
+
+def test_a_missing_language_stops_tika_naming_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(extract_text, "OCR_LANGUAGES_DIR", tmp_path)
+    monkeypatch.delenv("TESSDATA_PREFIX", raising=False)
+    with pytest.raises(RuntimeError, match="OCR languages chi_sim aren't in"):
+        extract_text.use_ocr_languages(OCR_CONFIG, "eng+chi_sim")
+    assert "TESSDATA_PREFIX" not in os.environ
+
+
+@pytest.mark.parametrize(("config", "languages"), [(OCR_CONFIG, "eng"), ('{"text-recognizers": []}', "eng+deu")])
+def test_english_only_or_no_ocr_needs_no_volume(tmp_path, monkeypatch, config, languages):
+    monkeypatch.setattr(extract_text, "OCR_LANGUAGES_DIR", tmp_path / "missing")
+    monkeypatch.delenv("TESSDATA_PREFIX", raising=False)
+    extract_text.use_ocr_languages(config, languages)
+    assert "TESSDATA_PREFIX" not in os.environ

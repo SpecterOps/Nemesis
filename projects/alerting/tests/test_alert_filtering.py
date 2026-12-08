@@ -117,7 +117,7 @@ class TestShouldFilterAlert:
         assert "below minimum threshold" in reason
 
     def test_severity_meets_threshold(self, high_severity_alert):
-        should_filter, reason = alerting_main.should_filter_alert(high_severity_alert)
+        should_filter, _reason = alerting_main.should_filter_alert(high_severity_alert)
         assert should_filter is False
 
     def test_alerting_disabled(self, high_severity_alert):

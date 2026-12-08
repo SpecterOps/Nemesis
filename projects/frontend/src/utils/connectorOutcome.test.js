@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { describe, it } from 'vitest';
 
 import { connectorOutcome, isWebUrl } from './connectorOutcome.js';
+
+/** The error message HASH reports (failing the test when it reports none) */
+const errorOf = (/** @type {string} */ hash) => {
+  const outcome = connectorOutcome(hash);
+  assert.ok(outcome?.error, `no error in ${hash}`);
+  return outcome.error;
+};
 
 describe('connectorOutcome', () => {
   it('reads the name of the connector that was connected', () => {
@@ -9,9 +16,9 @@ describe('connectorOutcome', () => {
   });
 
   it('explains a known reason and falls back for an unknown one', () => {
-    assert.match(connectorOutcome('#connector_error=expired').error, /another browser/);
-    assert.match(connectorOutcome('#connector_error=denied').error, /did not approve/);
-    assert.equal(connectorOutcome('#connector_error=<script>').error, connectorOutcome('#connector_error=failed').error);
+    assert.match(errorOf('#connector_error=expired'), /another browser/);
+    assert.match(errorOf('#connector_error=denied'), /did not approve/);
+    assert.equal(errorOf('#connector_error=<script>'), errorOf('#connector_error=failed'));
   });
 
   it('ignores other fragments, and names no connector could have', () => {

@@ -1,6 +1,6 @@
 [project]
 name = "decompiler_service"
-version = "0.1.0"
+version = "2.2.3"
 description = "On-demand decompilation of PE, ELF and Mach-O files (kuna), with PDB symbols from symbol stores"
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
@@ -57,6 +57,10 @@ python-platform = "linux"
 
 [tool.ty.src]
 include = ["decompiler_service"]
+
+[tool.ty.terminal]
+# Warnings fail the check too: the pre-push hook and tools/lint.sh block on them
+error-on-warning = true
 
 [tool.uv.sources]
 common = { path = "../../libs/common", editable = true }

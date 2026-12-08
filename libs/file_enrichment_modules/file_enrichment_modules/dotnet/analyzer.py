@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+from typing import ClassVar
 from uuid import UUID
 
 import dnfile
@@ -34,8 +35,8 @@ def get_typerefs(assembly):
 
 def _hashes(data: bytes) -> dict:
     return {
-        "md5": hashlib.md5(data).hexdigest(),
-        "sha1": hashlib.sha1(data).hexdigest(),
+        "md5": hashlib.md5(data, usedforsecurity=False).hexdigest(),
+        "sha1": hashlib.sha1(data, usedforsecurity=False).hexdigest(),
         "sha256": hashlib.sha256(data).hexdigest(),
     }
 
@@ -123,7 +124,7 @@ def parse_dotnet_assembly(filename: str | Path) -> dict:
 
 class DotNetAnalyzer(EnrichmentModule):
     name: str = "dotnet_analyzer"
-    dependencies: list[str] = ["pe"]
+    dependencies: ClassVar[list[str]] = ["pe"]
 
     def __init__(self):
         self.storage = StorageMinio()

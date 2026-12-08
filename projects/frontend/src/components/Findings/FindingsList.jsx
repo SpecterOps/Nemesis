@@ -7,7 +7,8 @@ import { useBulkAction } from '@/hooks/useBulkAction';
 import { usePagedList } from '@/hooks/usePagedList';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import Alert from './Alert';
+import ErrorNotice from '@/components/shared/ErrorNotice';
+import { toFailure } from '@/utils/failure';
 import FindingModal from './FindingModal';
 import FindingsFilters from './FindingsFilters';
 import {
@@ -18,6 +19,9 @@ import { keyboardFocusedElement } from '@/utils/inputModality';
 import { ignoreFindingsKey } from './keyboardNavigation';
 import { useFileNavigation } from './navigation';
 import { TableHeaders, TableRow } from './Table';
+
+/** @typedef {import('@/hooks/usePagedList').PageRequest} PageRequest */
+/** @typedef {import('./FindingsFilters').FindingsFilterValues} FindingsFilterValues */
 
 const ROW_HEIGHT = LIST_ROW_HEIGHT;
 const PAGE_SIZE = FINDINGS_PAGE_SIZE;
@@ -43,6 +47,10 @@ const SIGNAL_QUERIES = [
   'subscription FindingsTriageChanged { findings_triage_history_aggregate { aggregate { max { id } } } }',
 ];
 
+/**
+ * @param {string | null} value
+ * @param {string[]} allowed
+ */
 const parseList = (value, allowed) => {
   if (!value) return allowed;
   const list = allowed.filter((v) => value.split(',').map((s) => s.trim()).includes(v));
@@ -50,21 +58,23 @@ const parseList = (value, allowed) => {
 };
 
 // Filters, sort and page all live in the URL
+/** @param {URLSearchParams} searchParams */
 const readUrlState = (searchParams) => {
   const triageState = searchParams.get('triage_state');
   const triageSource = searchParams.get('triage_source');
   const sortColumn = searchParams.get('sort_column');
   const page = parseInt(searchParams.get('page') || '1', 10);
   return {
+    /** @type {FindingsFilterValues} */
     filters: {
       categories: parseList(searchParams.get('category'), ALL_CATEGORIES),
       severities: parseList(searchParams.get('severity'), ALL_SEVERITIES),
       search: searchParams.get('search') || '',
-      triageState: TRIAGE_STATES.includes(triageState) ? triageState : DEFAULT_TRIAGE_STATE,
-      triageSource: TRIAGE_SOURCES.includes(triageSource) ? triageSource : 'all',
+      triageState: triageState !== null && TRIAGE_STATES.includes(triageState) ? triageState : DEFAULT_TRIAGE_STATE,
+      triageSource: triageSource !== null && TRIAGE_SOURCES.includes(triageSource) ? triageSource : 'all',
       objectId: searchParams.get('object_id') || '',
     },
-    sortColumn: SORT_COLUMNS.includes(sortColumn) ? sortColumn : 'created_at',
+    sortColumn: sortColumn !== null && SORT_COLUMNS.includes(sortColumn) ? sortColumn : 'created_at',
     sortDirection: searchParams.get('sort_direction') === 'asc' ? 'asc' : 'desc',
     page: Number.isFinite(page) && page > 0 ? page : 1,
   };
@@ -86,7 +96,10 @@ const FindingsList = () => {
   const queryKey = JSON.stringify([filters, sortColumn, sortDirection]);
 
   // Update URL params from the latest location (not a possibly stale render), replacing by default
-  const updateParams = useCallback((mutate, options = { replace: true }) => {
+  const updateParams = useCallback((
+    /** @type {(params: URLSearchParams) => void} */ mutate,
+    /** @type {import('react-router-dom').NavigateOptions} */ options = { replace: true },
+  ) => {
     const params = new URLSearchParams(window.location.search);
     mutate(params);
     if (params.toString() !== new URLSearchParams(window.location.search).toString()) {
@@ -103,7 +116,7 @@ const FindingsList = () => {
     });
   }, [location.pathname]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const setPage = useCallback((p) => {
+  const setPage = useCallback((/** @type {number} */ p) => {
     updateParams((params) => {
       if (p > 1) params.set('page', String(p));
       else params.delete('page');
@@ -111,12 +124,12 @@ const FindingsList = () => {
   }, [updateParams]);
 
   // Optimistic triage: finding_id -> { value, doneAt } until a fetch started after the write lands
-  const pendingTriage = useRef(new Map());
+  const pendingTriage = useRef(/** @type {Map<number, {value: string, doneAt: number | null}>} */ (new Map()));
   const filtersRef = useRef(filters);
   // eslint-disable-next-line react-hooks/refs -- latest-value ref read by stable callbacks
   filtersRef.current = filters;
 
-  const withTriage = (finding, value) => ({
+  const withTriage = (/** @type {Record<string, unknown>} */ finding, /** @type {string} */ value) => ({
     ...finding,
     finding_triage_histories: [{
       id: null, automated: false, username, value, explanation: null, confidence: null,
@@ -124,7 +137,7 @@ const FindingsList = () => {
     }],
   });
 
-  const transformRows = useCallback((rows, fetchStartedAt) => {
+  const transformRows = useCallback((/** @type {any[]} rows as fetchPage returns them */ rows, /** @type {number} */ fetchStartedAt) => {
     const pending = pendingTriage.current;
     if (pending.size === 0) return { rows, dropped: 0 };
     const { triageState, triageSource } = filtersRef.current;
@@ -145,12 +158,12 @@ const FindingsList = () => {
     return { rows: out, dropped };
   }, [username]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const fetcher = useCallback(({ offset, limit, knownTotal, withCount, signal }) => fetchPage({
+  const fetcher = useCallback((/** @type {PageRequest} */ { offset, limit, knownTotal, withCount, signal }) => fetchPage({
     table: 'findings',
     fields: ROW_FIELDS,
     where: buildFindingsWhere(filters),
     orderBy: buildFindingsOrderBy(sortColumn, sortDirection),
-    offset, limit, knownTotal, withCount, signal,
+    offset, limit, knownTotal: knownTotal ?? undefined, withCount, signal,
   }), [queryKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const list = usePagedList({
@@ -177,7 +190,7 @@ const FindingsList = () => {
   // Serialize triage writes so repeated presses on one finding land in order
   const writeQueue = useRef(Promise.resolve());
 
-  const triage = useCallback((findingIds, value) => {
+  const triage = useCallback((/** @type {number[]} */ findingIds, /** @type {string} */ value) => {
     if (findingIds.length === 0) return;
     const ids = [...new Set(findingIds)];
     const { triageState, triageSource } = filtersRef.current;
@@ -203,7 +216,7 @@ const FindingsList = () => {
           mutation InsertTriage($objects: [findings_triage_history_insert_input!]!) {
             insert_findings_triage_history(objects: $objects) { affected_rows }
           }`, {
-          objects: ids.map((id) => ({ finding_id: id, value, automated: false })),
+          objects: ids.map((id) => ({ finding_id: id, value })),
         });
         const doneAt = Date.now();
         ids.forEach((id) => {
@@ -218,13 +231,14 @@ const FindingsList = () => {
     });
   }, [username]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleTriage = useCallback((findingId, value) => triage([findingId], value), [triage]);
+  const handleTriage = useCallback((/** @type {number} */ findingId, /** @type {string} */ value) => triage([findingId], value), [triage]);
 
   // ----- Bulk triage of every result (second Ctrl+A) -----
   const bulkAction = useBulkAction();
+  /** @type {Record<string, string>} */
   const TRIAGE_LABELS = { true_positive: 'true positive', false_positive: 'false positive', needs_review: 'needs review' };
 
-  const triageAllResults = useCallback((value) => {
+  const triageAllResults = useCallback((/** @type {string} */ value) => {
     const count = nav.current.total || 0;
     if (count === 0) return;
     // Snapshot the filters: the selection is "everything these filters match right now"
@@ -243,7 +257,7 @@ const FindingsList = () => {
           await hasuraRequest(`
             mutation InsertTriage($objects: [findings_triage_history_insert_input!]!) {
               insert_findings_triage_history(objects: $objects) { affected_rows }
-            }`, { objects: ids.map((id) => ({ finding_id: id, value, automated: false })) });
+            }`, { objects: ids.map((id) => ({ finding_id: id, value })) });
           progress(ids.length);
         },
       }),
@@ -275,13 +289,13 @@ const FindingsList = () => {
   // Mirror the triage selection (finding id) into the URL. Outside triage mode ?selected only
   // names the finding whose modal is open (set when it was opened).
   useEffect(() => {
-    if (!initialSelectionDone.current || isLoading) return;
+    if (!initialSelectionDone.current || isLoading) return undefined;
     let id;
     if (isTriageMode) {
-      if (!selectedRow) return;
+      if (!selectedRow) return undefined;
       id = String(selectedRow.finding_id);
     } else {
-      if (isModalOpen) return;
+      if (isModalOpen) return undefined;
       id = null;
     }
     if (id === selectedParam) return undefined;
@@ -291,7 +305,7 @@ const FindingsList = () => {
   }, [selectedRow, isTriageMode, isModalOpen, selectedParam, isLoading, updateParams]);
 
   // ----- Modal (open state lives in the URL so Back/Forward open and close it) -----
-  const openModal = useCallback((finding) => {
+  const openModal = useCallback((/** @type {{ finding_id: number }} */ finding) => {
     updateParams((p) => {
       p.set('selected', String(finding.finding_id));
       p.set('modal', 'true');
@@ -300,15 +314,16 @@ const FindingsList = () => {
 
   const closeModal = useCallback(() => {
     if (location.state?.findingModal) {
-      navigate(-1);
+      void navigate(-1);
     } else {
       updateParams((p) => p.delete('modal'));
     }
   }, [location.state, navigate, updateParams]);
 
   const modalFindingId = isModalOpen ? (selectedRow && (isTriageMode || String(selectedRow.finding_id) === selectedParam)
-    ? selectedRow.finding_id : parseInt(selectedParam, 10)) : null;
-  const [modalDetails, setModalDetails] = useState(null);
+    ? selectedRow.finding_id : (selectedParam ? parseInt(selectedParam, 10) : null)) : null;
+  // findings_by_pk: the row fields plus the finding's data; null until loaded (or not found)
+  const [modalDetails, setModalDetails] = useState(/** @type {{ finding_id: number, data: unknown, [field: string]: unknown } | null} */ (null));
   useEffect(() => {
     if (!modalFindingId) return undefined;
     let cancelled = false;
@@ -331,7 +346,7 @@ const FindingsList = () => {
   }, [modalFindingId, rows, modalDetails]);
 
   // ----- Sorting / filters -----
-  const handleSort = useCallback((column, direction) => {
+  const handleSort = useCallback((/** @type {string} */ column, /** @type {string} */ direction) => {
     updateParams((p) => {
       p.set('sort_column', column);
       p.set('sort_direction', direction);
@@ -339,10 +354,10 @@ const FindingsList = () => {
     });
   }, [updateParams]);
 
-  const handleFiltersChange = useCallback((changes) => {
+  const handleFiltersChange = useCallback((/** @type {Partial<FindingsFilterValues>} */ changes) => {
     updateParams((p) => {
       const next = { ...filtersRef.current, ...changes };
-      const setOrDelete = (key, value) => (value ? p.set(key, value) : p.delete(key));
+      const setOrDelete = (/** @type {string} */ key, /** @type {string} */ value) => (value ? p.set(key, value) : p.delete(key));
       setOrDelete('category', next.categories.length < ALL_CATEGORIES.length ? next.categories.join(',') : '');
       setOrDelete('severity', next.severities.length < ALL_SEVERITIES.length ? next.severities.join(',') : '');
       setOrDelete('search', next.search);
@@ -357,7 +372,9 @@ const FindingsList = () => {
   // Click: open the details (and make the row active in triage mode). In triage mode, Ctrl/Cmd-click
   // toggles the row's selection and Shift-click selects the range from the active row; neither opens
   // the details (same selection clicks as the Files list).
-  const handleRowClick = useCallback((finding, index, e) => {
+  const handleRowClick = useCallback((
+    /** @type {{ finding_id: number }} */ finding, /** @type {number} */ index, /** @type {import('react').MouseEvent | undefined} */ e,
+  ) => {
     const n = nav.current;
     if (n.triage && e && (e.ctrlKey || e.metaKey || e.shiftKey)) {
       const set = new Set(n.checked);
@@ -384,7 +401,7 @@ const FindingsList = () => {
   keyState.current = { isModalOpen, modalFinding, closeModal, openModal, triage, navigateToFile, bulkAction, triageAllResults };
 
   useEffect(() => {
-    const handleKeyDown = (e) => {
+    const handleKeyDown = (/** @type {KeyboardEvent} */ e) => {
       if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
       if (keyState.current.bulkAction.handleKey(e)) return;
       const ctrlA = (e.ctrlKey || e.metaKey) && !e.altKey && e.key === 'a';
@@ -407,7 +424,7 @@ const FindingsList = () => {
       // ← with no dialog open: back to the file viewer this list was opened from
       if (e.key === 'ArrowLeft' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && fromFileRef.current) {
         e.preventDefault();
-        navigate(`/files/${fromFileRef.current}`);
+        void navigate(`/files/${fromFileRef.current}`);
         return;
       }
       switch (e.key) {
@@ -471,11 +488,11 @@ const FindingsList = () => {
           case '1':
           case '2':
           case '3': {
-            const value = { 1: 'true_positive', 2: 'false_positive', 3: 'needs_review' }[key];
+            const value = /** @type {Record<string, string>} */ ({ 1: 'true_positive', 2: 'false_positive', 3: 'needs_review' })[key];
             if (n.allSelected) {
               keyState.current.triageAllResults(value);
             } else if (n.checked.size > 0) {
-              keyState.current.triage([...n.checked], value);
+              keyState.current.triage(/** @type {number[]} checked holds finding_ids */ ([...n.checked]), value);
               setChecked(new Set());
             } else if (row) {
               keyState.current.triage([row.finding_id], value);
@@ -501,7 +518,8 @@ const FindingsList = () => {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error && rows.length === 0) {
-    return <Alert title="Error" variant="error">Failed to load findings: {error}</Alert>;
+    // usePagedList keeps the error (and logs it)
+    return <ErrorNotice variant="banner" {...toFailure(error, "Couldn't load the findings")} />;
   }
 
   return (
@@ -563,7 +581,7 @@ const FindingsList = () => {
           </div>
         )}
         {error && rows.length > 0 && (
-          <div className="px-4 py-1 text-sm text-red-600 dark:text-red-400">Failed to refresh findings: {error}</div>
+          <ErrorNotice className="px-4 py-1" {...toFailure(error, "Couldn't refresh the findings")} />
         )}
       </div>
 
@@ -574,7 +592,7 @@ const FindingsList = () => {
           totalCount={total}
           pageSize={PAGE_SIZE}
           itemLabel="findings"
-          onPageChange={(p) => {
+          onPageChange={(/** @type {number} */ p) => {
             if (p >= 1 && p <= totalPages) list.goToPage(p);
           }}
         />
@@ -591,7 +609,7 @@ const FindingsList = () => {
 
 // Empty result: tell "no findings at all" apart from "none match the filters" with a 1-row query
 const NoResults = () => {
-  const [anyFindings, setAnyFindings] = useState(null);
+  const [anyFindings, setAnyFindings] = useState(/** @type {boolean | null} */ (null));
   useEffect(() => {
     hasuraRequest('query AnyFinding { findings(limit: 1) { finding_id } }')
       .then((data) => setAnyFindings(data.findings.length > 0))

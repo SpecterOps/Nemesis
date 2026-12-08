@@ -2,6 +2,18 @@
 
 In general, we recommend that people use the `./tools/nemesis-ctl.sh` script to deploy Nemesis. However, more complex deployment scenarios will require understanding how to deploy Nemesis components manually using Docker Compose. The documentation below details how you can launch Nemesis in a variety
 
+## Settings the start scripts derive
+
+Besides the settings in `.env`, compose.yaml requires some that `./tools/nemesis-ctl.sh` and the nemesis CLI derive every time they start Nemesis, and never write to `.env`:
+
+| Setting | What the start scripts set it to |
+|---|---|
+| `S3_ACCESS_KEY_<SERVICE>`, `S3_SECRET_KEY_<SERVICE>` (one pair per service that uses the object store: `WEB_API`, `FILE_ENRICHMENT`, `DOCUMENT_CONVERSION`, `AGENTS`, `DECOMPILER`, `DOTNET`, `TITUS`, `HOUSEKEEPING`) | The bundled SeaweedFS: access key `<S3_ACCESS_KEY>-<service>` (e.g. `-web-api`) and secret key the SHA-256 (hex) of `<service>:<S3_SECRET_KEY>`. An external store: `S3_ACCESS_KEY` and `S3_SECRET_KEY` for every service. |
+| `S3_PROXY_URL` | Empty for the bundled SeaweedFS; for an external store, `http://storage:<EGRESS_PROXY_STORAGE_PASSWORD, URL-encoded>@egress-proxy:3129`. |
+| `DAPR_TRUST_ANCHORS` | The Dapr sidecars' root certificate, `infra/dapr/pki/ca.crt` (the start scripts create `infra/dapr/pki` on the first start). |
+
+Without them, `docker compose up` refuses to start and names each missing setting. Export them yourself before running the commands below, or start Nemesis with the start scripts. To rebuild and restart services after changing their code, run `./tools/nemesis-ctl.sh start dev --build` (with the profiles the stack runs with): compose rebuilds the images from cache and recreates only the containers that changed.
+
 ## Use Published Production Docker Images
 
 ### Step 1 - Configure environment variables
@@ -15,7 +27,7 @@ Every setting in `.env` is required (compose refuses to start without one, namin
 
 The examples below show various ways you can pull and start Nemesis.
 
-**Example 1: Start production images (no monitoring/jupyter)**
+**Example 1: Start production images (no monitoring)**
 ```bash
 docker compose -f compose.yaml up -d
 ```
@@ -29,27 +41,24 @@ docker compose \
   up -d
 ```
 
-**Example 3: Start production images + monitoring + jupyter**
+**Example 3: Start production images + monitoring + LLM agents**
 ```bash
 NEMESIS_MONITORING=enabled \
 docker compose \
   -f compose.yaml \
-  -f compose.prod.build.yaml \
   --profile monitoring \
-  --profile jupyter
+  --profile llm \
   up -d
 ```
 
 
 ## Building and Using Production Images Locally
 
-### Step 1 - Build base images
-```bash
-docker compose -f compose.base.yaml build
-```
+The build files include the python base images (`compose.base.yaml`), so compose builds them as needed: there is no
+separate step.
 
-### Step 2 - Build & then start production images
-**Example 4: Build & then start production images without monitoring/jupyter**
+### Build & then start production images
+**Example 4: Build & then start production images without monitoring**
 ```bash
 docker compose \
   -f compose.yaml \
@@ -74,8 +83,10 @@ Development images are not published and must be built locally. If you make any 
 
 The easiest method to build + run dev images is to just use the `dev` target instead of `prod` with `./tools/nemesis-ctl.sh` :
 ```bash
-./tools/nemesis-ctl.sh start dev [--monitoring] [--jupyter] [--llm]
+./tools/nemesis-ctl.sh start dev [--monitoring] [--llm]
 ```
+
+In dev, code changes take effect without a rebuild: the Python services reload from bind-mounted source and the frontend runs Vite's dev server. The start also runs `docker compose watch` in the background (its log path is printed; `stop` and `clean` end it), which rebuilds a service when its `pyproject.toml`, `uv.lock`, `package.json`, `package-lock.json` or Dockerfile changes, and titus-scanner or dotnet-service when any of their source does (`develop.watch` in `compose.override.yaml`). Running compose by hand, `docker compose watch --no-up` does the same.
 
 ### Step 1 - Configure environment variables
 ```bash
@@ -84,22 +95,18 @@ vim .env
 ```
 Every setting in `.env` is required (compose refuses to start without one, naming it); keep each line, changing only its value.
 
-### Step 2 - Build base images
-```bash
-docker compose -f compose.base.yaml build
-```
-
-### Step 3 - Build and start dev images
-**Example 6: Build and start dev images without monitoring/jupyter (implicitly merges compose.yaml and compose.override.yaml)**
+### Step 2 - Build and start dev images
+**Example 6: Build and start dev images without monitoring (implicitly merges compose.yaml and compose.override.yaml)**
 ```bash
 docker compose up -d
+# Optional: rebuild services when their dependencies change (Ctrl-C stops watching, not the services)
+docker compose watch --no-up
 ```
 
-**Example 7: Build and start dev images with monitoring + jupyter**
+**Example 7: Build and start dev images with monitoring**
 ```bash
 NEMESIS_MONITORING=enabled \
 docker compose \
   --profile monitoring \
-  --profile jupyter \
   up -d
 ```

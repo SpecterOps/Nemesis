@@ -100,7 +100,7 @@ class MasterKeyDecryptionPool:
         for process in processes:
             try:
                 process.kill()
-            except Exception:
+            except (OSError, ValueError):  # already exited or closed
                 pass
         executor.shutdown(wait=False, cancel_futures=True)
         for process in processes:

@@ -508,8 +508,8 @@ def test_data_contains_has_a_length_limit_in_the_definition():
 
 
 def test_no_findings_is_an_empty_result_not_an_error(monkeypatch):
-    text, cur = search(monkeypatch, [[], [(0,)]], category=["credential"])
+    text, _cur = search(monkeypatch, [[], [(0,)]], category=["credential"])
     assert "total_count: 0" in text and "returned: 0" in text and "next_cursor" not in text
     assert json.loads(body(text))["rows"] == []
-    text, cur = search(monkeypatch, [[]], group_by=["category"])
+    text, _cur = search(monkeypatch, [[]], group_by=["category"])
     assert '"columns":["category","count"]' in text and "More groups" not in text
