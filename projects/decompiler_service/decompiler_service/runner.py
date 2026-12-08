@@ -249,6 +249,7 @@ class Runner:
                     file_name=log_path.name,
                     display_title=f"Decompilation failed ({request.decompiler})",
                     offer_as_download=True,
+                    display_type_in_dashboard="monaco",
                     symbols=symbols_info,
                     options=options or None,
                     error=error[:2000],

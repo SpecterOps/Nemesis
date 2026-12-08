@@ -194,6 +194,31 @@ describe('transform tabs', () => {
   });
 });
 
+describe("a failed decompilation's log", () => {
+  it('opens as a text tab of its own', async () => {
+    const logId = '66666666-6666-6666-6666-666666666666';
+    const log = {
+      type: 'decompilation',
+      transform_object_id: logId,
+      metadata: {
+        decompiler: 'kuna', status: 'failed', file_name: 'tool.exe.kuna.log', display_title: 'Decompilation failed (kuna)',
+        offer_as_download: true, display_type_in_dashboard: 'monaco', error: 'kuna exited with status 137',
+      },
+    };
+    serve(fileRecord({ transforms: [log] }), new TextEncoder().encode('hello world'), {
+      [logId]: new TextEncoder().encode('Decompilation with kuna failed: kuna exited with status 137\n\nout of memory'),
+    });
+    const user = userEvent.setup();
+    renderFile();
+
+    await user.click(await screen.findByRole('tab', { name: /Decompilation failed \(kuna\)/ }));
+    await waitFor(() => {
+      const texts = screen.getAllByTestId('editor').map((editor) => editor.textContent ?? '');
+      assert.ok(texts.some((text) => text.includes('out of memory')), JSON.stringify(texts));
+    });
+  });
+});
+
 describe('text decoding', () => {
   it('opens a file with a UTF-32 byte-order mark instead of failing the page', async () => {
     // UTF-32 BE mark, then "hi": browsers can't decode UTF-32 (new TextDecoder('utf-32be') throws)

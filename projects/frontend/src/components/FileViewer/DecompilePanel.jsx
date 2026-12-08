@@ -92,6 +92,10 @@ const DecompilePanel = ({ fileData }) => {
   const pending = selected !== null && isPending(requestedFrom, transforms, selected);
   // The failed run shown, by its record: dismissed for this session, until the next run fails
   const failedRun = status.state === 'failed' && selected ? runKey(transforms, selected) : null;
+  // The failed run's log has a tab of its own, under the run's title
+  const logTitle = status.state === 'failed'
+    ? transforms?.find((t) => t.transform_object_id === status.transformId)?.metadata?.display_title
+    : undefined;
   const busy = pending || inProgress;
   const selectedInfo = decompilers.find((d) => d.name === selected) || null;
   const anyAvailable = decompilers.some((d) => d.available);
@@ -169,7 +173,7 @@ const DecompilePanel = ({ fileData }) => {
       {!pending && status.state === 'failed' && !isDismissed(failedRun) && (
         <ErrorNotice
           className="basis-full"
-          message={`Decompiling${selectedInfo ? ` with ${selectedInfo.display_name}` : ''} failed. Its log is in the "Decompilation failed" tab.`}
+          message={`Decompiling${selectedInfo ? ` with ${selectedInfo.display_name}` : ''} failed.${logTitle ? ` Its log is in the "${logTitle}" tab.` : ''}`}
           details={status.error}
           onDismiss={() => dismiss(failedRun)}
         />

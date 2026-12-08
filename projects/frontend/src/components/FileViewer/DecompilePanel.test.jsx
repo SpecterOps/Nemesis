@@ -77,13 +77,16 @@ describe('a failed run', () => {
       transforms: [{
         type: 'decompilation',
         transform_object_id: '33333333-3333-3333-3333-333333333333',
-        metadata: { decompiler: 'kuna', status: 'failed', error: 'kuna exited with status 137 (out of memory)' },
+        metadata: {
+          decompiler: 'kuna', status: 'failed', display_title: 'Decompilation failed (kuna)', display_type_in_dashboard: 'monaco',
+          error: 'kuna exited with status 137 (out of memory)',
+        },
       }],
     };
     const view = render(<DecompilePanel fileData={failed} />);
 
     const alert = await screen.findByRole('alert');
-    assert.match(alert.textContent ?? '', /Decompiling with Kuna failed\. Its log is in the "Decompilation failed" tab\./);
+    assert.match(alert.textContent ?? '', /Decompiling with Kuna failed\. Its log is in the "Decompilation failed \(kuna\)" tab\./);
     within(alert).getByText('kuna exited with status 137 (out of memory)');
 
     // Dismissed, it stays hidden for this session, also when the page is opened again

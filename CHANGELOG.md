@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Connectors find `settings_<connector>.yaml` without `--config`; `--showconfig` prints an example
 - Connector `agent_id` to tell C2 instances apart (#111, #112 by @IC3-512)
 - CA file option for every CLI command and connector; `-k` for `--ignore-cert-errors`
-- Decompiler service: decompile PEs with [kuna](https://github.com/noelo-Lab/kuna), PDBs from symbol stores managed in Settings
+- Decompiler service: decompile PEs with [kuna](https://github.com/noelo-Lab/kuna), PDBs from symbol stores managed in Settings; a failed run's log opens in a tab on the file page
 - Egress proxy ([VEY](https://github.com/VEY-OSS/vey)) as the only route to the internet, with per-role allowlists ([docs](docs/network.md))
 - Configurable time and memory limits for modules and parsers ([docs](docs/enrichment_configuration.md#module-timeouts-and-parser-limits))
 - End-to-end tracing of file deliveries
