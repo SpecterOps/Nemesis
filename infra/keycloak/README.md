@@ -9,7 +9,7 @@ mode, and users whose password is in this file.
 Add `127.0.0.1 idp.nemesis.test` to the hosts file of the machine the browser runs on. From this directory:
 
 ```bash
-read -rsp 'Development Keycloak admin password: ' KC_BOOTSTRAP_ADMIN_PASSWORD
+printf 'Development Keycloak admin password: '; read -rs KC_BOOTSTRAP_ADMIN_PASSWORD; echo  # bash and zsh
 export KC_BOOTSTRAP_ADMIN_PASSWORD
 docker compose --env-file /dev/null up -d
 ```
@@ -141,8 +141,10 @@ TOKEN=$(uv run --with requests python dev_token.py dev-operator)
 curl -ks -H "Authorization: Bearer $TOKEN" https://localhost:7443/api/auth/me
 ```
 
-The answer names `dev-operator` with the Operator role and its permissions: who the token is comes from the provider,
-what they may do comes from Nemesis. The same header works on the other `/api` routes and on
+The answer names `dev-operator` with the Operator role and its permissions: who the token is comes from the provider.
+With `OIDC_GROUP_ROLE_MAP` set, as here, the role comes from the access token's `groups` claim too, exactly as at
+sign-in, so the realm puts that claim in access tokens; a token without it would leave the user with no role.
+Projects come from Nemesis. The same header works on the other `/api` routes and on
 `/hasura/v1/graphql`.
 
 What must be refused, each with HTTP 401:
@@ -166,8 +168,8 @@ curl -ks -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" http
   so they are refused. Nemesis refuses to start with the audience set to the client ID (`nemesis`), which would make
   ID tokens acceptable.
 
-A changed role or project assignment applies to the very next request made with a token already issued, since
-neither is read from the token.
+A changed project assignment applies to the very next request made with a token already issued, since projects
+are not read from the token. The role follows the token's groups while `OIDC_GROUP_ROLE_MAP` is set.
 
 ## Stop it
 
