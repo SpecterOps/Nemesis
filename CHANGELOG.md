@@ -40,7 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Grafana searches traces (Explore, Tempo data source); **Help > Grafana Dashboard > Traces**
 - Docker Compose: the Dapr sidecars and Scheduler use mTLS, each sidecar with a certificate for its own app ID only (Sentry, per-deployment CA and tokens in `infra/dapr/pki`); no app may operate on another app's workflows (Compose and Helm); each app may be invoked only by its callers; web-api's sidecar token is its own secret, `DAPR_APP_API_TOKEN` ([docs](docs/network.md#dapr-sidecar-identities))
 - Each service has its own S3 identity in the bundled SeaweedFS, allowed only what it does on the bucket; SeaweedFS serves only S3 and metrics on the network ([docs](docs/network.md#object-store-identities))
-- MCP server at `/api/mcp` for outside AI clients: read tools over files, content, findings and extracted browser data, plus a read-only SQL tool (`mcp:RunSql`); same tokens, roles and projects as the API ([docs](docs/mcp.md))
+- MCP server at `/api/mcp` for outside AI clients: read tools over files, content, findings and extracted browser data, plus a read-only SQL tool (`mcp:RunSql`); same tokens, roles and projects as the API; content search hits give the match's offset for `read_file` ([docs](docs/mcp.md))
 
 ### Changed
 
@@ -71,6 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Grafana Alloy replaces Promtail, node-exporter and cAdvisor (same Prometheus jobs and dashboards); Traefik doesn't mount the Docker socket, Alloy in Compose does (read-only) only to name containers in their metrics
 - Dapr 1.19.3, Debian 13, Java 21, Node 24, Go 1.27, .NET 11, Tika 4.2.0, Titus v1.3.0, Traefik v3.8.0, Gotenberg 9.9.0 and other upgrades
 - Workflow, database and UI performance work
+- Full-text document search (web interface, chatbot, MCP `search_content`) also finds words inside XML/HTML tags, attribute values included (e.g. the passwords in `tomcat-users.xml`); tag and attribute names match too
 - CLI `submit`/`monitor` and the C2 connectors authenticate with an API token (`--token` / `NEMESIS_API_TOKEN`) and need `--project`; basic-auth credentials are no longer accepted
 - A project must be created (Settings > Projects) before data is submitted to it
 - `NEMESIS_USER`/`NEMESIS_PASSWORD` is the first administrator account

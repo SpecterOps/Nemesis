@@ -377,7 +377,7 @@ TOOL_TABLES = {
     "file_listings", "file_linkings", "projects", "chromium.logins", "chromium.cookies",
 }  # fmt: skip
 # Also named after FROM/JOIN, not tables: the schema topic's catalog reads, a CTE, a keyword
-NOT_TABLES = {"pg_class", "pg_namespace", "pg_attribute", "pg_depend", "pg_roles", "walk", "LATERAL"}
+NOT_TABLES = {"pg_class", "pg_namespace", "pg_attribute", "pg_depend", "pg_roles", "walk", "terms", "LATERAL"}
 TOOL_FUNCTIONS = ["file_listing_parent(text)", "websearch_to_tsquery(regconfig, text)"]
 
 

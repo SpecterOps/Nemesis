@@ -313,8 +313,10 @@ CREATE TABLE IF NOT EXISTS plaintext_content (
     object_id UUID REFERENCES files_enriched(object_id) ON DELETE CASCADE,
     chunk_number INTEGER,
     content TEXT,
-    -- Use simple configuration to preserve all terms without stemming
-    content_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', content)) STORED,
+    -- Use simple configuration to preserve all terms without stemming. < and > become spaces first: the parser
+    -- would otherwise drop everything between them as markup, so nothing inside an XML/HTML tag (names, attribute
+    -- values such as password="...") would be searchable. One space per character keeps character positions.
+    content_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', translate(content, '<>', '  '))) STORED,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (object_id, chunk_number)
 );

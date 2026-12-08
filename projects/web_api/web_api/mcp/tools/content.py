@@ -7,6 +7,7 @@ way before it touches object storage, so a stored object is never fetched by an 
 
 import asyncio
 import io
+import re
 import threading
 from dataclasses import dataclass
 from typing import Annotated, Any
@@ -66,17 +67,53 @@ FROM = "FROM plaintext_content pc JOIN files_enriched fe ON fe.object_id = pc.ob
 MATCH = "pc.content_vector @@ websearch_to_tsquery('simple', {})"
 # Text around the match, with the matched words in «», cut to one short fragment
 HEADLINE_OPTIONS = "StartSel=«, StopSel=», MaxFragments=1, MinWords=8, MaxWords=30"
+# A query word, escaped for a regular expression: these characters get a backslash (a parameter, not SQL text)
+_REGEX_SPECIAL = r"([.^$*+?()[\]{}|\\])"
+_REGEX_ESCAPED = r"\\\1"
+# websearch_to_tsquery's syntax: a -word or -"phrase" excludes, a bare OR joins; neither is text to look for
+_QUERY_TERM = re.compile(r'-?"[^"]*"?|\S+')
 
-# Only for the page of winners: the snippet, the chunk's character offset in the file, and (for text extracted from
-# a PDF or Office file, which is indexed under a child file) the original document.
+# Only for the page of winners: the snippet, where its match is in the file's text, and (for text extracted from a
+# PDF or Office file, which is indexed under a child file) the original document.
+#
+# The text is searched and highlighted as the index sees it: content_vector parses the content with < and > turned
+# into spaces (01-schema.sql), and so does the headline here. translate() keeps every character's position, so a
+# position in the translated text is a position in the content.
+#
+# Where the match is: the headline is a run of the text with «» around the matched words. Without the «» it is found
+# in the chunk (strpos), and the first « inside it says how far in the match is; a hit that ends inside a longer word
+# is not taken. When that fails (the text itself has « or »), the first whole-word occurrence of any of the query's
+# words is taken; when that fails too, the chunk's start. Character offsets count from 0, as read_file's do.
+# Each LATERAL ends in OFFSET 0 so Postgres computes the headline once per row instead of once per use.
 _DETAIL_SQL = f"""
-    SELECT w.object_id, w.chunk_number,
-           ts_headline('simple', pc.content, websearch_to_tsquery('simple', %(query)s), '{HEADLINE_OPTIONS}'),
+    WITH terms AS (
+        SELECT websearch_to_tsquery('simple', %(query)s) AS tsq,
+               (SELECT '(?<![[:alnum:]_])(?:' || string_agg(regexp_replace(l, %(special)s, %(escaped)s, 'g'), '|')
+                       || ')(?![[:alnum:]_])'
+                FROM unnest(tsvector_to_array(to_tsvector('simple', translate(%(words)s, '<>', '  ')))) AS l
+               ) AS pattern
+    )
+    SELECT w.object_id, w.chunk_number, h.snippet,
            (SELECT COALESCE(sum(length(p2.content)), 0)::bigint FROM plaintext_content p2
-             WHERE p2.object_id = pc.object_id AND p2.chunk_number < pc.chunk_number),
+             WHERE p2.object_id = pc.object_id AND p2.chunk_number < pc.chunk_number)
+           + COALESCE(
+               CASE WHEN f.mark > 0 AND f.at > 0
+                     AND NOT (substr(tx.text, f.at - 1, 1) ~ '[[:alnum:]_]' AND left(f.plain, 1) ~ '[[:alnum:]_]')
+                     AND NOT (right(f.plain, 1) ~ '[[:alnum:]_]'
+                              AND substr(tx.text, f.at + length(f.plain), 1) ~ '[[:alnum:]_]')
+                    THEN f.at + f.mark - 2 END,
+               NULLIF(regexp_instr(tx.text, terms.pattern, 1, 1, 0, 'i'), 0) - 1,
+               0),
            orig.object_id, orig.path
     FROM unnest(%(object_ids)s::uuid[], %(chunk_numbers)s::int[]) AS w(object_id, chunk_number)
+    CROSS JOIN terms
     JOIN plaintext_content pc ON pc.object_id = w.object_id AND pc.chunk_number = w.chunk_number
+    CROSS JOIN LATERAL (SELECT translate(pc.content, '<>', '  ') AS text OFFSET 0) tx
+    CROSS JOIN LATERAL (SELECT ts_headline('simple', tx.text, terms.tsq, '{HEADLINE_OPTIONS}') AS snippet OFFSET 0) h
+    CROSS JOIN LATERAL (
+        SELECT replace(replace(h.snippet, '«', ''), '»', '') AS plain, strpos(h.snippet, '«') AS mark OFFSET 0
+    ) f0
+    CROSS JOIN LATERAL (SELECT f0.plain, f0.mark, strpos(tx.text, f0.plain) AS at OFFSET 0) f
     LEFT JOIN LATERAL (
         SELECT o.object_id, o.path FROM transforms t JOIN files_enriched o ON o.object_id = t.object_id
         WHERE t.transform_object_id = pc.object_id AND t.type = 'extracted_text' ORDER BY t.transform_id LIMIT 1
@@ -85,9 +122,15 @@ _DETAIL_SQL = f"""
 
 SEARCH_DESCRIPTION = (
     "Full-text search inside file text, extracted documents included: one row per matching chunk with a snippet "
-    "(matches in «»), its character offset (for read_file) and the original document for extracted text. "
-    'Whole words, not stems; "phrase", OR and -word work. Newest files first. group_by: source, project, extension.'
+    "(matches in «»), the snippet's match offset (pass it to read_file) and the original document for extracted "
+    'text. Whole words, not stems; "phrase", OR and -word work. Newest files first. group_by: source, project, '
+    "extension."
 )
+
+
+def match_words(query: str) -> str:
+    """The words of QUERY that a matching chunk contains: without -excluded terms and the OR operator."""
+    return " ".join(t for t in _QUERY_TERM.findall(query) if not t.startswith("-") and t.lower() != "or")
 
 
 async def search_content(
@@ -136,6 +179,9 @@ async def search_content(
                     _DETAIL_SQL,
                     {
                         "query": query,
+                        "words": match_words(query),
+                        "special": _REGEX_SPECIAL,
+                        "escaped": _REGEX_ESCAPED,
                         "object_ids": [r[0] for r in page.rows],
                         "chunk_numbers": [r[1] for r in page.rows],
                     },

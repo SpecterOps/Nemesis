@@ -1,0 +1,246 @@
+"""search_content on a real PostgreSQL: words inside XML/HTML tags are searchable, and each hit's offset is where its
+match is, usable as read_file's offset as it stands.
+
+The files here are added to the two seeded projects (mcp_pg.py) by this module only, and removed with them. Their
+words are their own (no other seeded text has them), so each search returns just these files.
+
+Skipped unless NEMESIS_TEST_POSTGRES_URL and NEMESIS_TEST_POSTGRES_API_URL are set (mcp_pg.py says how). A database
+built from an older schema (whose content_vector does not turn < and > into spaces) fails the first test here.
+"""
+
+import uuid
+from datetime import timedelta
+
+import mcp_pg
+import psycopg
+import pytest
+from mcp_pg import OWNER_URL, T0, needs_postgres
+
+pytestmark = needs_postgres
+
+TOMCAT = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n<tomcat-users>\n'
+    '  <role rolename="manager-gui"/>\n'
+    '  <user username="tomcatadmin" password="s3cretpw" roles="manager-gui"/>\n'
+    "</tomcat-users>\n"
+)
+FILLER = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. "  # 57 characters, none of the words searched for
+DEEP = FILLER * 1500 + "the deepneedle is here " + FILLER * 200  # match at 85,500 in a 97,000-character chunk
+SECOND = [FILLER * 1000, FILLER * 700 + "then secondneedle again " + FILLER * 10]
+MULTI = FILLER * 300 + "first multiaaa sits apart, " + FILLER * 3 + "then multibbb. " + FILLER * 50
+PHRASE = FILLER * 200 + "phrasebbb alone. " + FILLER * 5 + "phraseaaa phrasebbb together. " + FILLER * 5
+ORTEXT = FILLER * 120 + "only oronlyword shows up. " + FILLER * 20
+ANGLES = "if a<b and c>d then " * 400 + "<x>anglewordx</x> after"
+META = FILLER * 50 + "regex a.b* value, (parenword) and back\\slash then done " + FILLER
+TRAP = "subtrapword trapwords x trapword end"  # trapword inside longer words before the word itself
+UNICODE = "naïve café ✓ 🙂 Ünïcödé € 𝄞 " * 300 + "Ünïcödéword ends. ✓"
+GUILLEMETS = "«quoted» " * 50 + FILLER * 20 + "guillemetword «here» and " + FILLER
+CHUNK = 20_000  # read_file's default length (8,000) is less than a chunk
+
+
+def chunked(text: str) -> list[str]:
+    return [text[i : i + CHUNK] for i in range(0, len(text), CHUNK)]
+
+
+FILES = {
+    "tomcat": [TOMCAT],
+    "deep": [DEEP],
+    "second": SECOND,
+    "multi": [MULTI],
+    "phrase": [PHRASE],
+    "or": [ORTEXT],
+    "angles": [ANGLES],
+    "meta": [META],
+    "unicode": chunked(UNICODE),
+    "guillemets": [GUILLEMETS],
+    "trap": [TRAP],
+}
+
+
+@pytest.fixture(scope="module")
+def pg():
+    with mcp_pg.harness() as h:
+        with psycopg.connect(OWNER_URL, autocommit=True) as owner:
+            for project in h.world.projects:
+                for n, (key, chunks) in enumerate(FILES.items()):
+                    oid = uuid.uuid4()
+                    path = f"/C:/{project.mark}/content/{key}.txt"
+                    owner.execute(
+                        "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, expiration, path,"
+                        " file_name, extension, size, magic_type, mime_type, is_plaintext, is_container, hashes) VALUES"
+                        " (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'ASCII text', %s, TRUE, FALSE, '{}')",
+                        (
+                            oid, "agent-content", project.s1, project.name, T0 + timedelta(hours=20, minutes=n),
+                            T0 + timedelta(days=365), path, f"{key}.txt", ".txt", sum(len(c) for c in chunks),
+                            "text/plain",
+                        ),
+                    )  # fmt: skip
+                    for number, text in enumerate(chunks):
+                        owner.execute(
+                            "INSERT INTO plaintext_content (object_id, chunk_number, content) VALUES (%s, %s, %s)",
+                            (oid, number, text),
+                        )
+                    project.files[f"content_{key}"] = mcp_pg.File(
+                        f"content_{key}", oid, project.s1, path, ".txt", "text/plain", 0, T0
+                    )
+                    project.chunks[f"content_{key}"] = chunks
+        yield h  # the harness removes every file of its projects, these included
+
+
+def search(pg, query, who="a"):
+    return pg.ok(who, "search_content", query=query, limit=200).rows
+
+
+def one_hit(pg, query, key, who="a"):
+    rows = search(pg, query, who)
+    project = pg.world.a if who == "a" else pg.world.b
+    assert [r["object_id"] for r in rows] == [project.oid(f"content_{key}")], rows
+    return rows[0]
+
+
+def text_of(pg, key, who="a") -> str:
+    project = pg.world.a if who == "a" else pg.world.b
+    return "".join(project.chunks[f"content_{key}"])
+
+
+def read_at(pg, row, length=60, who="a", object_id=None) -> str:
+    """What read_file returns from the hit's offset, as an agent would ask for it."""
+    out = pg.ok(who, "read_file", object_id=object_id or row["object_id"], offset=row["offset"], length=length)
+    assert out.meta["offset"] == str(row["offset"])
+    return out.data
+
+
+# --- words inside tags -----------------------------------------------------------------------------------------------
+
+
+def test_the_database_indexes_text_with_angle_brackets_as_spaces():
+    """content_vector's expression is the new schema's (a database built from an older one fails here, not later)."""
+    with psycopg.connect(OWNER_URL) as conn:
+        expr = conn.execute(
+            "SELECT pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d JOIN pg_attribute a "
+            "ON a.attrelid = d.adrelid AND a.attnum = d.adnum "
+            "WHERE d.adrelid = 'plaintext_content'::regclass AND a.attname = 'content_vector'"
+        ).fetchone()[0]
+    assert expr == "to_tsvector('simple'::regconfig, translate(content, '<>'::text, '  '::text))"
+
+
+def test_an_attribute_value_is_found_highlighted_and_located(pg):
+    row = one_hit(pg, "tomcatadmin", "tomcat")
+    assert "«tomcatadmin»" in row["snippet"]
+    assert "<" not in row["snippet"] and ">" not in row["snippet"]  # shown as spaces, like the index reads them
+    assert row["offset"] == TOMCAT.index("tomcatadmin")
+    assert read_at(pg, row).startswith('tomcatadmin" password="s3cretpw"')  # read_file returns the real < and >
+    assert one_hit(pg, "s3cretpw", "tomcat")["offset"] == TOMCAT.index("s3cretpw")
+
+
+def test_tag_and_attribute_names_are_words_too(pg):
+    row = one_hit(pg, "rolename", "tomcat")
+    assert "«rolename»" in row["snippet"] and row["offset"] == TOMCAT.index("rolename")
+    # A word that is only a tag's name: the shown match is its first occurrence
+    row = one_hit(pg, "tomcat-users", "tomcat")
+    assert row["offset"] == TOMCAT.index("tomcat-users") and read_at(pg, row).startswith("tomcat-users>")
+
+
+def test_ordinary_text_is_still_found(pg):
+    row = one_hit(pg, "deepneedle", "deep")
+    assert "«deepneedle»" in row["snippet"]
+
+
+def test_text_with_angle_brackets_keeps_its_positions(pg):
+    row = one_hit(pg, "anglewordx", "angles")
+    assert row["offset"] == ANGLES.index("anglewordx") and read_at(pg, row).startswith("anglewordx</x> after")
+    # "a<b" reads as the words a and b: found as words, at the first place they occur
+    row = one_hit(pg, '"a b and c"', "angles")
+    assert row["offset"] % 20 == 3 and read_at(pg, row, 9) == "a<b and c"  # one of its 400 repeats
+
+
+# --- where the match is ----------------------------------------------------------------------------------------------
+
+
+def test_the_offset_of_a_match_deep_in_a_large_chunk(pg):
+    row = one_hit(pg, "deepneedle", "deep")
+    assert row["chunk_number"] == 0 and row["offset"] == DEEP.index("deepneedle") > 80_000
+    assert read_at(pg, row).startswith("deepneedle is here")
+
+
+def test_the_offset_of_a_match_in_a_second_chunk_counts_the_first(pg):
+    row = one_hit(pg, "secondneedle", "second")
+    assert row["chunk_number"] == 1
+    assert row["offset"] == len(SECOND[0]) + SECOND[1].index("secondneedle")
+    assert read_at(pg, row).startswith("secondneedle again")
+
+
+def test_the_offset_of_a_multi_word_query_is_its_first_shown_word(pg):
+    row = one_hit(pg, "multibbb multiaaa", "multi")
+    assert "«multiaaa»" in row["snippet"] and "«multibbb»" in row["snippet"]
+    assert row["offset"] == MULTI.index("multiaaa") and read_at(pg, row).startswith("multiaaa sits apart")
+
+
+def test_the_offset_of_a_phrase_is_the_phrase_not_an_earlier_lone_word(pg):
+    row = one_hit(pg, '"phraseaaa phrasebbb"', "phrase")
+    assert row["offset"] == PHRASE.index("phraseaaa phrasebbb") > PHRASE.index("phrasebbb")
+    assert read_at(pg, row).startswith("phraseaaa phrasebbb together")
+
+
+def test_the_offset_of_an_or_query_is_the_word_that_matched(pg):
+    row = one_hit(pg, "nosuchwordanywhere OR oronlyword", "or")
+    assert row["offset"] == ORTEXT.index("oronlyword") and read_at(pg, row).startswith("oronlyword shows up")
+    row = one_hit(pg, "oronlyword -nosuchwordanywhere", "or")
+    assert row["offset"] == ORTEXT.index("oronlyword")
+
+
+def test_regex_metacharacters_in_the_query_are_plain_text(pg):
+    row = one_hit(pg, "a.b*", "meta")  # the parser reads a.b (a host name); the * is dropped
+    assert row["offset"] == META.index("a.b* value") and read_at(pg, row).startswith("a.b* value")
+    row = one_hit(pg, "(parenword)", "meta")
+    assert row["offset"] == META.index("parenword") and read_at(pg, row).startswith("parenword)")
+    # back and slash are words of the seed's own files as well
+    row = next(r for r in search(pg, "back\\slash") if r["object_id"] == pg.world.a.oid("content_meta"))
+    assert row["offset"] == META.index("back\\slash") and read_at(pg, row).startswith("back\\slash then")
+    for query in ("(", "\\", ".*", "[", "a|b("):  # no words at all, or none in these files: no hits, no error
+        rows = search(pg, query)
+        assert all(r["object_id"] != pg.world.a.oid("content_meta") for r in rows), query
+
+
+def test_offsets_count_characters_not_bytes(pg):
+    row = one_hit(pg, "ünïcödéword", "unicode")  # case-insensitive, after 300 runs of multi-byte characters
+    assert row["offset"] == UNICODE.index("Ünïcödéword") and row["chunk_number"] == len(chunked(UNICODE)) - 1
+    assert read_at(pg, row).startswith("Ünïcödéword ends.")
+
+
+def test_text_that_has_guillemets_of_its_own_still_locates_the_match(pg):
+    """The snippet's « » can't be told from the text's own: the position falls back to the first whole-word
+    occurrence of a query word, which here is the match itself."""
+    row = one_hit(pg, "guillemetword", "guillemets")
+    assert row["offset"] == GUILLEMETS.index("guillemetword") and read_at(pg, row).startswith("guillemetword «here»")
+
+
+def test_a_word_inside_a_longer_word_is_not_taken_for_the_match(pg):
+    """In a text this short the snippet is the matched word alone, and the plain text 'trapword' first occurs inside
+    'subtrapword': only a whole word counts."""
+    row = one_hit(pg, "trapword", "trap")
+    assert row["offset"] == TRAP.index(" trapword ") + 1 and read_at(pg, row) == "trapword end"
+
+
+def test_the_offset_works_through_the_original_document_too(pg):
+    """A hit in extracted text names the original; read_file on the original follows the transform to the same
+    text, so the offset holds there as well."""
+    A = pg.world.a
+    row = search(pg, "zeppelin")[0]
+    chunks = A.chunks["extracted"]
+    assert row["offset"] == len(chunks[0]) + chunks[1].index("zeppelin")
+    assert read_at(pg, row).startswith("zeppelin end.")
+    assert read_at(pg, row, object_id=row["original_object_id"]).startswith("zeppelin end.")
+
+
+# --- row-level security ----------------------------------------------------------------------------------------------
+
+
+def test_each_caller_finds_only_their_own_projects_copy(pg):
+    for who in ("a", "b"):
+        row = one_hit(pg, "tomcatadmin", "tomcat", who=who)
+        assert read_at(pg, row, who=who).startswith("tomcatadmin")
+    assert search(pg, "tomcatadmin", who="out") == []
+    # The other project's copy, by its ID: not found
+    out = pg.call("a", "read_file", object_id=pg.world.b.oid("content_tomcat"), offset=0)
+    assert out.error and "File not found" in out.text

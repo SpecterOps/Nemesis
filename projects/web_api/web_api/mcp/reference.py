@@ -72,6 +72,7 @@ findings. You can search all of it. Start with get_overview, then narrow with th
     "workflow": """\
 Typical order: get_overview -> browse (a source's tree) or search_files / search_content / search_findings /
 search_extracted_data -> get_file or get_finding for one object -> read_file or get_enrichment for its content.
+A search_content hit's offset is where its snippet's match is: read_file(object_id, offset) starts there.
 Use group_by on a search tool to count (e.g. findings per category) instead of paging through rows. Prefer a
 narrow filter over a long page. For one question none of the tools answers, run_readonly_sql (if you have it; see
 the schema topic).""",

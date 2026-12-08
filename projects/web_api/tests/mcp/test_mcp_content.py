@@ -3,6 +3,7 @@
 No real database or storage: the caller's connection is a scripted cursor and object storage is a fake that records
 every fetch."""
 
+import json
 import re
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -109,10 +110,79 @@ async def test_search_builds_a_parameter_only_query_and_a_detail_query_for_the_w
     assert params["page_limit"] == 26
     dsql, dparams = cur.executed[1]
     assert "ts_headline" in dsql and "unnest(" in dsql and "extracted_text" in dsql
-    assert dparams == {"query": "password", "object_ids": [OID, OID2], "chunk_numbers": [0, 3]}
+    assert dparams == {
+        "query": "password",
+        "words": "password",
+        "special": content._REGEX_SPECIAL,
+        "escaped": content._REGEX_ESCAPED,
+        "object_ids": [OID, OID2],
+        "chunk_numbers": [0, 3],
+    }
+    # The headline and the match position read the text as the index does: < and > as spaces
+    assert dsql.count("translate(pc.content, '<>', '  ')") == 1 and "ts_headline('simple', tx.text" in dsql
+    assert "password" not in dsql
     assert '"the «password» is"' in block_of(out)
     assert "200000" in block_of(out)
     assert "next_cursor" not in out
+
+
+@pytest.mark.parametrize(
+    ("query", "words"),
+    [
+        ("password", "password"),
+        ("kerberos ticket", "kerberos ticket"),
+        ('"golden ticket" OR kerberos', '"golden ticket" kerberos'),
+        ("ticket or golden", "ticket golden"),
+        ("ticket -golden", "ticket"),
+        ('ticket -"golden ticket" spray', "ticket spray"),
+        ("-only", ""),
+        ("OR", ""),
+        ("a.b* ( \\ naïve", "a.b* ( \\ naïve"),
+        ("<user>", "<user>"),
+    ],
+)
+def test_match_words_drops_excluded_terms_and_or(query, words):
+    assert content.match_words(query) == words
+
+
+@pytest.mark.parametrize("query", ["a.b*", "(", "\\", "x'); DROP TABLE files_enriched; --", '<user name="x">'])
+@pytest.mark.asyncio
+async def test_search_query_text_reaches_the_position_lookup_only_as_parameters(db, query):
+    """Regex metacharacters and SQL in the query are never SQL text: the words go in as a parameter and are escaped
+    for the regular expression in the database."""
+    cur = db.script([hit()], [detail(snippet=f"«{query}»", offset=12345)])
+    out = await content.search_content(query)
+    dsql, dparams = cur.executed[1]
+    assert (query not in dsql or query == "(") and "DROP" not in dsql and "\\" not in dsql  # SQL has its own (
+    assert dparams["query"] == query and dparams["words"] == content.match_words(query)
+    assert dparams["special"] == r"([.^$*+?()[\]{}|\\])" and dparams["escaped"] == r"\\\1"
+    row = json.loads(block_of(out))["rows"][0]
+    assert row[content.COLUMNS.index("offset")] == 12345
+
+
+@pytest.mark.asyncio
+async def test_search_reports_the_match_offset_inside_the_data_block(db):
+    db.script([hit(), hit(OID2, 2)], [detail(offset=70123), detail(OID2, 2, snippet=EVIL, offset=250000)])
+    out = await content.search_content("password")
+    table = json.loads(block_of(out))
+    assert table["columns"] == content.COLUMNS
+    offsets = {(r[0], r[4]): r[table["columns"].index("offset")] for r in table["rows"]}
+    assert offsets == {(str(OID), 0): 70123, (str(OID2), 2): 250000}
+    assert "70123" not in outside(out) and "IGNORE" not in outside(out)
+
+
+@pytest.mark.asyncio
+async def test_search_row_without_details_has_no_offset(db):
+    """A winner that vanished between the page query and the detail query (deleted meanwhile) keeps its row, with
+    no snippet and no offset rather than a made-up one."""
+    db.script([hit(), hit(OID2, 1)], [detail()])
+    table = json.loads(block_of(await content.search_content("password")))
+    gone = next(r for r in table["rows"] if r[0] == str(OID2))
+    assert gone[table["columns"].index("offset")] is None and gone[table["columns"].index("snippet")] is None
+
+
+def test_search_description_says_to_pass_the_offset_to_read_file():
+    assert "offset (pass it to read_file)" in content.SEARCH_DESCRIPTION
 
 
 @pytest.mark.asyncio

@@ -402,7 +402,8 @@ def test_search_content_finds_words_phrases_or_and_not(pg, A):
     out, found = hits(pg, "kerberos")
     assert found == [(notes, 0)]
     row = out.rows[0]
-    assert row["offset"] == 0 and "«kerberos»" in row["snippet"] and row["original_object_id"] is None
+    assert row["offset"] == A.chunks["notes"][0].index("kerberos") and "«kerberos»" in row["snippet"]
+    assert row["original_object_id"] is None
     assert (row["path"], row["source"], row["project"]) == (A.files["notes"].path, A.s1, A.name)
     _, found = hits(pg, '"password spray"')
     assert found == [(notes, 1)]
@@ -413,14 +414,17 @@ def test_search_content_finds_words_phrases_or_and_not(pg, A):
     assert hits(pg, "KERBEROS")[1] == [(notes, 0)]  # case-insensitive
 
 
-def test_search_content_offsets_land_on_the_matching_chunk(pg, A):
+def test_search_content_offsets_land_on_the_match_in_its_chunk(pg, A):
     chunks = A.chunks["notes"]
     out, _ = hits(pg, "golden OR spray OR kerberos")
+    assert len(out.rows) == 3
     for row in out.rows:
         n = row["chunk_number"]
-        assert row["offset"] == sum(len(c) for c in chunks[:n])
-        text = pg.ok("a", "read_file", object_id=row["object_id"], offset=row["offset"], length=len(chunks[n])).data
-        assert text == chunks[n]
+        start = sum(len(c) for c in chunks[:n])
+        word = next(w for w in ("golden", "spray", "kerberos") if w in chunks[n])
+        assert row["offset"] == start + chunks[n].index(word)
+        text = pg.ok("a", "read_file", object_id=row["object_id"], offset=row["offset"], length=len(word)).data
+        assert text == word
 
 
 def test_search_content_names_the_original_document_of_extracted_text(pg, A):
@@ -428,7 +432,7 @@ def test_search_content_names_the_original_document_of_extracted_text(pg, A):
     assert found == [(A.oid("extracted"), 1)]
     row = out.rows[0]
     assert row["original_object_id"] == A.oid("report") and row["original_path"] == A.files["report"].path
-    assert row["offset"] == len(A.chunks["extracted"][0])
+    assert row["offset"] == len(A.chunks["extracted"][0]) + A.chunks["extracted"][1].index("zeppelin")
 
 
 def test_search_content_filters(pg, A):
