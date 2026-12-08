@@ -125,7 +125,7 @@ describe('the LLM action buttons', () => {
     const alert = await screen.findByRole('alert');
     assert.match(alert.textContent ?? '', /The AI service could not start the summarization\./);
     // The agents service's reason is the details, folded away, and in the console
-    assert.equal(within(alert).getByText('file has no text').closest('details')?.open, false);
+    assert.equal(within(alert).getByText('file has no text').hidden, true);
     assert.ok(vi.mocked(console.error).mock.calls.some((call) => call.includes('file has no text')));
     screen.getByRole('button', { name: `Retry: ${SUMMARIZE}` });
   });

@@ -1,8 +1,9 @@
-import { apiFetch, httpError } from '@/utils/api';
+import { apiFetch, downloadFile, httpError } from '@/utils/api';
 import { reportFailure } from '@/utils/failure';
 import { useDismissed } from '@/hooks/useDismissed';
-import ErrorNotice from '@/components/shared/ErrorNotice';
+import ErrorNotice, { noticeActionClass } from '@/components/shared/ErrorNotice';
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import DecompileDialog from './DecompileDialog';
 import {
   PREFERRED_DECOMPILER_KEY,
@@ -36,8 +37,12 @@ const readRemembered = () => {
 // resolve its PDB from the symbol stores); the run is then followed through the file's transforms: queued, running
 // with its progress (seen by everyone with the file open, and after a reload), then its outcome (the zip, opened by
 // its View button).
-/** @param {{fileData: import('./FileViewer.jsx').FileRecord}} props */
-const DecompilePanel = ({ fileData }) => {
+/**
+ * @param {{ fileData: import('./FileViewer.jsx').FileRecord, noticeSlot?: HTMLElement | null,
+ *   onShowTab?: (tabId: string) => void }} props
+ *   noticeSlot: where the file page shows its actions' failures (else they show here); onShowTab opens a tab
+ */
+const DecompilePanel = ({ fileData, noticeSlot, onShowTab }) => {
   const format = binaryFormat(fileData?.magic_type);
   const [decompilers, setDecompilers] = useState(/** @type {Decompiler[] | null} */ (null));
   // Why the decompilers couldn't be listed (the Decompile button can't be offered then)
@@ -46,6 +51,8 @@ const DecompilePanel = ({ fileData }) => {
   const [selected, setSelected] = useState(/** @type {string | null} */ (null));
   const [dialogOpen, setDialogOpen] = useState(false);
   const { isDismissed, dismiss } = useDismissed();
+  // Downloading a failed run's log failed
+  const [logError, setLogError] = useState(/** @type {Failure | null} */ (null));
   // undefined: nothing requested in this view; otherwise runKey() when the request was made
   const [requestedFrom, setRequestedFrom] = useState(/** @type {string | null | undefined} */ (undefined));
   const [now, setNow] = useState(() => Date.now());
@@ -86,16 +93,23 @@ const DecompilePanel = ({ fileData }) => {
     return () => clearInterval(timer);
   }, [inProgress]);
 
-  if (format && listError) return <ErrorNotice className="basis-full" message={listError.message} details={listError.details} />;
+  /** @param {import('react').ReactNode} notice */
+  const placed = (notice) => (noticeSlot ? createPortal(notice, noticeSlot) : notice);
+  if (format && listError) return placed(<ErrorNotice message={listError.message} details={listError.details} />);
   if (!format || !decompilers || decompilers.length === 0) return null;
 
   const pending = selected !== null && isPending(requestedFrom, transforms, selected);
   // The failed run shown, by its record: dismissed for this session, until the next run fails
   const failedRun = status.state === 'failed' && selected ? runKey(transforms, selected) : null;
-  // The failed run's log has a tab of its own, under the run's title
-  const logTitle = status.state === 'failed'
-    ? transforms?.find((t) => t.transform_object_id === status.transformId)?.metadata?.display_title
-    : undefined;
+  // The failed run's log: a tab of its own, and a file to download
+  const log = status.state === 'failed' ? transforms?.find((t) => t.transform_object_id === status.transformId) : undefined;
+  const downloadLog = () => {
+    if (!log) return;
+    const name = log.metadata?.file_name;
+    setLogError(null);
+    downloadFile(`/api/files/${log.transform_object_id}${name ? `?name=${encodeURIComponent(name)}` : ''}`, name)
+      .catch((error) => setLogError(reportFailure(error, "Couldn't download the decompilation's log")));
+  };
   const busy = pending || inProgress;
   const selectedInfo = decompilers.find((d) => d.name === selected) || null;
   const anyAvailable = decompilers.some((d) => d.available);
@@ -140,7 +154,8 @@ const DecompilePanel = ({ fileData }) => {
   const detail = [symbolsText, optionsText].filter(Boolean).join('; ');
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    // Its button and status join the file page's row of actions
+    <div className="contents">
       <button
         type="button"
         onClick={() => setDialogOpen(true)}
@@ -170,14 +185,25 @@ const DecompilePanel = ({ fileData }) => {
           Decompiled{selectedInfo ? ` with ${selectedInfo.display_name}` : ''}{detail ? ` (${detail})` : ''}
         </span>
       )}
-      {!pending && status.state === 'failed' && !isDismissed(failedRun) && (
+      {!pending && status.state === 'failed' && !isDismissed(failedRun) && placed(
         <ErrorNotice
-          className="basis-full"
-          message={`Decompiling${selectedInfo ? ` with ${selectedInfo.display_name}` : ''} failed.${logTitle ? ` Its log is in the "${logTitle}" tab.` : ''}`}
+          message={`Decompiling${selectedInfo ? ` with ${selectedInfo.display_name}` : ''} failed.`}
           details={status.error}
           onDismiss={() => dismiss(failedRun)}
-        />
+        >
+          {log && onShowTab && (
+            <button type="button" className={noticeActionClass} onClick={() => onShowTab(log.transform_object_id)}>
+              View log
+            </button>
+          )}
+          {log && (
+            <button type="button" className={noticeActionClass} onClick={downloadLog}>
+              Download log
+            </button>
+          )}
+        </ErrorNotice>,
       )}
+      {logError && placed(<ErrorNotice message={logError.message} details={logError.details} onDismiss={() => setLogError(null)} />)}
       {dialogOpen && (
         <DecompileDialog
           open

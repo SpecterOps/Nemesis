@@ -14,7 +14,7 @@ import { useUser } from '@/contexts/UserContext';
 import { cachedFetch } from '@/utils/fileCache';
 import { Archive, ArrowLeft, Database, Download, Eye, File, FileText, Image } from 'lucide-react';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
-import ErrorNotice from '@/components/shared/ErrorNotice';
+import ErrorNotice, { noticeActionClass } from '@/components/shared/ErrorNotice';
 import { reportFailure } from '@/utils/failure';
 import { useDismissed } from '@/hooks/useDismissed';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -1013,7 +1013,8 @@ const FileViewer = () => {
           details={transform.error?.details}
         >
           <button
-            className="px-3 py-1 bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors"
+            type="button"
+            className={noticeActionClass}
             onClick={() => {
               transformFetchedRef.current[tabId] = false;
               void fetchTransformContent(tabId);
@@ -1124,7 +1125,8 @@ const FileViewer = () => {
               enrichmentFetchedRef.current[enrichmentKey] = false;
               void fetchEnrichmentResult(enrichmentKey);
             }}
-            className="text-blue-500 hover:underline"
+            type="button"
+            className={noticeActionClass}
           >
             Retry
           </button>
@@ -1154,7 +1156,7 @@ const FileViewer = () => {
     if (fullFileError) {
       return (
         <ErrorNotice variant="banner" className="m-4" message={fullFileError.message} details={fullFileError.details}>
-          <button onClick={() => void fetchFullFile()} className="text-blue-500 hover:underline">Retry</button>
+          <button type="button" onClick={() => void fetchFullFile()} className={noticeActionClass}>Retry</button>
         </ErrorNotice>
       );
     }
@@ -1249,7 +1251,7 @@ const FileViewer = () => {
     if (previewError) {
       return (
         <ErrorNotice variant="banner" className="m-4" message={previewError.message} details={previewError.details}>
-          <button onClick={() => void fetchPreviewContent()} className="text-blue-500 hover:underline">Retry</button>
+          <button type="button" onClick={() => void fetchPreviewContent()} className={noticeActionClass}>Retry</button>
         </ErrorNotice>
       );
     }
@@ -1352,6 +1354,8 @@ const FileViewer = () => {
     return () => window.removeEventListener('keydown', onKeyDownCapture, true);
   }, []);
 
+  // Where the action buttons' failures show, under the buttons: the decompile panel puts its own there
+  const [noticeSlot, setNoticeSlot] = useState(/** @type {HTMLDivElement | null} */ (null));
   const [downloadError, setDownloadError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
   const handleDownload = async () => {
     if (!fileData) return;
@@ -1547,7 +1551,7 @@ const FileViewer = () => {
               >
                 Findings: {fileData.findingsByObjectId_aggregate?.aggregate?.count || 0}
               </button>
-              <DecompilePanel fileData={fileData} />
+              <DecompilePanel fileData={fileData} noticeSlot={noticeSlot} onShowTab={handleTabChange} />
               {shouldShowContainerAnalysisButton() && (
                 <button
                   type="button"
@@ -1559,12 +1563,8 @@ const FileViewer = () => {
                   {containerAnalysis.state === 'running' ? 'Starting container extraction…' : 'Extract/Process Container Contents'}
                 </button>
               )}
-              {downloadError && <ErrorNotice className="basis-full" message={downloadError.message} details={downloadError.details} onDismiss={() => setDownloadError(null)} />}
               {containerAnalysis.state === 'started' && (
                 <span role="status" className="text-sm text-green-700 dark:text-green-400">Container extraction started</span>
-              )}
-              {containerAnalysis.failure && (
-                <ErrorNotice className="basis-full" message={containerAnalysis.failure.message} details={containerAnalysis.failure.details} onDismiss={() => setContainerAnalysis({ state: 'idle' })} />
               )}
               {shouldShowSummarizationButton() && (
                 <button
@@ -1613,23 +1613,30 @@ const FileViewer = () => {
               {runs.text_summarizer.state === 'started' && (
                 <span role="status" className="text-sm text-green-700 dark:text-green-400">Summarization started: results appear here when done</span>
               )}
-              {runs.text_summarizer.state === 'error' && (
-                <ErrorNotice className="basis-full" message={runs.text_summarizer.message} details={runs.text_summarizer.details} onDismiss={() => dismissRun('text_summarizer')} />
-              )}
               {runs.llm_credential_analysis.state === 'started' && (
                 <span role="status" className="text-sm text-green-700 dark:text-green-400">Credential extraction started: results appear here when done</span>
-              )}
-              {runs.llm_credential_analysis.state === 'error' && (
-                <ErrorNotice className="basis-full" message={runs.llm_credential_analysis.message} details={runs.llm_credential_analysis.details} onDismiss={() => dismissRun('llm_credential_analysis')} />
-              )}
-              {runs.dotnet_analysis.state === 'error' && (
-                <ErrorNotice className="basis-full" message={runs.dotnet_analysis.message} details={runs.dotnet_analysis.details} onDismiss={() => dismissRun('dotnet_analysis')} />
               )}
               {runs.translate.state === 'started' && (
                 <span role="status" className="text-sm text-green-700 dark:text-green-400">Translation started: results appear here when done</span>
               )}
+            </div>
+            {/* What failed among the actions above, each in its own box (the decompiler's are placed here too) */}
+            <div ref={setNoticeSlot} className="flex flex-col items-start gap-2 pb-3 empty:hidden">
+              {downloadError && <ErrorNotice message={downloadError.message} details={downloadError.details} onDismiss={() => setDownloadError(null)} />}
+              {containerAnalysis.failure && (
+                <ErrorNotice message={containerAnalysis.failure.message} details={containerAnalysis.failure.details} onDismiss={() => setContainerAnalysis({ state: 'idle' })} />
+              )}
+              {runs.text_summarizer.state === 'error' && (
+                <ErrorNotice message={runs.text_summarizer.message} details={runs.text_summarizer.details} onDismiss={() => dismissRun('text_summarizer')} />
+              )}
+              {runs.llm_credential_analysis.state === 'error' && (
+                <ErrorNotice message={runs.llm_credential_analysis.message} details={runs.llm_credential_analysis.details} onDismiss={() => dismissRun('llm_credential_analysis')} />
+              )}
+              {runs.dotnet_analysis.state === 'error' && (
+                <ErrorNotice message={runs.dotnet_analysis.message} details={runs.dotnet_analysis.details} onDismiss={() => dismissRun('dotnet_analysis')} />
+              )}
               {runs.translate.state === 'error' && (
-                <ErrorNotice className="basis-full" message={runs.translate.message} details={runs.translate.details} onDismiss={() => dismissRun('translate')} />
+                <ErrorNotice message={runs.translate.message} details={runs.translate.details} onDismiss={() => dismissRun('translate')} />
               )}
             </div>
           </CardHeader>

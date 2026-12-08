@@ -45,7 +45,7 @@ const ChangePassword = () => {
       <div>
         <label htmlFor="password-repeat" className={labelClass}>New password again</label>
         <input id="password-repeat" type="password" autoComplete="new-password" value={repeat} onChange={(e) => setRepeat(e.target.value)} className={inputClass} required aria-invalid={mismatch} />
-        {mismatch && <ErrorNotice message="The passwords differ." className="mt-1" />}
+        {mismatch && <ErrorNotice variant="field" message="The passwords differ." className="mt-1" />}
       </div>
       <Button kind="primary" type="submit" disabled={action.busy || mismatch || !current || !next}>Change password</Button>
     </form>

@@ -44,9 +44,9 @@ describe('the decompilers list', () => {
     assert.match(alert.textContent ?? '', /Decompiling isn't available right now\. The decompiler service isn't reachable\./);
     // The details are there, folded away until asked for
     const details = within(alert).getByText('ConnectError(refused)');
-    assert.equal(details.closest('details')?.open, false);
-    await user.click(within(alert).getByText('Details'));
-    assert.equal(details.closest('details')?.open, true);
+    assert.equal(details.hidden, true);
+    await user.click(within(alert).getByRole('button', { name: 'Details' }));
+    assert.equal(details.hidden, false);
     assert.ok(logged.mock.calls.some((call) => String(call[0]).startsWith("Decompiling isn't available right now.")));
   });
 });
@@ -70,6 +70,19 @@ describe('starting a decompilation', () => {
 });
 
 describe('a failed run', () => {
+  it("links to the log's tab", async () => {
+    vi.mocked(apiFetch).mockImplementation(async () => json(200, { decompilers: [KUNA] }));
+    const logId = '33333333-3333-3333-3333-333333333333';
+    const failed = {
+      ...FILE,
+      transforms: [{ type: 'decompilation', transform_object_id: logId, metadata: { decompiler: 'kuna', status: 'failed', error: 'x' } }],
+    };
+    const onShowTab = vi.fn();
+    render(<DecompilePanel fileData={failed} onShowTab={onShowTab} />);
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'View log' }));
+    assert.deepEqual(onShowTab.mock.calls, [[logId]]);
+  });
+
   it("says which decompiler failed and where its log is, with the run's error as details", async () => {
     vi.mocked(apiFetch).mockImplementation(async () => json(200, { decompilers: [KUNA] }));
     const failed = {
@@ -86,7 +99,10 @@ describe('a failed run', () => {
     const view = render(<DecompilePanel fileData={failed} />);
 
     const alert = await screen.findByRole('alert');
-    assert.match(alert.textContent ?? '', /Decompiling with Kuna failed\. Its log is in the "Decompilation failed \(kuna\)" tab\./);
+    assert.match(alert.textContent ?? '', /Decompiling with Kuna failed\./);
+    // Its log: a link to its tab when the page can open one, and a download
+    within(alert).getByRole('button', { name: 'Download log' });
+    assert.equal(within(alert).queryByRole('button', { name: 'View log' }), null);
     within(alert).getByText('kuna exited with status 137 (out of memory)');
 
     // Dismissed, it stays hidden for this session, also when the page is opened again

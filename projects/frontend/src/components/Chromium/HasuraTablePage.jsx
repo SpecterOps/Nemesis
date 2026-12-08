@@ -178,9 +178,7 @@ const HasuraTablePage = ({ table, columns, defaultSort, keyField = 'id', label, 
     <div className="flex flex-col h-[calc(100dvh-158px)] md:h-[calc(100vh-110px)] min-h-[320px]">
       {error && <ErrorNotice variant="banner" className="m-2" message={error.message} details={error.details} />}
       {exportError && (
-        <ErrorNotice variant="banner" className="m-2" message={exportError.message} details={exportError.details}>
-          <button type="button" onClick={() => setExportError(null)} className="underline">Dismiss</button>
-        </ErrorNotice>
+        <ErrorNotice variant="banner" className="m-2" message={exportError.message} details={exportError.details} onDismiss={() => setExportError(null)} />
       )}
       <DataTable
         className={`flex-1 ${isLoading ? '[&_tbody]:opacity-60' : ''}`}

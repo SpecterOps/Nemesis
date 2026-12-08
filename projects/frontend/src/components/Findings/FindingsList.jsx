@@ -581,7 +581,7 @@ const FindingsList = () => {
           </div>
         )}
         {error && rows.length > 0 && (
-          <ErrorNotice className="px-4 py-1" {...toFailure(error, "Couldn't refresh the findings")} />
+          <ErrorNotice className="mx-4 my-1" {...toFailure(error, "Couldn't refresh the findings")} />
         )}
       </div>
 

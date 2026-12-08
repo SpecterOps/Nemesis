@@ -478,9 +478,7 @@ const YaraRulesManager = () => {
 
           {/* Alert Messages */}
           {operationError && (
-            <ErrorNotice variant="banner" className="mt-4" message={operationError.message} details={operationError.details}>
-              <button type="button" onClick={() => setOperationError(null)} className="underline">Dismiss</button>
-            </ErrorNotice>
+            <ErrorNotice variant="banner" className="mt-4" message={operationError.message} details={operationError.details} onDismiss={() => setOperationError(null)} />
           )}
 
           {showReloadAlert && needsReload && !isReloading && (
