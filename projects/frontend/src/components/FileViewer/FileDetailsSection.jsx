@@ -521,7 +521,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
                     <td className="py-0.5 pr-4 text-gray-500 dark:text-gray-400 whitespace-nowrap w-40">Originating Container</td>
                     <td className="py-0.5 font-mono text-sm">
                       <button
-                        onClick={() => void navigate(`/containers?container_id=${fileData.originating_container_id}`)}
+                        onClick={() => void navigate(`/upload/containers?container_id=${fileData.originating_container_id}`)}
                         className="text-blue-600 dark:text-blue-400 hover:underline"
                       >
                         {fileData.originating_container_id}

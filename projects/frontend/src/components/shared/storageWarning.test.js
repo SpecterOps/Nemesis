@@ -27,10 +27,10 @@ test('low storage includes configured threshold and actual free space for low di
   );
 });
 
-test('unavailable and malformed responses never become healthy', () => {
-  assert.deepEqual(getStorageWarningModel({ enabled: true, status: 'unavailable' }), { kind: 'unavailable' });
-  assert.deepEqual(getStorageWarningModel({ enabled: true, status: 'low', disks: [] }), { kind: 'unavailable' });
-  assert.deepEqual(getStorageWarningModel(null), { kind: 'unavailable' });
+test('unavailable and malformed responses show nothing', () => {
+  assert.deepEqual(getStorageWarningModel({ enabled: true, status: 'unavailable' }), { kind: 'hidden' });
+  assert.deepEqual(getStorageWarningModel({ enabled: true, status: 'low', disks: [] }), { kind: 'hidden' });
+  assert.deepEqual(getStorageWarningModel(null), { kind: 'hidden' });
 });
 
 test('formats available bytes in readable binary units', () => {

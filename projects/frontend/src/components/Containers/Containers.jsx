@@ -366,7 +366,7 @@ const FilterControls = ({ filters, onFilterChange, sortBy, sortOrder, onSortChan
   return (
     <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 p-4 mb-6">
       <div className="flex flex-wrap gap-2 items-center justify-between mb-4">
-        <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200">Container Processing</h2>
+        <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-200">Container Upload</h2>
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => setShowFilters(!showFilters)}
@@ -797,7 +797,7 @@ const Containers = () => {
   return (
     <div className="space-y-6 p-6">
       <div className="flex justify-between items-center">
-        <h1 className="text-2xl font-bold text-gray-800 dark:text-white">Container Processing</h1>
+        <h1 className="text-2xl font-bold text-gray-800 dark:text-white">Container Upload</h1>
         <div className="text-sm text-gray-500 dark:text-gray-400 flex items-center space-x-1">
           <Clock className="w-4 h-4" />
           <span>{lastUpdated ? `Last updated: ${lastUpdated.toLocaleTimeString()}` : 'Updating...'}</span>
