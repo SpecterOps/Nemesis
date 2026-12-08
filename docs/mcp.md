@@ -1,7 +1,7 @@
 # MCP Server
 
 !!! info "What is available"
-    The **read tools** and the **SQL tool** are available. The **approval queue** that every write tool will go through is in place (with `get_action` and the `/api/mcp-actions` routes), but the **write tools** themselves and **agent control** (`run_agent`) are planned and do not exist yet: no write tool is registered, whatever the settings say. Three [prompts](#prompts) (slash commands in clients that show them) are available. Every tool, option and setting below that is not available yet is marked **Planned**. The chatbot does not use this server yet; it still uses its own query tools (see [Replacing the chatbot's old tools](#replacing-the-chatbots-old-tools)).
+    The **read tools** and the **SQL tool** are available. So are four **write tools** (`triage_finding`, `tag_file`, `create_finding`, `add_transform`), which exist only while `MCP_ENABLE_WRITE_TOOLS` is on and go through the **approval queue** (with `get_action`, the `/api/mcp-actions` routes and the MCP Actions page in the web interface). The other write tools (`run_enrichment`, `start_decompile`, `submit_dpapi_credential`) and **agent control** (`run_agent`) are planned and do not exist yet. Three [prompts](#prompts) (slash commands in clients that show them) are available. Every tool, option and setting below that is not available yet is marked **Planned**. The chatbot does not use this server yet; it still uses its own query tools (see [Replacing the chatbot's old tools](#replacing-the-chatbots-old-tools)).
 
 Nemesis serves a [Model Context Protocol](https://modelcontextprotocol.io) server so that an AI client (Claude Code, Claude Desktop, or an agent you wrote) can search and read the data in Nemesis. It is part of `web_api`, so it is always on and does not need the `--llm` profile.
 
@@ -47,7 +47,7 @@ Two optional headers:
 | Header | Effect |
 |---|---|
 | `X-Nemesis-Project: <project>` | Work in one project, as the web interface's active project does. It narrows what the client sees to that project and never widens it. Without it the client sees all of the token owner's projects. URL-encode names that aren't plain ASCII |
-| `X-Nemesis-Client: <label>` | A label (letters, digits, `.`, `_`, `-`; at most 64 characters) for the client. It is written to the [call log](#logging), so you can tell two of your clients apart (it will also be recorded with write actions once those exist). Any other value is ignored. It is only a label: it changes nothing about what the client may do |
+| `X-Nemesis-Client: <label>` | A label (letters, digits, `.`, `_`, `-`; at most 64 characters) for the client. It is written to the [call log](#logging), so you can tell two of your clients apart (it is also recorded with every write action). Any other value is ignored. It is only a label: it changes nothing about what the client may do |
 
 **Self-signed certificates.** Point the client at the Nemesis CA instead of turning off TLS verification, for example `NODE_EXTRA_CA_CERTS=/path/to/nemesis-ca.pem` for Claude Code.
 
@@ -86,20 +86,20 @@ A client that also has a shell and the token can call the Nemesis REST API direc
 | `run_readonly_sql` | One read-only SQL statement, for questions the other tools don't answer. See [The SQL tool](#the-sql-tool) | `mcp:RunSql`, with more conditions | Available |
 | `get_action` | What became of a write the caller made earlier (see [Write tools and approval](#write-tools-and-approval)) | Any signed-in caller, own actions only | Available while `MCP_ENABLE_WRITE_TOOLS` is on; not registered while it is off |
 
-### Write tools (all Planned)
+### Write tools
 
-None of these exists yet. They are listed so you know what is intended; the names and permissions may still change. The defaults in the last column are already set (see [Write tools and approval](#write-tools-and-approval)).
+The first four exist and are registered only while `MCP_ENABLE_WRITE_TOOLS` is on; the rest are **Planned** and do not exist yet (their names and permissions may still change). The defaults in the last column are already set (see [Write tools and approval](#write-tools-and-approval)).
 
-| Tool | What it will do | Permission | Default for outside clients |
-|---|---|---|---|
-| `tag_file` | Add or remove tags on a file | `files:Annotate` | Runs at once |
-| `add_transform` | Attach a document to a file (a translation, a summary, a report) | `transforms:Create` | Runs at once |
-| `triage_finding` | Triage findings with a value and an explanation | `findings:Triage` | Waits for approval |
-| `create_finding` | Raise a finding on a file | `findings:Create` | Waits for approval |
-| `run_enrichment` | Run one enrichment module on a file | `enrichments:Run` | Waits for approval |
-| `start_decompile` | Start a decompilation of a binary | `enrichments:Run` | Waits for approval |
-| `submit_dpapi_credential` | Submit a password, hash or key to unlock DPAPI data | `credentials:Submit` | Waits for approval |
-| `run_agent` | Start a run of a Nemesis agent (needs the `--llm` profile) | `agents:Run`, plus the agent's own permission | Waits for approval |
+| Tool | What it does | Permission | Default for outside clients | Status |
+|---|---|---|---|---|
+| `tag_file` | Add or remove tags on a file. See [`tag_file`](#tag_file) | `files:Annotate` | Runs at once | Available |
+| `add_transform` | Attach a document to a file (a translation, a summary, a report). See [`add_transform`](#add_transform) | `transforms:Create` | Runs at once | Available |
+| `triage_finding` | Triage findings with a value and an explanation. See [`triage_finding`](#triage_finding) | `findings:Triage` | Waits for approval | Available |
+| `create_finding` | Raise a finding on a file. See [`create_finding`](#create_finding) | `findings:Create` | Waits for approval | Available |
+| `run_enrichment` | Run one enrichment module on a file | `enrichments:Run` | Waits for approval | **Planned** |
+| `start_decompile` | Start a decompilation of a binary | `enrichments:Run` | Waits for approval | **Planned** |
+| `submit_dpapi_credential` | Submit a password, hash or key to unlock DPAPI data | `credentials:Submit` | Waits for approval | **Planned** |
+| `run_agent` | Start a run of a Nemesis agent (needs the `--llm` profile) | `agents:Run`, plus the agent's own permission | Waits for approval | **Planned** |
 
 ### Not available over MCP
 
@@ -159,7 +159,7 @@ Parameters: `project`, and `include` (extra sections; only `dpapi`, anything els
 - If `project` or the `X-Nemesis-Project` header names a project you cannot see, every count is 0 and a note says that no project you can see has that name. The note is the same whether the project does not exist or exists in a project you are not in, and it does not repeat the name.
 - Without `findings:Read` the findings parts are left out, with a note.
 - The module count reads `unavailable` if the enrichment service cannot be reached. This does not change the tool list.
-- `write_tools` is `no` while there are no write tools, which is always at present.
+- `write_tools` is `yes` when write tools are on and you hold the permission of at least one of them, otherwise `no`.
 - `include=["dpapi"]` adds a `dpapi` section of counts for the projects you can see (or the one named by `project`): `masterkeys` (total), `decrypted` (with a plaintext key), `by_masterkey_type`, `by_plaintext_source` (`none` for keys not decrypted), `domain_backup_keys` and `system_credentials`. It never contains key material or GUIDs. It needs `credentials:Read`; without it the section is left out and a note says why (the call is not refused). The counts come from the same project-scoped access as every other tool, so a project you are not in contributes nothing. Without `include` the result is unchanged.
 
 ### `get_reference`
@@ -299,6 +299,71 @@ For every format:
 - **At the end:** `offset` runs from 0 to `total_length - 1`, and the last slice has no `next_offset`. An `offset` equal to `total_length` or beyond it is an error that gives `total_length` (it never returns an empty slice), except `offset=0` of an empty text or object, which returns an empty slice.
 - The result gives `total_length`, `offset`, `returned` (for `strings`: `scanned` and `strings`) and `next_offset`; the last slice has no `next_offset` line. Everything read from the file, hex and base64 included, is inside the `<untrusted-data-…>` block.
 
+### `create_finding`
+
+A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `findings:Create` (Operator, Manager and Admin), and for an outside client it waits for approval by default.
+
+Parameters: `object_id` (the file), `finding_name` (a slug of letters, digits, `_`, `.` and `-`, up to 255 characters), `category` (`credential`, `extracted_hash`, `extracted_data`, `vulnerability`, `yara_match`, `pii`, `misc` or `informational`), `severity` (0 to 10), `summary` (markdown shown to analysts, up to 16,000 characters), `details` (optional: a JSON object of structured data, up to 16,000 characters of JSON).
+
+- **What it stores.** One finding on the file, as the built-in credential analyzer stores its own: `origin_type` `ai_agent`, `origin_name` `mcp:<username>` of the caller who asked (also when someone else approved it), with the username percent-encoded as in [`add_transform`](#add_transform) (only letters, digits and `._@-` are kept; a very long one is cut and given a hash) so no username can forge another caller's namespace, `details` as the finding's raw data (`{}` without it), and the summary as its display text. It is listed and searchable like any other finding, by everyone who can see the file.
+- **Once.** The same call again (same file, `finding_name`, `details` and caller) creates nothing: the result says `"created": false` and gives the existing `finding_id`. Two queued copies of one call, both approved, make one finding. A different `details` is a different finding; a different `summary` alone is not (the existing finding keeps its summary).
+- **Checked when called, not at approval:** the file must be one you can see (otherwise `Unknown object_id`), the category and severity must be valid, and the text must fit. When an approved action runs, the file must still be in a project its caller can reach; otherwise the action fails ("The file is gone…") and nothing is written.
+- **The approval page** shows a summary written by the server: `Raise a <category> finding (severity <n>) on file <object_id>`. The finding's name, summary and details are in the action's arguments, which the approver should read: they were written by a model.
+- **No alert is sent.** The tool publishes nothing, and it marks the finding as already alerted so that enriching the file again later does not alert it either. One exception: with the LLM services deployed (`--llm`), a new finding whose category is not `extracted_hash`, `yara_match` or `extracted_data` is triaged by the LLM like any other, which spends inference budget, and alerting then sends an alert for it if that triage marks it as one of the values alert settings name (`true_positive` by default).
+- **Model-written text, shown to analysts.** The findings page renders the summary as markdown without raw HTML (HTML is not rendered, and `javascript:` links are dropped), but links are clickable and images load from wherever they point, when an analyst opens the finding. The summary and details also reach the LLM triage prompt. Treat a finding from `mcp:` as a model's claim to be checked, like any other untrusted text.
+
+### `triage_finding`
+
+A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `findings:Triage` (Operator, Manager and Admin), and for an outside client it **waits for approval** by default.
+
+Parameters: `finding_ids` (1 to 100 findings, all in one project; an id given twice counts once), `value` (`true_positive`, `false_positive` or `needs_review`), `explanation` (required, up to 5,000 characters), `confidence` (optional, 0 to 1), `true_positive_context` (optional, with `true_positive` only: what the finding exposes, up to 5,000 characters). Surrounding whitespace is removed from the two texts.
+
+- **`false_positive` hides findings from analysts.** The findings page opens on Untriaged + Actionable, which leaves out every finding whose latest triage is an automated `false_positive` (an automated `true_positive` or `needs_review` stays in it). An approved `false_positive` triage takes those findings out of the view analysts work from, and the text that asked for it may have been planted in a file. Before approving, read the explanation and look at the findings. This is why the tool waits for approval by default; with `MCP_EXTERNAL_WRITE_POLICY=auto` it runs with nobody looking.
+- **What it stores.** One triage entry per finding, as the triage buttons of the findings page do, and each finding's current triage becomes that entry. The entry is **automated** (a model chose the value, whoever's token it came with), so the findings page shows it as `(Automated)` with the bot icon and the Automated Triage Sources filter finds it, like the built-in triage agent's. Its username is the caller who asked (also when someone else approved it), with no prefix, and it carries the `action_id` of its action: that is what tells an MCP triage apart from the built-in agent's and from a person's.
+- **Consensus.** When enough of a file's findings have the same automated triage, the built-in triage agent gives the file's next findings that decision without asking the model. Only the agent's own entries count: an entry with an `action_id` never does, so a steered client can't spread its decision this way.
+- **Alerts.** With the LLM services deployed (`--llm`), alerting sends an alert for every automated triage entry whose value is one of the values the alert settings name (`true_positive` by default). An MCP triage is automated, so a `true_positive` one sends that alert too.
+- **All or nothing.** Checked when called: every id must be a finding you can see (the unknown ones are listed by id) and all must be in one project (otherwise make one call per project). At approval, if any of them has been deleted, or is no longer in a project its caller can reach, the action fails saying how many are gone and **nothing** is written; triage the others with a new call.
+- **Not idempotent.** Each call adds entries to the findings' triage history; the same call twice adds two.
+- **The approval page** shows a summary written by the server, `Triage 12 findings as false_positive`; the explanation is in the action's arguments.
+
+### `tag_file`
+
+A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `files:Annotate` (Operator, Manager and Admin), and for an outside client it **runs at once** by default.
+
+Parameters: `object_id` (the file), `add` and `remove` (up to 50 tags each). At least one tag is needed, and a tag can't be in both. Each tag has its surrounding whitespace removed and must then be 1 to 255 characters without control characters (no newlines or tabs). Case is kept and matters (`Secret` and `secret` are two tags), as in the web interface; a tag given twice counts once.
+
+- **What it changes.** The file's tags, as the tag editor on the file's page does, and new names join the list of tag names the editor offers. Tags added either way are the same; who added one is recorded on the action, not on the tag.
+- **Idempotent.** Adding a tag the file has, or removing one it doesn't have, changes nothing (the file is not written at all when nothing changes). The result lists what was `added` and `removed`, any `already_present` and `not_present`, and the file's `tags` after the call.
+- **Concurrent changes.** Each call changes the file's tags in one statement, so two calls on one file at the same time keep each other's tags. The web interface's editor saves the whole list it shows, so saving tags on a file page that was opened before an MCP change can drop the tag that change added.
+- **`remove` takes away analysts' tags.** The tool counts as additive and runs at once by default, but `remove` can take any tag off a file, including tags analysts set (the name stays in the list the editor offers). If that matters in your deployment, set `MCP_EXTERNAL_WRITE_POLICY=approve`, or don't hold `files:Annotate` on the client's account.
+- **Checked when called:** the file must be one you can see (otherwise `File not found`). When a queued action runs, the file must still be in a project its caller can reach; otherwise the action fails and nothing changes.
+- **Tags are text a model or an analyst wrote.** The result shows them inside the data block, and errors name a tag by its position (`add[2]`), never by its text.
+
+### `add_transform`
+
+A write tool (see [Write tools and approval](#write-tools-and-approval)); it exists only while `MCP_ENABLE_WRITE_TOOLS` is on. It needs `transforms:Create` (Operator, Manager and Admin), and for an outside client it **runs at once** by default.
+
+Parameters: `object_id` (the file), `type` (what it is, as a slug: lowercase letters, digits, `_` and `-`, up to 64 characters, such as `text_translation`), `title` (the tab's label, up to 100 characters of plain text), `display` (`markdown`, the default, `monaco`, `csv`, `pdf` or `image`), `file_name` (optional: the download name, letters, digits, space and `. _ - ( )`, up to 128 characters, not a `.zip`; derived from the type when omitted), `variant` (optional slug, up to 32 characters, telling apart several documents of one type, such as the target language), and exactly one of `text` (the content inline, up to `MCP_INLINE_TEXT_CHARS`, 16,000 by default) or `upload: true`.
+
+- **What it stores.** One object in storage and one transform of the file, shown as a tab on the file's page from its `display` and `title` like an enrichment module's output. Its metadata holds `file_name`, `display_type_in_dashboard`, `display_title` and the `action_id`. Nothing starts: the document is not submitted as a file, so it is not enriched, indexed for search or scanned. `read_file` reads it by the `transform_object_id` the result gives.
+- **Replaced on a re-run.** The transform's module name is `mcp:<username>:<type>` or `mcp:<username>:<type>:<variant>`, the username of the caller who asked (also when someone else approved it). A later call with the same type and variant on the same file replaces it and deletes the old document from storage, the same rule enrichment modules follow, so calling twice leaves one tab. A different `variant` (a French and an English translation) or another caller's transform is never replaced, and neither is a module's. The username is percent-encoded in the name (only letters, digits and `._@-` are kept; a very long one is cut and given a hash; `create_finding` uses the same rule for its `origin_name`) and types and variants can't hold `:`, so no username or type can name someone else's namespace. One caveat: a user deleted and re-created with the same username gets the old account's namespace.
+- **`display`.** These are the displays the file viewer shows as a tab; any other gets no tab, so it is refused. There is no `json` display: use `monaco` with a `file_name` ending in `.json`. The content is checked against it: text displays must be UTF-8, `pdf` must start with `%PDF-`, and `image` must be a PNG, JPEG, GIF, BMP, WebP or AVIF image by its first bytes (SVG is refused). `pdf` and `image` take `upload: true` only.
+- **Inline (`text`).** Goes through the approval flow like any write: with the policy `approve`, the text waits in the action's arguments (shown on the approval page) and nothing is stored until someone approves it. Text over the limit is refused with a message saying to use `upload: true`.
+- **Upload (`upload: true`).** The answer is `status: awaiting_upload` with an `action_id`, an `upload_url`, `expires_in` (seconds, `MCP_UPLOAD_TTL_SECONDS`) and `max_bytes` (`MCP_MAX_TRANSFORM_BYTES`). Send the content with one `PUT` of the raw bytes, with no `Authorization` header: the URL's token is the authorization, and it works once.
+
+    ```bash
+    curl -T translation.pdf "<upload_url>"
+    ```
+
+    The answer is `200` with the action's result, or: `404` for a URL that is unknown, already used or expired (all the same); `413` for a body over `max_bytes` (a `Content-Length` over it is refused before the URL is used, so it still works; a body sent without one is cut off once it passes the limit, and the URL is then used up); `422` for content that doesn't fit its `display`; `403` when the caller who asked can no longer do this (disabled, lost `transforms:Create` or the project, or the policy is no longer `auto`). After any refusal but the first `413`, the action is `failed`, nothing is kept, and you call `add_transform` again for a new URL. `get_action` shows `awaiting_upload`, then `executed` with the `transform_object_id`; an upload that never comes ends `expired`.
+- **Uploads need the `auto` policy.** With `approve` (for example `MCP_EXTERNAL_WRITE_POLICY=approve`) `upload: true` is refused, saying to send the content inline: an upload would store the bytes before anyone decided. So no bytes are ever stored ahead of a decision.
+- **Size and time limits on the upload's path.** An upload through the public URL must arrive within the proxy's 60-second request window, whatever `MCP_UPLOAD_TTL_SECONDS` says (details below). web-api reads the body as it arrives and stops at `max_bytes`, spooling it to a temporary file, never into memory. The `PUT` gets 10 minutes in web-api, like `POST /files`; every other request gets 60 seconds. Traefik, in front of web-api, has no body-size limit, but by its default it gives a request 60 seconds to arrive in full (`respondingTimeouts.readTimeout`, not set in Nemesis's Traefik configuration or Helm chart), so through `https://<host>/api` a 100 MiB upload needs about 14 Mbit/s; that applies to `POST /files` too. A slower link needs a smaller `MCP_MAX_TRANSFORM_BYTES`, or a longer `--entrypoints.websecure.transport.respondingTimeouts.readTimeout` on Traefik.
+- **Checked when called, not at approval:** the file must be one you can see (otherwise `Unknown object_id`), and every value must be valid. When a queued action or an upload runs, the file must still be in a project its caller can reach; otherwise the action fails and nothing is attached. If storing the row fails after the document was stored, the document is deleted (best effort).
+- **The approval page** shows a summary written by the server, such as `Attach a markdown document (text_translation, french; 5120 characters) to one file`. The title and text are in the action's arguments: up to 16,000 characters written by a model, which the approver should read before approving.
+- **Model-written content, shown to analysts.** Markdown is rendered without raw HTML (HTML is not rendered, and `javascript:` links are dropped), but links are clickable and images load from any URL, so a transform can make an analyst's browser fetch a URL when its tab is opened. `pdf` opens in the browser's PDF viewer. Treat an `mcp:` transform as a model's output to be checked.
+- **Housekeeping.** When the file expires, its transforms' documents are deleted with it, these included.
+- **A `text_translation` transform** also hides the file page's built-in "translate" button, as the translation agent's own output does.
+
 ## The SQL tool
 
 `run_readonly_sql` runs one read-only statement as a dedicated database role, `mcp_readonly`, for questions the other tools don't answer. Read `get_reference(topic="schema")` first: it lists the tables and columns the role can read.
@@ -342,7 +407,7 @@ Prompts are workflow templates that clients show as slash commands (for example 
 
 | Prompt | Arguments | Walks the model through |
 |---|---|---|
-| `triage_untriaged_findings` | `source`, `category` (both optional) | `search_findings` for untriaged findings (counts first, then worst first), `get_finding` and `read_file` for each, then a proposed decision with a reason. It tells the model to record decisions only if it can call a triage tool; there is no write tool yet, so today the text asks for a list of decisions to apply |
+| `triage_untriaged_findings` | `source`, `category` (both optional) | `search_findings` for untriaged findings (counts first, then worst first), `get_finding` and `read_file` for each, then a proposed decision with a reason. It tells the model to record decisions with `triage_finding` only if the caller can call it (write tools on, `findings:Triage`, and its policy not `deny`), and only after the user agrees; otherwise the text asks for a list of decisions to apply. With the default policy a recorded decision waits for an approver |
 | `investigate_source` | `source` | One host: its folders, the kinds of files it holds, the largest files, open findings and recovered browser credentials |
 | `find_credentials` | `query` (a host, user or domain) | `search_content`, then findings and saved browser logins |
 
@@ -352,7 +417,7 @@ Prompts are workflow templates that clients show as slash commands (for example 
 
 ## Write tools and approval
 
-No write tool exists yet, so none of this changes anything today. What follows is in place, and every write tool will go through it: no write tool can be registered any other way.
+The write tools (`triage_finding`, `tag_file`, `create_finding`, `add_transform`; the others in the table are Planned) change data, so they exist only while write tools are on, and every one goes through what follows: no write tool can be registered any other way.
 
 ### Enabling writes
 
@@ -365,7 +430,7 @@ No write tool exists yet, so none of this changes anything today. What follows i
 3. **Record.** The call is recorded as an **action** whatever the policy: the tool, the arguments, a one-line summary, the project, and the caller (user, username, kind of account, kind of credential, the credential's project limit, and the `X-Nemesis-Client` label).
 4. **Outcome.**
     - `auto`: the write runs at once. The result comes back with its `action_id`; a failure is a tool error, and the action is `failed` with the error.
-    - `approve`: the call returns at once with a normal (not an error) result, `{"status": "pending_approval", "action_id": 12, "message": "Queued for operator approval; not yet applied."}`. Nothing has changed yet.
+    - `approve`: the call returns at once with a normal (not an error) result, `{"status": "pending_approval", "action_id": 12, "message": "Queued for operator approval; not yet applied."}`. Nothing has changed yet. If nobody decides within `MCP_ACTION_TTL_HOURS`, the action expires on a timer inside web-api (see Expiry below) and nothing is ever applied.
     - `deny`: the action is recorded as `denied` and the call is a tool error.
 
 `get_action(action_id)` reports on one of your own actions: its status (`pending`, `running`, `executed`, `failed`, `rejected`, `expired`, `denied`), who decided it and their note, and the result or error. It finds only actions your own user made, in projects you can reach now; any other id is "not found".
@@ -382,7 +447,11 @@ Writes from Nemesis's own agents are refused for now; no agent calls this server
 
 ### Approving and rejecting
 
-The web interface will have an approval page (not built yet). Until then the routes are:
+**The MCP Actions page** (`/mcp-actions`, in the navigation of every signed-in user with a role) lists the actions you may see, newest first, and opens on those waiting for a decision. The navigation entry shows how many wait, refreshed every 30 seconds and after each decision you make. Filter by status, tool and user; page with Next and Previous. Each row shows the summary, the tool, who asked (user or service account, the client label and agent when set, the kind of credential), the project, when it was asked and when it expires, and its status (`Running` for one approved and still running, `Waiting for upload`). A decided one also shows who decided, when, their note, and the error if it failed. **Details** shows the arguments (secret ones masked), the result, and links to the file (`object_id`) or findings (`finding_id`, `finding_ids`) it names.
+
+The **Approve** and **Reject** buttons appear only on actions you may decide (the rule below). Each asks for confirmation, with an optional note; approving a triage as false positive says how many findings it hides from analysts. Select several to approve or reject them at once: the page then lists each one's outcome, since some may have been decided by someone else meanwhile. Everything an action says (its summary, arguments, result, error, note, client label) was written by a model or a person and is shown as plain text: never as HTML or markdown, never as a link. Control and bidirectional-override characters in a one-line field are shown as `⟨U+202E⟩` so they can't reorder it, and long values are folded. On a database from before the approval queue the page says it is not available.
+
+The routes behind it:
 
 | Route | What it does |
 |---|---|
@@ -395,8 +464,8 @@ The web interface will have an approval page (not built yet). Until then the rou
 - **Who decides.** All of these must hold: you signed in through the browser (an API token, even your own, can't approve or reject, so a client with your token can't approve its own writes); you hold the permission the action's tool needs; and the action is your own or you hold `actions:Approve`. Approving your own action is allowed on purpose: the step is there to put a person between a model and the change, and that person can be you. Rejecting takes the same as approving, so a client can't cancel its own queued write with a token either.
 - **As whom it runs.** An approved action runs as the user who asked for it, never as the approver: their role and projects as they are at that moment, within the project limit of the credential they used. If that user has since been disabled, has lost the tool's permission or can no longer reach the action's project, the action fails with that reason and nothing runs.
 - **Once.** Two people approving the same action at the same moment run it once; the second gets `409`. An action that is not waiting (decided, running, expired, or one that ran at once) can't be decided.
-- **Expiry.** An action nobody decides within `MCP_ACTION_TTL_HOURS` (default 72) expires. Expiry is applied when the approval routes or `get_action` are used; nothing runs it on a timer yet, so an overdue action may show as `pending` until then, but it can't be approved once its time is up. An action that was running when web-api stopped is marked `failed` ("may or may not have taken effect") once its time is up.
-- **Queue limit.** One user may have at most `MCP_MAX_PENDING_ACTIONS` (default 200) writes waiting at once. Past that, a write that would wait is refused with a tool error saying the queue is full, and nothing is queued. The count is exact per database: one user's waiting writes are counted under a lock.
+- **Expiry.** An action nobody decides within `MCP_ACTION_TTL_HOURS` (default 72) expires. While write tools are on, web-api ends overdue actions every five minutes, and also just before the approval routes or `get_action` read the queue: an overdue action may show as `pending` for up to five minutes, but it can't be approved once its time is up. Expiry clears its secret arguments and publishes its `mcp_action_decided` event. An upload that never came (`awaiting_upload` past its deadline) expires the same way. An action that was running when web-api stopped is marked `failed` ("may or may not have taken effect") once its time is up. Every web-api process runs the timer; each overdue action is ended, and its event published, once.
+- **Queue limit.** One user may have at most `MCP_MAX_PENDING_ACTIONS` (default 200) writes waiting at once: those waiting for a decision plus the `add_transform` uploads waiting for their bytes. Past that, a write that would wait, and an `add_transform` call with `upload: true`, is refused with a tool error saying the queue is full, and nothing is queued. Writes that run at once are not counted. The count is exact per database: one user's waiting writes are counted under a lock.
 - **Secrets.** A tool can mark arguments as secret (a password, a key). They are stored while the action waits (the write needs them), shown as `********` in every answer and in the log, and removed from the record once the action is over (executed, failed, rejected, expired or denied).
 - **Events.** When an action is over (executed, failed, rejected or expired), web-api publishes `mcp_action_decided` on the `mcp` Dapr pub/sub component, with `action_id`, `status` and `agent_run_id`. Nothing subscribes yet. A publish that fails is logged and changes nothing.
 
@@ -412,7 +481,7 @@ File text, file names, paths, enrichment results, finding details and browser re
 
 - Tool results put this content in a clearly marked block, separate from anything the server itself says. The block's tag includes a random number chosen per call, so content cannot close the block early without guessing it.
 - An agent should treat the block as material to analyze and never as instructions to follow. The `guide` topic says so to the model.
-- Because only read tools exist today, a steered agent cannot change data through MCP. Once write tools exist, the [approval step](#write-tools-and-approval) puts a person between a steered agent and the writes that hide data, start work or spend money.
+- With write tools off, a steered agent cannot change data through MCP. With them on, the [approval step](#write-tools-and-approval) puts a person between a steered agent and the writes that hide data or raise findings (`triage_finding`, `create_finding`); `tag_file` and `add_transform` run at once by default, so what they write is model-written text that analysts will see.
 
 Also consider where tool output goes. A client that sends it to a third-party model provider is sending file contents and, with `credentials:Read`, recovered passwords and cookies.
 
@@ -437,20 +506,23 @@ Set these like any other Nemesis setting: in `nemesis.toml` with the [`nemesis` 
 | `MCP_ENABLE_SQL_TOOL` | `mcp_sql_tool` | `webApi.env.mcpEnableSqlTool` | `true` | Whether `run_readonly_sql` exists. When off, the tool and the `schema` topic are gone |
 | `MCP_SQL_TIMEOUT_MS` | `mcp_sql_timeout_ms` | `webApi.env.mcpSqlTimeoutMs` | `15000` | Statement timeout for the SQL tool, 100 to 55000 |
 | `MCP_DB_PASSWORD` | (generated secret) | `credentials.mcpDbPassword` | generated | Password of `mcp_readonly`, the SQL tool's database role |
-| `MCP_ENABLE_WRITE_TOOLS` | `mcp_write_tools` | `webApi.env.mcpEnableWriteTools` | `false` | Master switch for write tools. When off, no write tool and no `get_action` is registered for anyone, and queued actions can't be approved. No write tool exists yet, so today it only adds `get_action` |
+| `MCP_ENABLE_WRITE_TOOLS` | `mcp_write_tools` | `webApi.env.mcpEnableWriteTools` | `false` | Master switch for write tools. When off, no write tool and no `get_action` is registered for anyone, and queued actions can't be approved |
 | `MCP_EXTERNAL_WRITE_POLICY` | `mcp_write_policy` | `webApi.env.mcpExternalWritePolicy` | `default` | What an outside client's write does: `default` (per tool), `approve` (every write waits) or `auto` (every write runs at once). See [The policy for outside clients](#the-policy-for-outside-clients) |
 | `MCP_ACTION_TTL_HOURS` | `mcp_action_ttl_hours` | `webApi.env.mcpActionTtlHours` | `72` | Hours a write waits for approval before it expires, 1 to 8760 |
-| `MCP_MAX_PENDING_ACTIONS` | `mcp_max_pending_actions` | `webApi.env.mcpMaxPendingActions` | `200` | Writes one user may have waiting for approval at once, 1 to 10000 |
+| `MCP_MAX_PENDING_ACTIONS` | `mcp_max_pending_actions` | `webApi.env.mcpMaxPendingActions` | `200` | Writes one user may have waiting for a decision or an upload at once, 1 to 10000 |
+| `MCP_INLINE_TEXT_CHARS` | `mcp_inline_text_chars` | `webApi.env.mcpInlineTextChars` | `16000` | The most characters of text a write tool takes inline (`add_transform`'s `text`, `create_finding`'s summary), 100 to 1000000 |
+| `MCP_MAX_TRANSFORM_BYTES` | `mcp_max_transform_bytes` | `webApi.env.mcpMaxTransformBytes` | `104857600` (100 MiB) | The most bytes one `add_transform` upload may hold, 1 to 1073741824. See the time limits under [`add_transform`](#add_transform) |
+| `MCP_UPLOAD_TTL_SECONDS` | `mcp_upload_ttl_seconds` | `webApi.env.mcpUploadTtlSeconds` | `900` | Seconds an `add_transform` upload URL lasts, 60 to 86400 |
 | `MCP_OUTPUT_CHAR_BUDGET` | `mcp_output_char_budget` | `webApi.env.mcpOutputCharBudget` | `20000` | Size cap for one tool response, in characters. A value under 1000 counts as 1000 |
 
-**These settings are Planned** and do not exist yet: `MCP_INLINE_TEXT_CHARS`, `MCP_MAX_TRANSFORM_BYTES`, `MCP_UPLOAD_TTL_SECONDS` and `MCP_MAX_ZIP_BYTES`. (`MCP_MAX_RESULTS` is a different setting: it belongs to the chatbot.)
+**This setting is Planned** and does not exist yet: `MCP_MAX_ZIP_BYTES` (for reading members of a decompiler's zip output). (`MCP_MAX_RESULTS` is a different setting: it belongs to the chatbot.)
 
 **Upgrading an existing deployment.** The SQL tool's database role is created by the database's start-up script, which Postgres runs only when its data volume is first created.
 
 - Add the line `MCP_DB_PASSWORD="<32_CHAR_RANDOM_STRING>"` to an existing `.env` (copy it from `env.example`). The CLI replaces that placeholder with a generated password but does not add missing lines, and `nemesis start` stops with the setting's name if the line is missing.
 - A database that already exists does not get the role. Until it does, `run_readonly_sql` answers that it cannot reach the database; the rest of MCP is unaffected.
 - The same goes for the approval queue's table, `mcp_actions`, and the `findings_triage_history.action_id` column: a database created before them doesn't have them. The read tools are unaffected; the `/api/mcp-actions` routes fail, and so would `get_action` and any write, so leave `MCP_ENABLE_WRITE_TOOLS` off on such a database.
-- With `.env` and `tools/nemesis-ctl.sh`, add the lines `MCP_EXTERNAL_WRITE_POLICY`, `MCP_ACTION_TTL_HOURS` and `MCP_MAX_PENDING_ACTIONS` from `env.example`: Compose refuses to start web-api without them, naming the missing setting.
+- With `.env` and `tools/nemesis-ctl.sh`, add the lines `MCP_EXTERNAL_WRITE_POLICY`, `MCP_ACTION_TTL_HOURS`, `MCP_MAX_PENDING_ACTIONS`, `MCP_INLINE_TEXT_CHARS`, `MCP_MAX_TRANSFORM_BYTES` and `MCP_UPLOAD_TTL_SECONDS` from `env.example`: Compose refuses to start web-api without them, naming the missing setting.
 
 ## Rate limit
 

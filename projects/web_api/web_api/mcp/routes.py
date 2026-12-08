@@ -11,6 +11,10 @@ approving. A caller can't cancel their own action from a token either: they reje
 
 Arguments, summaries and notes are written by models, taken from files or typed by people: they are returned as JSON
 fields, never put into a message. Secret arguments are masked.
+
+Also here: `PUT /transform-uploads/{token}`, where a client sends the content of an add_transform call made with
+upload=true. It is public (no bearer token): the single-use token in the URL is the authorization, and the action
+says who asked (actions.receive_upload). Unknown, used and expired tokens all get the same 404.
 """
 
 import asyncio
@@ -18,13 +22,14 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from common.auth.deps import require
+from common.auth.deps import public, require
 from common.auth.principal import Principal
 from common.auth.tokens import TokenKind
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, Field
 from web_api.auth.deps import CurrentPrincipal
 from web_api.mcp import actions
+from web_api.settings import get_settings
 
 router = APIRouter()
 
@@ -238,3 +243,51 @@ async def approve_mcp_actions(body: BulkDecisionRequest, principal: CurrentPrinc
 async def reject_mcp_actions(body: BulkDecisionRequest, principal: CurrentPrincipal) -> BulkDecisionResponse:
     _interactive(principal)
     return await _bulk(body, principal, approve=False)
+
+
+# --- add_transform uploads --------------------------------------------------------------------------------------------
+
+UPLOAD_NOT_FOUND = "No upload is waiting at this URL: it is unknown, was already used, or has expired"
+
+
+class TransformUploadResponse(BaseModel):
+    action_id: int
+    status: str  # executed
+    result: Any  # object_id, transform_id, transform_object_id, module_name, replaced
+
+
+@router.put(
+    "/transform-uploads/{token}",
+    tags=["mcp"],
+    summary="Send the content of an MCP add_transform call made with upload=true (the URL it returned; no sign-in)",
+    response_model=TransformUploadResponse,
+)
+@public
+async def upload_transform(token: str, request: Request) -> TransformUploadResponse:
+    from web_api.mcp.tools.transforms import UploadFailed, upload_effect  # noqa: PLC0415  (the tool's module)
+
+    max_bytes = get_settings().mcp_max_transform_bytes
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        if not declared.strip().isdigit():
+            raise HTTPException(status_code=400, detail="Content-Length is not a number")
+        if int(declared) > max_bytes:
+            # Refused before the token is used, so it still works for a smaller body
+            raise HTTPException(status_code=413, detail=f"The body is larger than max_bytes ({max_bytes})")
+    failed = UploadFailed()
+    action = await actions.receive_upload(token, upload_effect(request.stream(), max_bytes, failed))
+    if action is None:
+        raise HTTPException(status_code=404, detail=UPLOAD_NOT_FOUND)
+    if action.status == actions.ActionStatus.EXECUTED:
+        return TransformUploadResponse(action_id=action.id, status=action.status, result=action.result)
+    if failed.too_large:
+        code = 413
+    elif failed.rejected:
+        code = 422
+    elif action.executed_at is None:
+        code = 403  # refused before it ran: the caller who asked may no longer do this
+    else:
+        code = 500
+    # The error is server-written (tools' ToolError messages, or a generic one); the URL can't be used again
+    detail = f"The upload failed (action_id {action.id}): {action.error or 'unknown error'} Ask for a new upload URL."
+    raise HTTPException(status_code=code, detail=detail)

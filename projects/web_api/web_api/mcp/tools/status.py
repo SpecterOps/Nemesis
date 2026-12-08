@@ -34,7 +34,7 @@ def _what_next(action: actions.Action) -> str | None:
     if action.running:
         return "Approved and running; call get_action again shortly."
     if action.status == actions.ActionStatus.AWAITING_UPLOAD:
-        return "Waiting for the upload its tool asked for."
+        return "Waiting for the upload its tool asked for: PUT the content to the upload_url it returned."
     return None
 
 
@@ -68,7 +68,10 @@ async def get_action(
         "status": "running" if action.running else action.status,
         "policy": action.policy,
         "created_at": cell(action.created_at),
-        "expires_at": cell(action.expires_at) if action.status == actions.ActionStatus.PENDING else None,
+        # A pending action's decision deadline; an upload's (add_transform) deadline for the PUT
+        "expires_at": cell(action.expires_at)
+        if action.status in (actions.ActionStatus.PENDING, actions.ActionStatus.AWAITING_UPLOAD)
+        else None,
         "decided_at": cell(action.decided_at),
         "executed_at": cell(action.executed_at),
     }
@@ -85,7 +88,7 @@ def register(server: NemesisMcp) -> None:
         get_action,
         description=(
             "What became of one of your writes: a write tool that answered status pending_approval gave an "
-            "action_id. Shows its status (pending, running, executed, failed, rejected, expired, denied), the "
-            "decision and note, and the result or error."
+            "action_id. Shows its status (pending, awaiting_upload, running, executed, failed, rejected, expired, "
+            "denied), the decision and note, and the result or error."
         ),
     )

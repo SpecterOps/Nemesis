@@ -108,6 +108,10 @@ services:
       - MCP_EXTERNAL_WRITE_POLICY=${MCP_EXTERNAL_WRITE_POLICY:?MCP_EXTERNAL_WRITE_POLICY must be set}
       - MCP_ACTION_TTL_HOURS=${MCP_ACTION_TTL_HOURS:?MCP_ACTION_TTL_HOURS must be set}
       - MCP_MAX_PENDING_ACTIONS=${MCP_MAX_PENDING_ACTIONS:?MCP_MAX_PENDING_ACTIONS must be set}
+      # Inline text a write tool takes, and add_transform uploads: their size and how long the upload URL lasts
+      - MCP_INLINE_TEXT_CHARS=${MCP_INLINE_TEXT_CHARS:?MCP_INLINE_TEXT_CHARS must be set}
+      - MCP_MAX_TRANSFORM_BYTES=${MCP_MAX_TRANSFORM_BYTES:?MCP_MAX_TRANSFORM_BYTES must be set}
+      - MCP_UPLOAD_TTL_SECONDS=${MCP_UPLOAD_TTL_SECONDS:?MCP_UPLOAD_TTL_SECONDS must be set}
       - MCP_DB_PASSWORD=${MCP_DB_PASSWORD:?MCP_DB_PASSWORD must be set}
       # Connectors (docs/network.md): the key their stored credentials are encrypted with, and the proxy user their
       # OAuth requests leave through (role connectors, EGRESS_PROXY_CONNECTORS_ALLOW)

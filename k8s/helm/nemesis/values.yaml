@@ -551,6 +551,11 @@ webApi:
     mcpExternalWritePolicy: "default"
     mcpActionTtlHours: "72"
     mcpMaxPendingActions: "200"
+    # The most characters of text a write tool takes inline (100 to 1000000); for add_transform uploads, the most
+    # bytes one may hold (1 to 1073741824, default 100 MiB) and the seconds its single-use URL lasts (60 to 86400)
+    mcpInlineTextChars: "16000"
+    mcpMaxTransformBytes: "104857600"
+    mcpUploadTtlSeconds: "900"
   resources:
     requests:
       cpu: 100m

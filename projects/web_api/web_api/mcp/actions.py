@@ -36,12 +36,18 @@ that fails is logged and changes nothing about the action. A denied call is not 
 
 Expiry: expire_due() ends the pending actions whose time is up (MCP_ACTION_TTL_HOURS): `expired` for one nobody
 decided, `failed` for one that was running when web-api stopped. The approval routes and get_action call it before
-they read; a periodic caller (housekeeping) can call it through web-api later.
+they read, and while write tools are on web-api also runs it every few minutes (expiry.py).
+
+Uploads: a call whose content comes later by one PUT (add_transform with upload=true; Prepared.upload) is recorded
+`awaiting_upload` with the hash of a single-use token, only under the `auto` policy, and runs when the bytes arrive
+(receive_upload, from the route in routes.py). An upload that never comes expires with its deadline.
 """
 
 import asyncio
+import hashlib
 import json
 import re
+import secrets
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -96,18 +102,53 @@ PUBLISH_TIMEOUT_SECONDS = 5.0
 _PENDING_LOCK_KEY = 0x4D435041
 
 
+# --- the caller's namespace ----------------------------------------------------------------------------------------
+
+# A username's part of the namespace: these characters are kept, every other is percent-encoded (so never `:`)
+_USERNAME_UNSAFE = re.compile(r"[^A-Za-z0-9._@-]")
+# A longer encoded username is cut and given a hash of the whole name (`~` never occurs in an encoded one). The longest
+# namespace is `mcp:` plus 80 + 1 + 16 = 97 characters, 101 in all: well inside findings.origin_name and
+# transforms.module_name (255 each, the latter with `:<type>:<variant>` after it, 199 at the most).
+_USERNAME_MAX_CHARS = 97
+NAMESPACE_MAX_CHARS = 4 + _USERNAME_MAX_CHARS
+
+
+def namespace(username: str) -> str:
+    """The namespace an outside caller's work is written under (findings.origin_name, the start of a transform's
+    module_name): `mcp:<username>`, with the username percent-encoded so it never holds `:` (no username can forge
+    another caller's namespace or a module's) and a long one cut and hashed. Agent runs, when they exist, will use
+    `agent:<agent_name>`."""
+    encoded = _USERNAME_UNSAFE.sub(lambda m: "".join(f"%{b:02X}" for b in m.group().encode("utf-8")), username)
+    if len(encoded) > _USERNAME_MAX_CHARS:
+        digest = hashlib.sha256(username.encode("utf-8")).hexdigest()[:16]
+        encoded = f"{encoded[:80]}~{digest}"
+    return f"mcp:{encoded}"
+
+
 # --- what a write tool is ------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Upload:
+    """A call whose content comes later, by one PUT to a single-use URL (add_transform with upload=true): URL is the
+    upload route's address without the token, MAX_BYTES the most it may hold, TTL_SECONDS how long the URL lasts."""
+
+    url: str
+    max_bytes: int
+    ttl_seconds: int
 
 
 @dataclass(frozen=True)
 class Prepared:
     """What a write tool's `prepare` returns for a valid call: the ARGUMENTS as validated (stored on the action, as
     JSON, and handed back to `perform` exactly so, whether it runs now or after approval), the one PROJECT everything
-    the call touches is in, and a one-line SUMMARY for the approval page."""
+    the call touches is in, and a one-line SUMMARY for the approval page. UPLOAD, for a call whose content comes by an
+    upload: the action then waits for it (awaiting_upload) instead of running (see submit and receive_upload)."""
 
     arguments: Mapping[str, Any]
     project: str
     summary: str
+    upload: Upload | None = None
 
 
 @dataclass(frozen=True)
@@ -281,11 +322,12 @@ class QueueFull(Exception):
         self.waiting = waiting
 
 
-# Pending actions one outside caller holds: those still waiting for a decision (not yet claimed, not yet overdue)
+# Writes one outside caller has waiting, against the cap: those waiting for a decision (not yet claimed, not yet
+# overdue) and those waiting for an upload's bytes (not yet overdue). One count serves both paths.
 _PENDING_COUNT = """
     SELECT count(*) FROM mcp_actions
-    WHERE user_id = %s AND status = 'pending' AND policy = 'approve' AND decided_at IS NULL AND expires_at > now()
-      AND agent_name IS NULL
+    WHERE user_id = %s AND agent_name IS NULL AND expires_at > now()
+      AND ((status = 'pending' AND policy = 'approve' AND decided_at IS NULL) OR status = 'awaiting_upload')
 """
 
 # Inserted only when the project is one of the caller's (the tool looked its objects up as the caller; this holds
@@ -301,6 +343,17 @@ _INSERT = """
 """
 
 
+def _check_cap(cur: Any, principal: Principal, cap: int) -> None:
+    """Count PRINCIPAL's waiting writes under the lock every waiting write of that caller takes until its transaction
+    ends, so concurrent calls can't pass the cap: QueueFull when CAP are already waiting."""
+    cur.execute("SELECT pg_advisory_xact_lock(%s, hashtext(%s))", (_PENDING_LOCK_KEY, str(principal.user_id)))
+    cur.execute(_PENDING_COUNT, (principal.user_id,))
+    row = cur.fetchone()
+    waiting = int(row[0]) if row else 0
+    if waiting >= cap:
+        raise QueueFull(waiting)
+
+
 def _record(caller: Caller, tool: str, prepared: Prepared, policy: Policy, ttl_hours: int, cap: int) -> int:
     """Insert the action of CALLER's call (blocking). For a queued write, first counts the caller's pending actions
     under a lock held by every queued write of that caller until its transaction ends, so concurrent calls can't
@@ -312,14 +365,7 @@ def _record(caller: Caller, tool: str, prepared: Prepared, policy: Policy, ttl_h
         set_caller(conn, principal)
         with conn.cursor() as cur:
             if policy is Policy.APPROVE:
-                cur.execute(
-                    "SELECT pg_advisory_xact_lock(%s, hashtext(%s))", (_PENDING_LOCK_KEY, str(principal.user_id))
-                )
-                cur.execute(_PENDING_COUNT, (principal.user_id,))
-                row = cur.fetchone()
-                waiting = int(row[0]) if row else 0
-                if waiting >= cap:
-                    raise QueueFull(waiting)
+                _check_cap(cur, principal, cap)
             cur.execute(
                 _INSERT,
                 {
@@ -354,8 +400,19 @@ def _check_prepared(tool: str, prepared: Any) -> Prepared:
         raise TypeError(f"{tool}'s prepare must return Prepared")
     if not isinstance(prepared.project, str) or not prepared.project.strip():
         raise ValueError(f"{tool}'s prepare must name the one project the call touches")
+    if prepared.upload is not None and not isinstance(prepared.upload, Upload):
+        raise TypeError(f"{tool}'s prepare must give Upload or None as upload")
     arguments = _json(dict(prepared.arguments))
-    return Prepared(arguments, prepared.project, _one_line(prepared.summary, SUMMARY_MAX_CHARS) or tool)
+    return Prepared(
+        arguments, prepared.project, _one_line(prepared.summary, SUMMARY_MAX_CHARS) or tool, prepared.upload
+    )
+
+
+def _queue_full_message(waiting: int) -> str:
+    return (
+        f"The approval queue is full: you already have {waiting} writes waiting for a decision or an upload, the most "
+        "this server allows. Nothing was queued. Ask an operator to approve or reject them, or wait for them to expire."
+    )
 
 
 async def submit(tool: WriteTool, arguments: dict[str, Any]) -> str:
@@ -365,6 +422,8 @@ async def submit(tool: WriteTool, arguments: dict[str, Any]) -> str:
     caller = current_caller()
     prepared = _check_prepared(tool.name, await tool.prepare(**arguments))
     policy = resolve(caller, tool.name)
+    if prepared.upload is not None and policy is not Policy.DENY:
+        return await _await_upload(caller, tool, prepared, policy)
     settings = _settings()
     try:
         action_id = await asyncio.to_thread(
@@ -378,10 +437,7 @@ async def submit(tool: WriteTool, arguments: dict[str, Any]) -> str:
         )
     except QueueFull as e:
         note_action(policy.value, None)
-        raise ToolError(
-            f"The approval queue is full: you already have {e.waiting} writes waiting for a decision, the most this "
-            "server allows. Nothing was queued. Ask an operator to approve or reject them, or wait for them to expire."
-        ) from None
+        raise ToolError(_queue_full_message(e.waiting)) from None
     note_action(policy.value, action_id)
     logger.info(
         "mcp_action_recorded", tool=tool.name, action_id=action_id, policy=policy.value, project=prepared.project
@@ -406,6 +462,176 @@ async def submit(tool: WriteTool, arguments: dict[str, Any]) -> str:
     )
     action = await _execute(tool, execution, dict(prepared.arguments))
     return action_result_text(action)
+
+
+# --- uploads (add_transform with upload=true) ------------------------------------------------------------------------
+#
+# A call whose content comes by upload is recorded `awaiting_upload` with the SHA-256 of a single-use random token and
+# a deadline (the Upload's ttl_seconds); the caller gets the URL with the token. Only under the `auto` policy: a write
+# that waits for a person keeps its content in its arguments, and an upload would store bytes ahead of the decision.
+# The PUT (routes.py) hands the token to receive_upload, which claims the action with one UPDATE (the token works once,
+# only before the deadline), then runs the tool as its caller rebuilt as at approval.
+
+UPLOAD_NEEDS_AUTO = (
+    "upload=true needs this server's write policy for {tool} to be auto, and for you it is approve: an upload would "
+    "store the bytes before anyone decided. Nothing was recorded. Send the content inline with text instead (it waits "
+    "for approval like any write), or ask an operator to change the policy."
+)
+# How long a claimed upload may take before expiry treats it as interrupted (the route's own time limit is shorter)
+UPLOAD_RUNNING_SECONDS = 900
+_TOKEN_CHARS = re.compile(r"[A-Za-z0-9_-]{20,128}")
+
+
+def upload_token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+_INSERT_UPLOAD = """
+    INSERT INTO mcp_actions (tool_name, arguments, summary, user_id, username, principal_kind, credential_kind,
+        token_projects, client_label, agent_name, agent_run_id, project, policy, status, expires_at, upload_token_hash)
+    SELECT %(tool)s, %(arguments)s, %(summary)s, %(user_id)s, %(username)s, %(principal_kind)s, %(credential_kind)s,
+        %(token_projects)s, %(client_label)s, %(agent_name)s, %(agent_run_id)s, %(project)s, 'auto', 'awaiting_upload',
+        now() + make_interval(secs => %(ttl_seconds)s::int), %(token_hash)s
+    WHERE %(project_check)s::text = ANY (auth.current_projects())
+    RETURNING id
+"""
+
+
+def _record_upload(caller: Caller, tool: str, prepared: Prepared, ttl_seconds: int, token_hash: str, cap: int) -> int:
+    """Insert CALLER's upload call as awaiting_upload (blocking), in one of the caller's projects only, counted
+    against the cap with the writes waiting for a decision (QueueFull, nothing inserted)."""
+    principal = caller.principal
+    with _owner_pool().connection() as conn:
+        set_caller(conn, principal)
+        with conn.cursor() as cur:
+            _check_cap(cur, principal, cap)
+            cur.execute(
+                _INSERT_UPLOAD,
+                {
+                    "tool": tool,
+                    "arguments": Jsonb(dict(prepared.arguments)),
+                    "summary": prepared.summary,
+                    "user_id": principal.user_id,
+                    "username": principal.username,
+                    "principal_kind": principal.kind,
+                    "credential_kind": _credential_name(principal.credential),
+                    "token_projects": list(principal.token_projects) if principal.token_projects is not None else None,
+                    "client_label": caller.client_label,
+                    "agent_name": caller.agent_name,
+                    "agent_run_id": caller.agent_run_id,
+                    "project": prepared.project,
+                    "project_check": prepared.project,
+                    "ttl_seconds": ttl_seconds,
+                    "token_hash": token_hash,
+                },
+            )
+            row = cur.fetchone()
+    if row is None:
+        raise ToolError("The objects named are not in a project you can reach.")
+    return int(row[0])
+
+
+async def _await_upload(caller: Caller, tool: WriteTool, prepared: Prepared, policy: Policy) -> str:
+    """The upload path of submit: refused unless POLICY is auto, else recorded awaiting_upload with a new token."""
+    upload = prepared.upload
+    if upload is None or policy is not Policy.AUTO:
+        note_action(policy.value, None)
+        raise ToolError(UPLOAD_NEEDS_AUTO.format(tool=tool.name))
+    token = secrets.token_urlsafe(32)
+    try:
+        action_id = await asyncio.to_thread(
+            _record_upload,
+            caller,
+            tool.name,
+            prepared,
+            upload.ttl_seconds,
+            upload_token_hash(token),
+            _settings().mcp_max_pending_actions,
+        )
+    except QueueFull as e:
+        note_action(policy.value, None)
+        raise ToolError(_queue_full_message(e.waiting)) from None
+    note_action(policy.value, action_id)
+    logger.info("mcp_action_recorded", tool=tool.name, action_id=action_id, policy=policy.value, upload=True)
+    return json.dumps(
+        {
+            "status": "awaiting_upload",
+            "action_id": action_id,
+            "upload_url": upload.url + token,
+            "expires_in": upload.ttl_seconds,
+            "max_bytes": upload.max_bytes,
+            "message": (
+                "Send the content with one HTTP PUT of the raw bytes to upload_url (no Authorization header; the URL "
+                "works once, until it expires). get_action(action_id) then shows the result."
+            ),
+        },
+        separators=(",", ":"),
+    )
+
+
+_CLAIM_UPLOAD = f"""
+    UPDATE mcp_actions
+    SET status = 'pending', upload_token_hash = NULL, expires_at = now() + make_interval(secs => %(running)s::int)
+    WHERE upload_token_hash = %(hash)s AND status = 'awaiting_upload' AND expires_at > now()
+    RETURNING {_COLUMNS}
+"""  # noqa: S608  # constant column list
+
+
+def _claim_upload(token_hash: str) -> Action | None:
+    """Claim the upload whose token has TOKEN_HASH (blocking): the one UPDATE that finds it still awaiting its upload,
+    before its deadline, wins and turns it into a running auto action; the token is cleared, so it works once."""
+    with _owner_pool().connection() as conn, conn.cursor() as cur:
+        cur.execute(_CLAIM_UPLOAD, {"hash": token_hash, "running": UPLOAD_RUNNING_SECONDS})
+        row = cur.fetchone()
+    return Action.of(row) if row is not None else None
+
+
+async def receive_upload(
+    token: str, perform: Callable[[Execution, dict[str, Any]], Awaitable[Performed]]
+) -> Action | None:
+    """The upload for TOKEN has arrived (routes.py): claim its action, then run PERFORM (the tool's upload effect,
+    which reads the body) as the action's caller rebuilt as at approval, and store the outcome like any action's.
+    None when no action awaits an upload with this token (unknown, used or expired: the same). An action whose caller
+    has since been disabled, lost the permission or the project, whose tool this server no longer runs, or whose
+    policy is no longer auto, ends `failed` without PERFORM running."""
+    if not _TOKEN_CHARS.fullmatch(token):
+        return None
+    claimed = await asyncio.to_thread(_claim_upload, upload_token_hash(token))
+    if claimed is None:
+        return None
+    logger.info("mcp_upload_claimed", tool=claimed.tool_name, action_id=claimed.id)
+    tool = _spec(claimed.tool_name)
+    problem: str | None = None
+    run_as: Principal | None = None
+    if tool is None or claimed.tool_name not in _ENABLED:
+        problem = "This server does not run this tool now (write tools are off)."
+    else:
+        run_as, problem = await asyncio.to_thread(_original_caller, claimed)
+        if run_as is not None:
+            now = Caller(
+                principal=run_as,
+                client_label=claimed.client_label,
+                agent_name=claimed.agent_name,
+                agent_run_id=claimed.agent_run_id,
+            )
+            if resolve(now, claimed.tool_name) is not Policy.AUTO:
+                problem = (
+                    "The write policy for this tool is no longer auto for the user who asked: the upload is refused."
+                )
+    if tool is None or run_as is None or problem is not None:
+        ended = await asyncio.to_thread(_finish, claimed.id, ActionStatus.FAILED, ran=False, error=problem)
+        final = ended or await asyncio.to_thread(_get, claimed.id) or claimed
+        await publish_decided(final)
+        return final
+    execution = Execution(
+        action_id=claimed.id,
+        principal=run_as,
+        project=claimed.project,
+        client_label=claimed.client_label,
+        agent_name=claimed.agent_name,
+        agent_run_id=claimed.agent_run_id,
+    )
+    return await _execute(replace(tool, perform=perform), execution, dict(claimed.arguments))
 
 
 def action_result_text(action: Action) -> str:

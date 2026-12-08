@@ -55,9 +55,13 @@ def test_a_policy_condition_is_required_on_top_of_the_permissions():
     assert not entry.allows(make_principal(username="alice"))
 
 
-def test_no_write_tools_yet():
-    """The approval queue exists, but no write tool does yet (each is added with its own reviewed entry)."""
-    assert {entry.kind for entry in policy.TOOLS.values()} == {ToolKind.READ}
+def test_every_write_tool_has_one_permission_and_an_external_default():
+    """Each write tool is added with its own reviewed entry: one permission, and a default for outside clients."""
+    writes = {name: entry for name, entry in policy.TOOLS.items() if entry.kind is ToolKind.WRITE}
+    for name, entry in writes.items():
+        assert len(entry.permissions) == 1 and not entry.with_writes and name in policy.EXTERNAL_DEFAULTS, name
+    assert policy.TOOLS["triage_finding"].permissions == {Permission.FINDINGS_TRIAGE}
+    assert policy.TOOLS["tag_file"].permissions == {Permission.FILES_ANNOTATE}
 
 
 def test_get_action_needs_no_permission_and_exists_only_with_write_tools():
@@ -94,19 +98,25 @@ PHASE_1_TOOLS = {
 }
 
 
+def _with_writes_only() -> set[str]:
+    """The tools of the table that exist only while write tools are enabled: the write tools and get_action."""
+    return {name for name, entry in policy.TOOLS.items() if entry.kind is ToolKind.WRITE or entry.with_writes}
+
+
 def test_the_server_registers_exactly_the_phase_1_tools_from_the_table():
     """A tool can't be silently dropped or added: the registered set, the table and this list all agree. With write
-    tools off (the default) that is the 12 read tools, and get_action is skipped."""
+    tools off (the default) that is the 12 read tools; get_action and every write tool are skipped."""
     _app, server = build_app()
-    assert set(server.tools) == PHASE_1_TOOLS == set(policy.TOOLS) - {"get_action"}
+    assert set(server.tools) == PHASE_1_TOOLS == set(policy.TOOLS) - _with_writes_only()
     assert server.tools == {name: policy.TOOLS[name] for name in PHASE_1_TOOLS}
     assert len(server.tools) == 12
-    assert server.skipped_write_tools == ["get_action"]
+    assert set(server.skipped_write_tools) == _with_writes_only() and "get_action" in server.skipped_write_tools
 
 
-def test_with_write_tools_on_the_server_adds_get_action_and_nothing_else():
+def test_with_write_tools_on_the_server_adds_get_action_and_the_write_tools_of_the_table():
     _app, server = build_app(write_tools=True)
-    assert set(server.tools) == PHASE_1_TOOLS | {"get_action"} == set(policy.TOOLS)
+    assert set(server.tools) == PHASE_1_TOOLS | _with_writes_only() == set(policy.TOOLS)
+    assert {"get_action", "triage_finding", "tag_file"} <= set(server.tools)
     assert server.skipped_write_tools == []
 
 

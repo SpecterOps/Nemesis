@@ -529,6 +529,11 @@ mcp_output_char_budget = 20000
 mcp_write_policy = "default"
 mcp_action_ttl_hours = 72
 mcp_max_pending_actions = 200
+# The most characters of text a write tool takes inline (100 to 1000000); for add_transform uploads, the most bytes
+# one may hold (default 100 MiB) and the seconds its single-use upload URL lasts (60 to 86400)
+mcp_inline_text_chars = 16000
+mcp_max_transform_bytes = 104857600
+mcp_upload_ttl_seconds = 900
 
 [deploy]
 # Environment used when none is given on the command line: "prod" or "dev".

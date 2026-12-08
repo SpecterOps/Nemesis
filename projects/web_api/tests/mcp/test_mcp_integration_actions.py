@@ -1,9 +1,9 @@
 """The approval queue against a real PostgreSQL: the action flow (auto, approve, deny), approving and rejecting,
 who sees and decides what, the pending cap, expiry, secrets, attribution, atomic approval, and the original caller
-rebuilt at approval. Two test-only write tools stand in for the real ones (none exists yet):
+rebuilt at approval. Two test-only write tools exercise the flow itself (the real write tools have their own tests):
 
-- tag_file (files:Annotate; external default auto): adds a tag name to file_tags as the caller (nemesis_api);
-- triage_finding (findings:Triage; external default approve): adds a triage entry carrying its action_id, as the
+- probe_tag (files:Annotate; external default auto): adds a tag name to file_tags as the caller (nemesis_api);
+- probe_triage (findings:Triage; external default approve): adds a triage entry carrying its action_id, as the
   caller, with a secret argument.
 
 Both look up what they name as the caller first (read_connection), so an id in another project is unknown.
@@ -56,7 +56,7 @@ async def tag_prepare(object_id: str, tag: str) -> Prepared:
 
 
 async def tag_perform(execution: actions.Execution, arguments: dict) -> Performed:
-    RUNS.append({"tool": "tag_file", "arguments": arguments, "principal": execution.principal})
+    RUNS.append({"tool": "probe_tag", "arguments": arguments, "principal": execution.principal})
     with user_db().connection() as conn:
         conn.execute("INSERT INTO file_tags (tag_name) VALUES (%s) ON CONFLICT DO NOTHING", (arguments["tag"],))
     return Performed({"tagged": arguments["object_id"], "tag": arguments["tag"]})
@@ -77,7 +77,7 @@ async def triage_prepare(finding_id: int, value: str, api_key: str | None = None
 
 
 async def triage_perform(execution: actions.Execution, arguments: dict) -> Performed:
-    RUNS.append({"tool": "triage_finding", "arguments": arguments, "principal": execution.principal})
+    RUNS.append({"tool": "probe_triage", "arguments": arguments, "principal": execution.principal})
     if HOOK.delay:
         await asyncio.sleep(HOOK.delay)
     if arguments["value"] == "boom":
@@ -95,8 +95,8 @@ async def triage_perform(execution: actions.Execution, arguments: dict) -> Perfo
     return Performed({"triage_id": row[0]}, downstream_ref={"triage_id": row[0]})
 
 
-TAG = WriteTool("tag_file", tag_prepare, tag_perform)
-TRIAGE = WriteTool("triage_finding", triage_prepare, triage_perform, secret_arguments=frozenset({"api_key"}))
+TAG = WriteTool("probe_tag", tag_prepare, tag_perform)
+TRIAGE = WriteTool("probe_triage", triage_prepare, triage_perform, secret_arguments=frozenset({"api_key"}))
 
 
 def register(server: NemesisMcp) -> None:
@@ -111,8 +111,10 @@ def register(server: NemesisMcp) -> None:
 @pytest.fixture(scope="module")
 def pg():
     patch = pytest.MonkeyPatch()
-    patch.setitem(policy.TOOLS, "tag_file", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_ANNOTATE})))
-    patch.setitem(policy.TOOLS, "triage_finding", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FINDINGS_TRIAGE})))
+    patch.setitem(policy.TOOLS, "probe_tag", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FILES_ANNOTATE})))
+    patch.setitem(policy.TOOLS, "probe_triage", ToolPolicy(ToolKind.WRITE, frozenset({Permission.FINDINGS_TRIAGE})))
+    patch.setitem(policy.EXTERNAL_DEFAULTS, "probe_tag", Policy.AUTO)
+    patch.setitem(policy.EXTERNAL_DEFAULTS, "probe_triage", Policy.APPROVE)
     patch.setattr(policy, "_external_write_policy", lambda: "default")
 
     async def send(event):
@@ -124,7 +126,7 @@ def pg():
             yield h
     finally:
         patch.undo()
-        for name in ("tag_file", "triage_finding"):
+        for name in ("probe_tag", "probe_triage"):
             actions._TOOLS.pop(name, None)
             actions._ENABLED.discard(name)
 
@@ -179,7 +181,7 @@ def finding(pg, project="a", key="cred") -> int:
 
 def test_an_auto_write_runs_at_once_as_the_caller_and_is_recorded_with_the_whole_caller(pg):
     tag = f"mcpit-tag-{pg.world.tag}"
-    out = pg.call("a", "tag_file", object_id=pg.world.a.oid("notes"), tag=tag)
+    out = pg.call("a", "probe_tag", object_id=pg.world.a.oid("notes"), tag=tag)
     assert not out.error, out.text
     assert out.meta["status"] == "executed"
     action_id = int(out.meta["action_id"])
@@ -205,7 +207,7 @@ def test_the_client_label_and_a_tokens_project_limit_are_recorded(pg):
     principal = who(pg, "mgr", credential=TokenKind.API, token_projects=(pg.world.a.name,))
     caller = Caller(principal=principal, client_label="claude-code")
     prepared = Prepared({"object_id": "x", "tag": "t"}, pg.world.a.name, "s")
-    action_id = actions._record(caller, "tag_file", prepared, Policy.APPROVE, 72, 200)
+    action_id = actions._record(caller, "probe_tag", prepared, Policy.APPROVE, 72, 200)
     r = row(action_id)
     assert r["client_label"] == "claude-code" and r["credential_kind"] == "api"
     assert r["token_projects"] == [pg.world.a.name] and r["principal_kind"] == "user"
@@ -214,9 +216,9 @@ def test_the_client_label_and_a_tokens_project_limit_are_recorded(pg):
 def test_an_object_in_another_project_is_an_unknown_id_and_nothing_is_recorded(pg):
     with owner() as conn:
         before = conn.execute("SELECT count(*) FROM mcp_actions").fetchone()[0]
-    out = pg.call("a", "tag_file", object_id=pg.world.b.oid("notes"), tag="x")
+    out = pg.call("a", "probe_tag", object_id=pg.world.b.oid("notes"), tag="x")
     assert out.error and "Unknown object_id" in out.text
-    out = pg.call("a", "triage_finding", finding_id=finding(pg, "b"), value="true_positive")
+    out = pg.call("a", "probe_triage", finding_id=finding(pg, "b"), value="true_positive")
     assert out.error and "Unknown finding_id" in out.text
     with owner() as conn:
         assert conn.execute("SELECT count(*) FROM mcp_actions").fetchone()[0] == before
@@ -227,21 +229,21 @@ def test_a_project_the_caller_cannot_reach_is_never_recorded_even_if_a_tool_name
     """The insert's own check: a tool that named the wrong project fails closed."""
     caller = Caller(principal=who(pg, "a"))
     with pytest.raises(ToolError, match="not in a project you can reach"):
-        actions._record(caller, "tag_file", Prepared({}, pg.world.b.name, "s"), Policy.AUTO, 72, 200)
+        actions._record(caller, "probe_tag", Prepared({}, pg.world.b.name, "s"), Policy.AUTO, 72, 200)
     limited = Caller(principal=who(pg, "mgr", credential=TokenKind.API, token_projects=(pg.world.b.name,)))
     with pytest.raises(ToolError):
-        actions._record(limited, "tag_file", Prepared({}, pg.world.a.name, "s"), Policy.AUTO, 72, 200)
+        actions._record(limited, "probe_tag", Prepared({}, pg.world.a.name, "s"), Policy.AUTO, 72, 200)
 
 
 def test_a_failed_auto_write_is_recorded_failed_with_its_error_and_is_a_tool_error(pg, monkeypatch):
     monkeypatch.setattr(policy, "_external_write_policy", lambda: "auto")
-    out = pg.call("a", "triage_finding", finding_id=finding(pg), value="boom", api_key=SECRET)
+    out = pg.call("a", "probe_triage", finding_id=finding(pg), value="boom", api_key=SECRET)
     assert out.error and "The write failed" in out.text
     action_id = int(out.text.split("action_id ")[1].split(")")[0])
     r = row(action_id)
     assert r["status"] == "failed" and r["error"] == "The finding is locked" and r["policy"] == "auto"
     assert "api_key" not in r["arguments"]  # over: the secret is gone
-    out = pg.call("a", "triage_finding", finding_id=finding(pg), value="crash")
+    out = pg.call("a", "probe_triage", finding_id=finding(pg), value="crash")
     action_id = int(out.text.split("action_id ")[1].split(")")[0])
     assert row(action_id)["error"] == actions.UNEXPECTED  # never the exception's own text
     assert [e["status"] for e in EVENTS] == ["failed", "failed"]
@@ -251,7 +253,7 @@ def test_a_failed_auto_write_is_recorded_failed_with_its_error_and_is_a_tool_err
 
 
 def test_a_queued_write_waits_and_get_action_shows_it_to_its_caller_only(pg):
-    action_id = queued(pg.call("a", "triage_finding", finding_id=finding(pg), value="true_positive", api_key=SECRET))
+    action_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="true_positive", api_key=SECRET))
     r = row(action_id)
     assert r["status"] == "pending" and r["policy"] == "approve" and r["decided_at"] is None
     assert r["arguments"]["api_key"] == SECRET  # kept while it waits (the tool needs it to run)
@@ -262,7 +264,7 @@ def test_a_queued_write_waits_and_get_action_shows_it_to_its_caller_only(pg):
     assert RUNS == [] and EVENTS == []
 
     out = pg.call("a", "get_action", action_id=action_id)
-    assert not out.error and out.meta["status"] == "pending" and out.meta["tool"] == "triage_finding"
+    assert not out.error and out.meta["status"] == "pending" and out.meta["tool"] == "probe_triage"
     data = json.loads(out.data)
     assert data["arguments"]["api_key"] == actions.SECRET_MASK and SECRET not in out.text
     assert data["summary"] == "Mark as true_positive" and any("approve" in n for n in out.notes)
@@ -272,7 +274,7 @@ def test_a_queued_write_waits_and_get_action_shows_it_to_its_caller_only(pg):
 
 
 def test_approval_runs_it_as_the_original_caller_and_records_the_approver(pg):
-    action_id = queued(pg.call("a", "triage_finding", finding_id=finding(pg), value="true_positive", api_key=SECRET))
+    action_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="true_positive", api_key=SECRET))
     done = decide(action_id, who(pg, "mgr"), note="looks right")
     assert done.status == "executed" and done.decided_by == f"mcpit-mgr-{pg.world.tag}"
     assert done.decided_by_user_id == pg.world.users["mgr"] and done.decision_note == "looks right"
@@ -300,7 +302,7 @@ def test_approval_runs_it_as_the_original_caller_and_records_the_approver(pg):
 
 
 def test_self_approval_is_allowed_from_a_sign_in_never_from_a_token(pg):
-    action_id = queued(pg.call("a", "triage_finding", finding_id=finding(pg), value="needs_review"))
+    action_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review"))
     for credential in (TokenKind.API, TokenKind.DELEGATED, TokenKind.CLI, TokenKind.EXTERNAL):
         with pytest.raises(actions.DecisionError) as e:
             decide(action_id, who(pg, "a", credential=credential))
@@ -310,7 +312,7 @@ def test_self_approval_is_allowed_from_a_sign_in_never_from_a_token(pg):
 
 
 def test_who_may_decide(pg):
-    action_id = queued(pg.call("a", "triage_finding", finding_id=finding(pg), value="needs_review"))
+    action_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review"))
     cases = {
         "b": 404,  # another project
         "out": 404,  # no project
@@ -347,7 +349,7 @@ def test_who_may_decide(pg):
 
 
 def test_rejecting_takes_the_same_and_clears_secrets(pg):
-    action_id = queued(pg.call("a", "triage_finding", finding_id=finding(pg), value="false_positive", api_key=SECRET))
+    action_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="false_positive", api_key=SECRET))
     with pytest.raises(actions.DecisionError) as e:
         decide(action_id, who(pg, "b"), approve=False)
     assert e.value.status_code == 404
@@ -366,11 +368,11 @@ def test_rejecting_takes_the_same_and_clears_secrets(pg):
 
 
 def test_an_auto_or_denied_action_cannot_be_decided(pg, monkeypatch):
-    out = pg.call("a", "tag_file", object_id=pg.world.a.oid("notes"), tag=f"mcpit-x-{pg.world.tag}")
+    out = pg.call("a", "probe_tag", object_id=pg.world.a.oid("notes"), tag=f"mcpit-x-{pg.world.tag}")
     auto_id = int(out.meta["action_id"])
     monkeypatch.setattr(actions, "resolve", lambda caller, tool: Policy.DENY)
-    out = pg.call("a", "triage_finding", finding_id=finding(pg), value="true_positive", api_key=SECRET)
-    assert out.error and "does not allow triage_finding" in out.text
+    out = pg.call("a", "probe_triage", finding_id=finding(pg), value="true_positive", api_key=SECRET)
+    assert out.error and "does not allow probe_triage" in out.text
     denied_id = int(out.text.split("action_id ")[1].split(")")[0])
     r = row(denied_id)
     assert r["status"] == "denied" and r["policy"] == "deny" and r["expires_at"] is None
@@ -384,7 +386,7 @@ def test_an_auto_or_denied_action_cannot_be_decided(pg, monkeypatch):
 
 
 def test_two_concurrent_approvals_run_the_action_exactly_once(pg):
-    action_id = queued(pg.call("a", "triage_finding", finding_id=finding(pg), value="needs_review"))
+    action_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review"))
     HOOK.delay = 0.3
     outcomes: list = []
     start = threading.Barrier(2)
@@ -409,7 +411,7 @@ def test_two_concurrent_approvals_run_the_action_exactly_once(pg):
 
 
 def test_a_since_disabled_user_fails_and_nothing_runs(pg):
-    action_id = queued(pg.call("a", "triage_finding", finding_id=finding(pg), value="needs_review", api_key=SECRET))
+    action_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review", api_key=SECRET))
     with owner() as conn:
         conn.execute("UPDATE auth.users SET disabled = true WHERE id = %s", (pg.world.users["a"],))
     try:
@@ -423,7 +425,7 @@ def test_a_since_disabled_user_fails_and_nothing_runs(pg):
 
 
 def test_a_user_who_lost_the_permission_fails_and_nothing_runs(pg):
-    action_id = queued(pg.call("a", "triage_finding", finding_id=finding(pg), value="needs_review"))
+    action_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review"))
     with owner() as conn:
         role = conn.execute("SELECT role_id FROM auth.users WHERE id = %s", (pg.world.users["a"],)).fetchone()[0]
         conn.execute("UPDATE auth.users SET role_id = NULL WHERE id = %s", (pg.world.users["a"],))
@@ -436,7 +438,7 @@ def test_a_user_who_lost_the_permission_fails_and_nothing_runs(pg):
 
 
 def test_a_user_who_lost_the_project_fails_and_nothing_runs(pg):
-    action_id = queued(pg.call("a", "triage_finding", finding_id=finding(pg), value="needs_review"))
+    action_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review"))
     with owner() as conn:
         conn.execute("DELETE FROM auth.project_members WHERE project = %s AND user_id = %s",
                      (pg.world.a.name, pg.world.users["a"]))  # fmt: skip
@@ -456,7 +458,7 @@ def test_the_tokens_project_limit_still_applies_at_approval(pg):
     prepared = Prepared(
         {"finding_id": finding(pg, "b"), "value": "needs_review", "api_key": None}, pg.world.b.name, "s"
     )
-    action_id = actions._record(Caller(principal=mgr_b), "triage_finding", prepared, Policy.APPROVE, 72, 200)
+    action_id = actions._record(Caller(principal=mgr_b), "probe_triage", prepared, Policy.APPROVE, 72, 200)
     assert decide(action_id, who(pg, "admin")).status == "executed"
     assert RUNS[0]["principal"].token_projects == (pg.world.b.name,)
     assert RUNS[0]["principal"].credential is TokenKind.API
@@ -473,18 +475,18 @@ def test_past_the_cap_nothing_is_queued(pg, monkeypatch):
         actions, "_settings", lambda: SimpleNamespace(mcp_action_ttl_hours=72, mcp_max_pending_actions=2)
     )
     for _ in range(2):
-        queued(pg.call("b", "triage_finding", finding_id=finding(pg, "b"), value="needs_review"))
+        queued(pg.call("b", "probe_triage", finding_id=finding(pg, "b"), value="needs_review"))
     with owner() as conn:
         before = conn.execute("SELECT count(*) FROM mcp_actions").fetchone()[0]
-    out = pg.call("b", "triage_finding", finding_id=finding(pg, "b"), value="needs_review")
+    out = pg.call("b", "probe_triage", finding_id=finding(pg, "b"), value="needs_review")
     assert out.error and "queue is full" in out.text and "2 writes waiting" in out.text
     with owner() as conn:
         assert conn.execute("SELECT count(*) FROM mcp_actions").fetchone()[0] == before
     # auto writes are not counted or capped
-    out = pg.call("b", "tag_file", object_id=pg.world.b.oid("notes"), tag=f"mcpit-cap-{pg.world.tag}")
+    out = pg.call("b", "probe_tag", object_id=pg.world.b.oid("notes"), tag=f"mcpit-cap-{pg.world.tag}")
     assert not out.error, out.text
     # another user has their own cap
-    queued(pg.call("a", "triage_finding", finding_id=finding(pg), value="needs_review"))
+    queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review"))
     with owner() as conn:
         conn.execute("DELETE FROM file_tags WHERE tag_name = %s", (f"mcpit-cap-{pg.world.tag}",))
 
@@ -503,7 +505,7 @@ def test_concurrent_queued_writes_never_pass_the_cap(pg):
         start.wait()
         try:
             results.append(
-                actions._record(Caller(principal=principal), "triage_finding", prepared, Policy.APPROVE, 72, 3)
+                actions._record(Caller(principal=principal), "probe_triage", prepared, Policy.APPROVE, 72, 3)
             )
         except actions.QueueFull:
             results.append("full")
@@ -522,9 +524,9 @@ def test_concurrent_queued_writes_never_pass_the_cap(pg):
 
 
 def test_expiry_ends_overdue_actions_clears_secrets_and_publishes(pg):
-    waiting = queued(pg.call("a", "triage_finding", finding_id=finding(pg), value="needs_review", api_key=SECRET))
-    running = queued(pg.call("a", "triage_finding", finding_id=finding(pg), value="needs_review", api_key=SECRET))
-    fresh_id = queued(pg.call("a", "triage_finding", finding_id=finding(pg), value="needs_review"))
+    waiting = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review", api_key=SECRET))
+    running = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review", api_key=SECRET))
+    fresh_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review"))
     with owner() as conn:
         conn.execute("UPDATE mcp_actions SET expires_at = now() - interval '1 second' WHERE id = ANY(%s)",
                      ([waiting, running],))  # fmt: skip
@@ -543,7 +545,7 @@ def test_expiry_ends_overdue_actions_clears_secrets_and_publishes(pg):
 
 
 def test_an_overdue_action_is_not_approved_even_before_expiry_runs(pg, monkeypatch):
-    action_id = queued(pg.call("a", "triage_finding", finding_id=finding(pg), value="needs_review"))
+    action_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review"))
     with owner() as conn:
         conn.execute("UPDATE mcp_actions SET expires_at = now() - interval '1 second' WHERE id = %s", (action_id,))
     monkeypatch.setattr(actions, "expire_due", list)  # as if expiry hadn't run
@@ -557,7 +559,7 @@ def test_a_publish_that_fails_changes_nothing(pg, monkeypatch):
         raise ConnectionError("no sidecar")
 
     monkeypatch.setattr(actions, "_send", broken)
-    action_id = queued(pg.call("a", "triage_finding", finding_id=finding(pg), value="needs_review"))
+    action_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review"))
     assert decide(action_id, who(pg, "mgr"), approve=False).status == "rejected"
     assert row(action_id)["status"] == "rejected"
 
@@ -566,8 +568,8 @@ def test_a_publish_that_fails_changes_nothing(pg, monkeypatch):
 
 
 def test_who_lists_what(pg):
-    a_id = queued(pg.call("a", "triage_finding", finding_id=finding(pg), value="needs_review", api_key=SECRET))
-    b_id = queued(pg.call("b", "triage_finding", finding_id=finding(pg, "b"), value="needs_review"))
+    a_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review", api_key=SECRET))
+    b_id = queued(pg.call("b", "probe_triage", finding_id=finding(pg, "b"), value="needs_review"))
 
     def ids(principal, **filters):
         found, total, _next = actions.list_actions(principal, actions.ActionFilter(**filters), 200, None)
@@ -588,8 +590,8 @@ def test_who_lists_what(pg):
     assert a_id in ids(who(pg, "mgr"), user=str(pg.world.users["a"]))[0]
     assert a_id not in ids(who(pg, "mgr"), user=f"mcpit-b-{pg.world.tag}")[0]
     assert a_id not in ids(who(pg, "mgr"), status="executed")[0]
-    assert a_id in ids(who(pg, "mgr"), status="pending", tool="triage_finding")[0]
-    assert a_id not in ids(who(pg, "mgr"), tool="tag_file")[0]
+    assert a_id in ids(who(pg, "mgr"), status="pending", tool="probe_triage")[0]
+    assert a_id not in ids(who(pg, "mgr"), tool="probe_tag")[0]
     assert ids(who(pg, "mgr"), agent="nobody")[0] == set()
     # a filter value is a parameter, never SQL
     assert ids(who(pg, "mgr"), user="x' OR '1'='1")[0] == set()
@@ -597,7 +599,7 @@ def test_who_lists_what(pg):
 
 def test_paging_with_before(pg):
     for _ in range(3):
-        queued(pg.call("a", "triage_finding", finding_id=finding(pg), value="needs_review"))
+        queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review"))
     principal = who(pg, "a")
     seen, before, totals = [], None, set()
     for _ in range(100):
@@ -614,7 +616,7 @@ def test_paging_with_before(pg):
 
 
 def test_the_routes(pg, test_client):
-    action_id = queued(pg.call("a", "triage_finding", finding_id=finding(pg), value="needs_review", api_key=SECRET))
+    action_id = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review", api_key=SECRET))
     with signed_in_as(who(pg, "a", active_project=pg.world.a.name)):
         listed = test_client.get("/mcp-actions", params={"status": "pending", "limit": 5})
         assert listed.status_code == 200, listed.text
@@ -645,8 +647,8 @@ def test_the_routes(pg, test_client):
 
 
 def test_bulk_decisions_report_each_id(pg, test_client):
-    first = queued(pg.call("a", "triage_finding", finding_id=finding(pg), value="needs_review"))
-    second = queued(pg.call("b", "triage_finding", finding_id=finding(pg, "b"), value="needs_review"))
+    first = queued(pg.call("a", "probe_triage", finding_id=finding(pg), value="needs_review"))
+    second = queued(pg.call("b", "probe_triage", finding_id=finding(pg, "b"), value="needs_review"))
     with signed_in_as(who(pg, "a")):
         response = test_client.post("/mcp-actions/reject", json={"ids": [first, second, first, 999999999]})
     assert response.status_code == 200

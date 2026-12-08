@@ -78,7 +78,9 @@ def live(monkeypatch, mock_storage):
 def test_the_route_answers_without_a_redirect_under_root_path(live, path):
     client, tokens = live
     response = client.post(path, json=rpc("tools/list"), headers=headers(tokens.issue(ADMIN)), follow_redirects=False)
-    assert tool_names(response) == {name for name, entry in policy.TOOLS.items() if not entry.with_writes}
+    assert tool_names(response) == {
+        name for name, entry in policy.TOOLS.items() if not entry.with_writes and entry.kind is policy.ToolKind.READ
+    }
 
 
 def test_a_tool_call_through_the_real_app(live):

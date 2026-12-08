@@ -26,6 +26,7 @@ PUBLIC = {
     ("GET", "/connectors/oauth/callback/{connector_name}"),  # the browser returns by navigation; the state says whose
     ("GET", "/auth/hasura"),  # authenticates the caller itself: Hasura needs 401, never a redirect or 403
     ("GET", "/auth/operations/check"),  # the proxy's check for the operations tools: authenticates the caller itself
+    ("PUT", "/transform-uploads/{token}"),  # MCP add_transform's upload: the single-use token in the URL authorizes it
 }
 
 # Routes the web interface may call without naming an active project: they hold no project's data. Every other route

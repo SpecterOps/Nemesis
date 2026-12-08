@@ -86,6 +86,7 @@ from web_api.large_containers import (
     LargeContainerProcessor,
     normalize_container_path,
 )
+from web_api.mcp.expiry import periodic_expiry
 from web_api.mcp.routes import router as mcp_actions_router
 from web_api.mcp.server import create_mcp
 from web_api.models.requests import ChatbotRequest, CleanupRequest
@@ -160,8 +161,9 @@ async def lifespan(app: FastAPI):
             lock_file.close()
             lock_file = None
 
-    # The MCP endpoint serves requests while its session manager runs (once per server: see web_api/mcp/server.py)
-    async with nemesis_mcp.run():
+    # The MCP endpoint serves requests while its session manager runs (once per server: see web_api/mcp/server.py);
+    # with write tools on, overdue MCP actions are ended on a timer (web_api/mcp/expiry.py)
+    async with nemesis_mcp.run(), periodic_expiry(enabled=nemesis_mcp.enable_write_tools):
         yield
 
     # Shutdown
@@ -252,8 +254,13 @@ async def authenticate_uploads_first(request: Request, call_next):
 @app.middleware("http")
 async def timeout_middleware(request: Request, call_next):
     try:
-        # Set timeout for file uploads (10 minutes), PDF generation (5 minutes), and other requests (60 seconds)
-        if request.url.path.endswith("/files") or request.url.path.endswith("/containers"):
+        # Set timeout for file uploads (10 minutes; also an MCP add_transform upload, up to MCP_MAX_TRANSFORM_BYTES),
+        # PDF generation (5 minutes), and other requests (60 seconds)
+        if (
+            request.url.path.endswith("/files")
+            or request.url.path.endswith("/containers")
+            or ("/transform-uploads/" in request.url.path and request.method == "PUT")
+        ):
             timeout = 600
         elif "/pdf" in request.url.path or "/synthesize" in request.url.path:
             # PDF generation and AI synthesis can take longer

@@ -141,6 +141,11 @@ class McpSettings(ServiceSettings):
     # How long a write waits for approval before it expires, and how many may wait per caller at once
     mcp_action_ttl_hours: Annotated[int, Field(ge=1, le=8760)] = 72
     mcp_max_pending_actions: Annotated[int, Field(ge=1, le=10_000)] = 200
+    # Text a write tool takes inline (add_transform's text, create_finding's summary): the most characters
+    mcp_inline_text_chars: Annotated[int, Field(ge=100, le=1_000_000)] = 16_000
+    # add_transform with upload=true: the most bytes one upload may hold, and how long its single-use URL lasts
+    mcp_max_transform_bytes: Annotated[int, Field(ge=1, le=1_073_741_824)] = 104_857_600
+    mcp_upload_ttl_seconds: Annotated[int, Field(ge=60, le=86_400)] = 900
     # The most characters one tool result holds (long text is cut with a marker that says how to read the rest)
     # (never under 1000: a smaller value counts as 1000)
     mcp_output_char_budget: int = 20_000

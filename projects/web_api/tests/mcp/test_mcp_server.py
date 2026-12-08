@@ -146,8 +146,12 @@ def test_the_sessionless_2026_protocol_works_and_is_filtered_the_same_way(client
 
 def tools_for(principal) -> set[str]:
     """Every tool in the permission table (the real ones and this module's test tools) whose permissions the
-    principal holds, but those that exist only with write tools enabled (off here)."""
-    return {name for name, entry in policy.TOOLS.items() if entry.allows(principal) and not entry.with_writes}
+    principal holds, but those that exist only with write tools enabled (off here): the write tools and get_action."""
+    return {
+        name
+        for name, entry in policy.TOOLS.items()
+        if entry.allows(principal) and not entry.with_writes and entry.kind is not ToolKind.WRITE
+    }
 
 
 @pytest.mark.parametrize(

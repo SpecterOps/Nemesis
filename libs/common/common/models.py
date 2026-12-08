@@ -19,6 +19,10 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
+# findings_triage_history.explanation and true_positive_context are VARCHAR(5000): the most triage text a writer (the
+# triage agent, the MCP server's triage_finding) may store
+TRIAGE_TEXT_MAX_LENGTH = 5000
+
 
 ##########################################
 #

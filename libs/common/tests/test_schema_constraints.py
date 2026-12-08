@@ -145,6 +145,11 @@ def test_mcp_actions_statuses_policies_and_caller_kinds_are_checked():
         "upload_token_hash",
     }  # fmt: skip
     assert "REFERENCES" not in " ".join(columns.values())  # a record: no foreign keys
+    # the upload route's claim finds its action by the token's hash: a unique partial index
+    assert re.search(
+        r"CREATE UNIQUE INDEX IF NOT EXISTS \w+ ON mcp_actions \(upload_token_hash\)\s+WHERE upload_token_hash IS NOT NULL;",
+        SCHEMA,
+    )
 
 
 def test_mcp_actions_has_row_level_security_no_policy_and_no_grant_but_the_owners():

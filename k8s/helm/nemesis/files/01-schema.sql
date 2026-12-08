@@ -174,6 +174,10 @@ CREATE TABLE IF NOT EXISTS mcp_actions (
 CREATE INDEX IF NOT EXISTS idx_mcp_actions_status_created ON mcp_actions (status, created_at);
 CREATE INDEX IF NOT EXISTS idx_mcp_actions_user_status ON mcp_actions (user_id, status);
 CREATE INDEX IF NOT EXISTS idx_mcp_actions_agent_run ON mcp_actions (agent_run_id);
+-- The upload route finds its action by the token's hash. Unique: a token is 256 random bits, so two live ones sharing a
+-- hash can only be a bug, and the database refuses it.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mcp_actions_upload_token ON mcp_actions (upload_token_hash)
+    WHERE upload_token_hash IS NOT NULL;
 
 
 -----------------------

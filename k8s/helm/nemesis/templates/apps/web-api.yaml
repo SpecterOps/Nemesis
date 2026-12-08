@@ -75,6 +75,13 @@ spec:
               value: {{ .Values.webApi.env.mcpActionTtlHours | quote }}
             - name: MCP_MAX_PENDING_ACTIONS
               value: {{ .Values.webApi.env.mcpMaxPendingActions | quote }}
+            # Inline text a write tool takes, and add_transform uploads: their size and how long the URL lasts
+            - name: MCP_INLINE_TEXT_CHARS
+              value: {{ .Values.webApi.env.mcpInlineTextChars | quote }}
+            - name: MCP_MAX_TRANSFORM_BYTES
+              value: {{ .Values.webApi.env.mcpMaxTransformBytes | quote }}
+            - name: MCP_UPLOAD_TTL_SECONDS
+              value: {{ .Values.webApi.env.mcpUploadTtlSeconds | quote }}
             - name: MCP_DB_PASSWORD
               valueFrom:
                 secretKeyRef:

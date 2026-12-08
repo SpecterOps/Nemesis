@@ -26,7 +26,11 @@ class FakeActions:
 
     def _record(self, caller, tool, prepared, policy, ttl_hours, cap) -> int:
         principal = caller.principal
-        waiting = sum(1 for a in self.rows.values() if a.waiting and a.user_id == principal.user_id)
+        waiting = sum(
+            1
+            for a in self.rows.values()
+            if (a.waiting or a.status == "awaiting_upload") and a.user_id == principal.user_id
+        )
         if policy is actions.Policy.APPROVE and waiting >= cap:
             raise actions.QueueFull(waiting)
         action_id = len(self.rows) + 1

@@ -27,10 +27,11 @@ BASELINE_LARGEST_TOOL_BYTES = 3_274
 
 EXPECTED_TOOLS = {"no_permissions": 0, "files_read_only": None, "operator_like": 11, "everything": 12}
 
-# With MCP_ENABLE_WRITE_TOOLS on, for the caller with every permission: the 12 read tools plus get_action (no write
-# tool exists yet). Measured like BASELINE_LIST_BYTES when get_action was added.
-EXPECTED_TOOLS_WITH_WRITES = 13
-BASELINE_LIST_WITH_WRITES_BYTES = 18_252
+# With MCP_ENABLE_WRITE_TOOLS on, for the caller with every permission: the 12 read tools, get_action and the four write
+# tools (triage_finding, tag_file, create_finding, add_transform). Measured like BASELINE_LIST_BYTES; raised from 18,252
+# (13 tools) when the four write tools were added.
+EXPECTED_TOOLS_WITH_WRITES = 17
+BASELINE_LIST_WITH_WRITES_BYTES = 23_410
 
 
 def _principal(name: str):
@@ -77,7 +78,9 @@ def expected_count(name: str, *, write_tools: bool = False) -> int:
     without those that exist only with write tools enabled unless WRITE_TOOLS."""
     principal = _principal(name)
     return sum(
-        1 for entry in policy.TOOLS.values() if entry.allows(principal) and (write_tools or not entry.with_writes)
+        1
+        for entry in policy.TOOLS.values()
+        if entry.allows(principal) and (write_tools or not (entry.with_writes or entry.kind is policy.ToolKind.WRITE))
     )
 
 

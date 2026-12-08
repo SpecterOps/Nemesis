@@ -103,6 +103,10 @@ TOOLS: dict[str, ToolPolicy] = {
     "run_readonly_sql": RUN_SQL,
     # Any signed-in caller, for its own actions only (actions.py); there are no actions without write tools
     "get_action": ToolPolicy(ToolKind.READ, frozenset(), with_writes=True),
+    "create_finding": _write(Permission.FINDINGS_CREATE),
+    "triage_finding": _write(Permission.FINDINGS_TRIAGE),
+    "tag_file": _write(Permission.FILES_ANNOTATE),
+    "add_transform": _write(Permission.TRANSFORMS_CREATE),
 }
 
 # The write tools' entries, added to TOOLS as each tool is built (one permission each):
