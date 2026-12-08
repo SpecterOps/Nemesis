@@ -36,7 +36,7 @@ const Members = ({ project, onChange }) => {
 
   return (
     <div className="space-y-3 border-t dark:border-gray-700 pt-3">
-      {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
+      {failure && <ErrorNotice message={failure.message} details={failure.details} />}
       {members.rows.length === 0 && everywhere.length === 0 && !members.loading && (
         <p className="text-sm text-gray-600 dark:text-gray-400">No members yet.</p>
       )}
@@ -145,7 +145,7 @@ const ProjectsTab = () => {
       )}
 
       <Panel title="Projects" icon={FolderOpen}>
-        {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
+        {failure && <ErrorNotice message={failure.message} details={failure.details} />}
         {!projects.loading && projects.rows.length === 0 && (
           <p className="text-sm text-gray-600 dark:text-gray-400">
             {manage ? 'No projects yet. Data can only be uploaded to a project.' : 'You are not a member of any project.'}

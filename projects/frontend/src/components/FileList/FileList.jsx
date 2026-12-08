@@ -784,7 +784,7 @@ const FileList = () => {
 
       {/* Error state */}
       {/* usePagedList keeps the error (and logs it) */}
-      {error && <ErrorNotice variant="banner" className="m-4" {...toFailure(error, "Couldn't load the files")} />}
+      {error && <ErrorNotice className="m-4" {...toFailure(error, "Couldn't load the files")} />}
 
       {/* Loading state */}
       {isLoading && files.length === 0 && (

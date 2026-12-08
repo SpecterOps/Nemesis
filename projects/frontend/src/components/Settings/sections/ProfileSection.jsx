@@ -32,7 +32,7 @@ const ChangePassword = () => {
 
   return (
     <form onSubmit={(e) => void submit(e)} className="space-y-3 max-w-sm">
-      {action.error && <ErrorNotice variant="banner" message={action.error.message} details={action.error.details} />}
+      {action.error && <ErrorNotice message={action.error.message} details={action.error.details} />}
       {done && <p role="status" className={successClass}>Password changed. Your other sessions were signed out.</p>}
       <div>
         <label htmlFor="password-current" className={labelClass}>Current password</label>

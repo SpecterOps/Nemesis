@@ -519,7 +519,7 @@ const FindingsList = () => {
 
   if (error && rows.length === 0) {
     // usePagedList keeps the error (and logs it)
-    return <ErrorNotice variant="banner" {...toFailure(error, "Couldn't load the findings")} />;
+    return <ErrorNotice {...toFailure(error, "Couldn't load the findings")} />;
   }
 
   return (

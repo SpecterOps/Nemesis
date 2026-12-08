@@ -199,7 +199,7 @@ const SCCMLogViewer = ({ fileContent, fileName }) => {
 
   if (error) {
     return (
-      <ErrorNotice variant="banner" message={error.message} details={error.details} />
+      <ErrorNotice message={error.message} details={error.details} />
     );
   }
 

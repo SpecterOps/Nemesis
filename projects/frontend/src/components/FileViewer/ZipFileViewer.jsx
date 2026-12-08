@@ -387,7 +387,7 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
 
     if (error) {
         return (
-            <ErrorNotice variant="banner" message={error.message} details={error.details} />
+            <ErrorNotice message={error.message} details={error.details} />
         );
     }
 
@@ -487,7 +487,6 @@ const ZipFileViewer = ({ fileBuffer, fileName }) => {
                                             >
                                                 {entryErrors[file.path] ? (
                                                     <ErrorNotice
-                                                        variant="banner"
                                                         className="m-4"
                                                         message={entryErrors[file.path].message}
                                                         details={entryErrors[file.path].details}

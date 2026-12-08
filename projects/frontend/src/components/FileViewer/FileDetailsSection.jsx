@@ -411,7 +411,7 @@ const FileDetailsSection = ({ fileData, setFileData }) => {
       </CardHeader> */}
       <CardContent className="p-0 pb-0">
         {saveError && (
-          <ErrorNotice variant="banner" className="m-4 mb-0" message={saveError.message} details={saveError.details} onDismiss={() => setSaveError(null)} />
+          <ErrorNotice className="m-4 mb-0" message={saveError.message} details={saveError.details} onDismiss={() => setSaveError(null)} />
         )}
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           <div className="p-4">

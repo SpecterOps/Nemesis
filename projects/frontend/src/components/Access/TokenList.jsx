@@ -61,7 +61,7 @@ const TokenList = ({ path, projects }) => {
   return (
     <div className="space-y-3">
       {confirm.dialog}
-      {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
+      {failure && <ErrorNotice message={failure.message} details={failure.details} />}
 
       {created && (
         <div className="rounded-md border border-green-300 dark:border-green-700 bg-green-50 dark:bg-green-900/20 p-3 space-y-2">

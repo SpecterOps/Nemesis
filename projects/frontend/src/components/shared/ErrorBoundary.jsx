@@ -32,7 +32,7 @@ class ErrorBoundary extends React.Component {
       const failure = toFailure(this.state.error, "This page couldn't be shown");
       return (
         <div className="max-w-xl mx-auto p-8">
-          <ErrorNotice variant="banner" message={failure.message} details={failure.details}>
+          <ErrorNotice message={failure.message} details={failure.details}>
             <button type="button" onClick={() => window.location.reload()} className={noticeActionClass}>
               Reload Page
             </button>

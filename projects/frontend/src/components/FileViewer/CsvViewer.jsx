@@ -46,7 +46,7 @@ const CsvViewer = ({ content, fileName = '', toolbarExtra = null }) => {
 
     if (error) {
         return (
-            <ErrorNotice variant="banner" className="m-4" message={error.message} details={error.details} />
+            <ErrorNotice className="m-4" message={error.message} details={error.details} />
         );
     }
 

@@ -22,16 +22,15 @@ const TONES = {
  * A failure shown in place: what went wrong in plain words, and the underlying error (a service's answer, an
  * exception) behind a Details link for whoever needs to report or debug it. Build the props with reportFailure
  * (utils/failure.js), which also logs the error.
- * - inline (default): a compact box next to the control that failed, as wide as its text
- * - banner: a full-width box for a page or section that couldn't load or act
- * - warning: a banner in yellow, for a part of a page that couldn't load while the rest still shows
+ * - box (default): one look everywhere, filling the width of where it's placed
+ * - warning: the box in yellow, for a part of a page that couldn't load while the rest still shows
  * - field: a line of text under a form field ("The passwords differ.")
  * Children are actions on the failure, shown with Details (style them with noticeActionClass). With onDismiss, a ×
  * hides it: for a failure that can outlive its cause (a download, a job recorded on the file).
- * @param {{ message: string, details?: string | null, variant?: 'inline' | 'banner' | 'warning' | 'field',
+ * @param {{ message: string, details?: string | null, variant?: 'box' | 'warning' | 'field',
  *   className?: string, onDismiss?: () => void, children?: import('react').ReactNode }} props
  */
-const ErrorNotice = ({ message, details, variant = 'inline', className = '', onDismiss, children }) => {
+const ErrorNotice = ({ message, details, variant = 'box', className = '', onDismiss, children }) => {
   const [open, setOpen] = useState(false);
   const detailsId = useId();
 
@@ -43,17 +42,12 @@ const ErrorNotice = ({ message, details, variant = 'inline', className = '', onD
     );
   }
 
-  const tone = TONES[variant === 'warning' ? 'warning' : 'error'];
-  const compact = variant === 'inline';
-  const Icon = compact ? AlertCircle : AlertTriangle;
+  const warning = variant === 'warning';
+  const tone = TONES[warning ? 'warning' : 'error'];
+  const Icon = warning ? AlertTriangle : AlertCircle;
   return (
-    <div
-      role="alert"
-      className={`flex items-start gap-2 border text-sm ${tone.box} ${
-        compact ? 'w-fit max-w-full rounded-md px-3 py-2' : 'rounded-lg p-3'
-      } ${className}`}
-    >
-      <Icon className={`${compact ? 'mt-0.5 h-4 w-4' : 'h-5 w-5'} shrink-0 ${tone.icon}`} aria-hidden="true" />
+    <div role="alert" className={`flex items-start gap-2 rounded-md border px-3 py-2 text-sm ${tone.box} ${className}`}>
+      <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${tone.icon}`} aria-hidden="true" />
       <div className="min-w-0 flex-1">
         <p>{message}</p>
         {(details || children) && (

@@ -313,7 +313,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
     if (error && !db) {
         return (
             <div className="flex flex-col space-y-4">
-                <ErrorNotice variant="banner" message={error.message} details={error.details} />
+                <ErrorNotice message={error.message} details={error.details} />
 
                 {/* Show file analysis to help with debugging */}
                 {renderFileAnalysis()}
@@ -464,7 +464,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                                 <>
                                     {/* Collapsible Table Structure */}
                                     {tableError && (
-                                        <ErrorNotice variant="banner" className="m-4" message={tableError.message} details={tableError.details} />
+                                        <ErrorNotice className="m-4" message={tableError.message} details={tableError.details} />
                                     )}
 
                                     {/* Table data */}
@@ -524,7 +524,7 @@ const SQLiteViewer = ({ fileBuffer, fileName }) => {
                             </div>
 
                             {error && (
-                                <ErrorNotice variant="banner" className="m-4" message={error.message} details={error.details} />
+                                <ErrorNotice className="m-4" message={error.message} details={error.details} />
                             )}
 
                             {/* Query results */}

@@ -1007,7 +1007,6 @@ const FileViewer = () => {
       // Loading finished but content is null — show why, with a retry
       return (
         <ErrorNotice
-          variant="banner"
           className="m-4"
           message={transform.error?.message ?? "Couldn't load this tab's content."}
           details={transform.error?.details}
@@ -1119,7 +1118,7 @@ const FileViewer = () => {
     if (!loaded || 'loading' in loaded) return <LoadingState message="Loading enrichment results..." />;
     if ('error' in loaded) {
       return (
-        <ErrorNotice variant="banner" className="m-4" message={loaded.error.message} details={loaded.error.details}>
+        <ErrorNotice className="m-4" message={loaded.error.message} details={loaded.error.details}>
           <button
             onClick={() => {
               enrichmentFetchedRef.current[enrichmentKey] = false;
@@ -1155,7 +1154,7 @@ const FileViewer = () => {
     if (isFullFileLoading) return <LoadingState message={loadingMsg} />;
     if (fullFileError) {
       return (
-        <ErrorNotice variant="banner" className="m-4" message={fullFileError.message} details={fullFileError.details}>
+        <ErrorNotice className="m-4" message={fullFileError.message} details={fullFileError.details}>
           <button type="button" onClick={() => void fetchFullFile()} className={noticeActionClass}>Retry</button>
         </ErrorNotice>
       );
@@ -1250,7 +1249,7 @@ const FileViewer = () => {
     if (isPreviewLoading) return <LoadingState message="Loading hex view..." />;
     if (previewError) {
       return (
-        <ErrorNotice variant="banner" className="m-4" message={previewError.message} details={previewError.details}>
+        <ErrorNotice className="m-4" message={previewError.message} details={previewError.details}>
           <button type="button" onClick={() => void fetchPreviewContent()} className={noticeActionClass}>Retry</button>
         </ErrorNotice>
       );
@@ -1472,7 +1471,7 @@ const FileViewer = () => {
   if (error) {
     return (
       <FileInOtherProject objectId={objectId}>
-        <ErrorNotice variant="banner" message={error.message} details={error.details} />
+        <ErrorNotice message={error.message} details={error.details} />
       </FileInOtherProject>
     );
   }
@@ -1621,7 +1620,7 @@ const FileViewer = () => {
               )}
             </div>
             {/* What failed among the actions above, each in its own box (the decompiler's are placed here too) */}
-            <div ref={setNoticeSlot} className="flex flex-col items-start gap-2 pb-3 empty:hidden">
+            <div ref={setNoticeSlot} className="flex flex-col gap-2 pb-3 empty:hidden">
               {downloadError && <ErrorNotice message={downloadError.message} details={downloadError.details} onDismiss={() => setDownloadError(null)} />}
               {containerAnalysis.failure && (
                 <ErrorNotice message={containerAnalysis.failure.message} details={containerAnalysis.failure.details} onDismiss={() => setContainerAnalysis({ state: 'idle' })} />

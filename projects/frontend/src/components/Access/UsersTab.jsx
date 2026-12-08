@@ -156,7 +156,7 @@ const UsersTab = () => {
       </Panel>
 
       <Panel title="Accounts" icon={Users}>
-        {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
+        {failure && <ErrorNotice message={failure.message} details={failure.details} />}
         <div className="overflow-x-auto">
           <table className="min-w-full">
             <thead>

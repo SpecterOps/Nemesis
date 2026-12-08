@@ -313,7 +313,7 @@ const LinkedFilesSection = ({ filePath, source, project }) => {
           <CardTitle className="text-gray-900 dark:text-gray-100">Linked Files</CardTitle>
         </CardHeader>
         <CardContent>
-          <ErrorNotice variant="banner" message={error.message} details={error.details} />
+          <ErrorNotice message={error.message} details={error.details} />
         </CardContent>
       </Card>
     );

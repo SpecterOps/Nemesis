@@ -216,7 +216,7 @@ const SourceReportPage = () => {
   if (error) {
     return (
       <div className="p-6">
-        <ErrorNotice variant="banner" message={error.message} details={error.details} />
+        <ErrorNotice message={error.message} details={error.details} />
       </div>
     );
   }
@@ -288,7 +288,7 @@ const SourceReportPage = () => {
         </div>
       </div>
 
-      {pdfError && <ErrorNotice variant="banner" message={pdfError.message} details={pdfError.details} />}
+      {pdfError && <ErrorNotice message={pdfError.message} details={pdfError.details} />}
 
       {/* Summary Stats */}
       <DashboardSection title="Summary Statistics">
@@ -493,7 +493,7 @@ const SourceReportPage = () => {
 
       {/* AI Risk Assessment Section */}
       {llmError && (
-        <ErrorNotice variant="banner" message={llmError.message} details={llmError.details} />
+        <ErrorNotice message={llmError.message} details={llmError.details} />
       )}
 
       {llmReport && (
