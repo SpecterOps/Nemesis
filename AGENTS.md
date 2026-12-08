@@ -11,6 +11,8 @@
 
 If you need environment variable information, refer to `env.example` instead.
 
+The one exception is `dev.env` in the repo root: the settings file agents use for their own deployments (see "Agent deployments" below). It holds only generated, throwaway secrets.
+
 ## Project Overview
 
 Nemesis is an open-source, centralized data processing platform (v2.0) that ingests, enriches, and enables collaborative analysis of files collected during offensive security assessments. Built on Docker with Dapr integration, it functions as an "offensive VirusTotal."
@@ -44,7 +46,29 @@ Nemesis is organized as a multi-service monorepo:
 
 # Stop and remove volumes
 ./tools/nemesis-ctl.sh clean prod --monitoring --llm
+
+# Use another settings file than .env, for every action (or set NEMESIS_ENV_FILE; the flag wins)
+./tools/nemesis-ctl.sh start prod --build --env-file /path/to/dev.env
 ```
+
+### Agent deployments (`dev.env`)
+
+Agents deploy with their own settings file, `dev.env` in the repo root, never with `.env`:
+
+```bash
+# Refresh it after env.example changed (or create it): a copy of env.example. The first start fills in the secrets.
+cp env.example dev.env && chmod 600 dev.env
+
+# Wipe, then build and start from the working tree. Pass the same --env-file (and profiles) to every action.
+./tools/nemesis-ctl.sh clean prod --env-file dev.env
+./tools/nemesis-ctl.sh start prod --build --env-file dev.env
+```
+
+- `dev.env` is kept in the repo. Its secrets are generated for local development only: never reuse them, or the file, for a real deployment.
+- Always start with `--build`. Without it, `start prod` runs the published images instead of the working tree.
+- Wipe (`clean`) before the first start with a new or refreshed `dev.env`: Postgres and RabbitMQ keep the passwords they were first started with.
+- Run one deployment at a time.
+- The first administrator's username and password are `NEMESIS_USER` and `NEMESIS_PASSWORD` in `dev.env`.
 
 ### Development Setup
 
