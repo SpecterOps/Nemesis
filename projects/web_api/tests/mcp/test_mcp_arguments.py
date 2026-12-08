@@ -77,7 +77,12 @@ def test_every_registered_tool_refuses_an_unknown_argument_and_lists_its_paramet
     [
         ("search_content", {"query": "test", "extension": "txt"}, "extension", "query"),
         ("search_files", {"bogus_param": 1}, "bogus_param", "file_name"),
-        ("search_extracted_data", {"kind": "browser_cookies", "path": "/x"}, "path", "url_or_host"),
+        (
+            "search_extracted_data",
+            {"kind": "browser_cookies", "created_after": "2026-01-01"},
+            "created_after",
+            "url_or_host",
+        ),
     ],
 )
 def test_the_live_cases_are_refused_not_silently_unfiltered(server_and_client, tokens, tool, arguments, unknown, valid):

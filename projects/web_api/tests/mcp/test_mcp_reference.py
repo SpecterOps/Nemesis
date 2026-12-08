@@ -29,11 +29,20 @@ COLUMNS = [
 ]
 
 
-def context(principal, modules=("yara", "pe_analysis"), columns=COLUMNS):
+DECOMPILERS = [
+    {"name": "ilspy", "display_name": "ILSpy", "formats": ["pe"], "available": True, "version": "9.1"},
+    {"name": "ghidra", "display_name": "Ghidra", "formats": ["pe", "elf", "macho"], "available": False},
+]
+
+
+def context(principal, modules=("yara", "pe_analysis"), columns=COLUMNS, decompilers=DECOMPILERS):
     async def fetch_modules():
         return list(modules)
 
-    return ReferenceContext(principal, fetch_modules, lambda: list(columns))
+    async def fetch_decompilers():
+        return list(decompilers)
+
+    return ReferenceContext(principal, fetch_modules, lambda: list(columns), fetch_decompilers)
 
 
 def render(principal, topic, name=None, **kw):
@@ -41,7 +50,61 @@ def render(principal, topic, name=None, **kw):
 
 
 def test_the_registry_has_the_phase_1_topics():
-    assert list(TOPICS) == ["guide", "schema", "enrichment_modules", "extracted_data_kinds"]
+    assert list(TOPICS) == ["guide", "schema", "enrichment_modules", "decompilers", "extracted_data_kinds"]
+
+
+def test_decompilers_lists_name_display_name_installed_and_formats():
+    text = render(READER, "decompilers")
+    assert "## ilspy" in text and "display name: ILSpy" in text and "installed: yes" in text
+    assert "version: 9.1" in text and "formats: pe" in text
+    assert "## ghidra" in text and "installed: no" in text and "formats: pe, elf, macho" in text
+    assert "start_decompile" not in text
+
+
+def test_decompilers_can_narrow_to_one_and_refuses_an_unknown_name():
+    text = render(READER, "decompilers", "ghidra")
+    assert "## ghidra" in text and "ilspy" not in text
+    with pytest.raises(ToolError) as e:
+        render(READER, "decompilers", "ida" + "x" * 100)
+    assert "Valid values: ilspy, ghidra" in str(e.value) and "x" * 70 not in str(e.value)
+
+
+def test_decompilers_with_none_listed_says_so():
+    assert "lists no decompilers" in render(READER, "decompilers", decompilers=[])
+
+
+def test_decompilers_when_the_service_is_down_is_a_clean_error_and_the_real_source_maps_it(monkeypatch):
+    from web_api import main
+    from web_api.errors import ServiceError
+
+    async def down():
+        raise ToolError("The decompiler service isn't reachable. Try again shortly.")
+
+    ctx = ReferenceContext(READER, down, list, down)
+    with pytest.raises(ToolError, match="isn't reachable"):
+        asyncio.run(reference.render_topic(ctx, "decompilers"))
+
+    async def unreachable():
+        raise ServiceError(503, "The decompiler service isn't reachable.", "boom")
+
+    monkeypatch.setattr(main, "_decompilers", unreachable)
+    with pytest.raises(ToolError, match="isn't reachable") as e:
+        asyncio.run(reference._fetch_decompilers())
+    assert "boom" not in str(e.value)
+
+
+def test_the_real_decompiler_source_reads_the_route_answer(monkeypatch):
+    from web_api import main
+    from web_api.models.responses import DecompilerInfo, DecompilersResponse
+
+    async def answer():
+        return DecompilersResponse(
+            decompilers=[DecompilerInfo(name="ilspy", display_name="ILSpy", formats=["pe"], available=True)]
+        )
+
+    monkeypatch.setattr(main, "_decompilers", answer)
+    found = asyncio.run(reference._fetch_decompilers())
+    assert found == [{"name": "ilspy", "display_name": "ILSpy", "formats": ["pe"], "available": True, "version": None}]
 
 
 def test_the_description_lists_every_topic_and_stays_short():
@@ -273,7 +336,7 @@ def test_the_catalog_query_asks_for_the_role_privilege_and_guards_a_missing_role
 def test_an_unknown_topic_lists_the_valid_ones_and_does_not_echo_a_long_value():
     with pytest.raises(ToolError) as e:
         render(READER, "x" * 500)
-    assert "guide, schema, enrichment_modules, extracted_data_kinds" in str(e.value)
+    assert "guide, schema, enrichment_modules, decompilers, extracted_data_kinds" in str(e.value)
     assert len(str(e.value)) < 200
 
 

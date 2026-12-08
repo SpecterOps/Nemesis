@@ -18,7 +18,9 @@ from web_api.mcp import policy
 # Measured when this test was added (12 tools): compact-JSON bytes of the whole tools/list result (`{"tools":[...]}`
 # as this test serializes it, not the JSON-RPC envelope) for the caller with every permission. Allowed to grow by 10%
 # before the test fails. Step 4 measured 17,749 bytes over HTTP, with the envelope and a different serializer.
-BASELINE_LIST_BYTES = 16_899
+# Raised from 16,899 when read_file gained byte formats, search_extracted_data three kinds and get_overview a dpapi
+# section (still 12 tools).
+BASELINE_LIST_BYTES = 17_732
 HEADROOM = 1.10
 # The largest single tool definition, in compact-JSON bytes (plus 10%)
 BASELINE_LARGEST_TOOL_BYTES = 3_274

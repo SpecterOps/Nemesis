@@ -1,4 +1,4 @@
-"""Content tools: search_content (full-text search inside file text) and read_file (a slice of a file's text).
+"""Content tools: search_content (full-text search inside file text) and read_file (a slice of a file's text or bytes).
 
 Both read as the caller (db.read_connection): row-level security hides every file of a project the caller can't
 see, and plaintext_content and transforms are visible only when their file is. read_file looks the object up that
@@ -6,6 +6,8 @@ way before it touches object storage, so a stored object is never fetched by an 
 """
 
 import asyncio
+import base64
+import codecs
 import io
 import re
 import threading
@@ -13,7 +15,8 @@ from dataclasses import dataclass
 from typing import Annotated, Any
 from uuid import UUID
 
-from common.helpers import create_text_reader, is_plaintext
+from common.helpers import create_text_reader
+from common.logger import get_logger
 from common.storage import StorageS3
 from pydantic import Field
 from web_api.mcp.db import Order, SortKey, clamp_limit, fetch_page, group_counts, read_connection
@@ -34,12 +37,15 @@ from web_api.mcp.filters import (
     Where,
     apply_filters,
     choose,
+    choose_one,
     refuse_cursor_with_group_by,
 )
 from web_api.mcp.formatting import output_budget, render, render_groups, render_rows
 from web_api.mcp.server import NemesisMcp
 
 from mcp.server.mcpserver.exceptions import ToolError
+
+logger = get_logger(__name__)
 
 # --- search_content ----------------------------------------------------------------------------------------------
 
@@ -233,11 +239,46 @@ DEFAULT_LENGTH = 8000
 _RESERVE = 600  # the header lines, the block tags and the cut marker around the text
 # Text read straight from storage (an object that is not in plaintext_content) is read from its start, up to this
 MAX_STORAGE_TEXT_BYTES = 1024 * 1024
+FORMATS = ("text", "hex", "strings", "base64")
+HEX_LINE_BYTES = 32  # one hex line: the byte offset (decimal), then this many bytes as hex digits
+MAX_STRINGS_SCAN = 256 * 1024  # format=strings reads at most this many bytes per call
+MIN_STRING_CHARS = 5  # as the extracted_strings transform (document_conversion) uses
+# What a transform's own row (its metadata) says its object is. Binary: not decoded as text (read its bytes with a
+# byte format). Text: decoded even when it holds NUL bytes (a parser's dump of a table with binary values does).
+_BINARY_DISPLAY_TYPES = frozenset({"pdf"})
+_BINARY_NAME = re.compile(
+    r"\.(pdf|zip|7z|gz|tgz|bz2|xz|tar|rar|cab|png|jpe?g|gif|bmp|ico|exe|dll|sys|bin|db|sqlite|parquet)$", re.I
+)
+_TEXT_DISPLAY_TYPES = frozenset({"monaco", "markdown", "csv"})
+_TEXT_NAME = re.compile(r"\.(txt|md|csv|json|xml|log)$", re.I)
+_TEXT_SAMPLE_BYTES = 4096  # the start of a stored object that must decode before it is read as text
+_ASCII_RUN = re.compile(rb"[\x20-\x7e]+")
+_UTF16_RUN = re.compile(rb"(?:[\x20-\x7e]\x00)+")
+_STORAGE_ERROR = "Object storage could not be read just now; try again shortly."
+_STRINGS_HEAD = 250  # format=strings has more header lines than the other formats: its notes
+_LOOKBEHIND = 2  # bytes before a strings scan, to tell a string that continues from before the offset
 
 
 def max_length() -> int:
     """The most characters one read_file call returns: what the output budget leaves after the wrapper."""
     return max(output_budget() - _RESERVE, 1)
+
+
+def _offset_width(total: int) -> int:
+    return max(8, len(str(max(total - 1, 0))))
+
+
+def max_byte_length(fmt: str, total: int) -> int:
+    """The most bytes one call of a byte format reads (a larger length is clamped to this). hex and base64: as many as
+    fit the output budget (whole hex lines; whole base64 groups). strings: the scan size, whatever the budget; its
+    output is cut to the budget instead."""
+    room = max_length()
+    if fmt == "hex":
+        line = _offset_width(total) + 2 + 2 * HEX_LINE_BYTES + 1
+        return max(room // line, 1) * HEX_LINE_BYTES
+    if fmt == "base64":
+        return max(room // 4, 1) * 3
+    return MAX_STRINGS_SCAN
 
 
 @dataclass(frozen=True)
@@ -248,6 +289,7 @@ class _Found:
     note: str | None  # server-written: which transform was followed
     in_database: bool  # True: the text is in plaintext_content
     total: int | None = None  # characters in plaintext_content (when in_database)
+    declared: str | None = None  # what the object's own row says it is: "text", "binary" or nothing
 
 
 _STORAGE: StorageS3 | None = None
@@ -286,26 +328,49 @@ def _chunk_stats(cur: Any, object_id: UUID) -> tuple[int, int]:
     return (int(row[0]), int(row[1])) if row else (0, 0)
 
 
-def _resolve(cur: Any, object_id: UUID) -> _Found:
-    """Decide where OBJECT_ID's text is, as the caller. Everything here is under row-level security: a file or a
-    transform of a file in a project the caller can't see is not found, the same as one that does not exist."""
+def _visible(cur: Any, object_id: UUID) -> tuple[Any, Any]:
+    """(files_enriched row, transform row) for OBJECT_ID as the caller sees it; one of them is set, or it is not
+    found. Under row-level security a file, or a transform of a file, in a project the caller can't see is not
+    found, the same as one that does not exist. Nothing reaches object storage before this has passed."""
     cur.execute("SELECT is_plaintext FROM files_enriched WHERE object_id = %(id)s", {"id": object_id})
     file_row = cur.fetchone()
-    is_file = file_row is not None
-    if not is_file:
-        # A transform's object: visible only when the file it belongs to is
-        cur.execute(
-            "SELECT t.transform_id FROM transforms t JOIN files_enriched fe ON fe.object_id = t.object_id "
-            "WHERE t.transform_object_id = %(id)s LIMIT 1",
-            {"id": object_id},
-        )
-        if cur.fetchone() is None:
-            raise _not_found()
+    if file_row is not None:
+        return file_row, None
+    # A transform's object: visible only when the file it belongs to is
+    cur.execute(
+        "SELECT t.transform_id, t.type, t.metadata FROM transforms t "
+        "JOIN files_enriched fe ON fe.object_id = t.object_id "
+        "WHERE t.transform_object_id = %(id)s ORDER BY t.transform_id DESC LIMIT 1",
+        {"id": object_id},
+    )
+    transform_row = cur.fetchone()
+    if transform_row is None:
+        raise _not_found()
+    return None, transform_row
+
+
+def _declared(transform_row: Any) -> str | None:
+    """What a transform's own row says its object is: "binary" (shown as a PDF, or named like an archive, image or
+    executable), "text" (shown as text, Markdown or CSV, or named like a text file) or None. Either way its bytes are
+    then checked (_text_encoding)."""
+    metadata = transform_row[2] if isinstance(transform_row[2], dict) else {}
+    display = str(metadata.get("display_type_in_dashboard") or "").lower()
+    name = str(metadata.get("file_name") or "")
+    if display in _BINARY_DISPLAY_TYPES or transform_row[1] == "converted_pdf" or _BINARY_NAME.search(name):
+        return "binary"
+    if display in _TEXT_DISPLAY_TYPES or _TEXT_NAME.search(name):
+        return "text"
+    return None
+
+
+def _resolve(cur: Any, object_id: UUID) -> _Found:
+    """Decide where OBJECT_ID's text is, as the caller (see _visible)."""
+    file_row, transform_row = _visible(cur, object_id)
     chunks, total = _chunk_stats(cur, object_id)
     if chunks:
         return _Found(object_id, None, True, total)
-    if not is_file:
-        return _Found(object_id, None, False)
+    if file_row is None:
+        return _Found(object_id, None, False, declared=_declared(transform_row))
     # A file with no indexed text: follow its extracted_text transform (a transform of a visible file)
     cur.execute(
         "SELECT t.transform_id, t.transform_object_id FROM transforms t "
@@ -319,12 +384,12 @@ def _resolve(cur: Any, object_id: UUID) -> _Found:
         chunks, total = _chunk_stats(cur, transform_object_id)
         if chunks:
             return _Found(transform_object_id, note, True, total)
-        return _Found(transform_object_id, note, False)
+        return _Found(transform_object_id, note, False, declared="text")
     if file_row[0]:
-        return _Found(object_id, None, False)  # plaintext but not indexed (yet)
+        return _Found(object_id, None, False, declared="text")  # plaintext but not indexed (yet)
     raise ToolError(
-        "This file has no indexed text and no extracted_text transform. Check get_file(include=['transforms']) for "
-        "other output, or download it (GET /files/{object_id}) and inspect it locally."
+        "This file has no indexed text and no extracted_text transform. Read its bytes with format='strings' (or "
+        "'hex'), or check get_file(include=['transforms']) for a text transform of it."
     )
 
 
@@ -356,22 +421,67 @@ def _slice_from_database(cur: Any, object_id: UUID, total: int, offset: int, len
     return "".join(parts)
 
 
-async def _text_from_storage(object_id: UUID) -> tuple[str, bool]:
-    """The text of a stored object that is not indexed: its first MAX_STORAGE_TEXT_BYTES, decoded like the indexer
-    does. Returns (text, cut). Only called after the lookup proved the caller can see the object's file."""
-    storage = await asyncio.to_thread(get_storage)
-    if not await storage.check_file_exists(object_id):
-        raise _not_found()
-    stats = await storage.get_object_stats(object_id)
-    size = int(getattr(stats, "size", 0) or 0)
-    data = await storage.download_bytes(object_id, 0, MAX_STORAGE_TEXT_BYTES)
-    if not is_plaintext(data):
+async def _object_size(object_id: UUID) -> int:
+    """The stored object's size in bytes. Only called after _visible passed. A missing object is not found; storage
+    that can't be reached is a ToolError that names neither the object's key nor the store."""
+    try:
+        storage = await asyncio.to_thread(get_storage)
+        if not await storage.check_file_exists(object_id):
+            raise _not_found()
+        stats = await storage.get_object_stats(object_id)
+    except ToolError:
+        raise
+    except Exception as error:
+        logger.warning("read_file could not reach object storage", error_type=type(error).__name__)
+        raise ToolError(_STORAGE_ERROR) from None
+    return int(getattr(stats, "size", 0) or 0)
+
+
+async def _object_bytes(object_id: UUID, offset: int, length: int) -> bytes:
+    """LENGTH bytes of the object from OFFSET (a ranged read, as GET /files/{object_id} does with offset/length).
+    LENGTH 0 reads nothing (storage would read 0 as "to the end")."""
+    if length <= 0:
+        return b""
+    try:
+        storage = await asyncio.to_thread(get_storage)
+        return await storage.download_bytes(object_id, offset, length)
+    except Exception as error:
+        logger.warning("read_file could not read object storage", error_type=type(error).__name__)
+        raise ToolError(_STORAGE_ERROR) from None
+
+
+def _text_encoding(data: bytes, declared_text: bool = False) -> str | None:
+    """The encoding to read DATA (a stored object's start) as text, or None when it is not text: a UTF-16 byte order
+    mark, or a start that decodes as UTF-8 and has no NUL (NULs are allowed when the object's row says it is text;
+    they are dropped). A character cut at the end of the sample is not held against it."""
+    if data.startswith(codecs.BOM_UTF16_LE):
+        return "utf-16-le"
+    if data.startswith(codecs.BOM_UTF16_BE):
+        return "utf-16-be"
+    sample = data[:_TEXT_SAMPLE_BYTES]
+    if b"\x00" in sample and not declared_text:
+        return None
+    try:
+        codecs.getincrementaldecoder("utf-8")().decode(sample, final=len(data) <= _TEXT_SAMPLE_BYTES)
+    except UnicodeDecodeError:
+        return None
+    return "utf-8"
+
+
+async def _text_from_storage(object_id: UUID, declared_text: bool = False) -> tuple[str, bool, str]:
+    """The text of a stored object that is not indexed: its first MAX_STORAGE_TEXT_BYTES, decoded. Returns (text, cut,
+    encoding). Only called after the lookup proved the caller can see the object's file."""
+    size = await _object_size(object_id)
+    data = await _object_bytes(object_id, 0, min(size, MAX_STORAGE_TEXT_BYTES))
+    encoding = _text_encoding(data, declared_text)
+    if encoding is None:
         raise ToolError(
-            "That object is not text. Use get_file(include=['transforms']) to look for a text transform of it."
+            "That object is not text: read its bytes with format='strings' or 'hex', or use "
+            "get_file(include=['transforms']) to look for a text transform of it."
         )
     with create_text_reader(io.BytesIO(data)) as reader:
         text = reader.read().replace("\x00", "")
-    return text, size > MAX_STORAGE_TEXT_BYTES
+    return text.removeprefix("﻿"), size > MAX_STORAGE_TEXT_BYTES, encoding
 
 
 def _slice_result(
@@ -389,15 +499,7 @@ def _slice_result(
     return render(meta, piece, notes=notes or (), hint=f"read_file(object_id=…, offset={end})")
 
 
-async def read_file(
-    object_id: Annotated[str, Field(description="object_id or transform_object_id.")],
-    offset: Annotated[int, Field(description="First character.", ge=0)] = 0,
-    length: Annotated[int, Field(description="Characters to return.", ge=1)] = DEFAULT_LENGTH,
-) -> str:
-    try:
-        oid = UUID(object_id.strip())
-    except (ValueError, AttributeError):
-        raise ToolError("object_id must be a UUID, as returned by search_files or get_file.") from None
+async def _read_text(oid: UUID, offset: int, length: int) -> str:
     if length > max_length():
         raise ToolError(f"length is at most {max_length()} characters; read the rest with offset.")
 
@@ -415,19 +517,170 @@ async def read_file(
     if found.in_database:
         assert found.total is not None
         return _slice_result(oid, text, found.total, offset, found.note)
+    if found.declared == "binary":
+        raise ToolError(
+            "That object is not text (its transform is a PDF or an archive): use format='strings' or 'hex'."
+        )
     # Not indexed: the lookup above showed the caller can see this object's file, so its bytes may be fetched
-    full, cut = await _text_from_storage(found.source)
+    full, cut, encoding = await _text_from_storage(found.source, found.declared == "text")
     past_end(offset, len(full), "text")
+    source = f"{found.note}, decoded from storage ({encoding})" if found.note else f"storage, decoded as {encoding}"
     notes = [f"Only the first {MAX_STORAGE_TEXT_BYTES} bytes of this object can be read; total_length counts those."]
-    return _slice_result(oid, full[offset : offset + length], len(full), offset, found.note, notes if cut else None)
+    return _slice_result(oid, full[offset : offset + length], len(full), offset, source, notes if cut else None)
+
+
+def _hex_lines(data: bytes, start: int, width: int) -> str:
+    return "\n".join(
+        f"{start + i:0{width}d}: {data[i : i + HEX_LINE_BYTES].hex()}" for i in range(0, len(data), HEX_LINE_BYTES)
+    )
+
+
+@dataclass(frozen=True)
+class _String:
+    start: int  # byte offset of its first character
+    end: int  # byte offset after its last character
+    wide: bool  # UTF-16LE (two bytes a character), else ASCII
+    continued: bool  # it began before the scan's offset: only its part from there is listed
+    reaches: bool = False  # it reaches the end of a scan that is not the object's end: it may go on
+
+    @property
+    def step(self) -> int:
+        return 2 if self.wide else 1
+
+
+def scan_strings(data: bytes, base: int, offset: int, end: int, total: int) -> tuple[list[_String], int | None]:
+    """The strings of bytes OFFSET..END of an object of TOTAL bytes, and where the next scan starts (None: the object
+    is done). DATA holds bytes BASE..END (BASE is up to _LOOKBEHIND bytes before OFFSET).
+
+    A string is a run of at least MIN_STRING_CHARS printable ASCII characters (0x20-0x7e), one byte each (ASCII) or
+    each followed by a zero byte (UTF-16LE). A run that begins before OFFSET is listed from OFFSET whatever its
+    length (it continues one an earlier call cut). A run that reaches END (it may go on past it) is left for the
+    next scan, which then starts where it starts, so no string is split by a scan boundary; only when such a run
+    fills the whole scan is it listed cut at END, and the next scan lists the rest as a continued string."""
+    found: list[_String] = []
+    for wide, pattern in ((False, _ASCII_RUN), (True, _UTF16_RUN)):
+        step = 2 if wide else 1
+        for match in pattern.finditer(data):
+            start, stop = base + match.start(), base + match.end()
+            if stop <= offset:
+                continue
+            continued = start < offset
+            if continued:
+                start = offset + (offset - start) % step
+                if start >= stop:
+                    continue
+            reaches = end < total and stop >= end - (step - 1)
+            if continued or reaches or (stop - start) // step >= MIN_STRING_CHARS:
+                found.append(_String(start, stop, wide, continued, reaches))
+    found.sort(key=lambda s: (s.start, s.wide))
+    if end >= total:
+        return found, None
+    reaching = [s.start for s in found if s.reaches]
+    if reaching and min(reaching) > offset:
+        # Leave the runs that reach the end to the next scan, which starts at the first of them
+        cut = min(reaching)
+        return [s for s in found if s.start < cut], cut
+    # Nothing reaches the end, or a run fills the whole scan: list it cut at END; the next scan continues it
+    return found, end
+
+
+def _string_text(data: bytes, base: int, s: _String, chars: int | None = None) -> str:
+    raw = data[s.start - base : s.end - base]
+    text = (raw[::2] if s.wide else raw).decode("ascii")
+    return text if chars is None else text[:chars]
+
+
+def _strings_block(
+    data: bytes, base: int, strings: list[_String], next_offset: int | None, room: int
+) -> tuple[str, int, int | None, bool]:
+    """The strings as lines `offset<TAB>a|u<TAB>text`, cut to ROOM characters at a whole line. Returns (lines, how
+    many, next_offset, whether the last line is a long string cut short). A cut moves next_offset back to the first
+    string not listed; a string that can't be left for later (the first, or one that starts where the scan does) is
+    listed in part, and next_offset is where it goes on."""
+    lines: list[str] = []
+    used = 0
+    for s in strings:
+        prefix = f"{s.start}\t{'u' if s.wide else 'a'}\t"
+        line = prefix + _string_text(data, base, s)
+        if used + len(line) + 1 > room:
+            if lines and s.start > strings[0].start:
+                return "\n".join(lines), len(lines), s.start, False
+            keep = max(room - used - len(prefix) - 1, 1)
+            lines.append(prefix + _string_text(data, base, s, keep))
+            return "\n".join(lines), len(lines), s.start + keep * s.step, True
+        lines.append(line)
+        used += len(line) + 1
+    return "\n".join(lines), len(lines), next_offset, False
+
+
+async def _read_bytes(oid: UUID, fmt: str, offset: int, length: int | None) -> str:
+    def lookup() -> None:
+        with read_connection() as conn, conn.cursor() as cur:
+            _visible(cur, oid)
+
+    await asyncio.to_thread(lookup)  # before storage is touched: only a visible file's or transform's object is read
+    total = await _object_size(oid)
+    past_end(offset, total, "file")
+    most = max_byte_length(fmt, total)
+    notes: list[str] = []
+    if length is not None and length > most:
+        unit = "the scan size" if fmt == "strings" else f"what one {fmt} result holds"
+        notes.append(f"length clamped to {most} bytes ({unit}); continue with next_offset.")
+    want = min(length or most, most)
+    end = min(offset + want, total)
+    hint = f"read_file(object_id=…, format='{fmt}', offset=…)"
+    meta: dict[str, Any] = {"object_id": oid, "format": fmt, "total_length": total, "offset": offset}
+    if fmt == "strings":
+        base = max(offset - _LOOKBEHIND, 0)
+        data = await _object_bytes(oid, base, end - base)
+        end = base + len(data)
+        strings, next_offset = scan_strings(data, base, offset, end, total)
+        room = max(max_length() - _STRINGS_HEAD, 100)
+        text, count, next_offset, split = _strings_block(data, base, strings, next_offset, room)
+        meta |= {"scanned": (next_offset if next_offset is not None else end) - offset, "strings": count}
+        meta["next_offset"] = next_offset
+        notes.append(
+            f"Lines: byte offset, a (ASCII) or u (UTF-16LE), the string (at least {MIN_STRING_CHARS} characters)."
+        )
+        if split:
+            notes.append("The last string is longer than the output limit; it goes on at next_offset.")
+        if strings and strings[0].continued:
+            notes.append("The first string began before offset; only its part from offset is listed.")
+        return render(meta, text, notes=notes, hint=hint)
+    data = await _object_bytes(oid, offset, end - offset)
+    stop = offset + len(data)
+    meta |= {"returned": len(data), "next_offset": stop if stop < total else None}
+    if fmt == "hex":
+        text = _hex_lines(data, offset, _offset_width(total))
+        notes.append(f"Each line: the decimal byte offset, then {HEX_LINE_BYTES} bytes in hex.")
+    else:
+        text = base64.b64encode(data).decode("ascii")
+    return render(meta, text, notes=notes, hint=hint)
+
+
+READ_DESCRIPTION = (
+    "Read a file or transform object in slices, with total_length and next_offset. format text (default) gives "
+    "characters, a PDF's or Office file's through its extracted text; hex, base64 and strings give this object's own "
+    "bytes."
+)
+
+
+async def read_file(
+    object_id: Annotated[str, Field(description="object_id or transform_object_id.")],
+    offset: Annotated[int, Field(description="First character (text) or byte.", ge=0)] = 0,
+    length: Annotated[int | None, Field(description="Characters (text) or bytes.", ge=1)] = None,
+    format: Annotated[str, Field(description="text, hex, strings or base64.")] = "text",  # noqa: A002
+) -> str:
+    try:
+        oid = UUID(object_id.strip())
+    except (ValueError, AttributeError):
+        raise ToolError("object_id must be a UUID, as returned by search_files or get_file.") from None
+    fmt = choose_one(format, FORMATS, "format", "text")
+    if fmt == "text":
+        return await _read_text(oid, offset, min(DEFAULT_LENGTH, max_length()) if length is None else length)
+    return await _read_bytes(oid, fmt, offset, length)
 
 
 def register(server: NemesisMcp) -> None:
     server.add_tool(search_content, description=SEARCH_DESCRIPTION)
-    server.add_tool(
-        read_file,
-        description=(
-            "Read text from a file by character offset and length, with total_length and next_offset. Only text: "
-            "a PDF or Office file is read through its extracted text, and the result says so."
-        ),
-    )
+    server.add_tool(read_file, description=READ_DESCRIPTION)

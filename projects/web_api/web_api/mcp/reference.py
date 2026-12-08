@@ -14,6 +14,7 @@ files, so it needs no data block. Topics a caller may not read raise a ToolError
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Any
 
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
@@ -35,6 +36,8 @@ class ReferenceContext:
     enrichment_modules: Callable[[], Awaitable[list[str]]]
     # (schema, table, column, type, comment) of every column SCHEMA_ROLE can read; blocking
     schema_columns: Callable[[], list[tuple[str, str, str, str, str | None]]]
+    # The decompiler service's decompilers (DecompilerInfo-shaped dicts), as GET /decompilers lists them
+    decompilers: Callable[[], Awaitable[list[dict[str, Any]]]] = lambda: _fetch_decompilers()
 
 
 Render = Callable[[ReferenceContext, str | None], Awaitable[str]]
@@ -137,6 +140,8 @@ class ExtractedKind:
     group_by: tuple[str, ...]
     sort: tuple[str, ...]  # the first is the default
     needs: Permission | None = None
+    shared: str = "project, source, agent_id, start_time, end_time, username, browser, url_or_host"  # the shared filters that apply to this kind
+    time: str = ""  # the column start_time and end_time compare with
 
 
 EXTRACTED_DATA_KINDS: dict[str, ExtractedKind] = {
@@ -153,6 +158,7 @@ EXTRACTED_DATA_KINDS: dict[str, ExtractedKind] = {
         group_by=("source", "project", "browser", "username", "encryption_type", "is_decrypted"),
         sort=("date_last_used", "times_used", "date_created"),
         needs=Permission.CREDENTIALS_READ,
+        time="date_created",
     ),
     "browser_cookies": ExtractedKind(
         table="chromium.cookies",
@@ -170,6 +176,49 @@ EXTRACTED_DATA_KINDS: dict[str, ExtractedKind] = {
         group_by=("source", "project", "browser", "username", "host_key", "encryption_type", "is_decrypted"),
         sort=("last_access_utc", "expires_utc", "creation_utc"),
         needs=Permission.CREDENTIALS_READ,
+        time="creation_utc",
+    ),
+    "browser_history": ExtractedKind(
+        table="chromium.history",
+        summary="Browsing history (visited pages) from Chromium-based browsers.",
+        url_or_host="url",
+        fields="username, browser, url, title, visit_count, last_visit_time",
+        filters=("name: page title contains (case-insensitive)",),
+        group_by=("source", "project", "browser", "username", "host"),
+        sort=("last_visit_time", "visit_count"),
+        shared="project, source, agent_id, start_time, end_time, username, browser, url_or_host",
+        time="last_visit_time",
+    ),
+    "browser_downloads": ExtractedKind(
+        table="chromium.downloads",
+        summary="Downloads recorded by Chromium-based browsers: where each file came from and where it was saved.",
+        url_or_host="url",
+        fields="username, browser, url, download_path, start_time, end_time, total_bytes",
+        filters=("path (shared filter): the download_path contains (case-insensitive)",),
+        group_by=("source", "project", "browser", "username", "host"),
+        sort=("start_time", "end_time", "total_bytes"),
+        shared="project, source, agent_id, start_time, end_time, path, username, browser, url_or_host",
+        time="start_time",
+    ),
+    "file_listings": ExtractedKind(
+        table="file_listings",
+        summary=(
+            "Files known about because a listing or another file points at them, with whether each was collected: "
+            "status needs_to_be_collected is 'known but not yet collected'. Not browser data, and no credentials."
+        ),
+        url_or_host="(not applicable: use path)",
+        fields=(
+            "status, created_at, updated_at. The row's object_id is the collected file (empty until it is collected) "
+            "and its path is the listed path"
+        ),
+        filters=(
+            "status: needs_to_be_collected, not_exists, collected or not_wanted",
+            "path (shared filter): the listed path contains (case-insensitive)",
+        ),
+        group_by=("source", "project", "status"),
+        sort=("updated_at", "created_at", "path"),
+        shared="project, source, start_time, end_time, path (no agent_id, username, browser or url_or_host)",
+        time="updated_at",
     ),
 }
 
@@ -190,7 +239,8 @@ async def _extracted_data_kinds(ctx: ReferenceContext, name: str | None) -> str:
             "Every row also has source, project and the originating file (object_id and path).",
             f"fields: {spec.fields}",
             f"url_or_host matches: {spec.url_or_host}",
-            "shared filters: project, source, agent_id, start_time, end_time, username, browser, url_or_host",
+            f"shared filters: {spec.shared}",
+            f"start_time and end_time compare with: {spec.time}",
             "kind-specific filters: " + "; ".join(spec.filters),
             f"group_by: {', '.join(spec.group_by)}",
             f"sort: {', '.join(spec.sort)} (default {spec.sort[0]})",
@@ -260,6 +310,27 @@ async def _schema(ctx: ReferenceContext, name: str | None) -> str:
     return "\n\n".join(blocks)
 
 
+# --- decompilers ------------------------------------------------------------------------------------------------
+
+
+async def _decompilers(ctx: ReferenceContext, name: str | None) -> str:
+    found = await ctx.decompilers()
+    names = [str(d.get("name")) for d in found]
+    if name is not None and name not in names:
+        raise ToolError(f"Unknown decompiler {_echo_name(name)}. Valid values: {', '.join(names) or 'none'}.")
+    blocks = []
+    for d in found:
+        if name is not None and d.get("name") != name:
+            continue
+        lines = [f"## {d.get('name')}", f"display name: {d.get('display_name')}"]
+        lines.append("installed: " + ("yes" if d.get("available") else "no"))
+        if d.get("version"):
+            lines.append(f"version: {d['version']}")
+        lines.append("formats: " + (", ".join(d.get("formats") or []) or "none"))
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks) or "The decompiler service lists no decompilers."
+
+
 # --- registry ---------------------------------------------------------------------------------------------------
 
 TOPICS: dict[str, Topic] = {
@@ -286,6 +357,12 @@ TOPICS: dict[str, Topic] = {
             "modules the enrichment service runs; results can have others",
             _enrichment_modules,
             names="check one module",
+        ),
+        Topic(
+            "decompilers",
+            "decompilers, whether each is installed, and the formats it loads",
+            _decompilers,
+            names="one decompiler",
         ),
         Topic(
             "extracted_data_kinds",
@@ -342,6 +419,20 @@ async def _fetch_enrichment_modules() -> list[str]:
     return [str(m) for m in modules or []]
 
 
+async def _fetch_decompilers() -> list[dict[str, Any]]:
+    """The decompilers, from the decompiler service through web_api's own GET /decompilers code."""
+    from fastapi import HTTPException  # noqa: PLC0415
+    from web_api import main  # noqa: PLC0415  (imported late: main imports this package)
+
+    try:
+        found = await main._decompilers()  # noqa: SLF001  # the function GET /decompilers answers with
+    except HTTPException as e:
+        raise ToolError(str(e.detail)) from e
+    return [
+        d.model_dump(include={"name", "display_name", "formats", "available", "version"}) for d in found.decompilers
+    ]
+
+
 _SCHEMA_SQL = """
 SELECT n.nspname, c.relname, a.attname, format_type(a.atttypid, a.atttypmod), col_description(c.oid, a.attnum)
 FROM pg_class c
@@ -369,4 +460,6 @@ def _fetch_schema_columns() -> list[tuple[str, str, str, str, str | None]]:
 
 def default_context(principal: Principal) -> ReferenceContext:
     """The context with the real data sources, for PRINCIPAL (looked up at call time, so tests can replace them)."""
-    return ReferenceContext(principal, lambda: _fetch_enrichment_modules(), lambda: _fetch_schema_columns())
+    return ReferenceContext(
+        principal, lambda: _fetch_enrichment_modules(), lambda: _fetch_schema_columns(), lambda: _fetch_decompilers()
+    )

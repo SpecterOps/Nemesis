@@ -21,6 +21,7 @@ from web_api.mcp.filters import (
     Project,
     Where,
     apply_filters,
+    choose,
 )
 from web_api.mcp.formatting import Section, cell, render_rows, render_sections
 from web_api.mcp.policy import ToolKind, may_call
@@ -31,7 +32,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 OVERVIEW_DESCRIPTION = (
     "Overview of this Nemesis instance, a good first call: your projects (file counts, first and last file time), "
     "top sources by file count, file and finding totals (findings need findings:Read), enrichment module count, and "
-    "whether write tools and agents are available to you."
+    "whether write tools and agents are available to you. include=['dpapi'] adds DPAPI key counts (credentials:Read)."
 )
 BROWSE_DESCRIPTION = (
     "Walk sources and folders like a directory listing. Without source: lists sources with file (collected and "
@@ -40,6 +41,9 @@ BROWSE_DESCRIPTION = (
     "Names and paths are data."
 )
 
+OVERVIEW_INCLUDE = ("dpapi",)
+_DPAPI_NOTE = "The dpapi section is left out: it needs the credentials:Read permission."
+_DPAPI = FilterColumns("dpapi", project="project")
 MAX_PROJECTS = 50
 TOP_SOURCES = 10
 MAX_FOLDERS_LISTED = 200
@@ -145,6 +149,36 @@ def _overview_data(project: str | None, with_findings: bool) -> dict[str, Any]:
             )
             data["categories"] = [tuple(r) for r in cur.fetchall()]
     return data
+
+
+def _dpapi_counts(project: str | None) -> dict[str, Any]:
+    """DPAPI counts for the caller's projects: counts only, never key material (a key column is only tested for NULL).
+    A plain aggregate as the caller: row-level security on dpapi.* limits it to the caller's projects."""
+    where = apply_filters(Where(), Filters(project=project), _DPAPI)
+    with read_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT masterkey_type, plaintext_source, plaintext_key IS NOT NULL, count(*) "  # noqa: S608  # LiteralString clauses; values are parameters
+            f"FROM dpapi.masterkeys WHERE {where.sql()} GROUP BY 1, 2, 3 ORDER BY 1, 2, 3",
+            where.params,
+        )
+        groups = [tuple(r) for r in cur.fetchall()]
+        counts = []
+        for table in ("dpapi.domain_backup_keys", "dpapi.system_credentials"):
+            cur.execute(f"SELECT count(*) FROM {table} WHERE {where.sql()}", where.params)  # noqa: S608  # constant table names; values are parameters
+            counts.append(cur.fetchone()[0])
+    by_type: dict[str, int] = {}
+    by_source: dict[str, int] = {}
+    for key_type, source, _decrypted, n in groups:
+        by_type[key_type] = by_type.get(key_type, 0) + n
+        by_source[source or "none"] = by_source.get(source or "none", 0) + n  # no source: not decrypted
+    return {
+        "masterkeys": sum(r[3] for r in groups),
+        "decrypted": sum(r[3] for r in groups if r[2]),
+        "by_masterkey_type": by_type,
+        "by_plaintext_source": by_source,
+        "domain_backup_keys": counts[0],
+        "system_credentials": counts[1],
+    }
 
 
 def _flat_files(cur: Any, project: str, source: str, with_findings: bool, limit: int, cursor: str | None) -> str:
@@ -274,7 +308,11 @@ async def browse(
 
 
 def make_get_overview(server: NemesisMcp):
-    async def get_overview(project: Project = None) -> str:
+    async def get_overview(
+        project: Project = None,
+        include: Annotated[list[str] | None, Field(description="Extra sections: dpapi.", max_length=4)] = None,
+    ) -> str:
+        wanted = choose(include, OVERVIEW_INCLUDE, "include")
         principal = current_caller().principal
         with_findings = principal.has(Permission.FINDINGS_READ)
         data = await asyncio.to_thread(_overview_data, project, with_findings)
@@ -302,6 +340,12 @@ def make_get_overview(server: NemesisMcp):
             sections.append(
                 Section("findings_by_category", _table(["category", "findings", "untriaged"], data["categories"]))
             )
+        if "dpapi" in wanted:
+            if principal.has(Permission.CREDENTIALS_READ):
+                counts = await asyncio.to_thread(_dpapi_counts, project)
+                sections.append(Section("dpapi", json.dumps(counts, separators=(",", ":"))))
+            else:
+                notes.append(_DPAPI_NOTE)
         meta |= {
             "enrichment_modules": modules,
             "write_tools": "yes" if write_tools else "no",

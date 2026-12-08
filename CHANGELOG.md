@@ -40,7 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Grafana searches traces (Explore, Tempo data source); **Help > Grafana Dashboard > Traces**
 - Docker Compose: the Dapr sidecars and Scheduler use mTLS, each sidecar with a certificate for its own app ID only (Sentry, per-deployment CA and tokens in `infra/dapr/pki`); no app may operate on another app's workflows (Compose and Helm); each app may be invoked only by its callers; web-api's sidecar token is its own secret, `DAPR_APP_API_TOKEN` ([docs](docs/network.md#dapr-sidecar-identities))
 - Each service has its own S3 identity in the bundled SeaweedFS, allowed only what it does on the bucket; SeaweedFS serves only S3 and metrics on the network ([docs](docs/network.md#object-store-identities))
-- MCP server at `/api/mcp` for outside AI clients: read tools over files, content, findings and extracted browser data, plus a read-only SQL tool (`mcp:RunSql`); same tokens, roles and projects as the API; content search hits give the match's offset for `read_file` ([docs](docs/mcp.md))
+- MCP server at `/api/mcp` for outside AI clients: read tools over files, content, findings and extracted browser data, plus a read-only SQL tool (`mcp:RunSql`); same tokens, roles and projects as the API; content search hits give the match's offset for `read_file`; `read_file` also reads raw bytes (`hex`, `base64`, `strings`); browser history, downloads and not-yet-collected file listings are searchable; DPAPI key counts, a decompilers reference topic and three prompts (`triage_untriaged_findings`, `investigate_source`, `find_credentials`) ([docs](docs/mcp.md))
 
 ### Changed
 

@@ -374,7 +374,8 @@ def test_the_role_itself_refuses_writes_temp_tables_and_locks():
 # Every table the curated tools' SQL names (the test below checks the list against what the tools actually ran)
 TOOL_TABLES = {
     "files_enriched", "enrichments", "transforms", "findings", "findings_triage_history", "plaintext_content",
-    "file_listings", "file_linkings", "projects", "chromium.logins", "chromium.cookies",
+    "file_listings", "file_linkings", "projects", "chromium.logins", "chromium.cookies", "chromium.history",
+    "chromium.downloads",
 }  # fmt: skip
 # Also named after FROM/JOIN, not tables: the schema topic's catalog reads, a CTE, a keyword
 NOT_TABLES = {"pg_class", "pg_namespace", "pg_attribute", "pg_depend", "pg_roles", "walk", "terms", "LATERAL"}
@@ -400,9 +401,11 @@ def run_every_tool(pg):
     pg.ok("a", "get_file", object_id=a.oid("sam"), include=["enrichments", "transforms", "findings", "related"])
     pg.ok("a", "read_file", object_id=a.oid("report"))
     pg.ok("a", "get_enrichment", object_id=a.oid("notes"), module_name="module_one")
-    for kind in ("browser_logins", "browser_cookies"):
+    for kind in ("browser_logins", "browser_cookies", "browser_history", "browser_downloads"):
         pg.ok("a", "search_extracted_data", kind=kind)
         pg.ok("a", "search_extracted_data", kind=kind, group_by=["browser"])
+    pg.ok("a", "search_extracted_data", kind="file_listings")
+    pg.ok("a", "search_extracted_data", kind="file_listings", group_by=["status"])
     pg.ok("admin", "get_reference", topic="schema")
 
 

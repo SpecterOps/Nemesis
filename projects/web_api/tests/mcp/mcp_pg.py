@@ -117,6 +117,8 @@ class Project:
     listings: list[tuple[str, str, str]] = field(default_factory=list)  # (source, path, status)
     logins: list[dict[str, Any]] = field(default_factory=list)
     cookies: list[dict[str, Any]] = field(default_factory=list)
+    history: list[dict[str, Any]] = field(default_factory=list)
+    downloads: list[dict[str, Any]] = field(default_factory=list)
     enrichments: dict[tuple[str, str], Any] = field(default_factory=dict)  # (file key, module) -> result
 
     def oid(self, key: str) -> str:
@@ -392,6 +394,45 @@ def seed_project(owner: psycopg.Connection, p: Project, shared: str) -> None:
         ).fetchone()[0]
     p.cookies = cookies
 
+    # --- browser history and downloads (NULL times, counts and titles: the sorts must cope)
+    history = [
+        {"username": f"{p.m}user", "browser": "chrome", "url": f"https://wiki.{p.m}.example.com/page?q=1",
+         "title": f"Wiki {mark}", "visit_count": 9, "last_visit_time": T0 + timedelta(days=2)},
+        {"username": f"{p.m}user", "browser": "edge", "url": f"https://mail.{p.m}.example.com:8443/inbox",
+         "title": None, "visit_count": 2, "last_visit_time": T0},
+        {"username": "other", "browser": "chrome", "url": f"https://{ODD}.example.com/", "title": ODD,
+         "visit_count": None, "last_visit_time": None},
+        {"username": "other", "browser": "chrome", "url": None, "title": NASTY, "visit_count": 1,
+         "last_visit_time": T0 + timedelta(days=1)},
+    ]  # fmt: skip
+    for row in history:
+        row["id"] = owner.execute(
+            "INSERT INTO chromium.history (originating_object_id, agent_id, source, project, username, browser, url, "
+            "title, visit_count, last_visit_time) VALUES (%(o)s, %(a)s, %(s)s, %(p)s, %(username)s, %(browser)s, "
+            "%(url)s, %(title)s, %(visit_count)s, %(last_visit_time)s) RETURNING id",
+            {**row, "o": fs["logins_db"].oid, "a": f"agent-{p.m}", "s": p.s1, "p": p.name},
+        ).fetchone()[0]
+    p.history = history
+    downloads = [
+        {"username": f"{p.m}user", "browser": "chrome", "url": f"https://files.{p.m}.example.com/tool.zip",
+         "download_path": f"C:\\Users\\{p.m}user\\Downloads\\tool.zip", "start_time": T0,
+         "end_time": T0 + timedelta(minutes=1), "total_bytes": 4096},
+        {"username": f"{p.m}user", "browser": "edge", "url": f"https://files.{p.m}.example.com/doc.pdf",
+         "download_path": f"C:\\Users\\{p.m}user\\Downloads\\{ODD}.pdf", "start_time": T0 + timedelta(days=1),
+         "end_time": None, "total_bytes": None},
+        {"username": "other", "browser": "chrome", "url": None, "download_path": None, "start_time": None,
+         "end_time": T0 + timedelta(days=2), "total_bytes": 10},
+    ]  # fmt: skip
+    for row in downloads:
+        row["id"] = owner.execute(
+            "INSERT INTO chromium.downloads (originating_object_id, agent_id, source, project, username, browser, "
+            "url, download_path, start_time, end_time, total_bytes) VALUES (%(o)s, %(a)s, %(s)s, %(p)s, "
+            "%(username)s, %(browser)s, %(url)s, %(download_path)s, %(start_time)s, %(end_time)s, %(total_bytes)s) "
+            "RETURNING id",
+            {**row, "o": fs["cookies_db"].oid, "a": f"agent-{p.m}", "s": p.s1, "p": p.name},
+        ).fetchone()[0]
+    p.downloads = downloads
+
 
 def build_world(owner: psycopg.Connection) -> World:
     from web_api.auth import service  # noqa: PLC0415 (after conftest's patches)
@@ -429,7 +470,15 @@ def build_world(owner: psycopg.Connection) -> World:
 def remove_world(owner: psycopg.Connection, world: World) -> None:
     for p in world.projects:
         # files_enriched cascades to enrichments, transforms, findings (and their triage), plaintext, chromium rows
-        for table in ("file_listings", "file_linkings", "chromium.logins", "chromium.cookies", "files_enriched"):
+        for table in (
+            "file_listings",
+            "file_linkings",
+            "chromium.logins",
+            "chromium.cookies",
+            "chromium.history",
+            "chromium.downloads",
+            "files_enriched",
+        ):
             owner.execute(f"DELETE FROM {table} WHERE project = %s", (p.name,))
         owner.execute("DELETE FROM projects WHERE name = %s", (p.name,))
     owner.execute("DELETE FROM auth.users WHERE username LIKE %s", (f"mcpit-%-{world.tag}",))

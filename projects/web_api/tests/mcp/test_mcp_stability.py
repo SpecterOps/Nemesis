@@ -100,3 +100,26 @@ def test_an_expired_api_token_gets_401_with_a_bearer_challenge_through_the_real_
     # the real lookup ran (not a stub) and its SQL refuses an expired token
     assert db.statements and all("expires_at > now()" in s for s in db.statements)
     assert store._API_TOKEN_SQL in db.statements
+
+
+def test_the_tool_list_is_the_same_whether_or_not_the_decompiler_service_answers(monkeypatch):
+    tokens = Tokens().install(monkeypatch)
+    token = tokens.issue(EVERYTHING)
+
+    async def up():
+        return [{"name": "ilspy", "display_name": "ILSpy", "formats": ["pe"], "available": True}]
+
+    async def down():
+        raise ToolError("The decompiler service isn't reachable. Try again shortly.")
+
+    app, _ = build_app()
+    with TestClient(app, base_url=BASE_URL) as client:
+        monkeypatch.setattr(reference, "_fetch_decompilers", up)
+        reachable = listing_bytes(client, token)
+        monkeypatch.setattr(reference, "_fetch_decompilers", down)
+        unreachable = listing_bytes(client, token)
+        text, error = text_of(
+            client.post("/mcp", json=call("get_reference", {"topic": "decompilers"}), headers=headers(token))
+        )
+        assert error and "isn't reachable" in text
+    assert reachable == unreachable

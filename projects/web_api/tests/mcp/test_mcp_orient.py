@@ -1,5 +1,6 @@
 """mcp/tools/orient.py: get_overview and browse (no real database: a scripted cursor stands in for the caller's)."""
 
+import json
 import re
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -99,7 +100,7 @@ def test_definitions_stay_small(server_client, tokens):
         "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers=headers(tokens.issue(FILES_ONLY))
     ).json()["result"]["tools"]
     by_name = {t["name"]: t for t in found}
-    assert set(by_name["get_overview"]["inputSchema"]["properties"]) == {"project"}
+    assert set(by_name["get_overview"]["inputSchema"]["properties"]) == {"project", "include"}
     assert set(by_name["browse"]["inputSchema"]["properties"]) == {"project", "source", "folder", "limit", "cursor"}
     for name in ("get_overview", "browse"):
         assert len(by_name[name]["description"].split()) < 60
@@ -146,6 +147,82 @@ def test_the_overview_project_filter_is_a_parameter_on_every_query(server_client
     assert "fe.project = %(p0)s" in cur.executed[1][0]
     assert "JOIN files_enriched fe ON fe.object_id = f.object_id" in cur.executed[3][0]
     assert "fe.project = %(p0)s" in cur.executed[3][0]
+
+
+WITH_CREDS = make_principal(Permission.FILES_READ, Permission.FINDINGS_READ, Permission.CREDENTIALS_READ)
+DPAPI_RESULTS = (
+    [("system", "dpapi_system", True, 2), ("user", "credential", True, 3), ("user", None, False, 4)],
+    [(1,)],  # domain backup keys
+    [(5,)],  # system credentials
+)
+
+
+def dpapi_section(text):
+    match = re.search(r"## dpapi\n<(untrusted-data-[0-9a-f]+)>\n(.*?)\n</\1>", text, re.S)
+    assert match, text
+    return json.loads(match.group(2))
+
+
+def test_the_dpapi_section_is_counts_only_and_a_plain_aggregate(server_client, tokens, monkeypatch):
+    client, _ = server_client
+    cur = script(monkeypatch, *overview_results(), *DPAPI_RESULTS)
+    text, error = ask(client, tokens, WITH_CREDS, "get_overview", {"include": ["dpapi"]})
+    assert not error
+    assert dpapi_section(text) == {
+        "masterkeys": 9,
+        "decrypted": 5,
+        "by_masterkey_type": {"system": 2, "user": 7},
+        "by_plaintext_source": {"dpapi_system": 2, "credential": 3, "none": 4},
+        "domain_backup_keys": 1,
+        "system_credentials": 5,
+    }
+    sql = [s for s, _ in cur.executed][4:]
+    assert len(sql) == 3 and "dpapi.masterkeys" in sql[0] and "dpapi.domain_backup_keys" in sql[1]
+    assert "dpapi.system_credentials" in sql[2]
+    for statement in sql:
+        assert "plaintext_key IS NOT NULL" in statement or "count(*)" in statement
+        for column in ("encrypted_key", "key_data", "user_key", "machine_key", "plaintext_key_sha1"):
+            assert column not in statement
+        assert "%" not in re.sub(r"%\(\w+\)s", "", statement)
+
+
+def test_the_dpapi_project_filter_is_a_parameter(server_client, tokens, monkeypatch):
+    client, _ = server_client
+    cur = script(monkeypatch, *overview_results(), *DPAPI_RESULTS)
+    _text, error = ask(
+        client, tokens, WITH_CREDS, "get_overview", {"project": "a'; DROP TABLE x;--", "include": ["dpapi"]}
+    )
+    assert not error
+    for sql, params in cur.executed[4:]:
+        assert "DROP" not in sql and "project = %(p0)s" in sql
+        assert params == {"p0": "a'; DROP TABLE x;--"}
+
+
+def test_the_dpapi_section_is_left_out_with_a_note_without_credentials_read(server_client, tokens, monkeypatch):
+    client, _ = server_client
+    cur = script(monkeypatch, *overview_results())
+    text, error = ask(client, tokens, WITH_FINDINGS, "get_overview", {"include": ["dpapi"]})
+    assert not error and len(cur.executed) == 4  # no dpapi query ran
+    assert "## dpapi" not in text and "credentials:Read" in outside_block(text)
+
+
+def test_the_overview_without_include_is_the_same_whatever_the_credentials_permission(
+    server_client, tokens, monkeypatch
+):
+    client, _ = server_client
+    script(monkeypatch, *overview_results())
+    plain, _ = ask(client, tokens, WITH_CREDS, "get_overview")
+    script(monkeypatch, *overview_results())
+    empty, _ = ask(client, tokens, WITH_CREDS, "get_overview", {"include": []})
+    strip = lambda t: re.sub(r"untrusted-data-[0-9a-f]+", "TAG", t)  # noqa: E731
+    assert strip(plain) == strip(empty) and "dpapi" not in plain.replace('dpapi"', "")
+
+
+def test_an_unknown_include_section_names_the_valid_ones(server_client, tokens, monkeypatch):
+    client, _ = server_client
+    cur = script(monkeypatch, *overview_results())
+    text, error = ask(client, tokens, WITH_CREDS, "get_overview", {"include": ["keys"]})
+    assert error and "Valid values: dpapi" in text and not cur.executed
 
 
 def test_without_findings_read_the_findings_parts_are_left_out_with_a_note(server_client, tokens, monkeypatch):

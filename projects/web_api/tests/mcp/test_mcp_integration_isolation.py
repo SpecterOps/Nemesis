@@ -65,6 +65,13 @@ def sweep(world, mine, other):
         ("search_extracted_data", {"kind": "browser_cookies", "limit": 200}),
         ("search_extracted_data", {"kind": "browser_logins", "url_or_host": f"{o.m}.example.com"}),
         ("search_extracted_data", {"kind": "browser_cookies", "project": o.name}),
+        *(
+            ("search_extracted_data", {"kind": k, "limit": 200})
+            for k in ("browser_history", "browser_downloads", "file_listings")
+        ),
+        ("search_extracted_data", {"kind": "browser_history", "name": o.mark}),
+        ("search_extracted_data", {"kind": "file_listings", "status": "needs_to_be_collected", "source": o.s3}),
+        ("search_extracted_data", {"kind": "file_listings", "path": o.mark, "project": o.name}),
         ("get_file", {"object_id": o.oid("notes"), "include": ["enrichments", "transforms", "findings", "related"]}),
         ("get_file", {"object_id": o.oid("zip"), "include": ["related"]}),
         ("get_file", {"object_id": o.oid("exe"), "include": ["related"]}),
@@ -87,6 +94,9 @@ def sweep(world, mine, other):
     for kind, names in (
         ("browser_logins", ["source", "project", "browser", "username", "encryption_type", "is_decrypted"]),
         ("browser_cookies", ["source", "project", "browser", "username", "host_key", "encryption_type"]),
+        ("browser_history", ["source", "project", "browser", "username", "host"]),
+        ("browser_downloads", ["source", "project", "browser", "username", "host"]),
+        ("file_listings", ["source", "project", "status"]),
     ):
         calls += [("search_extracted_data", {"kind": kind, "group_by": [name]}) for name in names]
     return calls
@@ -154,7 +164,7 @@ def test_the_active_project_never_widens(pg):
         assert pg.ok(who, "search_findings", active_project=active).total == 0, who
         assert pg.ok(who, "get_overview", active_project=active).meta["files"] == "0", who
         assert pg.ok(who, "browse", active_project=active).total == 0, who
-        for kind in ("browser_logins", "browser_cookies"):
+        for kind in ("browser_logins", "browser_cookies", "browser_history", "browser_downloads", "file_listings"):
             assert pg.ok(who, "search_extracted_data", kind=kind, active_project=active).total == 0, who
         assert pg.ok(who, "search_content", query="commonword", active_project=active).rows == [], who
         out = pg.call(who, "get_file", object_id=w.a.oid("notes"), active_project=active)

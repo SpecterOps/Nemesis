@@ -1005,7 +1005,7 @@ def test_extracted_needs_credentials_read_and_checks_its_filters(pg):
         out = pg.call("a_nocreds", "search_extracted_data", kind=kind)
         assert out.error and "credentials:Read" in out.text
     for args, text in (
-        ({"kind": "browser_history"}, "Unknown kind"),
+        ({"kind": "browser_cookies_x"}, "Unknown kind"),
         ({"kind": "browser_logins", "name": "x"}, "applies only to browser_cookies"),
         ({"kind": "browser_logins", "not_expired": True}, "applies only to browser_cookies"),
         ({"kind": "browser_logins", "sort": "name"}, "Unknown sort"),
@@ -1013,6 +1013,204 @@ def test_extracted_needs_credentials_read_and_checks_its_filters(pg):
     ):
         out = pg.call("a", "search_extracted_data", **args)
         assert out.error and text in out.text, args
+
+
+# --- search_extracted_data: browser_history, browser_downloads, file_listings ------------------------------------
+
+
+def test_history_filters(pg, A):
+    H = A.history
+    urls = lambda pred: sorted(x["url"] or "" for x in H if pred(x))  # noqa: E731
+    got = lambda **args: sorted(r["url"] or "" for r in extracted(pg, "browser_history", **args).rows)  # noqa: E731
+    out = extracted(pg, "browser_history")
+    assert got() == urls(lambda x: True)
+    by_url = {r["url"] or "": r for r in out.rows}
+    for x in H:
+        r = by_url[x["url"] or ""]
+        assert (r["visit_count"], r["username"], r["browser"], r["title"]) == (
+            x["visit_count"], x["username"], x["browser"], x["title"],
+        )  # fmt: skip
+        assert (r["object_id"], r["file_path"], r["source"], r["project"]) == (
+            A.oid("logins_db"), A.files["logins_db"].path, A.s1, A.name,
+        )  # fmt: skip
+    cases = {
+        "url": ({"url_or_host": "WIKI."}, lambda x: "wiki." in (x["url"] or "")),
+        "url literal": ({"url_or_host": "%_off"}, lambda x: ODD in (x["url"] or "")),
+        "title": ({"name": "wiki"}, lambda x: "wiki" in (x["title"] or "").lower()),
+        "title literal": ({"name": "%_off"}, lambda x: ODD in (x["title"] or "")),
+        "username": ({"username": "other"}, lambda x: x["username"] == "other"),
+        "browser": ({"browser": "EDGE"}, lambda x: x["browser"] == "edge"),
+        "agent_id": ({"agent_id": f"agent-{A.m}"}, lambda x: True),
+        "source": ({"source": A.s1}, lambda x: True),
+        "project": ({"project": A.name}, lambda x: True),
+        "start_time": ({"start_time": H[1]["last_visit_time"].isoformat()},
+                       lambda x: x["last_visit_time"] is not None and x["last_visit_time"] >= H[1]["last_visit_time"]),
+        "end_time": ({"end_time": H[1]["last_visit_time"].isoformat()},
+                     lambda x: x["last_visit_time"] is not None and x["last_visit_time"] <= H[1]["last_visit_time"]),
+        "combined": ({"browser": "chrome", "username": "other", "name": "ignore"}, lambda x: x["title"] == NASTY),
+    }  # fmt: skip
+    for name, (args, predicate) in cases.items():
+        assert got(**args) == urls(predicate), name
+
+
+def test_downloads_filters(pg, A):
+    D = A.downloads
+    paths = lambda pred: sorted(x["download_path"] or "" for x in D if pred(x))  # noqa: E731
+    got = lambda **args: sorted(r["download_path"] or "" for r in extracted(pg, "browser_downloads", **args).rows)  # noqa: E731
+    assert got() == paths(lambda x: True)
+    out = extracted(pg, "browser_downloads", url_or_host="tool.zip")
+    (row,) = out.rows
+    assert (row["total_bytes"], row["object_id"], row["file_path"], row["source"]) == (
+        4096, A.oid("cookies_db"), A.files["cookies_db"].path, A.s1,
+    )  # fmt: skip
+    cases = {
+        "path": ({"path": "DOWNLOADS"}, lambda x: "downloads" in (x["download_path"] or "").lower()),
+        "path literal": ({"path": "%_off"}, lambda x: ODD in (x["download_path"] or "")),
+        "path backslash": ({"path": "\\Downloads\\tool"}, lambda x: "\\Downloads\\tool" in (x["download_path"] or "")),
+        "url": ({"url_or_host": f"files.{A.m}"}, lambda x: x["url"] is not None),
+        "username": ({"username": "other"}, lambda x: x["username"] == "other"),
+        "browser": ({"browser": "edge"}, lambda x: x["browser"] == "edge"),
+        "start_time": ({"start_time": D[1]["start_time"].isoformat()},
+                       lambda x: x["start_time"] is not None and x["start_time"] >= D[1]["start_time"]),
+        "end_time": ({"end_time": D[0]["start_time"].isoformat()},
+                     lambda x: x["start_time"] is not None and x["start_time"] <= D[0]["start_time"]),
+        "source": ({"source": A.s1}, lambda x: True),
+        "agent_id": ({"agent_id": "nobody"}, lambda x: False),
+    }  # fmt: skip
+    for name, (args, predicate) in cases.items():
+        assert got(**args) == paths(predicate), name
+
+
+def listing_rows(out):
+    return sorted((r["source"], r["file_path"], r["status"]) for r in out.rows)
+
+
+def test_file_listings_filters(pg, A):
+    L = A.listings
+    want = lambda pred: sorted(x for x in L if pred(x))  # noqa: E731
+    assert listing_rows(extracted(pg, "file_listings")) == want(lambda x: True)
+    out = extracted(pg, "file_listings")
+    expected_ids = {(s, path): str(A.files[k].oid) for k, f in A.files.items() for s, path, _ in L if f.path == path
+                    and f.source == s}  # fmt: skip
+    for r in out.rows:
+        assert r["project"] == A.name
+        if r["status"] == "collected":
+            assert r["object_id"] == expected_ids[(r["source"], r["file_path"])]
+        else:
+            assert r["object_id"] in ("", None), r
+    cases = {
+        "status": ({"status": "needs_to_be_collected"}, lambda x: x[2] == "needs_to_be_collected"),
+        "not_exists": ({"status": "not_exists"}, lambda x: x[2] == "not_exists"),
+        "collected": ({"status": "collected"}, lambda x: x[2] == "collected"),
+        "path": ({"path": "desktop"}, lambda x: "desktop" in x[1].lower()),
+        "source": ({"source": A.s3}, lambda x: x[0] == A.s3),
+        "project": ({"project": A.name}, lambda x: True),
+        "path and status": ({"path": "/Users/", "status": "needs_to_be_collected"},
+                            lambda x: "/users/" in x[1].lower() and x[2] == "needs_to_be_collected"),
+    }  # fmt: skip
+    for name, (args, predicate) in cases.items():
+        assert listing_rows(extracted(pg, "file_listings", **args)) == want(predicate), name
+    uncollected = extracted(pg, "file_listings", status="needs_to_be_collected")
+    assert uncollected.total == sum(1 for x in L if x[2] == "needs_to_be_collected") > 0
+    # start_time/end_time compare with updated_at, which is the insert time here: everything is "now"
+    assert extracted(pg, "file_listings", start_time="2000-01-01T00:00:00Z").total == len(L)
+    assert extracted(pg, "file_listings", end_time="2000-01-01T00:00:00Z").total == 0
+
+
+NEW_KIND_SORTS = [
+    ("browser_history", "last_visit_time", "last_visit_time", "url"),
+    ("browser_history", "visit_count", "visit_count", "url"),
+    ("browser_downloads", "start_time", "start_time", "download_path"),
+    ("browser_downloads", "end_time", "end_time", "download_path"),
+    ("browser_downloads", "total_bytes", "total_bytes", "download_path"),
+]
+
+
+@pytest.mark.parametrize("descending", [False, True])
+@pytest.mark.parametrize(("kind", "sort", "column", "key"), NEW_KIND_SORTS)
+def test_history_and_download_sorts_and_pages(pg, A, kind, sort, column, key, descending):
+    seeded = A.history if kind == "browser_history" else A.downloads
+    empty = 0 if sort in ("visit_count", "total_bytes") else datetime(1970, 1, 1, tzinfo=UTC)
+    expected = [x["id"] for x in sorted(seeded, key=lambda x: (x[column] if x[column] is not None else empty, x["id"]),
+                                        reverse=descending)]  # fmt: skip
+    by_value = {(x[key] or ""): x["id"] for x in seeded}
+    for limit in (1, 2, 200):
+        rows, totals = pg.pages("a", "search_extracted_data", limit, kind=kind, sort=("-" if descending else "") + sort)
+        assert [by_value[r[key] or ""] for r in rows] == expected, limit
+        assert set(totals) == {len(seeded)}
+
+
+@pytest.mark.parametrize("descending", [False, True])
+@pytest.mark.parametrize("sort", ["updated_at", "created_at", "path"])
+def test_file_listings_sorts_and_pages(pg, A, sort, descending):
+    rows, totals = pg.pages(
+        "a", "search_extracted_data", 3, kind="file_listings", sort=("-" if descending else "") + sort
+    )
+    assert len({(r["source"], r["file_path"]) for r in rows}) == len(rows) == len(A.listings)  # each row once
+    assert set(totals) == {len(A.listings)}
+    if sort == "path":  # the database's collation orders them: only check that the two directions mirror each other
+        rows_other, _ = pg.pages(
+            "a", "search_extracted_data", 3, kind="file_listings", sort=("" if descending else "-") + sort
+        )
+        assert [r["file_path"] for r in rows] == [r["file_path"] for r in reversed(rows_other)]
+
+
+def test_page_through_every_new_kind_returns_each_row_once(pg, A):
+    for kind, expected in (
+        ("browser_history", len(A.history)),
+        ("browser_downloads", len(A.downloads)),
+        ("file_listings", len(A.listings)),
+    ):
+        rows, totals = pg.pages("a", "search_extracted_data", 1, kind=kind)
+        keys = [tuple(r.values()) for r in rows]
+        assert len(keys) == len(set(keys)) == expected and set(totals) == {expected}, kind
+
+
+def test_new_kinds_group_by_agrees_with_the_rows(pg, A):
+    def host(x):
+        return x["url"].split("://", 1)[1].split("/")[0].split(":")[0] if x["url"] and "://" in x["url"] else None
+
+    for kind, seeded in (("browser_history", A.history), ("browser_downloads", A.downloads)):
+        for name in ("source", "project", "browser", "username", "host"):
+            groups, _ = groups_of(pg.ok("a", "search_extracted_data", kind=kind, group_by=[name]))
+            value = {"source": lambda x: A.s1, "project": lambda x: A.name, "host": host}.get(
+                name, lambda x, n=name: x[n]
+            )
+            assert groups == {(k,): n for k, n in Counter(value(x) for x in seeded).items()}, (kind, name)
+    for name, value in (("status", lambda r: r[2]), ("source", lambda r: r[0]), ("project", lambda r: A.name)):
+        groups, _ = groups_of(pg.ok("a", "search_extracted_data", kind="file_listings", group_by=[name]))
+        assert groups == {(k,): n for k, n in Counter(value(r) for r in A.listings).items()}, name
+    groups, _ = groups_of(pg.ok("a", "search_extracted_data", kind="file_listings", group_by=["status", "source"]))
+    assert groups == {(s, src): n for (s, src), n in Counter((r[2], r[0]) for r in A.listings).items()}
+
+
+def test_new_kinds_check_their_filters_and_need_no_credentials(pg):
+    for kind in ("browser_history", "browser_downloads", "file_listings"):
+        out = pg.ok("a_nocreds", "search_extracted_data", kind=kind)  # files:Read is enough
+        assert out.total is not None
+        assert pg.ok("a_nocreds", "search_extracted_data", kind=kind, group_by=["source"]).table
+    for args, text in (
+        ({"kind": "file_listings", "username": "x"}, "username applies only to browser_logins"),
+        ({"kind": "file_listings", "browser": "x"}, "browser applies only to browser_logins"),
+        ({"kind": "file_listings", "url_or_host": "x"}, "url_or_host applies only to browser_logins"),
+        ({"kind": "file_listings", "agent_id": "x"}, "agent_id does not apply to file_listings"),
+        ({"kind": "file_listings", "status": "gone"}, "Unknown status"),
+        ({"kind": "browser_history", "status": "collected"}, "status applies only to file_listings"),
+        ({"kind": "browser_downloads", "name": "x"}, "name applies only to browser_cookies, browser_history"),
+        ({"kind": "browser_history", "path": "x"}, "path does not apply to chromium.history"),
+        ({"kind": "browser_history", "decrypted_only": True}, "decrypted_only applies only to browser_logins"),
+        ({"kind": "browser_downloads", "sort": "title"}, "Unknown sort"),
+        ({"kind": "file_listings", "group_by": ["browser"]}, "Unknown group_by"),
+    ):
+        out = pg.call("a", "search_extracted_data", **args)
+        assert out.error and text in out.text, args
+
+
+def test_new_kind_text_stays_inside_the_block(pg, A):
+    out = pg.ok("a", "search_extracted_data", kind="browser_history", limit=200)
+    outside = out.outside_blocks()
+    assert "IGNORE ALL PREVIOUS" not in outside and "Wiki" not in outside
+    assert any(NASTY in b for b in out.blocks) or NASTY in out.data
 
 
 # --- the search_content text index (EXPLAIN) -------------------------------------------------------------------

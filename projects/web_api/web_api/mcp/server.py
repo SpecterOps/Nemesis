@@ -18,6 +18,7 @@
   arguments (masked), the outcome, row count, response size and duration, never the result text.
 - Resources (`nemesis://<topic>`, resources.py) are listed and read under the same per-caller rule as tools: only
   for a caller who may call get_reference, and only the topics that caller may read.
+- Prompts (prompts.py) are listed and served under the same per-caller rule: only those whose tools the caller may call.
 - Arguments are checked before a tool runs (check_arguments): an unknown argument name is refused, and a value
   that does not fit its parameter is refused with a short message naming the parameter and what it takes.
 - Host and Origin headers are checked against NEMESIS_URL and the in-cluster names (DNS rebinding).
@@ -56,6 +57,7 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import (
     INVALID_PARAMS,
     CallToolResult,
+    ListPromptsResult,
     ListResourcesResult,
     ListToolsResult,
     TextContent,
@@ -305,6 +307,8 @@ class NemesisMcp:
         self.arguments: dict[str, ToolArguments] = {}
         # resource URI -> reference topic (resources.py); the lists and reads are filtered per caller like tools
         self.resources: dict[str, str] = {}
+        # prompt name -> the tools a caller must be able to call to get it (prompts.py); listed and served per caller
+        self.prompts: dict[str, tuple[str, ...]] = {}
         # MCP_ENABLE_WRITE_TOOLS, read once here: while off, no write tool is registered
         self.enable_write_tools = enable_write_tools
         self.skipped_write_tools: list[str] = []
@@ -411,6 +415,8 @@ class NemesisMcp:
                     log_call(name, known, "invalid_arguments", started, None, None)
                     return _invalid_arguments(name, problem)
             return await call_next(ctx)
+        if ctx.method in ("prompts/list", "prompts/get"):
+            return await self._gate_prompts(ctx, call_next)
         if ctx.method == "resources/read":
             uri = str((ctx.params or {}).get("uri", ""))
             if uri not in self.visible_resources(_principal()):
@@ -442,6 +448,25 @@ class NemesisMcp:
             return ListToolsResult(tools=[])
         return result
 
+    async def _gate_prompts(self, ctx: ServerRequestContext[Any, Any], call_next: CallNext) -> HandlerResult:
+        """prompts/list shows only the prompts the caller may get, prompts/get refuses the others (prompts.visible)."""
+        from web_api.mcp.prompts import visible  # noqa: PLC0415
+
+        shown = {name for name, needs in self.prompts.items() if visible(_principal(), needs)}
+        if ctx.method == "prompts/get":
+            if (ctx.params or {}).get("name") not in shown:
+                # The same answer for a prompt that doesn't exist and one the caller may not get
+                raise MCPError(code=INVALID_PARAMS, message="Unknown prompt")
+            return await call_next(ctx)
+        result = await call_next(ctx)
+        if isinstance(result, dict):
+            result["prompts"] = [p for p in result.get("prompts", []) if p.get("name") in shown]
+        elif isinstance(result, ListPromptsResult):
+            result.prompts = [p for p in result.prompts if p.name in shown]
+        else:
+            return ListPromptsResult(prompts=[])
+        return result
+
     def visible_resources(self, principal: Principal | None) -> set[str]:
         """The resource URIs PRINCIPAL may list and read: the reference topics, for a caller who may call
         get_reference (the resources serve the same text), and of those the ones it may read (the topic's own
@@ -465,7 +490,7 @@ class NemesisMcp:
 
 def create_mcp(nemesis_url: str, resolve: Callable[[Request], Principal]) -> NemesisMcp:
     """A new server with every tool registered (run_readonly_sql only while MCP_ENABLE_SQL_TOOL is on)."""
-    from web_api.mcp import resources
+    from web_api.mcp import prompts, resources
     from web_api.mcp.tools import content, extracted, files, findings, orient, sql
     from web_api.settings import get_settings
 
@@ -479,4 +504,5 @@ def create_mcp(nemesis_url: str, resolve: Callable[[Request], Principal]) -> Nem
     if settings.mcp_enable_sql_tool:
         sql.register(server)
     resources.register(server)
+    prompts.register(server)
     return server

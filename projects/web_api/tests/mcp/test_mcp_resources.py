@@ -39,6 +39,11 @@ def offline_sources(monkeypatch):
         return ["pe", "dpapi"]
 
     monkeypatch.setattr(reference, "_fetch_enrichment_modules", modules)
+
+    async def decompilers():
+        return [{"name": "ilspy", "display_name": "ILSpy", "formats": ["pe"], "available": True}]
+
+    monkeypatch.setattr(reference, "_fetch_decompilers", decompilers)
     monkeypatch.setattr(
         reference, "_fetch_schema_columns", lambda: [("public", "files", "object_id", "uuid", "the file")]
     )
@@ -81,7 +86,10 @@ def test_the_list_holds_the_topics_the_caller_may_read(client, tokens, principal
 def test_the_schema_topic_is_listed_only_for_callers_who_have_the_sql_tool(client, tokens):
     assert "nemesis://schema" not in listed(client, tokens, READER)
     assert "nemesis://schema" in listed(client, tokens, EVERYTHING)
-    assert {"nemesis://guide", "nemesis://enrichment_modules"} <= listed(client, tokens, READER)
+    assert {"nemesis://guide", "nemesis://enrichment_modules", "nemesis://decompilers"} <= listed(
+        client, tokens, READER
+    )
+    assert "nemesis://decompilers" not in listed(client, tokens, NOBODY)
 
 
 def test_the_list_stays_minimal(client, tokens):
@@ -119,8 +127,8 @@ def test_a_resource_the_caller_may_not_read_is_refused_like_an_unknown_one(clien
     ("principal", "shown"),
     [
         (NOBODY, set()),
-        (OPERATOR, {"guide", "enrichment_modules", "extracted_data_kinds"}),
-        (MANAGER, {"guide", "enrichment_modules", "extracted_data_kinds", "schema"}),
+        (OPERATOR, {"guide", "enrichment_modules", "decompilers", "extracted_data_kinds"}),
+        (MANAGER, {"guide", "enrichment_modules", "decompilers", "extracted_data_kinds", "schema"}),
     ],
     ids=["outsider", "operator", "manager"],
 )

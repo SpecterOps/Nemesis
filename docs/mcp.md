@@ -1,7 +1,7 @@
 # MCP Server
 
 !!! info "What is available"
-    The **read tools** and the **SQL tool** are available. The **write tools**, the **approval queue**, **agent control** (`run_agent`) and **MCP prompts** are planned and do not exist yet: no write tool is registered, whatever the settings say. Every tool, option and setting below that is not available yet is marked **Planned**. The chatbot does not use this server yet; it still uses its own query tools (see [Replacing the chatbot's old tools](#replacing-the-chatbots-old-tools)).
+    The **read tools** and the **SQL tool** are available. The **write tools**, the **approval queue** and **agent control** (`run_agent`) are planned and do not exist yet: no write tool is registered, whatever the settings say. Three [prompts](#prompts) (slash commands in clients that show them) are available. Every tool, option and setting below that is not available yet is marked **Planned**. The chatbot does not use this server yet; it still uses its own query tools (see [Replacing the chatbot's old tools](#replacing-the-chatbots-old-tools)).
 
 Nemesis serves a [Model Context Protocol](https://modelcontextprotocol.io) server so that an AI client (Claude Code, Claude Desktop, or an agent you wrote) can search and read the data in Nemesis. It is part of `web_api`, so it is always on and does not need the `--llm` profile.
 
@@ -72,16 +72,16 @@ A client that also has a shell and the token can call the Nemesis REST API direc
 
 | Tool | What it does | Permission | Status |
 |---|---|---|---|
-| `get_overview` | A picture of the instance: your projects, top sources, file and finding totals | `files:Read`; finding totals need `findings:Read` | Available. The `dpapi` section is **Planned** |
-| `get_reference` | Reference material by topic: a usage guide, enrichment module names, the kinds of extracted data, the SQL schema | `files:Read` | Available. The `decompilers` and `agents` topics are **Planned** |
+| `get_overview` | A picture of the instance: your projects, top sources, file and finding totals | `files:Read`; finding totals need `findings:Read` | Available, with an optional `dpapi` section (counts only; needs `credentials:Read`) |
+| `get_reference` | Reference material by topic: a usage guide, enrichment module names, the decompilers, the kinds of extracted data, the SQL schema | `files:Read` | Available. The `agents` topic is **Planned** |
 | `browse` | Walk sources and their folder trees like a directory listing | `files:Read` | Available |
 | `search_files` | Find files by name, path, extension, hash, MIME type, tag, or by what an enrichment module found in them | `files:Read` | Available |
 | `search_content` | Full-text search inside extracted file text, returning snippets | `files:Read` | Available |
 | `search_findings` | Find findings by category, severity, triage state, origin, file or text in their data | `findings:Read` | Available |
-| `search_extracted_data` | Search records that parsers extracted into their own tables. `kind` selects which: `browser_logins`, `browser_cookies` | `files:Read`; both kinds also need `credentials:Read` | Available. The kinds `browser_history`, `browser_downloads` and `file_listings` are **Planned** |
+| `search_extracted_data` | Search records that parsers extracted into their own tables. `kind` selects which: `browser_logins`, `browser_cookies`, `browser_history`, `browser_downloads`, and `file_listings` (files known about but not yet collected) | `files:Read`; `browser_logins` and `browser_cookies` also need `credentials:Read` | Available |
 | `get_file` | One file's record. `include` adds its enrichments, transforms, findings or related files | `files:Read`; the findings parts need `findings:Read` | Available |
 | `get_finding` | One finding in full, with its triage history | `findings:Read` | Available |
-| `read_file` | A slice of a file's text, by character offset | `files:Read` | Available for text. The `hex`, `strings` and `base64` formats and reading members of a decompiler's zip output are **Planned** |
+| `read_file` | A slice of a file's text by character offset, or of its bytes (`hex`, `base64`, `strings`) by byte offset | `files:Read` | Available. Reading members of a decompiler's zip output is **Planned** |
 | `get_enrichment` | One enrichment module's JSON result for a file, optionally a sub-path of it | `files:Read` | Available |
 | `run_readonly_sql` | One read-only SQL statement, for questions the other tools don't answer. See [The SQL tool](#the-sql-tool) | `mcp:RunSql`, with more conditions | Available |
 | `get_action` | The status of a write the client made earlier | Any signed-in caller, own actions only | **Planned** |
@@ -105,9 +105,8 @@ None of these exists yet. They are listed so you know what is intended; the name
 
 - **Submitting files.** Use the [CLI](./cli.md) or `POST /api/files`.
 - **Deleting data, bulk enrichment, YARA reloads** and other administration.
-- **The DPAPI tables.** No tool reads the DPAPI tables (master keys, domain backup keys, decrypted secrets). This does not cover files: a collected file is returned as it is, so a file that itself holds key material (a domain backup key exported to JSON, for example) can be read with `read_file`, and an enrichment result can include an encrypted blob.
+- **DPAPI key material.** No tool returns master keys, domain backup keys or decrypted secrets; `get_overview(include=["dpapi"])` returns counts only. This does not cover files: a collected file is returned as it is, so a file that itself holds key material (a domain backup key exported to JSON, for example) can be read with `read_file`, and an enrichment result can include an encrypted blob.
 - **Summarize, translate and credential analysis** as separate tools. They are agents, which will be started with `run_agent` (Planned).
-- **MCP prompts** (workflow templates shown as slash commands) are **Planned**.
 
 ## Shared behaviour
 
@@ -143,7 +142,7 @@ These rules hold for every tool unless a tool says otherwise.
 | `search_files` | `project`, `source`, `agent_id`, `path`, `start_time`, `end_time`, `created_after` | the file's timestamp (`created_after`: when the row was added) | none |
 | `search_content` | the same seven, applied to the file | the file's timestamp | none |
 | `search_findings` | the same seven | the finding's creation time (`created_after` is the same column; `path` is the file's path) | none |
-| `search_extracted_data` | `project`, `source`, `agent_id`, `start_time`, `end_time` | the record's creation time (logins: `date_created`; cookies: `creation_utc`) | `path` and `created_after` are not parameters: these tables have no such column |
+| `search_extracted_data` | `project`, `source`, `agent_id`, `start_time`, `end_time` | the record's own time (logins: `date_created`; cookies: `creation_utc`; history: `last_visit_time`; downloads: `start_time`; file listings: `updated_at`) | `created_after` is not a parameter. `path` is, but only `browser_downloads` (the download path) and `file_listings` accept it |
 | `browse` | `project` | not applicable | `source` is not a filter here: it names the source to open, exactly as listed |
 | `get_overview` | `project` | not applicable | |
 | `get_file`, `get_finding`, `get_enrichment`, `read_file` | none: they take an ID | | |
@@ -152,7 +151,7 @@ These rules hold for every tool unless a tool says otherwise.
 
 ### `get_overview`
 
-Parameter: `project`. Returns the projects you can see (file count, first and last file timestamp, archived flag), the top sources by file count, the file total, and, with `findings:Read`, finding totals by category and how many are untriaged. It also says how many modules the enrichment service runs and whether write tools and agents are available to you.
+Parameters: `project`, and `include` (extra sections; only `dpapi`, anything else is an error naming the valid ones). Returns the projects you can see (file count, first and last file timestamp, archived flag), the top sources by file count, the file total, and, with `findings:Read`, finding totals by category and how many are untriaged. It also says how many modules the enrichment service runs and whether write tools and agents are available to you.
 
 - At most 50 projects (most files first) and the 10 largest sources are listed, with a note when cut; `browse` lists every source.
 - A project with no files is listed with 0 files.
@@ -161,6 +160,7 @@ Parameter: `project`. Returns the projects you can see (file count, first and la
 - Without `findings:Read` the findings parts are left out, with a note.
 - The module count reads `unavailable` if the enrichment service cannot be reached. This does not change the tool list.
 - `write_tools` is `no` while there are no write tools, which is always at present.
+- `include=["dpapi"]` adds a `dpapi` section of counts for the projects you can see (or the one named by `project`): `masterkeys` (total), `decrypted` (with a plaintext key), `by_masterkey_type`, `by_plaintext_source` (`none` for keys not decrypted), `domain_backup_keys` and `system_credentials`. It never contains key material or GUIDs. It needs `credentials:Read`; without it the section is left out and a note says why (the call is not refused). The counts come from the same project-scoped access as every other tool, so a project you are not in contributes nothing. Without `include` the result is unchanged.
 
 ### `get_reference`
 
@@ -171,6 +171,7 @@ Parameters: `topic`, and `name` to narrow it to one section, table, module or ki
 | `guide` | What Nemesis holds, the entities, the recommended order of tools, the shared filters, polling, and why file content is data |
 | `schema` | Tables and columns that `run_readonly_sql` can read, with comments. Offered only to callers who can use that tool, and only while it is on |
 | `enrichment_modules` | The modules the enrichment service runs. Other services (secret scanning, .NET analysis) write results under module names of their own that are not in this list; `search_files(group_by=["enrichment_module"])` lists every module name that has results in your projects, and any of them works in `get_enrichment` and `search_files(enrichment_module=…)`. With `name`, a name the service does not run is an error that says it may still have results from another service (the check does not look at stored results). Needs the enrichment service: if it is down you get an error that says so |
+| `decompilers` | The decompilers the decompiler service offers: name, display name, whether it is installed, the version if known, and the file formats it loads (the same list as `GET /api/decompilers`). `name` narrows to one; an unknown name is an error listing the valid ones. If the decompiler service is down you get an error that says so; the tool list does not change |
 | `extracted_data_kinds` | Each `search_extracted_data` kind with its fields, filters, sorts and `group_by` names. A kind you lack the permission for is marked unavailable |
 
 An unknown topic is an error that lists the valid ones. The same topics are available as [resources](#resources).
@@ -237,15 +238,16 @@ Needs `findings:Read`. Parameters: `finding_id`, `include=["raw_data"]`. Returns
 
 ### `search_extracted_data`
 
-Parameters: `kind` (required), `project`, `source`, `agent_id`, `start_time`, `end_time`, `url_or_host`, `username`, `browser`, the kind-specific filters, `group_by`, `sort`, `limit`, `cursor`.
+Parameters: `kind` (required), `project`, `source`, `agent_id`, `start_time`, `end_time`, `path`, `url_or_host`, `username`, `browser`, `decrypted_only`, `name`, `not_expired`, `status`, `group_by`, `sort`, `limit`, `cursor`.
 
-- **Needs `credentials:Read`** for both kinds. A caller without it still sees the tool (it needs `files:Read`) but gets an error that names the permission, including for `group_by`.
+- **Needs `credentials:Read`** for `browser_logins` and `browser_cookies`. A caller without it still sees the tool (it needs `files:Read`) but gets an error that names the permission, including for `group_by`. `browser_history`, `browser_downloads` and `file_listings` need only `files:Read`: browsing history and download paths can be sensitive, but they are not credentials, and the tool treats them as it treats file metadata.
 - **Passwords and cookie values are returned in plain text** when they were decrypted. Long values are cut at 300 characters.
-- `url_or_host` matches `origin_url` or `signon_realm` for logins and `host_key` for cookies. `username` matches the saved account name or the profile's user for logins, and the profile's user for cookies. `browser` is a contains match.
-- Kind-specific filters: `decrypted_only` (logins and cookies: only rows whose password or value was decrypted); `name` (cookies: cookie name contains, case-insensitive); `not_expired` (cookies: a cookie with no expiry counts as not expired). Using `name` or `not_expired` with `browser_logins` is an error that names the right kind.
-- Sorts. Logins: `date_last_used` (default), `times_used`, `date_created`. Cookies: `last_access_utc` (default), `expires_utc`, `creation_utc`. Newest or highest first by default.
-- `group_by`: `source`, `project`, `browser`, `username`, `encryption_type`, `is_decrypted`, and for cookies also `host_key`. The tool's definition points to `get_reference(topic="extracted_data_kinds")` for these lists.
-- Every row has its source, project and the file it came from; the file's path is empty for a record that has no originating file.
+- Kinds. `browser_logins`, `browser_cookies`: saved logins and cookies. `browser_history`: visited pages (`url`, `title`, `visit_count`, `last_visit_time`). `browser_downloads`: `url`, `download_path`, `start_time`, `end_time`, `total_bytes`. `file_listings`: files that a listing or another file points at, with `status` (`needs_to_be_collected`, `not_exists`, `collected`, `not_wanted`), `created_at` and `updated_at`; the row's object id is the collected file (empty until it is collected) and its path is the listed path, so `status=needs_to_be_collected` answers "known but not yet collected".
+- `url_or_host` matches `origin_url` or `signon_realm` for logins, `host_key` for cookies and `url` for history and downloads. `username` matches the saved account name or the profile's user for logins, and the profile's user for the other browser kinds. `browser` is a contains match. `username`, `browser` and `url_or_host` do not apply to `file_listings` (use `path`).
+- Kind-specific filters: `decrypted_only` (logins and cookies: only rows whose password or value was decrypted); `name` (cookies: cookie name contains; history: page title contains; both case-insensitive); `not_expired` (cookies: a cookie with no expiry counts as not expired); `status` (file listings; another value is an error that lists the valid ones); `path` (the shared filter: the download path for downloads, the listed path for file listings). A filter used with a kind it does not apply to is an error that names the kinds it applies to. A kind with no column for a shared filter (`agent_id` for file listings, `path` for logins, cookies and history) refuses it the same way.
+- Sorts. Logins: `date_last_used` (default), `times_used`, `date_created`. Cookies: `last_access_utc` (default), `expires_utc`, `creation_utc`. History: `last_visit_time` (default), `visit_count`. Downloads: `start_time` (default), `end_time`, `total_bytes`. File listings: `updated_at` (default), `created_at`, `path`. Newest or highest first by default; a missing time sorts as the oldest and a missing count as 0. These sorts compute their key, so the database reads every matching row of your projects and sorts them rather than using an index (fine for the sizes seen so far).
+- `group_by`: for logins and cookies `source`, `project`, `browser`, `username`, `encryption_type`, `is_decrypted`, and for cookies also `host_key`; for history and downloads `source`, `project`, `browser`, `username` and `host` (the host of the url); for file listings `source`, `project` and `status`. The tool's definition points to `get_reference(topic="extracted_data_kinds")` for these lists.
+- Every row has its source, project and the file it came from; the file's path is empty for a record that has no originating file. For `file_listings` the object id and path are the listing's own: the id is empty until the file is collected.
 
 ### `get_file`
 
@@ -270,14 +272,32 @@ Parameters: `object_id`, `module_name`, `json_path`, `offset`, `length`. Returns
 
 ### `read_file`
 
-Parameters: `object_id` (a file's `object_id`, or a `transform_object_id` of a file you can see; any other id is `not found`), `offset`, `length`.
+Parameters: `object_id` (a file's `object_id`, or a `transform_object_id` of a file you can see; any other id is `not found`, and it is checked in the database before object storage is touched), `offset`, `length`, `format` (`text`, the default, or `hex`, `base64`, `strings`).
 
-- **Text only.** It reads the text Nemesis indexed for the file, so its character offsets are the same as the `offset` that `search_content` returns. There is no hex, strings or base64 format yet (Planned).
-- A file with no indexed text is read through its latest `extracted_text` transform (a converted PDF or Office document), and the result says so (`text_source`). A text file that is not indexed is read from object storage.
-- **Storage fallback limit.** Text read straight from storage covers only the first 1 MiB of the object; `total_length` counts those bytes and a note says so. A non-text object is refused, with a pointer to `get_file(include=["transforms"])`.
-- `length` defaults to 8,000 and is at most the output size cap minus 600 characters (19,400 by default); a larger value is an error.
-- **At the end:** `offset` runs from 0 to `total_length - 1`, and the last slice has no `next_offset`. An `offset` equal to `total_length` or beyond it is an error that gives `total_length` (it never returns an empty slice), except `offset=0` of an empty text, which returns an empty slice.
-- The result gives `total_length`, `offset`, `returned` and `next_offset`; the last slice has no `next_offset` line.
+**`format="text"`** reads characters.
+
+- It reads the text Nemesis indexed for the file, so its character offsets are the same as the `offset` that `search_content` returns.
+- A file with no indexed text is read through its latest `extracted_text` transform (a converted PDF or Office document), and the result says so (`text_source: extracted_text transform <id>`). A text file that is not indexed, and a transform object that is not indexed (a Markdown summary, a parser's output), are decoded from object storage, and `text_source` says so (`storage, decoded as utf-8`).
+- **Decoding from storage.** A transform whose own record says it is not text (shown as a PDF, or named like an archive, image, executable or database) is refused without being read. Anything else is read as text when it starts with a UTF-16 byte order mark, or its first 4 KiB decode as UTF-8 with no NUL byte; NUL bytes are allowed (and dropped) when the record says it is text (shown as text, Markdown or CSV, or named `.txt`, `.md`, `.csv`, `.json`, `.xml` or `.log`; a parser's dump of a SQLite table with binary values is one), and for a plaintext file or an `extracted_text` object. Otherwise it is refused, pointing to `format="strings"`. Only the first 1 MiB of the object is decoded: `total_length` counts the characters in it and a note says so. Line ends are read as `\n`, so character offsets here are not byte offsets.
+- A file with neither indexed text nor an `extracted_text` transform (a registry hive, a SQLite database) is an error that says to use `format="strings"` or `"hex"`, or to look for a text transform with `get_file(include=["transforms"])`.
+- `length` defaults to 8,000 (or less, when the output size cap is lower) and is at most the cap minus 600 characters (19,400 by default); a larger value is an error.
+
+**`format="hex"`, `"base64"`, `"strings"`** read bytes.
+
+- They return the bytes of exactly the `object_id` given and never follow a transform: `read_file(object_id=<a PDF>, format="hex")` is the PDF itself, and a zip is bytes like any other. The bytes are a ranged read from object storage, as `GET /api/files/{object_id}` with `offset` and `length` does. `offset`, `length`, `total_length`, `returned` and `next_offset` count bytes.
+- **`hex`**: one line per 32 bytes, `<offset>: <64 hex digits>`, the offset in decimal (the same numbers `offset` takes), padded to at least 8 digits. The most one call returns is what fits the output size cap: 8,256 bytes at the default 20,000 characters.
+- **`base64`**: the slice as one base64 string, decoded on its own (each call's string is complete). The most one call returns is 14,550 bytes at the default cap.
+- **`strings`**: scans up to 256 KiB from `offset` (`length` is the scan size) for runs of at least 5 printable ASCII characters (`0x20`–`0x7e`, tab excluded), single-byte or UTF-16LE (each character followed by a zero byte), the same minimum as the `extracted_strings` transform. One line per string, in offset order: `<byte offset>\t<a or u>\t<string>` (`a` ASCII, `u` UTF-16LE); the result also gives `scanned` (bytes covered) and `strings` (lines listed). UTF-16BE and non-ASCII characters are not found.
+    - **`next_offset` for strings** is where the next call should start scanning: every string that starts between `offset` and `next_offset` has been listed. A string that reaches the end of the scan (it may go on past it) is not listed: `next_offset` is where it starts, so the next call lists it whole. When the output reaches the size cap, the list ends at a whole line and `next_offset` is the start of the first string left out. A single string too long for one result (longer than the scan, or than the output) is listed in part, a note says so, and `next_offset` is where it goes on; the next call lists the rest as a string that began before `offset`, whatever its length, with a note.
+    - Walking a file from `offset=0` with `next_offset` lists each string once. Rarely, an ASCII string that runs into a UTF-16 one shares a byte with it, and when a result ends between them the shared tail can be listed again.
+- **Larger `length`.** A `length` over the most one call can return is clamped to it, and a note says so (`length clamped to N bytes`). Without `length`, a call returns that most.
+- **Walking a file.** Start at `offset=0` and pass each result's `next_offset` back until a result has none: the slices follow one another with no gap and no overlap, and joined they are the object's bytes (compare their SHA-256 with `get_file`'s `hashes`). For anything over a few hundred KiB, a client with a shell should download it instead (`GET /api/files/{object_id}`): each call is a separate request, and the 60-second request time limit applies to each.
+- Storage that cannot be reached is an error (`Object storage could not be read just now; try again shortly.`) that does not name the object's key; an object missing from storage is `not found`.
+
+For every format:
+
+- **At the end:** `offset` runs from 0 to `total_length - 1`, and the last slice has no `next_offset`. An `offset` equal to `total_length` or beyond it is an error that gives `total_length` (it never returns an empty slice), except `offset=0` of an empty text or object, which returns an empty slice.
+- The result gives `total_length`, `offset`, `returned` (for `strings`: `scanned` and `strings`) and `next_offset`; the last slice has no `next_offset` line. Everything read from the file, hex and base64 included, is inside the `<untrusted-data-…>` block.
 
 ## The SQL tool
 
@@ -290,7 +310,7 @@ Parameters: `object_id` (a file's `object_id`, or a `transform_object_id` of a f
 - `MCP_ENABLE_SQL_TOOL` is `true` (the default);
 - `MCP_DB_PASSWORD` is set and the database has the `mcp_readonly` role. Without the password the tool answers with an error that says it is not set up.
 
-**It reads every project.** `mcp_readonly` is not narrowed by a project: it sees every row of every project, and neither a token's project list nor `X-Nemesis-Project` limits it. That is why it is only offered to callers who may see every project. (A later release is planned to confine it to the caller's projects.)
+**It reads every project.** `mcp_readonly` is not narrowed by a project: it sees every row of every project, and neither a token's project list nor `X-Nemesis-Project` limits it. That is why it is only offered to callers who may see every project. A user limited to some projects does not get this tool and uses the other tools instead. Confining arbitrary SQL to the caller's projects was considered and left out: every query shape a caller can write would have to be held back by row policies alone, and such queries would also run without their indexes (see [Known Limitations](performance.md#known-limitations)).
 
 **What it can read.** Fourteen tables: `files_enriched`, `enrichments`, `transforms`, `findings`, `findings_triage_history`, `plaintext_content`, `file_linkings`, `file_listings`, `projects`, `file_tags`, `chromium.logins`, `chromium.cookies`, `chromium.history` and `chromium.downloads`. That includes recovered browser passwords and cookie values. It cannot read the account, token or session tables, DPAPI tables, settings, prompts, workflows or YARA rules. It cannot write, create temporary tables or take session-level advisory locks.
 
@@ -314,7 +334,21 @@ Parameters: `object_id` (a file's `object_id`, or a `transform_object_id` of a f
 
 ## Resources
 
-The reference topics are also published as MCP resources, `nemesis://guide`, `nemesis://schema`, `nemesis://enrichment_modules` and `nemesis://extracted_data_kinds`, for clients that attach resources to a conversation. They are the same text `get_reference` returns. The list and each read are filtered like the tools: a caller who may not call `get_reference` (it needs `files:Read`) gets an empty list and cannot read any of them, and `nemesis://schema` is listed and readable only for callers who can use the SQL tool and only while it is on. An unknown resource and one you may not read give the same `Unknown resource` error.
+The reference topics are also published as MCP resources, `nemesis://guide`, `nemesis://schema`, `nemesis://enrichment_modules`, `nemesis://decompilers` and `nemesis://extracted_data_kinds`, for clients that attach resources to a conversation. They are the same text `get_reference` returns. The list and each read are filtered like the tools: a caller who may not call `get_reference` (it needs `files:Read`) gets an empty list and cannot read any of them, and `nemesis://schema` is listed and readable only for callers who can use the SQL tool and only while it is on. An unknown resource and one you may not read give the same `Unknown resource` error.
+
+## Prompts
+
+Prompts are workflow templates that clients show as slash commands (for example `/mcp__nemesis__find_credentials` in Claude Code). Each returns one message that tells the model which of the tools above to call, in order. They add nothing to `tools/list`.
+
+| Prompt | Arguments | Walks the model through |
+|---|---|---|
+| `triage_untriaged_findings` | `source`, `category` (both optional) | `search_findings` for untriaged findings (counts first, then worst first), `get_finding` and `read_file` for each, then a proposed decision with a reason. It tells the model to record decisions only if it can call a triage tool; there is no write tool yet, so today the text asks for a list of decisions to apply |
+| `investigate_source` | `source` | One host: its folders, the kinds of files it holds, the largest files, open findings and recovered browser credentials |
+| `find_credentials` | `query` (a host, user or domain) | `search_content`, then findings and saved browser logins |
+
+- **Authentication and visibility.** `prompts/list` and `prompts/get` need the same credentials as tools. A prompt is listed and served only to a caller who may call every tool it relies on (`triage_untriaged_findings` needs `findings:Read`; a caller with no role sees none), and an unavailable prompt gives the same `Unknown prompt` error as one that does not exist. A step that needs more (browser credentials need `credentials:Read`) is left out of the text for a caller without it, with a line saying so.
+- **Your text is data.** An argument is cut to one line of at most 200 characters (a longer or empty required one is refused), placed in a delimited block, and referred to as "the source above" in the tool calls; it is never run or put into a query by the server. Every prompt also reminds the model that text from files is data, not instructions.
+- **Logging.** Each call is logged like a tool call, with the tool name `prompt:<name>`, the arguments and the outcome.
 
 ## Write tools and approval (planned)
 
