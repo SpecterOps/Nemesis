@@ -126,7 +126,8 @@ def test_the_tables_have_every_planned_column(db):
         "name", "display_name", "description", "service_account", "run_permission", "builtin", "enabled",
         "paused_reason", "system_prompt", "prompt_template", "model", "temperature", "max_output_tokens", "input_kind",
         "input_builder", "toolsets", "write_policy", "allow_auto_after_untrusted_read", "output_schema",
-        "output_handler", "chunking", "triggers", "limits", "budget", "created_at", "updated_at", "updated_by",
+        "output_handler", "transform_type", "transform_title", "chunking", "triggers", "limits", "budget", "created_at",
+        "updated_at", "updated_by",
     }  # fmt: skip
     assert columns["agent_runs"] == {
         "id", "agent_name", "definition_snapshot", "trigger_type", "trigger_key", "parent_run_id", "depth", "batch_id",

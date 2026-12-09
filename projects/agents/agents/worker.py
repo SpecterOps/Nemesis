@@ -403,7 +403,7 @@ class Worker:
             self.tasks.pop(run.id, None)
             self.held.discard(run.id)
             if not self._stopping:
-                self.wake()
+                wakeup.notify()  # the worker (a slot is free) and the dispatcher (it may queue the next run)
 
     async def settle(self, run: ClaimedRun, outcome: RunOutcome) -> bool:
         """Write OUTCOME for RUN: a transient failure with attempts left is queued again after the backoff; anything

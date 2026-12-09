@@ -69,6 +69,71 @@ the inference budget:
   may take it up. On stop, running runs get `AGENT_SHUTDOWN_GRACE_SECONDS` (8, within Docker Compose's 10 second stop
   timeout) to end; the rest are run again at the next start.
 
+### How a run is built
+
+A run acts as a principal: the person who started it, within the projects their API token allows and the project the
+run works in, or, for a triggered run, the agent's service account. Everything below happens in the agents service,
+for one attempt:
+
+1. **Access check.** The runtime reads files and findings with its own database login, which row-level security does
+   not filter, so before any input builder reads anything it checks that the run's principal can see what the run is
+   about: the account must exist and be enabled, the file or finding must exist, its project must be the run's
+   project, and the principal must reach that project (as a member or with `projects:AccessAll`, within the token's
+   project limit). A run that fails the check ends as `internal` with the reason, makes no model call and is not
+   retried; so does a run whose user was disabled or lost the project while it waited.
+2. **Input.** The definition's input builder (`file_text`: the file's text, read as the agents read it today;
+   `finding_summary`: the finding's name, category, severity, file path and match, read from Postgres; or `none`)
+   gives the values of the `prompt_template`'s `{placeholders}`. Values are put in literally and never formatted
+   again, so braces in a file stay as they are. A placeholder with no value ends the run as `internal` before the
+   model is called; a file with no text, or a finding with no match, ends the run as `skipped`, also with no call.
+3. **Untrusted content.** Text from files is data, not instructions. Every agent's system prompt starts with a fixed
+   notice saying so, and what a builder returns (file text, names, paths, a finding's match) is placed in a delimited
+   field, `<untrusted-data-<random id>> ... </untrusted-data-<random id>>`, the same one the
+   [MCP server](mcp.md) uses for file-derived text; the random id is new for every field, so file text cannot close
+   it.
+4. **Model call.** One request to LiteLLM (`LITELLM_API_URL`) with the agent's key. The output is the definition's
+   `output_schema` (checked against the schema; output that does not match is sent back to the model for a
+   correction, and a run that cannot produce valid output ends as `model`), or free text when there is none.
+5. **Large input** (`chunking`). With `map` the text is split at paragraph boundaries into pieces of `chunk_chars`
+   (a longer paragraph is cut), the model is called once per piece, and the outputs are joined in order (for a
+   structured output, text fields are joined, lists concatenated, anything else comes from the last piece). With
+   `map_reduce` a last call combines the per-piece results, which are themselves placed in untrusted-data fields.
+   If the pieces (plus the combining call) need more requests than the agent's `max_requests`, the run ends as
+   `limit` before any call. Usage is summed over every call.
+6. **Between steps** the runtime checks that the run was not cancelled and that its worker still holds it, and stops
+   if not; a step already under way finishes first and nothing is written.
+7. **After the model.** The output handler writes what the output means: `transform` attaches the output to the file
+   as a markdown tab (the definition's `transform_type` and `transform_title`, else its name and display name; a
+   `target_language` in the run's input is added to the title); `none` does nothing. A handler failure ends the run
+   as `tool` and is not retried, so the model calls are not paid for twice. (The `findings` handler is not
+   implemented yet.)
+8. **Tools.** A definition with MCP `toolsets` runs without them for now and says so in the run's usage notes;
+   connecting them comes with the next phase.
+
+A request LiteLLM refuses because a budget is spent is **never retried**, whatever its status (LiteLLM answers 429 or
+400): the run ends as `budget_exceeded` and the agent is paused. Ordinary rate limits and server errors are retried
+(honouring `Retry-After`), and a run whose model stays unavailable is queued again after a backoff, as above.
+
+### Triggers
+
+An enabled, unpaused agent with a `finding` trigger gets a run for each finding that matches the trigger's
+`categories`, `min_severity` and `untriaged_only` (never triaged), unless it has had a run for that finding before
+(whatever became of it: a failed run stays failed until a person re-runs it) or created the finding itself. Each run
+is queued at trigger priority, acts as the definition's service account, and works in the finding's project. Only
+findings in projects the service account can access start runs: its memberships, or every project when its role has
+`projects:AccessAll`. An administrator keeps a project's findings away from the model by taking the project away from
+that account on the users page.
+
+A pass creates at most as many runs as the agent has free slots under its `max_concurrent_runs` (queued and running
+runs count) and its `max_runs_per_hour` allowance, oldest findings first; the next ones follow as runs end. An agent
+whose service account does not exist, is disabled, is not a service account, or has no role starts nothing, and the
+agents page says why (as it does for a disabled or paused agent and the global pause).
+
+Postgres is the source of truth: new findings, runs that ended, and Dapr events (`finding_alert`,
+`workflow_completed`, `mcp_action_decided`) only make the dispatcher look sooner, and it looks at least every 30
+seconds regardless, so a lost event delays a run and never loses it, and findings that arrived while the agents service
+was down are picked up when it returns.
+
 ### LiteLLM keys
 
 `AGENT_LITELLM_KEY_MODE` chooses how the agents authenticate to LiteLLM:

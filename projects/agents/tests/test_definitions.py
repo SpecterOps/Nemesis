@@ -79,6 +79,39 @@ def test_a_full_definition_round_trips_through_json():
     assert AgentDefinition.model_validate(defn.model_dump(mode="json")) == defn
 
 
+def test_the_transform_handler_takes_an_optional_type_and_title():
+    defn = parse_definition(
+        base(
+            input_kind="object_id",
+            output_handler="transform",
+            transform_type="text_summary",
+            transform_title="Text Summary",
+        )
+    )
+    assert (defn.transform_type, defn.transform_title) == ("text_summary", "Text Summary")
+    plain = parse_definition(base(input_kind="object_id", output_handler="transform"))
+    assert (plain.transform_type, plain.transform_title) == (None, None)  # the runner derives them from the name
+
+
+@pytest.mark.parametrize("bad", ["Text Summary", "text-summary", "", "_x", "x" * 256])
+def test_refuses_a_transform_type_that_is_not_a_slug(bad):
+    assert refused(base(input_kind="object_id", output_handler="transform", transform_type=bad))
+
+
+def test_refuses_a_blank_transform_title():
+    assert refused(base(input_kind="object_id", output_handler="transform", transform_title="  "))
+
+
+def test_refuses_the_transform_handler_on_an_input_that_is_not_a_file():
+    problems = refused(base(input_kind="text", output_handler="transform"))
+    assert any("input_kind must be 'object_id'" in p for p in problems)
+
+
+def test_refuses_transform_settings_without_the_transform_handler():
+    problems = refused(base(input_kind="object_id", transform_type="text_summary"))
+    assert any("for the transform output_handler" in p for p in problems)
+
+
 # --- refusals (§14 Testing, "Definition validation") ---
 
 

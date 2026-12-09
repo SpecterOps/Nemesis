@@ -401,6 +401,10 @@ CREATE TABLE IF NOT EXISTS agent_definitions (
     allow_auto_after_untrusted_read BOOLEAN NOT NULL DEFAULT FALSE,
     output_schema JSONB,  -- a JSON Schema; NULL for free text
     output_handler VARCHAR(64) NOT NULL DEFAULT 'none',  -- a hook name
+    -- What the `transform` handler records the output as: the transform's type and its tab's title in the file viewer.
+    -- NULL: the agent's name (hyphens as underscores) and its display name
+    transform_type VARCHAR(255) CHECK (transform_type ~ '^[a-z0-9][a-z0-9_]*$'),
+    transform_title VARCHAR(255) CHECK (btrim(transform_title) <> ''),
     chunking JSONB NOT NULL DEFAULT '{"mode": "none"}' CHECK (jsonb_typeof(chunking) = 'object'),
     triggers JSONB NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(triggers) = 'array'),
     limits JSONB NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(limits) = 'object'),

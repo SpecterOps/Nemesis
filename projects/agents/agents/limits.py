@@ -96,6 +96,11 @@ def _response_text(response: httpx.Response) -> str:
         return ""
 
 
+def is_budget_text(text: str) -> bool:
+    """Whether TEXT (an error response's body or message) is LiteLLM refusing a spent budget."""
+    return bool(_BUDGET_TEXT.search(text))
+
+
 def _is_budget_refusal(error: BaseException) -> bool:
     if isinstance(error, ModelHTTPError):
         return bool(_BUDGET_TEXT.search(_body_text(error.body)) or _BUDGET_TEXT.search(error.message))

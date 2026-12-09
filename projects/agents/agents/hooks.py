@@ -1,22 +1,82 @@
-"""The hooks an agent definition names: input builders (run input -> prompt values) and output handlers (run output
--> writes), registered by name. Definitions carry only the name, never code (plan §4.1).
+"""The hooks an agent definition names: input builders (run -> prompt values) and output handlers (run output ->
+writes), registered by name. Definitions carry only the name, never code (plan §4.1).
 
 The generic hooks are the ones a UI-defined agent may pick. Built-in agents may register their own (step 4,
-`builtin/hooks.py`), which only built-in definitions may name. The generic ones are placeholders until the runner
-(step 3b) fills them in; `none` already does nothing.
+`builtin/hooks.py`), which only built-in definitions may name.
+
+**An input builder** is `async (run, ctx) -> dict[str, str]`: the placeholder values of the run's `prompt_template`.
+It reads the run's own `object_id` or `finding_id` (never an id from the run's input) and runs only after the
+runner's access check (run_access.py). The runner puts what it returns in a delimited untrusted-data field (D12),
+except the values in TRUSTED_VALUES. It raises NothingToDo when there is nothing to send a model (the run ends
+`skipped`, with no model call) and InputError when the run can't be built (`internal`).
+
+**An output handler** is `async (run, output, ctx) -> dict | None`: it writes what the run's output means, as today
+(Phase 1: a direct write; Phase 3 moves it to MCP tools, D11). What it returns is recorded on the run as one entry of
+`tool_calls`. It runs inside the runner after the model calls, so a failure ends the run as `tool` without a retry,
+and the model calls are not made again.
+
+`none` does nothing; `file_text`, `finding_summary` and `transform` are here; the `findings` handler is a placeholder
+until step 4 or Phase 3 (a definition naming it fails before any model call).
 """
 
+import json
+import re
 from collections.abc import Awaitable, Callable
-from typing import Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
-# What a hook is given and returns is the runner's contract (step 3b); here only the names matter
+import structlog
+from agents import task_io
+from agents.settings import RuntimeSettings
+from psycopg.rows import dict_row
+
+if TYPE_CHECKING:
+    from contextlib import AbstractAsyncContextManager
+
+    from agents.worker import ClaimedRun
+    from psycopg import AsyncConnection
+
+logger = structlog.get_logger(module=__name__)
+
 Hook = Callable[..., Awaitable[Any]]
+InputBuilder = Callable[["ClaimedRun", "HookContext"], Awaitable[dict[str, str] | None]]
+OutputHandler = Callable[["ClaimedRun", Any, "HookContext"], Awaitable[dict[str, Any] | None]]
 
 GENERIC_INPUT_BUILDERS: frozenset[str] = frozenset({"none", "file_text", "finding_summary"})
 GENERIC_OUTPUT_HANDLERS: frozenset[str] = frozenset({"none", "transform", "findings"})
 
+# Builder values that are not text from files (a count, a number, a database enumeration): the runner doesn't wrap them
+TRUSTED_VALUES: frozenset[str] = frozenset({"object_id", "finding_id", "severity", "category", "project"})
+
+# A finding's match when it has no summary: at most this much of its raw data
+RAW_DATA_CHARS = 20_000
+
 INPUT_BUILDERS: dict[str, Hook] = {}
 OUTPUT_HANDLERS: dict[str, Hook] = {}
+# A built-in agent may name a Pydantic class instead of a JSON Schema for its output: the schema's
+# `x-nemesis-output-type` key holds the name registered here
+OUTPUT_TYPES: dict[str, type] = {}
+OUTPUT_TYPE_KEY = "x-nemesis-output-type"
+
+
+class NothingToDo(Exception):  # noqa: N818  (not an error: the run ends `skipped`)
+    """The run has nothing to send a model (no text in the file, no summary in the finding)."""
+
+
+class InputError(Exception):
+    """The run can't be built (an id it needs is missing, or the object is gone): `internal`."""
+
+
+@dataclass
+class HookContext:
+    """What hooks reach: the database (the owner's connections, which row-level security doesn't filter, so the runner
+    has already checked the run's principal may see what the run is about), the storage client and the settings."""
+
+    connect: Callable[[], "AbstractAsyncContextManager[AsyncConnection]"]
+    conninfo: str
+    storage: Any  # common.storage.StorageS3
+    settings: RuntimeSettings
 
 
 async def _nothing(*_args: Any, **_kwargs: Any) -> None:
@@ -28,7 +88,12 @@ def _placeholder(kind: str, name: str) -> Hook:
         raise NotImplementedError(f"The {kind} {name!r} is not implemented yet")
 
     hook.__name__ = f"{kind}_{name}"
+    hook.placeholder = True  # ty: ignore[missing-attribute]  (the runner refuses it before any model call)
     return hook
+
+
+def is_placeholder(hook: Hook) -> bool:
+    return bool(getattr(hook, "placeholder", False))
 
 
 def register_input_builder(name: str, hook: Hook) -> None:
@@ -39,9 +104,134 @@ def register_output_handler(name: str, hook: Hook) -> None:
     OUTPUT_HANDLERS[name] = hook
 
 
+def register_output_type(name: str, cls: type) -> None:
+    OUTPUT_TYPES[name] = cls
+
+
+# --- input builders ---
+
+
+async def file_text(run: "ClaimedRun", ctx: HookContext) -> dict[str, str]:
+    """The run's file: its text (task_io.read_text_content, at most AGENT_MAX_TEXT_BYTES) and its name, path and type.
+    NothingToDo when the file has no text."""
+    if run.object_id is None:
+        raise InputError("The run has no file (object_id)")
+    async with ctx.connect() as conn, conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT file_name, path, mime_type, project FROM files_enriched WHERE object_id = %s", (run.object_id,)
+        )
+        row = await cur.fetchone()
+    if row is None:
+        raise InputError("The file no longer exists")
+    content = await task_io.read_text_content(ctx.storage, ctx.conninfo, run.object_id)
+    if not content:
+        raise NothingToDo("No text content found in the file")
+    return {
+        "object_id": str(run.object_id),
+        "file_name": row["file_name"],
+        "file_path": row["path"],
+        "mime_type": row["mime_type"],
+        "project": row["project"],
+        "content": content,
+    }
+
+
+def _finding_summary_text(data: Any, raw_data: Any) -> str | None:
+    """The match a finding reports: findings.data's first object's metadata.summary (what triage sends today), else
+    its raw data, cut."""
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        metadata = data[0].get("metadata")
+        summary = metadata.get("summary") if isinstance(metadata, dict) else None
+        if isinstance(summary, str) and summary.strip():
+            return summary
+    if raw_data:
+        return json.dumps(raw_data, default=str)[:RAW_DATA_CHARS]
+    return None
+
+
+async def finding_summary(run: "ClaimedRun", ctx: HookContext) -> dict[str, str]:
+    """The run's finding, read from Postgres: its name, category, severity, its file's path and its match.
+    NothingToDo when it has no match."""
+    if run.finding_id is None:
+        raise InputError("The run has no finding (finding_id)")
+    async with ctx.connect() as conn, conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            """
+            SELECT f.finding_name, f.category, f.severity, f.object_id, f.raw_data, f.data, e.path, e.project
+            FROM findings f JOIN files_enriched e ON e.object_id = f.object_id
+            WHERE f.finding_id = %s
+            """,
+            (run.finding_id,),
+        )
+        row = await cur.fetchone()
+    if row is None:
+        raise InputError("The finding no longer exists")
+    summary = _finding_summary_text(row["data"], row["raw_data"])
+    if summary is None:
+        raise NothingToDo("No summary available")
+    return {
+        "finding_id": str(run.finding_id),
+        "finding_name": row["finding_name"],
+        "category": row["category"],
+        "severity": str(row["severity"]),
+        "object_id": str(row["object_id"]),
+        "file_path": row["path"],
+        "project": row["project"],
+        "summary": summary,
+    }
+
+
+# --- output handlers ---
+
+
+def output_text(output: Any) -> str:
+    """OUTPUT as the text a transform shows: free text as it is; a structured output with one text field, that field;
+    anything else as indented JSON."""
+    if isinstance(output, str):
+        return output
+    if isinstance(output, dict):
+        texts = [v for v in output.values() if isinstance(v, str)]
+        if len(output) == 1 and len(texts) == 1:
+            return texts[0]
+    return json.dumps(output, indent=2, default=str)
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_") or "x"
+
+
+async def transform(run: "ClaimedRun", output: Any, ctx: HookContext) -> dict[str, Any]:
+    """Attach OUTPUT to the run's file as a markdown transform, as the agents do today
+    (task_io.store_markdown_transform): the definition's `transform_type` (default: its name with underscores) and
+    `transform_title` (default: its display name); when the run's input has a `target_language` it is the variant, in
+    the title and the file name."""
+    if run.object_id is None:
+        raise InputError("The transform handler needs the run's file (object_id)")
+    defn = run.definition
+    transform_type = defn.transform_type or defn.name.replace("-", "_")
+    title = defn.transform_title or defn.display_name
+    variant = run.input.get("target_language")
+    variant = variant if isinstance(variant, str) and variant.strip() else None
+    metadata = {
+        "file_name": f"{transform_type}_{_slug(variant)}.md" if variant else f"{transform_type}.md",
+        "display_type_in_dashboard": "markdown",
+        "display_title": f"{title} ({variant})" if variant else title,
+        "default_display": True,
+    }
+    transform_id = await task_io.store_markdown_transform(
+        ctx.storage, ctx.conninfo, run.object_id, transform_type, output_text(output), metadata
+    )
+    return {
+        "handler": "transform",
+        "transform_type": transform_type,
+        "transform_id": str(transform_id) if isinstance(transform_id, UUID) else transform_id,
+        "object_id": str(run.object_id),
+    }
+
+
 register_input_builder("none", _nothing)
+register_input_builder("file_text", file_text)
+register_input_builder("finding_summary", finding_summary)
 register_output_handler("none", _nothing)
-for _name in GENERIC_INPUT_BUILDERS - {"none"}:
-    register_input_builder(_name, _placeholder("input_builder", _name))
-for _name in GENERIC_OUTPUT_HANDLERS - {"none"}:
-    register_output_handler(_name, _placeholder("output_handler", _name))
+register_output_handler("transform", transform)
+register_output_handler("findings", _placeholder("output_handler", "findings"))

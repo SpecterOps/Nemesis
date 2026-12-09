@@ -1,0 +1,330 @@
+"""The runner against a real Postgres with two projects (pg_support.py says how to run them): the builder access check
+(security: every refusal makes no model call and reads nothing), the input builders, the output handler, and the
+handlers. (The worker running runs through the runner is in test_runner_worker_postgres.py.)"""
+
+import re
+from uuid import UUID, uuid4
+
+import pytest
+from agents import hooks, limits, runs, task_io
+from agents.hooks import HookContext
+from agents.run_access import RunRefused, check_run_access, project_limit
+from agents.runner import Runner
+from pg_support import (
+    DSN,
+    PROJECT_A,
+    PROJECT_B,
+    add_account,
+    add_finding,
+    connect,
+    definition,
+    needs_postgres,
+    settings,
+)
+from runner_support import FakeKeys, Model, claimed
+
+pytestmark = [needs_postgres, pytest.mark.asyncio]
+
+FILE_AGENT = {
+    "input_kind": "object_id",
+    "input_builder": "file_text",
+    "prompt_template": "File {file_path} ({mime_type}) of {project}:\n{content}",
+}
+FINDING_AGENT = {
+    "input_kind": "finding_id",
+    "input_builder": "finding_summary",
+    "prompt_template": "{finding_name} [{category}/{severity}] in {file_path}\n{summary}",
+}
+
+
+@pytest.fixture(autouse=True)
+def leased(monkeypatch):
+    """These runs were not claimed by a worker: they are always still the worker's (the worker tests, in
+    test_runner_worker_postgres.py, use the real lease)."""
+
+    async def mine(_conn, _run_id, _worker_id):
+        return True
+
+    monkeypatch.setattr(runs, "still_mine", mine)
+
+
+def runner_for(model: Model, **cfg) -> Runner:
+    cfg_settings = settings(**cfg)
+    ctx = HookContext(connect=connect, conninfo=DSN or "", storage=object(), settings=cfg_settings)
+    return Runner(connect, cfg_settings, FakeKeys(), ctx, model_factory=model.factory)
+
+
+def file_run(user: UUID, **fields):
+    defn = definition("summ", **FILE_AGENT)
+    return claimed(defn, principal_user_id=user, **fields)
+
+
+def finding_run(user: UUID, **fields):
+    defn = definition("triage", **FINDING_AGENT)
+    return claimed(defn, principal_user_id=user, **fields)
+
+
+# --- the access check, row by row ---
+
+
+async def refused(world, reads, run, message):
+    before = list(reads)
+    model = Model()
+    outcome = await runner_for(model).execute(run)
+    assert (outcome.status, outcome.error_kind) == (runs.FAILED, limits.INTERNAL)
+    assert message in outcome.error
+    assert model.calls == 0  # no model call
+    assert reads == before  # and nothing was read
+    assert outcome.usage["requests"] == 0
+
+
+async def allowed(world, reads, run):
+    model = Model(lambda n, info: "fine")
+    outcome = await runner_for(model).execute(run)
+    assert (outcome.status, outcome.output, model.calls) == (runs.SUCCEEDED, "fine", 1), outcome.error
+    return model
+
+
+async def test_the_principals_own_project_is_allowed(world, reads):
+    model = await allowed(world, reads, file_run(world.alice, project=PROJECT_A, object_id=world.file_a))
+    assert reads == [world.file_a]
+    prompt = model.prompts()[0]
+    assert re.search(r"File <untrusted-data-\w+>\n/a/secret.txt\n</untrusted-data-\w+> \(", prompt)  # the path, wrapped
+    assert f") of {PROJECT_A}:\n" in prompt  # the project is not
+
+
+async def test_another_project_is_refused(world, reads):
+    run = file_run(world.alice, project=PROJECT_B, object_id=world.file_b)  # alice is not a member of B
+    await refused(world, reads, run, "cannot see its file")
+
+
+async def test_a_token_limited_to_projects_is_refused_outside_its_limit(world, reads):
+    run = file_run(world.bob, project=PROJECT_B, object_id=world.file_b, token_projects=(PROJECT_A,))
+    await refused(world, reads, run, "cannot see its file")  # bob may see B; his token may not
+    # inside the limit he is fine, and without a limit he reaches B
+    await allowed(
+        world, reads, file_run(world.bob, project=PROJECT_A, object_id=world.file_a, token_projects=(PROJECT_A,))
+    )
+    await allowed(world, reads, file_run(world.bob, project=PROJECT_B, object_id=world.file_b))
+
+
+async def test_a_run_whose_project_differs_from_the_objects_is_refused(world, reads):
+    run = file_run(world.bob, project=PROJECT_A, object_id=world.file_b)  # bob may see both, the run says A
+    await refused(world, reads, run, "project is not the project of its file")
+
+
+async def test_a_disabled_user_is_refused(world, reads):
+    run = file_run(world.dave, project=PROJECT_A, object_id=world.file_a)  # a member of A, but disabled
+    await refused(world, reads, run, "is disabled")
+
+
+async def test_a_principal_that_no_longer_resolves_is_refused(world, reads):
+    run = file_run(uuid4(), project=PROJECT_A, object_id=world.file_a)
+    await refused(world, reads, run, "no longer exists")
+
+
+async def test_an_object_that_does_not_exist_is_refused(world, reads):
+    run = file_run(world.alice, project=PROJECT_A, object_id=uuid4())
+    await refused(world, reads, run, "file does not exist")
+
+
+async def test_a_user_with_every_project_is_allowed_in_each_and_a_token_limit_still_narrows(world, reads):
+    await allowed(world, reads, file_run(world.carol, project=PROJECT_B, object_id=world.file_b))
+    run = file_run(world.carol, project=PROJECT_B, object_id=world.file_b, token_projects=(PROJECT_A,))
+    await refused(world, reads, run, "cannot see its file")
+
+
+async def test_a_service_account_reaches_only_the_projects_it_was_given(world, reads):
+    triage = await add_account(world.conn, "triage", projects=(PROJECT_A,))
+    await allowed(world, reads, file_run(triage, project=PROJECT_A, object_id=world.file_a))
+    run = file_run(triage, project=PROJECT_B, object_id=world.file_b)
+    await refused(world, reads, run, "cannot see its file")
+
+
+async def test_a_service_account_without_a_role_reaches_nothing(world, reads):
+    nobody = await add_account(world.conn, "norole", role=False)
+    await refused(world, reads, file_run(nobody, project=PROJECT_A, object_id=world.file_a), "cannot see its file")
+
+
+async def test_a_finding_in_the_principals_project_is_allowed(world, reads):
+    run = finding_run(world.alice, project=PROJECT_A, finding_id=world.finding_a)
+    model = await allowed(world, reads, run)
+    prompt = model.prompts()[0]
+    assert "[credential/7]" in prompt  # the category and severity are not wrapped
+    assert re.search(r"<untrusted-data-\w+>\npassword=hunter2\n</untrusted-data-\w+>", prompt)
+    assert re.search(r"<untrusted-data-\w+>\n/a/secret.txt\n</untrusted-data-\w+>", prompt)
+
+
+async def test_a_finding_in_another_project_is_refused(world, reads):
+    run = finding_run(world.alice, project=PROJECT_B, finding_id=world.finding_b)
+    await refused(world, reads, run, "cannot see its finding")
+
+
+async def test_a_finding_whose_project_differs_from_the_runs_is_refused(world, reads):
+    run = finding_run(world.bob, project=PROJECT_A, finding_id=world.finding_b)
+    await refused(world, reads, run, "project is not the project of its finding")
+
+
+async def test_a_finding_that_does_not_exist_is_refused(world, reads):
+    await refused(
+        world, reads, finding_run(world.alice, project=PROJECT_A, finding_id=987654321), "finding does not exist"
+    )
+
+
+async def test_a_finding_and_a_file_that_do_not_belong_together_are_refused(world, reads):
+    run = finding_run(world.bob, project=PROJECT_A, finding_id=world.finding_a, object_id=world.file_b)
+    await refused(world, reads, run, "not the file of its finding")
+
+
+async def test_a_run_about_a_file_needs_a_project(world, reads):
+    await refused(world, reads, file_run(world.carol, project=None, object_id=world.file_a), "needs a project")
+
+
+async def test_a_source_run_needs_a_project_the_principal_reaches(world, reads):
+    defn = definition("srcs", input_kind="source", prompt_template="{source}")
+
+    def source_run(user, project):
+        return claimed(defn, principal_user_id=user, project=project, input={"source": "s"})
+
+    await refused(world, reads, source_run(world.alice, None), "needs a project")
+    await refused(world, reads, source_run(world.alice, PROJECT_B), "cannot reach the run's project")
+    model = Model()
+    outcome = await runner_for(model).execute(source_run(world.alice, PROJECT_A))
+    assert (outcome.status, model.calls) == (runs.SUCCEEDED, 1)
+
+
+async def test_a_run_with_no_object_needs_only_a_usable_principal(world, reads):
+    defn = definition("plain", prompt_template="{text}")
+    run = claimed(defn, principal_user_id=world.alice, input={"text": "x"})
+    assert (await runner_for(Model()).execute(run)).status == runs.SUCCEEDED
+    gone = claimed(defn, principal_user_id=world.dave, input={"text": "x"})
+    await refused(world, reads, gone, "is disabled")
+
+
+async def test_a_user_who_loses_a_project_is_refused_at_the_next_attempt(world, reads):
+    run = file_run(world.alice, project=PROJECT_A, object_id=world.file_a)
+    await allowed(world, reads, run)
+    await world.conn.execute("DELETE FROM auth.project_members WHERE user_id = %s", (world.alice,))
+    await refused(world, reads, run, "cannot see its file")
+
+
+def test_the_project_limit_is_the_tokens_narrowed_to_the_runs_project():
+    assert project_limit(None, None) is None
+    assert project_limit(None, "a") == ("a",)
+    assert project_limit(("a", "b"), "a") == ("a",)
+    assert project_limit(("a",), "b") == ()
+    assert project_limit(("a", "b"), None) == ("a", "b")
+
+
+async def test_check_run_access_raises_run_refused(world):
+    async with connect() as conn:
+        with pytest.raises(RunRefused):
+            await check_run_access(conn, file_run(world.alice, project=PROJECT_B, object_id=world.file_b))
+        await check_run_access(conn, file_run(world.alice, project=PROJECT_A, object_id=world.file_a))
+
+
+# --- the input builders ---
+
+
+async def test_file_text_without_text_skips_the_run_without_a_call(world, monkeypatch):
+    async def empty(*_args):
+        return ""
+
+    monkeypatch.setattr(task_io, "read_text_content", empty)
+    model = Model()
+    outcome = await runner_for(model).execute(file_run(world.alice, project=PROJECT_A, object_id=world.file_a))
+    assert (outcome.status, outcome.error, model.calls) == (runs.SKIPPED, "No text content found in the file", 0)
+
+
+async def test_finding_summary_falls_back_to_raw_data_and_skips_a_finding_with_neither(world, reads):
+    plain = await add_finding(world.conn, world.file_a, summary=None)
+    await world.conn.execute("UPDATE findings SET raw_data = '{}' WHERE finding_id = %s", (plain,))
+    outcome = await runner_for(Model()).execute(finding_run(world.alice, project=PROJECT_A, finding_id=plain))
+    assert (outcome.status, outcome.error) == (runs.SKIPPED, "No summary available")  # raw_data is {}: nothing
+    await world.conn.execute('UPDATE findings SET raw_data = \'{"match": "AKIA123"}\' WHERE finding_id = %s', (plain,))
+    model = Model()
+    outcome = await runner_for(model).execute(finding_run(world.alice, project=PROJECT_A, finding_id=plain))
+    assert outcome.status == runs.SUCCEEDED and "AKIA123" in model.prompts()[0]
+
+
+async def test_a_builder_reads_the_runs_ids_and_not_the_ones_in_its_input(world, reads):
+    run = file_run(world.alice, project=PROJECT_A, object_id=world.file_a, input={"object_id": str(world.file_b)})
+    await allowed(world, reads, run)
+    assert reads == [world.file_a]
+
+
+async def test_file_text_is_wrapped_as_untrusted_data(world, reads):
+    run = file_run(world.alice, project=PROJECT_A, object_id=world.file_a)
+    model = await allowed(world, reads, run)
+    assert re.search(r"<untrusted-data-\w+>\nthe file text\n</untrusted-data-\w+>", model.prompts()[0])
+
+
+# --- the generic handlers ---
+
+
+async def test_the_transform_handler_stores_the_output_as_a_markdown_transform(world, reads, stored):
+    defn = definition(
+        "text-summarizer",
+        output_handler="transform",
+        transform_type="text_summary",
+        transform_title="Text Summary",
+        **FILE_AGENT,
+    )
+    outcome = await runner_for(Model(lambda n, info: "# Summary")).execute(
+        claimed(defn, principal_user_id=world.alice, project=PROJECT_A, object_id=world.file_a)
+    )
+    assert outcome.status == runs.SUCCEEDED
+    assert stored == [
+        (
+            world.file_a,
+            "text_summary",
+            "# Summary",
+            {
+                "file_name": "text_summary.md",
+                "display_type_in_dashboard": "markdown",
+                "display_title": "Text Summary",
+                "default_display": True,
+            },
+        )
+    ]
+    assert outcome.tool_calls == [
+        {
+            "handler": "transform",
+            "transform_type": "text_summary",
+            "transform_id": str(UUID(int=7)),
+            "object_id": str(world.file_a),
+        }
+    ]
+
+
+async def test_the_transform_handler_defaults_and_uses_the_target_language_as_the_variant(world, reads, stored):
+    defn = definition("translator", output_handler="transform", **FILE_AGENT)
+    schema = {"type": "object", "properties": {"translated_text": {"type": "string"}}, "required": ["translated_text"]}
+    defn = defn.model_copy(update={"output_schema": schema})
+    outcome = await runner_for(Model(lambda n, info: {"translated_text": "Bonjour"})).execute(
+        claimed(
+            defn,
+            principal_user_id=world.alice,
+            project=PROJECT_A,
+            object_id=world.file_a,
+            input={"target_language": "French"},
+        )
+    )
+    assert outcome.status == runs.SUCCEEDED
+    [(_, transform_type, text, metadata)] = stored
+    assert (transform_type, text) == ("translator", "Bonjour")  # the name, and the one text field
+    assert (metadata["file_name"], metadata["display_title"]) == ("translator_french.md", "Translator (French)")
+
+
+async def test_a_run_about_no_file_can_not_use_the_transform_handler(world, reads, stored):
+    # (a definition is refused at save, but a stored snapshot is checked again by the handler)
+    defn = definition("odd", prompt_template="{text}")
+    object.__setattr__(defn, "output_handler", "transform")
+    outcome = await runner_for(Model()).execute(claimed(defn, principal_user_id=world.alice, input={"text": "x"}))
+    assert (outcome.status, outcome.error_kind) == (runs.FAILED, limits.TOOL)
+    assert stored == []
+
+
+async def test_the_findings_handler_is_a_placeholder_for_now(world, reads):
+    assert hooks.is_placeholder(hooks.OUTPUT_HANDLERS["findings"])
+    assert not hooks.is_placeholder(hooks.OUTPUT_HANDLERS["transform"])

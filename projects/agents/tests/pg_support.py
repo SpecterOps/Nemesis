@@ -17,6 +17,7 @@ from agents.settings import RuntimeSettings
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
 from common.auth.tokens import TokenKind
+from psycopg.types.json import Jsonb
 
 DSN = os.getenv("NEMESIS_AGENTS_TEST_POSTGRES_DSN")
 needs_postgres = pytest.mark.skipif(not DSN, reason="NEMESIS_AGENTS_TEST_POSTGRES_DSN not set")
@@ -33,6 +34,8 @@ async def connect():
 
 async def reset(conn: psycopg.AsyncConnection) -> None:
     await conn.execute("TRUNCATE agent_runs, agent_batches, agent_spend, agent_definitions CASCADE")
+    await conn.execute("DELETE FROM findings WHERE origin_name LIKE 'agents-test-%' OR origin_name LIKE 'agent:%'")
+    await conn.execute("DELETE FROM files_enriched WHERE source LIKE 'agents-test-%'")
     await conn.execute("DELETE FROM auth.users WHERE username LIKE 'agents-test-%'")
     await conn.execute("DELETE FROM auth.roles WHERE name LIKE 'agents-test-%'")
     await conn.execute("DELETE FROM projects WHERE name LIKE 'agents-test-%'")
@@ -61,6 +64,76 @@ async def add_user(
     for project in projects:
         await conn.execute("INSERT INTO auth.project_members (project, user_id) VALUES (%s, %s)", (project, user_id))
     return user_id
+
+
+async def add_account(
+    conn: psycopg.AsyncConnection,
+    name: str,
+    *,
+    kind: str = "service",
+    projects: tuple[str, ...] = (),
+    access_all: bool = False,
+    role: bool = True,
+    disabled: bool = False,
+) -> UUID:
+    """An account (agents-test-NAME) of KIND, with a role (that reaches every project when ACCESS_ALL; else only the
+    PROJECTS it is a member of) or none, disabled or not."""
+    role_id = None
+    if role:
+        cur = await conn.execute(
+            "INSERT INTO auth.roles (name) VALUES (%s) RETURNING id", (f"agents-test-{name}-role",)
+        )
+        role_id = (await cur.fetchone())[0]
+        permissions = [Permission.FINDINGS_READ.value] + ([Permission.PROJECTS_ACCESS_ALL.value] if access_all else [])
+        for permission in permissions:
+            await conn.execute(
+                "INSERT INTO auth.role_permissions (role_id, permission) VALUES (%s, %s)", (role_id, permission)
+            )
+    cur = await conn.execute(
+        "INSERT INTO auth.users (username, kind, role_id, disabled) VALUES (%s, %s, %s, %s) RETURNING id",
+        (f"agents-test-{name}", kind, role_id, disabled),
+    )
+    user_id = (await cur.fetchone())[0]
+    for project in projects:
+        await conn.execute("INSERT INTO auth.project_members (project, user_id) VALUES (%s, %s)", (project, user_id))
+    return user_id
+
+
+async def add_file(conn: psycopg.AsyncConnection, project: str, path: str = "/data/a.txt") -> UUID:
+    object_id = uuid4()
+    await conn.execute(
+        "INSERT INTO files_enriched (object_id, agent_id, source, project, timestamp, expiration, path, file_name, "
+        "extension, size, magic_type, mime_type, is_plaintext, is_container, hashes) VALUES "
+        "(%s, 'agent', 'agents-test-src', %s, now(), now(), %s, %s, '.txt', 1, 'text', 'text/plain', true, false, '{}')",
+        (object_id, project, path, path.rsplit("/", 1)[-1]),
+    )
+    return object_id
+
+
+async def add_finding(
+    conn: psycopg.AsyncConnection,
+    object_id: UUID,
+    *,
+    category: str = "credential",
+    severity: int = 7,
+    origin_name: str = "agents-test-module",
+    summary: str | None = "password=hunter2",
+    triaged: bool = False,
+) -> int:
+    data = [{"metadata": {"summary": summary}}] if summary else []
+    cur = await conn.execute(
+        "INSERT INTO findings (finding_name, category, severity, object_id, origin_type, origin_name, raw_data, data) "
+        "VALUES ('A finding', %s, %s, %s, 'enrichment_module', %s, %s, %s) RETURNING finding_id",
+        (category, severity, object_id, origin_name, Jsonb({"n": uuid4().hex}), Jsonb(data)),
+    )
+    finding_id = (await cur.fetchone())[0]
+    if triaged:
+        await conn.execute(
+            "INSERT INTO findings_triage_history (finding_id, username, value, explanation, automated) "
+            "VALUES (%s, 'agents-test-triager', 'true_positive', 'x', true)",
+            (finding_id,),
+        )
+    return finding_id
 
 
 def principal(

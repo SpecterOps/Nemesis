@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Agent runtime tables for the coming agents rework: `agent_definitions`, `agent_runs`, `agent_batches` and `agent_spend` (owner only: no API, GraphQL or SQL-tool access); `mcp_actions.agent_run_id` now references `agent_runs` and is cleared when the run is deleted; housekeeping deletes runs about no file or finding and empty or old batches `DEFAULT_EXPIRATION_DAYS` after they ended, and trims spend to the longest agent budget period (at least 30 days)
 - Built-in **Agent** role (`files:Read`, `findings:Read`, `findings:Triage`, `files:Annotate`, `findings:Create`, `transforms:Create`, `projects:AccessAll`), given once to the agents' service account `triage-agent` by the start that creates the role; an administrator's later change to that account's role sticks ([docs](docs/authentication.md#the-agents-service-account))
 - Agent runtime settings, for the coming agents rework (not in effect until the agents are ported to it): the global pause `AGENTS_PAUSED`, `AGENTS_MAX_CONCURRENT_RUNS`, `AGENT_MAX_DEPTH`, `AGENT_MAX_BATCH_SIZE`; each agent's default limits `AGENT_MAX_ATTEMPTS`, `AGENT_SINGLE_SHOT_MAX_REQUESTS`, `AGENT_SINGLE_SHOT_TIMEOUT_SECONDS`, `AGENT_TOOL_LOOP_MAX_REQUESTS`, `AGENT_TOOL_LOOP_MAX_TOOL_CALLS`, `AGENT_TOOL_LOOP_TIMEOUT_SECONDS`, `AGENT_MAX_TOTAL_TOKENS`, `AGENT_MAX_CONCURRENT_RUNS`, `AGENT_MAX_RUNS_PER_HOUR` and budget `AGENT_MAX_BUDGET` per `AGENT_BUDGET_DURATION`; the breaker `AGENT_BREAKER_THRESHOLD`; the run queue's `AGENT_LEASE_SECONDS` and `AGENT_SHUTDOWN_GRACE_SECONDS`; and `AGENT_LITELLM_KEY_MODE` (a LiteLLM key per agent, or one key with budgets kept from recorded spend). All in `nemesis.toml` `[llm]`, `env.example` and the Helm values, with defaults ([docs](docs/agents.md#the-agent-runtime))
+- Agent runtime, for the coming agents rework (not in effect until the agents are ported to it): a run is checked against its principal's access before anything is read, files and findings reach the model in untrusted-data fields under a fixed preamble, long input can be split into pieces (`chunking`), a LiteLLM budget refusal is never retried, and finding triggers queue runs for the findings in the projects of the agent's service account ([docs](docs/agents.md#how-a-run-is-built)). `agent_definitions` gains the optional `transform_type` and `transform_title` columns
 
 ### Changed
 
@@ -105,6 +106,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The agents called LiteLLM at `http://litellm:4000` whatever `LITELLM_API_URL` said; they now use it (a LiteLLM you don't run)
 - Document conversion on arm64 (`JAVA_HOME` named the amd64 JRE); prod Python images now install exactly the locked packages
 - Many parser fixes (Chromium, DPAPI, EVTX, PDF, Office, keytab, KeePass, PuTTY, SAM/LSA, certificates, .NET and more; see the linked issues in the history)
 - Findings are stored and alerted once on redelivery

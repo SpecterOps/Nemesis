@@ -1,32 +1,100 @@
 """Rate limit handling for HTTP clients with Retry-After support."""
 
+from typing import TYPE_CHECKING
+
 import openai
+from agents import limits
 from agents.litellm_startup import litellm_auth_headers, litellm_startup
+from agents.settings import LlmSettings
 from common.logger import get_logger
+from common.settings import load_settings
 from gql import gql
-from httpx import AsyncClient, HTTPStatusError
+from httpx import AsyncBaseTransport, AsyncClient, AsyncHTTPTransport, HTTPStatusError, Request, Response
 from pydantic_ai.retries import AsyncTenacityTransport, wait_retry_after
 from tenacity import retry_if_exception, stop_after_attempt, wait_exponential
+from tenacity.wait import wait_base
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 logger = get_logger(__name__)
 
+# What LiteLLM says a response cost, in US dollars (when it knows the model's price)
+COST_HEADER = "x-litellm-response-cost"
 
 # HTTP statuses worth retrying: timeouts, conflicts, rate limits and server errors
 _RETRYABLE_STATUSES = {408, 409, 425, 429}
 
 
+class BudgetRefused(HTTPStatusError):
+    """LiteLLM refused a request because a budget is spent. Never retried, at any status: a 429 for a spent budget
+    is not a rate limit, and waiting does not refill it. The run ends as `budget_exceeded` (limits.classify)."""
+
+
+class CostMeter:
+    """The sum of what LiteLLM reports each response cost (None: it reported nothing, so the cost is not known)."""
+
+    def __init__(self) -> None:
+        self.total: float | None = None
+
+    async def on_response(self, response: Response) -> None:
+        raw = response.headers.get(COST_HEADER)
+        try:
+            cost = float(raw) if raw is not None else None
+        except ValueError:
+            cost = None
+        if cost is not None and cost >= 0:
+            self.total = (self.total or 0.0) + cost
+
+
+class _ErrorBodyTransport(AsyncBaseTransport):
+    """Reads the body of an error response and turns a budget refusal into BudgetRefused, before the retrying
+    transport around it sees the status. (Left unread, the body is lost when the retrying transport closes the
+    response to raise, and a spent budget could not be told from a rate limit.)"""
+
+    def __init__(self, wrapped: AsyncBaseTransport):
+        self.wrapped = wrapped
+
+    async def handle_async_request(self, request: Request) -> Response:
+        response = await self.wrapped.handle_async_request(request)
+        if response.status_code >= 400:
+            response.request = request
+            await response.aread()
+            if limits.is_budget_text(response.text):
+                await response.aclose()
+                raise BudgetRefused(
+                    f"LiteLLM refused the request: its budget is spent ({response.status_code})",
+                    request=request,
+                    response=response,
+                )
+        return response
+
+    async def aclose(self) -> None:
+        await self.wrapped.aclose()
+
+
 def _is_retryable(error: BaseException) -> bool:
-    if not isinstance(error, HTTPStatusError):
+    if isinstance(error, BudgetRefused) or not isinstance(error, HTTPStatusError):
         return False
     status = error.response.status_code
     return status in _RETRYABLE_STATUSES or status >= 500
 
 
-def create_rate_limit_client(headers: dict[str, str] | None = None):
-    """Create a client that respects Retry-After headers from rate limiting responses.
+def create_rate_limit_client(
+    headers: dict[str, str] | None = None,
+    *,
+    cost_meter: CostMeter | None = None,
+    wrapped: AsyncBaseTransport | None = None,
+    wait: wait_base | None = None,
+):
+    """Create a client that respects Retry-After headers from rate limiting responses. A rate limit or a server error
+    is retried (up to 10 attempts); a budget refusal from LiteLLM never is.
 
     Args:
         headers: Default headers sent with every request (e.g. LiteLLM auth).
+        cost_meter: Adds up the cost LiteLLM reports for each response.
+        wrapped: The transport underneath (tests pass a mock); default: a real one.
+        wait: The wait between attempts (tests pass none); default: Retry-After, else exponential up to 60 s.
     """
 
     def validator(response):
@@ -44,22 +112,26 @@ def create_rate_limit_client(headers: dict[str, str] | None = None):
             if isinstance(e, HTTPStatusError):
                 raise
 
+    inner = _ErrorBodyTransport(wrapped or AsyncHTTPTransport())
     transport = AsyncTenacityTransport(
         config={
-            # Only what waiting can fix: a refusal (bad key, no provider, bad request) fails at once instead of
-            # being retried for many minutes
+            # Only what waiting can fix: a refusal (bad key, no provider, bad request, spent budget) fails at once
+            # instead of being retried for many minutes
             "retry": retry_if_exception(_is_retryable),
-            "wait": wait_retry_after(
+            "wait": wait
+            or wait_retry_after(
                 fallback_strategy=wait_exponential(multiplier=1, max=60),
                 max_wait=300,  # Don't wait more than 5 minutes
             ),
             "stop": stop_after_attempt(10),
             "reraise": True,
         },
+        wrapped=inner,
         validate_response=validator,
     )
 
-    return AsyncClient(transport=transport, headers=headers)
+    hooks: list[Callable[[Response], Awaitable[None] | None]] = [cost_meter.on_response] if cost_meter else []
+    return AsyncClient(transport=transport, headers=headers, event_hooks={"response": hooks})
 
 
 async def get_litellm_token():
@@ -86,13 +158,13 @@ async def get_litellm_token():
         if litellm_token:
             try:
                 client = openai.OpenAI(
-                    base_url="http://litellm:4000/",
+                    base_url=load_settings(LlmSettings).litellm_api_url,
                     api_key=litellm_token,
                     default_headers=litellm_auth_headers(litellm_token),
                 )
                 models = [model.id for model in client.models.list().data]
             except Exception as e:
-                logger.exception(f"Error initializing OpenAI client for https://litellm:4000: {e}")
+                logger.exception(f"Error initializing OpenAI client for LiteLLM: {e}")
                 return None
 
             if models:

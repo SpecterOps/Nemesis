@@ -39,6 +39,21 @@ async def test_create_load_list_update_delete(conn):
     assert await definitions.load(conn, "alpha") is None
 
 
+async def test_transform_settings_are_stored_and_loaded(conn):
+    defn = definition(
+        "summ",
+        input_kind="object_id",
+        output_handler="transform",
+        transform_type="text_summary",
+        transform_title="Text Summary",
+    )
+    await definitions.create(conn, defn, username="ann")
+    loaded = await definitions.load(conn, "summ")
+    assert (loaded.transform_type, loaded.transform_title) == ("text_summary", "Text Summary")
+    cleared = await definitions.update(conn, loaded.model_copy(update={"transform_type": None}), username="ann")
+    assert cleared.transform_type is None and cleared.transform_title == "Text Summary"
+
+
 async def test_create_refuses_a_taken_name_and_never_makes_a_builtin(conn):
     await definitions.create(conn, definition("alpha"), username="ann")
     with pytest.raises(DefinitionExists):

@@ -40,6 +40,7 @@ BUILTIN_DIR = Path(__file__).parent / "builtin"
 _SEED_LOCK: LiteralString = "SELECT pg_advisory_xact_lock(hashtext('nemesis_agent_definitions_seed'))"
 
 NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]*$"
+TRANSFORM_TYPE_PATTERN = r"^[a-z0-9][a-z0-9_]*$"
 
 
 class InputKind(StrEnum):
@@ -199,6 +200,10 @@ class AgentDefinition(_Strict):
     allow_auto_after_untrusted_read: bool = False
     output_schema: dict[str, Any] | None = None
     output_handler: str = "none"
+    # What the `transform` handler records the output as (the transform's type and its tab's title); left out: the
+    # agent's name with underscores, and its display name
+    transform_type: Annotated[str, Field(max_length=255, pattern=TRANSFORM_TYPE_PATTERN)] | None = None
+    transform_title: Annotated[str, Field(min_length=1, max_length=255)] | None = None
     chunking: Chunking = Field(default_factory=Chunking)
     triggers: list[Trigger] = Field(default_factory=list)
     limits: Limits = Field(default_factory=Limits)
@@ -208,9 +213,11 @@ class AgentDefinition(_Strict):
     updated_at: datetime | None = None
     updated_by: str | None = None
 
-    @field_validator("display_name")
+    @field_validator("display_name", "transform_title")
     @classmethod
-    def _not_blank(cls, value: str) -> str:
+    def _not_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
         if not value.strip():
             raise ValueError("must not be blank")
         return value
@@ -292,6 +299,10 @@ def definition_problems(defn: AgentDefinition) -> list[str]:
 
     if defn.output_schema is not None:
         problems.extend(_schema_problems(defn.output_schema))
+    if defn.output_handler == "transform" and defn.input_kind is not InputKind.OBJECT_ID:
+        problems.append("the transform output_handler attaches the output to a file: input_kind must be 'object_id'")
+    if (defn.transform_type or defn.transform_title) and defn.output_handler != "transform":
+        problems.append("transform_type and transform_title are for the transform output_handler")
 
     trigger_types = [t.type for t in defn.triggers]
     if len(set(trigger_types)) != len(trigger_types):
@@ -411,6 +422,8 @@ _COLUMNS = (
     "allow_auto_after_untrusted_read",
     "output_schema",
     "output_handler",
+    "transform_type",
+    "transform_title",
     "chunking",
     "triggers",
     "limits",
