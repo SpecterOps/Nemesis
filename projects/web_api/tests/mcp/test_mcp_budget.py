@@ -20,19 +20,21 @@ from web_api.mcp import policy
 # before the test fails. Step 4 measured 17,749 bytes over HTTP, with the envelope and a different serializer.
 # Raised from 16,899 when read_file gained byte formats, search_extracted_data three kinds and get_overview a dpapi
 # section (still 12 tools).
-# Raised again from 17,732 when read_file gained zip members and the decompilers topic its options.
-BASELINE_LIST_BYTES = 18_081
+# Raised again from 17,732 when read_file gained zip members and the decompilers topic its options; lowered from
+# 18,081 when run_readonly_sql was removed (11 tools).
+BASELINE_LIST_BYTES = 17_222
 HEADROOM = 1.10
 # The largest single tool definition, in compact-JSON bytes (plus 10%)
 BASELINE_LARGEST_TOOL_BYTES = 3_274
 
-EXPECTED_TOOLS = {"no_permissions": 0, "files_read_only": None, "operator_like": 11, "everything": 12}
+EXPECTED_TOOLS = {"no_permissions": 0, "files_read_only": None, "everything": 11}
 
-# With MCP_ENABLE_WRITE_TOOLS on, for the caller with every permission: the 12 read tools, get_action and the seven
+# With MCP_ENABLE_WRITE_TOOLS on, for the caller with every permission: the 11 read tools, get_action and the seven
 # write tools (triage_finding, tag_file, create_finding, add_transform, run_enrichment, submit_dpapi_credential,
-# start_decompile). Measured like BASELINE_LIST_BYTES; raised from 23,410 (17 tools) when the last three were added.
-EXPECTED_TOOLS_WITH_WRITES = 20
-BASELINE_LIST_WITH_WRITES_BYTES = 27_993
+# start_decompile). Measured like BASELINE_LIST_BYTES; raised from 23,410 (17 tools) when the last three were added,
+# lowered from 27,993 when run_readonly_sql was removed.
+EXPECTED_TOOLS_WITH_WRITES = 19
+BASELINE_LIST_WITH_WRITES_BYTES = 27_134
 
 
 def _principal(name: str):
@@ -40,9 +42,6 @@ def _principal(name: str):
         return make_principal(username="nobody")
     if name == "files_read_only":
         return make_principal(Permission.FILES_READ, username="reader")
-    if name == "operator_like":
-        # every read permission except the ones run_readonly_sql adds (mcp:RunSql): all tools but that one
-        return make_principal(*(set(Permission) - {Permission.MCP_RUN_SQL}), username="operator")
     return make_principal(*Permission, username="admin")
 
 

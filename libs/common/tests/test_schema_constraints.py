@@ -156,10 +156,8 @@ def test_mcp_actions_has_row_level_security_no_policy_and_no_grant_but_the_owner
     assert "ALTER TABLE mcp_actions ENABLE ROW LEVEL SECURITY;" in SCHEMA
     assert not re.search(r"CREATE POLICY \w+ ON mcp_actions\b", SCHEMA)
     assert not re.search(r"GRANT [^;]*\bON (TABLE )?mcp_actions\b", SCHEMA)
-    revoke = "REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api, mcp_readonly, chatbot_readonly;"
-    revoke_sequence = (
-        "REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api, mcp_readonly, chatbot_readonly;"
-    )
+    revoke = "REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api, chatbot_readonly;"
+    revoke_sequence = "REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api, chatbot_readonly;"
     # after every blanket grant (ALL TABLES / ALL SEQUENCES) that could have reached it
     last_grant = max(m.start() for m in re.finditer(r"GRANT [^;]* ON ALL (TABLES|SEQUENCES) IN SCHEMA", SCHEMA))
     assert SCHEMA.index(revoke) > last_grant and SCHEMA.index(revoke_sequence) > last_grant

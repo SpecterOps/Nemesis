@@ -1,5 +1,7 @@
 """nemesis://<topic> resources: generated from reference.TOPICS, listed and read per caller, within the budget."""
 
+from dataclasses import replace
+
 import pytest
 from auth_helpers import make_principal
 from common.auth.permissions import Permission
@@ -13,15 +15,6 @@ NOBODY = make_principal(username="nobody")
 # The built-in Operator role's kind of caller: may read files and findings, may not run SQL
 OPERATOR = make_principal(
     Permission.FILES_READ, Permission.FINDINGS_READ, Permission.CREDENTIALS_READ, username="operator"
-)
-# A manager's kind of caller: also the SQL tool (and so the schema topic)
-MANAGER = make_principal(
-    Permission.FILES_READ,
-    Permission.FINDINGS_READ,
-    Permission.CREDENTIALS_READ,
-    Permission.MCP_RUN_SQL,
-    Permission.PROJECTS_ACCESS_ALL,
-    username="manager",
 )
 EVERYTHING = make_principal(*Permission, username="admin")
 
@@ -44,9 +37,6 @@ def offline_sources(monkeypatch):
         return [{"name": "ilspy", "display_name": "ILSpy", "formats": ["pe"], "available": True}]
 
     monkeypatch.setattr(reference, "_fetch_decompilers", decompilers)
-    monkeypatch.setattr(
-        reference, "_fetch_schema_columns", lambda: [("public", "files", "object_id", "uuid", "the file")]
-    )
 
 
 @pytest.fixture
@@ -83,9 +73,7 @@ def test_the_list_holds_the_topics_the_caller_may_read(client, tokens, principal
     assert found == expected(principal)
 
 
-def test_the_schema_topic_is_listed_only_for_callers_who_have_the_sql_tool(client, tokens):
-    assert "nemesis://schema" not in listed(client, tokens, READER)
-    assert "nemesis://schema" in listed(client, tokens, EVERYTHING)
+def test_every_topic_is_listed_for_a_reader_and_none_for_an_outsider(client, tokens):
     assert {"nemesis://guide", "nemesis://enrichment_modules", "nemesis://decompilers"} <= listed(
         client, tokens, READER
     )
@@ -109,18 +97,29 @@ def test_each_topic_reads_as_get_reference_serves_it(client, tokens, topic):
     assert contents[0]["text"] == asyncio.run(reference.render_topic(ctx, topic, None))
 
 
-@pytest.mark.parametrize("uri", ["nemesis://nope", "nemesis://", "file:///etc/passwd", "nemesis://guide/../schema", ""])
+@pytest.mark.parametrize(
+    "uri", ["nemesis://nope", "nemesis://", "file:///etc/passwd", "nemesis://guide/../decompilers", ""]
+)
 def test_an_unknown_resource_is_refused(client, tokens, uri):
     response = post(client, tokens, EVERYTHING, "resources/read", {"uri": uri})
     body = response.json()
     assert "result" not in body and body["error"]["message"] == "Unknown resource"
 
 
-def test_a_resource_the_caller_may_not_read_is_refused_like_an_unknown_one(client, tokens):
-    denied = post(client, tokens, READER, "resources/read", {"uri": "nemesis://schema"}).json()
+@pytest.fixture
+def guide_for_managers_only(monkeypatch):
+    """The guide topic made readable only with projects:AccessAll, as a topic gated per caller would be."""
+    gated = replace(
+        reference.TOPICS["guide"], available=lambda principal: principal.has(Permission.PROJECTS_ACCESS_ALL)
+    )
+    monkeypatch.setitem(reference.TOPICS, "guide", gated)
+
+
+def test_a_resource_the_caller_may_not_read_is_refused_like_an_unknown_one(client, tokens, guide_for_managers_only):
+    denied = post(client, tokens, READER, "resources/read", {"uri": "nemesis://guide"}).json()
     unknown = post(client, tokens, READER, "resources/read", {"uri": "nemesis://nope"}).json()
     assert denied["error"]["message"] == unknown["error"]["message"] == "Unknown resource"
-    assert "files" not in str(denied)
+    assert "Nemesis" not in str(denied)
 
 
 @pytest.mark.parametrize(
@@ -128,9 +127,8 @@ def test_a_resource_the_caller_may_not_read_is_refused_like_an_unknown_one(clien
     [
         (NOBODY, set()),
         (OPERATOR, {"guide", "enrichment_modules", "decompilers", "extracted_data_kinds"}),
-        (MANAGER, {"guide", "enrichment_modules", "decompilers", "extracted_data_kinds", "schema"}),
     ],
-    ids=["outsider", "operator", "manager"],
+    ids=["outsider", "operator"],
 )
 def test_resources_are_listed_like_the_get_reference_tool_and_its_topics(client, tokens, principal, shown):
     assert listed(client, tokens, principal) == {resources.topic_uri(t) for t in shown}
@@ -143,15 +141,18 @@ def test_a_caller_without_get_reference_reads_no_resource_and_is_told_it_is_unkn
     assert "result" not in body and body["error"]["message"] == "Unknown resource"
 
 
-@pytest.mark.parametrize(("principal", "readable"), [(OPERATOR, False), (MANAGER, True)], ids=["operator", "manager"])
-def test_the_schema_resource_is_readable_only_with_the_sql_tool(client, tokens, principal, readable):
-    body = post(client, tokens, principal, "resources/read", {"uri": "nemesis://schema"}).json()
+@pytest.mark.parametrize(("principal", "readable"), [(OPERATOR, False), (EVERYTHING, True)], ids=["operator", "admin"])
+def test_a_gated_resource_is_listed_and_read_only_by_callers_its_topic_allows(
+    client, tokens, guide_for_managers_only, principal, readable
+):
+    body = post(client, tokens, principal, "resources/read", {"uri": "nemesis://guide"}).json()
+    assert (resources.topic_uri("guide") in listed(client, tokens, principal)) is readable
     if readable:
-        assert "files" in body["result"]["contents"][0]["text"]
+        assert "Nemesis" in body["result"]["contents"][0]["text"]
     else:
         assert body["error"]["message"] == "Unknown resource"
-    guide = post(client, tokens, principal, "resources/read", {"uri": "nemesis://guide"}).json()
-    assert "Nemesis" in guide["result"]["contents"][0]["text"]
+    modules = post(client, tokens, principal, "resources/read", {"uri": "nemesis://enrichment_modules"}).json()
+    assert "pe" in modules["result"]["contents"][0]["text"]
 
 
 def test_a_resource_read_without_a_token_is_401(client):

@@ -14,7 +14,7 @@ Writes go through two decision points, in this order:
 A caller sees a write tool when it may call it and its policy is not `deny` (visible_tools).
 """
 
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -38,19 +38,15 @@ class Policy(StrEnum):
 
 @dataclass(frozen=True)
 class ToolPolicy:
-    """What calling a tool takes: every permission in PERMISSIONS (none: any signed-in caller), and CONDITION when
-    the tool has one (something about the caller that isn't a permission). WITH_WRITES: the tool exists only while
+    """What calling a tool takes: every permission in PERMISSIONS (none: any signed-in caller). WITH_WRITES: the tool exists only while
     write tools are enabled (MCP_ENABLE_WRITE_TOOLS), like the write tools themselves (get_action)."""
 
     kind: ToolKind
     permissions: frozenset[Permission]
-    condition: Callable[[Principal], bool] | None = None
     with_writes: bool = False
 
     def allows(self, principal: Principal) -> bool:
-        return all(principal.has(permission) for permission in self.permissions) and (
-            self.condition is None or self.condition(principal)
-        )
+        return all(principal.has(permission) for permission in self.permissions)
 
 
 def _read(*permissions: Permission) -> ToolPolicy:
@@ -60,30 +56,6 @@ def _read(*permissions: Permission) -> ToolPolicy:
 def _write(permission: Permission) -> ToolPolicy:
     return ToolPolicy(ToolKind.WRITE, frozenset({permission}))
 
-
-def _no_project_limit(principal: Principal) -> bool:
-    """The caller's token is not limited to some projects. (The active project doesn't count: it narrows what a
-    request reads by choice, and run_readonly_sql says it ignores it.)"""
-    return principal.token_projects is None
-
-
-# run_readonly_sql reads every project: mcp_readonly's row-level security policies don't look at the caller, and
-# SQL the caller writes could change the settings that name the caller anyway. So it is only for callers who may
-# read everything it can: every project (projects:AccessAll and a token with no project limit) and every kind of
-# table it reads (files, findings, the browser credential tables).
-RUN_SQL = ToolPolicy(
-    ToolKind.READ,
-    frozenset(
-        {
-            Permission.MCP_RUN_SQL,
-            Permission.FILES_READ,
-            Permission.FINDINGS_READ,
-            Permission.CREDENTIALS_READ,
-            Permission.PROJECTS_ACCESS_ALL,
-        }
-    ),
-    _no_project_limit,
-)
 
 # A tool can only be registered once it has an entry here (server.py), so a tool can't ship without stating
 # who may call it. Finer checks inside a tool (findings sections, the credential kinds of search_extracted_data)
@@ -100,7 +72,6 @@ TOOLS: dict[str, ToolPolicy] = {
     "search_findings": _read(Permission.FINDINGS_READ),
     "get_finding": _read(Permission.FINDINGS_READ),
     "search_extracted_data": _read(Permission.FILES_READ),
-    "run_readonly_sql": RUN_SQL,
     # Any signed-in caller, for its own actions only (actions.py); there are no actions without write tools
     "get_action": ToolPolicy(ToolKind.READ, frozenset(), with_writes=True),
     "create_finding": _write(Permission.FINDINGS_CREATE),
@@ -202,11 +173,6 @@ def resolve(caller: Caller | None, tool: str, *, floor: Policy | None = None) ->
     if setting == "auto":
         return Policy.AUTO
     return Policy.DENY
-
-
-def may_run_sql(principal: Principal | None) -> bool:
-    """Whether PRINCIPAL may call run_readonly_sql: the one test for it, used by the tool and the schema topic."""
-    return may_call(principal, "run_readonly_sql")
 
 
 def visible(caller: Caller | None, name: str) -> bool:

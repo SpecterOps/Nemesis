@@ -55,7 +55,6 @@ A user has one role. A role is a named set of permissions.
 | `roles:Manage` | Create, change and delete roles |
 | `tokens:Manage` | Create and revoke your own API tokens |
 | `connectors:Manage` | Add, switch off and delete connectors |
-| `mcp:RunSql` | Run read-only SQL through the [MCP server](mcp.md#the-sql-tool) |
 | `findings:Create` | Raise a finding on a file through the MCP server's write tools |
 | `transforms:Create` | Attach a document (a translation, a summary) to a file through the MCP server's write tools |
 | `actions:Approve` | Approve or reject other users' queued [MCP writes](mcp.md#write-tools-and-approval), in the projects you can see (approving your own needs only the tool's permission) |
@@ -67,7 +66,7 @@ Three roles are built in. They are written to the database at every start and ca
 | Role | Permissions |
 |---|---|
 | **Operator** | `files:Read`, `files:Upload`, `files:Annotate`, `findings:Read`, `findings:Triage`, `credentials:Read`, `credentials:Submit`, `enrichments:Run`, `agents:Run`, `tokens:Manage`, `findings:Create`, `transforms:Create`. Only in the projects they are assigned to. |
-| **Manager** | Everything an Operator has, plus `projects:AccessAll`, `projects:Manage`, `reports:Read`, `chatbot:Use`, `yara:Manage`, `system:Read`, `mcp:RunSql`, `actions:Approve`. |
+| **Manager** | Everything an Operator has, plus `projects:AccessAll`, `projects:Manage`, `reports:Read`, `chatbot:Use`, `yara:Manage`, `system:Read`, `actions:Approve`. |
 | **Admin** | Every permission. |
 
 **Custom roles.** Holders of `roles:Manage` create further roles under **Settings > Roles** from the permissions above.
@@ -76,7 +75,7 @@ Three rules limit what a role can be and who can hand it out:
 
 - A user can only hand out permissions they hold themselves, whether by assigning a role or by creating or editing one.
 - A user can only change an account whose role is within their own permissions.
-- Some permissions reach every project whatever the user's assignments, so a role can only hold them together with `projects:AccessAll`, and an API token limited to some projects can't use them: `chatbot:Use` and `system:Operate` (they read data without a project filter), `system:Cleanup` (it deletes data of every project), `users:Manage` (it sets passwords and issues service-account tokens for accounts in any project), `projects:Manage` (project names are unique across all projects, so creating one would reveal the names of projects the creator can't see) and `mcp:RunSql` (the [MCP server's SQL tool](mcp.md#the-sql-tool) reads every project).
+- Some permissions reach every project whatever the user's assignments, so a role can only hold them together with `projects:AccessAll`, and an API token limited to some projects can't use them: `chatbot:Use` and `system:Operate` (they read data without a project filter), `system:Cleanup` (it deletes data of every project), `users:Manage` (it sets passwords and issues service-account tokens for accounts in any project), and `projects:Manage` (project names are unique across all projects, so creating one would reveal the names of projects the creator can't see).
 - `chatbot:Use` also needs `files:Read`, `findings:Read` and `credentials:Read`: the chatbot's tools read files, findings and decrypted credentials.
 
 A user without a role can sign in and do nothing.

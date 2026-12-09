@@ -2,8 +2,7 @@
 
 Each filter narrows to the seeded rows it should, each sort pages in order in both directions with every row exactly
 once and a constant total_count, each group_by agrees with the rows, and each `include` section returns its rows and
-respects its cap. Project isolation is in test_mcp_integration_isolation.py, run_readonly_sql and the grants in
-test_mcp_integration_sql.py.
+respects its cap. Project isolation is in test_mcp_integration_isolation.py.
 
 Skipped unless NEMESIS_TEST_POSTGRES_URL and NEMESIS_TEST_POSTGRES_API_URL are set (mcp_pg.py says how). The
 callers here see only the two seeded projects (an operator of one, or a manager's API token limited to both), so
@@ -1305,16 +1304,6 @@ def test_a_small_output_budget_pages_every_row_exactly_once(pg, monkeypatch, bud
         assert len({r[key] for r in rows}) == len(rows)
     if budget == "1000" and len(expected) > 3:
         assert pages > 1  # the budget, not the limit, ended the pages
-
-
-def test_the_sql_tool_cut_by_the_output_limit_says_what_to_do_without_a_cursor(pg, monkeypatch):
-    if not mcp_pg.MCP_URL:
-        pytest.skip("needs NEMESIS_TEST_POSTGRES_MCP_URL")
-    monkeypatch.setenv("MCP_OUTPUT_CHAR_BUDGET", "1500")
-    out = pg.ok("admin", "run_readonly_sql", sql="SELECT object_id, path, hashes FROM files_enriched", limit=1000)
-    assert len(out.text) <= 1500 and int(out.meta["returned"]) == len(out.rows) > 0
-    assert "next_cursor" not in out.text
-    assert any("the tool has no cursor" in n and "LIMIT/OFFSET" in n for n in out.notes)
 
 
 # --- get_overview: a project the caller can't see ------------------------------------------------------------------

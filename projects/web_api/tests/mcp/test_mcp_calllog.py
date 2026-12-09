@@ -223,7 +223,6 @@ def test_a_write_tool_is_registered_listed_and_callable_while_the_switch_is_on(m
 def test_create_mcp_reads_the_setting_once(monkeypatch):
     class Settings:
         mcp_enable_write_tools = True
-        mcp_enable_sql_tool = True
 
     monkeypatch.setattr("web_api.settings.get_settings", lambda: Settings())
     assert server.create_mcp(NEMESIS_URL, resolver()).enable_write_tools is True

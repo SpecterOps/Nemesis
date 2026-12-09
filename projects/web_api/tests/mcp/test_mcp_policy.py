@@ -35,26 +35,6 @@ def test_phase_1_read_tools_need_the_permission_of_their_rest_counterpart(tool, 
     assert policy.TOOLS[tool] == ToolPolicy(ToolKind.READ, frozenset(permissions))
 
 
-def test_run_readonly_sql_needs_its_permission_every_table_it_reads_and_all_projects():
-    entry = policy.TOOLS["run_readonly_sql"]
-    assert entry.kind is ToolKind.READ
-    assert entry.permissions == {
-        Permission.MCP_RUN_SQL,
-        Permission.FILES_READ,
-        Permission.FINDINGS_READ,
-        Permission.CREDENTIALS_READ,
-        Permission.PROJECTS_ACCESS_ALL,
-    }
-    assert entry.condition is not None
-
-
-def test_a_policy_condition_is_required_on_top_of_the_permissions():
-    entry = ToolPolicy(ToolKind.READ, frozenset({Permission.FILES_READ}), lambda p: p.username == "alice")
-    assert entry.allows(make_principal(Permission.FILES_READ, username="alice"))
-    assert not entry.allows(make_principal(Permission.FILES_READ, username="bob"))
-    assert not entry.allows(make_principal(username="alice"))
-
-
 def test_every_write_tool_has_one_permission_and_an_external_default():
     """Each write tool is added with its own reviewed entry: one permission, and a default for outside clients."""
     writes = {name: entry for name, entry in policy.TOOLS.items() if entry.kind is ToolKind.WRITE}
@@ -94,7 +74,6 @@ PHASE_1_TOOLS = {
     "search_findings",
     "get_finding",
     "search_extracted_data",
-    "run_readonly_sql",
 }
 
 
@@ -105,11 +84,11 @@ def _with_writes_only() -> set[str]:
 
 def test_the_server_registers_exactly_the_phase_1_tools_from_the_table():
     """A tool can't be silently dropped or added: the registered set, the table and this list all agree. With write
-    tools off (the default) that is the 12 read tools; get_action and every write tool are skipped."""
+    tools off (the default) that is the 11 read tools; get_action and every write tool are skipped."""
     _app, server = build_app()
     assert set(server.tools) == PHASE_1_TOOLS == set(policy.TOOLS) - _with_writes_only()
     assert server.tools == {name: policy.TOOLS[name] for name in PHASE_1_TOOLS}
-    assert len(server.tools) == 12
+    assert len(server.tools) == 11
     assert set(server.skipped_write_tools) == _with_writes_only() and "get_action" in server.skipped_write_tools
 
 

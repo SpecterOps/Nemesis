@@ -12,7 +12,6 @@ import uuid
 
 import mcp_pg
 import pytest
-from mcp_helpers import headers, rpc, tool_names
 from mcp_pg import UNKNOWN, needs_postgres
 
 pytestmark = needs_postgres
@@ -224,12 +223,3 @@ def test_shared_names_keep_to_each_project(pg):
         assert [r["path"] for r in unknown.rows] == [p.files["loose"].path]
         s = pg.ok(who, "get_file", object_id=p.oid("shared"), include=["related"]).sections["related"]
         assert s.count("/C:/common/app.exe") == 1 and f"needs {p.mark}" in s
-
-
-def test_run_readonly_sql_is_not_offered_to_an_operator(pg):
-    """The SQL tool reads every project, so an operator neither sees it nor can call it."""
-    response = pg.client.post("/api/mcp", json=rpc("tools/list"), headers=headers(pg.tokens["a"]))
-    assert "run_readonly_sql" not in tool_names(response)
-    for who in ("a", "mgr_ab", "mgr_b"):  # the managers' tokens are limited to projects
-        out = pg.call(who, "run_readonly_sql", sql="SELECT 1")
-        assert out.error and "Unknown tool" in out.text, who
