@@ -35,6 +35,55 @@ You can modify agent system prompts by clicking "Edit", making your changes to t
 
 ![Agents Web Interface Prompts](images/nemesis_dashboard_agents_prompt.png)
 
+## The Agent Runtime
+
+> **Not active yet.** Nemesis is moving its agents to a runtime where each agent is a definition (data, not code),
+> every run is recorded and bounded, and tools are reached through the [MCP server](mcp.md). The settings below are
+> already read, but nothing uses them until the agents are ported to the runtime; until then the agents work as the
+> rest of this page describes.
+
+Every agent run is a row in the `agent_runs` table, which is also the queue: a worker in the agents service claims
+queued runs, holds each through a lease it renews every 30 seconds, and runs it. A run whose worker goes away (a
+crash, a restart) is taken up again once its lease lapses. The safeguards that keep a failing agent from draining
+the inference budget:
+
+- **Attempts.** A run gets `AGENT_MAX_ATTEMPTS` tries (default 2: the first and one retry), counted before any model
+  call, including after a crash. Only transient errors (the model provider unreachable, a timeout, a 5xx or rate
+  limit) are retried, after a backoff of 30 seconds doubling up to 10 minutes. Bad model output, a limit reached, a
+  tool failure or a configuration error ends the run at once.
+- **Per-run limits.** An agent without tools gets `AGENT_SINGLE_SHOT_MAX_REQUESTS` model requests (3) and
+  `AGENT_SINGLE_SHOT_TIMEOUT_SECONDS` (60); an agent with tools `AGENT_TOOL_LOOP_MAX_REQUESTS` (30),
+  `AGENT_TOOL_LOOP_MAX_TOOL_CALLS` (50) and `AGENT_TOOL_LOOP_TIMEOUT_SECONDS` (600). Every run is held to
+  `AGENT_MAX_TOTAL_TOKENS` (1,000,000 input and output tokens per attempt). An agent's definition can set its own.
+- **Concurrency.** At most `AGENTS_MAX_CONCURRENT_RUNS` runs (4) are in flight across every agent and replica, and at
+  most `AGENT_MAX_CONCURRENT_RUNS` (2) of one agent. Runs a person is waiting on go first, then triggered runs, then
+  batch runs. An agent's triggers start at most `AGENT_MAX_RUNS_PER_HOUR` runs (500) an hour; batches are exempt.
+  `AGENT_MAX_DEPTH` (2) bounds agents launching agents, and `AGENT_MAX_BATCH_SIZE` (1000) one batch.
+- **The breaker.** After `AGENT_BREAKER_THRESHOLD` failed runs in a row (5), the agent is paused with the reason. It
+  stays paused until someone resumes it; its count starts again from there.
+- **The global pause.** With `AGENTS_PAUSED` set to `true`, no agent run starts. Queued runs wait.
+- **Budgets.** Each agent has a budget, `AGENT_MAX_BUDGET` US dollars per `AGENT_BUDGET_DURATION` ($10 per `30d`)
+  unless its definition sets its own, within `LLM_MAX_BUDGET` for all agents together. A spent agent is paused with
+  the reason. How the budget is kept depends on the LiteLLM key mode below.
+- **Leases and shutdown.** A worker holds a run for `AGENT_LEASE_SECONDS` (120) without renewing it before another
+  may take it up. On stop, running runs get `AGENT_SHUTDOWN_GRACE_SECONDS` (8, within Docker Compose's 10 second stop
+  timeout) to end; the rest are run again at the next start.
+
+### LiteLLM keys
+
+`AGENT_LITELLM_KEY_MODE` chooses how the agents authenticate to LiteLLM:
+
+- **`per_agent`:** each agent gets its own LiteLLM key carrying its budget, created with LiteLLM's admin key
+  (`LITELLM_ADMIN_KEY`, which Nemesis sets from `LITELLM_ADMIN_PASSWORD` for the bundled LiteLLM). LiteLLM refuses an
+  agent that spent its budget; the run ends as `budget_exceeded` and the agent is paused. The keys (alias
+  `nemesis-agent-<name>`) are kept in the agents service's Dapr state store, and each agent's spend is read from
+  LiteLLM.
+- **`single`:** every agent uses one key: `LITELLM_API_KEY` if set (for a LiteLLM you don't run, where Nemesis has no
+  admin key), else the key Nemesis provisions as today. LiteLLM can't tell the agents apart, so Nemesis keeps each
+  agent to its budget from the spend it records for each run, and pauses an agent whose spend over its budget period
+  reached its budget.
+- **`auto`** (the default): `per_agent` when the admin key is set (always, with the bundled LiteLLM), else `single`.
+
 ## Agent Details
 
 ### Finding Validator

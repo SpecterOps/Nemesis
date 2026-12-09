@@ -271,6 +271,26 @@ llm:
       budgetDuration: 30d
       triageConsensusThreshold: "3"
       mcpMaxResults: "100"
+      # The agent runtime (env.example and docs/agents.md; not active until the agents are ported to it)
+      agentsPaused: "false"
+      agentsMaxConcurrentRuns: "4"
+      agentMaxDepth: "2"
+      agentMaxBatchSize: "1000"
+      agentMaxAttempts: "2"
+      agentSingleShotMaxRequests: "3"
+      agentSingleShotTimeoutSeconds: "60"
+      agentToolLoopMaxRequests: "30"
+      agentToolLoopMaxToolCalls: "50"
+      agentToolLoopTimeoutSeconds: "600"
+      agentMaxTotalTokens: "1000000"
+      agentMaxConcurrentRuns: "2"
+      agentMaxRunsPerHour: "500"
+      agentMaxBudget: "10"
+      agentBudgetDuration: 30d
+      agentBreakerThreshold: "5"
+      agentLeaseSeconds: "120"
+      agentShutdownGraceSeconds: "8"
+      agentLitellmKeyMode: "auto"
       # Trace LLM calls to Phoenix (deployed with llm.enabled)
       phoenixEnabled: "false"
     resources:

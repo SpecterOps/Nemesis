@@ -59,6 +59,45 @@ spec:
               value: {{ .Values.llm.agents.env.triageConsensusThreshold | quote }}
             - name: MCP_MAX_RESULTS
               value: {{ .Values.llm.agents.env.mcpMaxResults | quote }}
+            # The agent runtime (values.yaml llm.agents.env; docs/agents.md)
+            - name: AGENTS_PAUSED
+              value: {{ .Values.llm.agents.env.agentsPaused | quote }}
+            - name: AGENTS_MAX_CONCURRENT_RUNS
+              value: {{ .Values.llm.agents.env.agentsMaxConcurrentRuns | quote }}
+            - name: AGENT_MAX_DEPTH
+              value: {{ .Values.llm.agents.env.agentMaxDepth | quote }}
+            - name: AGENT_MAX_BATCH_SIZE
+              value: {{ .Values.llm.agents.env.agentMaxBatchSize | quote }}
+            - name: AGENT_MAX_ATTEMPTS
+              value: {{ .Values.llm.agents.env.agentMaxAttempts | quote }}
+            - name: AGENT_SINGLE_SHOT_MAX_REQUESTS
+              value: {{ .Values.llm.agents.env.agentSingleShotMaxRequests | quote }}
+            - name: AGENT_SINGLE_SHOT_TIMEOUT_SECONDS
+              value: {{ .Values.llm.agents.env.agentSingleShotTimeoutSeconds | quote }}
+            - name: AGENT_TOOL_LOOP_MAX_REQUESTS
+              value: {{ .Values.llm.agents.env.agentToolLoopMaxRequests | quote }}
+            - name: AGENT_TOOL_LOOP_MAX_TOOL_CALLS
+              value: {{ .Values.llm.agents.env.agentToolLoopMaxToolCalls | quote }}
+            - name: AGENT_TOOL_LOOP_TIMEOUT_SECONDS
+              value: {{ .Values.llm.agents.env.agentToolLoopTimeoutSeconds | quote }}
+            - name: AGENT_MAX_TOTAL_TOKENS
+              value: {{ .Values.llm.agents.env.agentMaxTotalTokens | quote }}
+            - name: AGENT_MAX_CONCURRENT_RUNS
+              value: {{ .Values.llm.agents.env.agentMaxConcurrentRuns | quote }}
+            - name: AGENT_MAX_RUNS_PER_HOUR
+              value: {{ .Values.llm.agents.env.agentMaxRunsPerHour | quote }}
+            - name: AGENT_MAX_BUDGET
+              value: {{ .Values.llm.agents.env.agentMaxBudget | quote }}
+            - name: AGENT_BUDGET_DURATION
+              value: {{ .Values.llm.agents.env.agentBudgetDuration | quote }}
+            - name: AGENT_BREAKER_THRESHOLD
+              value: {{ .Values.llm.agents.env.agentBreakerThreshold | quote }}
+            - name: AGENT_LEASE_SECONDS
+              value: {{ .Values.llm.agents.env.agentLeaseSeconds | quote }}
+            - name: AGENT_SHUTDOWN_GRACE_SECONDS
+              value: {{ .Values.llm.agents.env.agentShutdownGraceSeconds | quote }}
+            - name: AGENT_LITELLM_KEY_MODE
+              value: {{ .Values.llm.agents.env.agentLitellmKeyMode | quote }}
             {{- if .Values.egressProxy.enabled }}
             # The proxy user the chatbot's calls to connectors leave through (role connectors)
             - name: CONNECTORS_PROXY_URL

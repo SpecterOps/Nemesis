@@ -1,0 +1,347 @@
+"""Agent definitions (agents/definitions.py): the model, every refusal on save, the untrusted-read rule, the
+defaults filled in from the settings, and the seed files. Storage is tested against Postgres in
+test_definitions_postgres.py."""
+
+import pytest
+from agents import hooks
+from agents.definitions import (
+    AgentDefinition,
+    DefinitionError,
+    FindingTrigger,
+    WritePolicy,
+    duration_seconds,
+    effective_budget,
+    effective_limits,
+    effective_write_policy,
+    load_seed_files,
+    parse_definition,
+    placeholders,
+    receives_untrusted_content,
+)
+from agents.settings import RuntimeSettings
+from pydantic import ValidationError
+
+
+def base(**fields) -> dict:
+    return {"name": "my-agent", "display_name": "My agent", "input_kind": "text", **fields}
+
+
+def nemesis(*tools: str) -> list[dict]:
+    return [{"server": "nemesis", "tools": list(tools)}]
+
+
+def refused(data: dict) -> list[str]:
+    with pytest.raises(DefinitionError) as e:
+        parse_definition(data)
+    return e.value.problems
+
+
+@pytest.fixture
+def settings(monkeypatch) -> RuntimeSettings:
+    for name in ("AGENT_MAX_BUDGET", "AGENT_BUDGET_DURATION", "AGENT_MAX_ATTEMPTS"):
+        monkeypatch.delenv(name, raising=False)
+    return RuntimeSettings()
+
+
+# --- a definition that passes ---
+
+
+def test_a_minimal_definition_takes_the_defaults():
+    defn = parse_definition(base())
+    assert defn.model == "default" and defn.input_builder == "none" and defn.output_handler == "none"
+    assert defn.run_permission == "agents:Run" and defn.enabled and not defn.builtin
+    assert defn.toolsets == [] and defn.single_shot
+    assert defn.chunking.mode == "none" and defn.triggers == []
+
+
+def test_a_full_definition_round_trips_through_json():
+    data = base(
+        service_account="triage-agent",
+        input_kind="finding_id",
+        input_builder="finding_summary",
+        prompt_template="Finding {finding_name} ({category}, {severity}) in {file_path}:\n{summary}",
+        toolsets=nemesis("get_finding", "triage_finding", "tag_file"),
+        write_policy={"triage_finding": "auto", "tag_file": "auto"},
+        allow_auto_after_untrusted_read=True,
+        output_schema={"type": "object", "properties": {"decision": {"type": "string"}}, "required": ["decision"]},
+        output_handler="findings",
+        chunking={"mode": "map_reduce", "chunk_chars": 20000},
+        triggers=[
+            {"type": "finding", "categories": ["credential"], "min_severity": 5},
+            {"type": "manual"},
+            {"type": "action_decided"},
+        ],
+        limits={"max_requests": 5, "timeout_seconds": 90},
+        budget={"max_budget": 2.5, "budget_duration": "7d"},
+    )
+    defn = parse_definition(data)
+    assert isinstance(defn.triggers[0], FindingTrigger) and defn.triggers[0].untriaged_only is True
+    assert AgentDefinition.model_validate(defn.model_dump(mode="json")) == defn
+
+
+# --- refusals (§14 Testing, "Definition validation") ---
+
+
+def test_refuses_an_unknown_input_builder():
+    assert any("input_builder 'mystery'" in p for p in refused(base(input_builder="mystery")))
+
+
+def test_refuses_an_unknown_output_handler():
+    assert any("output_handler 'mystery'" in p for p in refused(base(output_handler="mystery")))
+
+
+def test_a_builtin_may_name_a_registered_builtin_hook_and_a_ui_defined_one_may_not(monkeypatch):
+    monkeypatch.setitem(hooks.INPUT_BUILDERS, "triage_consensus", hooks.INPUT_BUILDERS["none"])
+    assert parse_definition(base(input_builder="triage_consensus", builtin=True)).input_builder == "triage_consensus"
+    problems = refused(base(input_builder="triage_consensus"))
+    assert any("for built-in agents only" in p for p in problems)
+
+
+def test_refuses_an_unknown_mcp_server():
+    assert any("MCP server 'elsewhere'" in p for p in refused(base(toolsets=[{"server": "elsewhere", "tools": ["x"]}])))
+
+
+@pytest.mark.parametrize("tool", ["no_such_tool", "*", "read_*", "run_agent"])
+def test_refuses_an_unknown_tool_or_a_wildcard(tool):
+    assert any(f"no tool {tool!r}" in p for p in refused(base(toolsets=nemesis(tool))))
+
+
+def test_refuses_an_empty_tool_list_and_a_tool_or_server_listed_twice():
+    assert refused(base(toolsets=nemesis()))
+    assert any("listed twice" in p for p in refused(base(toolsets=nemesis("browse", "browse"))))
+    assert any(
+        "listed twice" in p
+        for p in refused(
+            base(toolsets=[{"server": "nemesis", "tools": ["browse"]}, {"server": "nemesis", "tools": ["get_file"]}])
+        )
+    )
+
+
+def test_refuses_a_write_tool_without_a_policy():
+    problems = refused(base(toolsets=nemesis("search_files", "tag_file")))
+    assert problems == ["write tool 'tag_file' has no write_policy (auto, approve or deny)"]
+
+
+def test_refuses_a_policy_for_a_tool_that_is_not_an_allowlisted_write_tool():
+    assert any(
+        "'read_file'" in p for p in refused(base(toolsets=nemesis("read_file"), write_policy={"read_file": "auto"}))
+    )
+    assert any("'tag_file'" in p for p in refused(base(write_policy={"tag_file": "auto"})))
+
+
+def test_refuses_a_policy_that_is_not_auto_approve_or_deny():
+    assert refused(base(toolsets=nemesis("tag_file"), write_policy={"tag_file": "sometimes"}))
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": "not-a-type"},
+        {"type": "object", "properties": {"a": {"type": 5}}},
+        {"type": "object", "required": "decision"},
+        {"type": "string"},  # valid JSON Schema, but a structured output is an object
+    ],
+)
+def test_refuses_a_bad_output_schema(schema):
+    assert any("output_schema" in p for p in refused(base(output_schema=schema)))
+
+
+@pytest.mark.parametrize("trigger", [{"type": "finding"}, {"type": "file", "extensions": [".txt"]}])
+def test_refuses_a_finding_or_file_trigger_without_a_service_account(trigger):
+    assert any("needs a service_account" in p for p in refused(base(triggers=[trigger])))
+    assert parse_definition(base(triggers=[trigger], service_account="triage-agent"))
+
+
+def test_manual_and_action_decided_triggers_need_no_service_account():
+    assert parse_definition(base(triggers=[{"type": "manual"}, {"type": "action_decided"}]))
+
+
+def test_refuses_an_unknown_trigger_type_or_field():
+    assert refused(base(triggers=[{"type": "cron"}]))
+    assert refused(base(triggers=[{"type": "finding", "categorys": []}], service_account="triage-agent"))
+
+
+def test_refuses_placeholders_its_input_kind_does_not_fill():
+    problems = refused(base(input_kind="text", prompt_template="Summarize {text} from {file_path}"))
+    assert any("{file_path}" in p and "'text'" in p for p in problems)
+    assert parse_definition(base(input_kind="object_id", prompt_template="Summarize {content} from {file_path}"))
+
+
+def test_placeholders_are_plain_names():
+    assert placeholders('Use {content}; JSON like {"a": 1} or {{literal}} and { spaced } are not') == {
+        "content",
+        "literal",
+    }
+
+
+def test_refuses_a_bad_name_permission_and_limits():
+    assert refused(base(name="Not A Slug"))
+    assert any("run_permission" in p for p in refused(base(run_permission="agents:Everything")))
+    assert refused(base(limits={"max_requests": 0}))
+    assert refused(base(limits={"max_requests": 3, "unknown": 1}))
+    assert refused(base(budget={"budget_duration": "1 month"}))
+    assert refused(base(display_name="   "))
+    assert refused(base(chunking={"mode": "split"}))
+
+
+def test_every_problem_is_listed_at_once():
+    problems = refused(
+        base(input_builder="mystery", toolsets=nemesis("tag_file"), triggers=[{"type": "file"}], prompt_template="{x}")
+    )
+    assert len(problems) == 4
+
+
+# --- the untrusted-read rule (§9), as a table ---
+
+W = ("triage_finding", "tag_file", "add_transform", "create_finding")
+
+
+@pytest.mark.parametrize(
+    ("tools", "builder", "override", "expected"),
+    [
+        # No file-derived content: auto stays auto
+        (("search_files",), "none", False, dict.fromkeys(W, "auto")),
+        # A content-returning tool: only tag_file and add_transform keep auto
+        (
+            ("read_file",),
+            "none",
+            False,
+            {"triage_finding": "approve", "tag_file": "auto", "add_transform": "auto", "create_finding": "approve"},
+        ),
+        (("get_finding",), "none", False, {**dict.fromkeys(W, "approve"), "tag_file": "auto", "add_transform": "auto"}),
+        (
+            ("run_readonly_sql",),
+            "none",
+            False,
+            {**dict.fromkeys(W, "approve"), "tag_file": "auto", "add_transform": "auto"},
+        ),
+        # An input builder other than none counts as file-derived content
+        (
+            ("search_files",),
+            "file_text",
+            False,
+            {**dict.fromkeys(W, "approve"), "tag_file": "auto", "add_transform": "auto"},
+        ),
+        (
+            ("search_files",),
+            "finding_summary",
+            False,
+            {**dict.fromkeys(W, "approve"), "tag_file": "auto", "add_transform": "auto"},
+        ),
+        # The override keeps auto
+        (("read_file",), "file_text", True, dict.fromkeys(W, "auto")),
+    ],
+)
+def test_untrusted_read_rule(tools, builder, override, expected):
+    defn = parse_definition(
+        base(
+            input_kind="object_id",
+            input_builder=builder,
+            toolsets=nemesis(*tools, *W),
+            write_policy=dict.fromkeys(W, "auto"),
+            allow_auto_after_untrusted_read=override,
+        )
+    )
+    assert {tool: policy.value for tool, policy in effective_write_policy(defn).items()} == expected
+
+
+def test_the_rule_never_loosens_approve_or_deny():
+    defn = parse_definition(
+        base(
+            input_builder="file_text",
+            input_kind="object_id",
+            toolsets=nemesis("tag_file", "triage_finding", "run_enrichment"),
+            write_policy={"tag_file": "approve", "triage_finding": "deny", "run_enrichment": "approve"},
+            allow_auto_after_untrusted_read=True,
+        )
+    )
+    assert effective_write_policy(defn) == {
+        "tag_file": WritePolicy.APPROVE,
+        "triage_finding": WritePolicy.DENY,
+        "run_enrichment": WritePolicy.APPROVE,
+    }
+
+
+def test_receives_untrusted_content():
+    assert not receives_untrusted_content(parse_definition(base(toolsets=nemesis("search_files", "browse"))))
+    assert receives_untrusted_content(parse_definition(base(toolsets=nemesis("search_content"))))
+    assert receives_untrusted_content(parse_definition(base(input_kind="object_id", input_builder="file_text")))
+
+
+# --- defaults (§15 Q3) ---
+
+
+def test_a_single_shot_agent_takes_the_single_shot_defaults(settings):
+    limits = effective_limits(parse_definition(base()), settings)
+    assert (limits.max_requests, limits.timeout_seconds, limits.max_tool_calls) == (3, 60, None)
+    assert (limits.max_attempts, limits.max_total_tokens) == (2, 1_000_000)
+    assert (limits.max_concurrent_runs, limits.max_runs_per_hour) == (2, 500)
+
+
+def test_a_tool_loop_takes_the_tool_loop_defaults(settings):
+    limits = effective_limits(parse_definition(base(toolsets=nemesis("search_files"))), settings)
+    assert (limits.max_requests, limits.max_tool_calls, limits.timeout_seconds) == (30, 50, 600)
+
+
+def test_the_definition_wins_over_the_defaults(settings):
+    defn = parse_definition(base(limits={"max_requests": 7, "max_attempts": 1, "max_concurrent_runs": 9}))
+    limits = effective_limits(defn, settings)
+    assert (limits.max_requests, limits.max_attempts, limits.max_concurrent_runs, limits.timeout_seconds) == (
+        7,
+        1,
+        9,
+        60,
+    )
+
+
+def test_budget_defaults_and_overrides(settings):
+    assert effective_budget(parse_definition(base()), settings).model_dump() == {
+        "max_budget": 10,
+        "budget_duration": "30d",
+    }
+    defn = parse_definition(base(budget={"max_budget": 0}))
+    assert effective_budget(defn, settings).max_budget == 0  # a zero budget is a budget, not "unset"
+
+
+def test_duration_seconds():
+    assert duration_seconds("30d") == 30 * 86400 and duration_seconds("12h") == 43200
+    assert duration_seconds("5m") == 300 and duration_seconds("90s") == 90
+    with pytest.raises(ValueError, match="Not a budget period"):
+        duration_seconds("1mo")
+
+
+# --- seed files ---
+
+
+def test_the_builtin_directory_loads(tmp_path):
+    assert load_seed_files() == []  # the agents are ported in step 4
+
+
+def test_seed_files_load_as_builtins(tmp_path):
+    (tmp_path / "triage.yaml").write_text(
+        "display_name: Triage\ninput_kind: finding_id\nservice_account: triage-agent\n"
+        "triggers:\n  - type: finding\n    categories: [credential]\n"
+    )
+    (tmp_path / "notes.txt").write_text("not a seed")
+    [seed] = load_seed_files(tmp_path)
+    assert seed.name == "triage" and seed.builtin and seed.triggers[0].type == "finding"
+
+
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        ("- just a list\n", "expected a mapping"),
+        ("name: other\ndisplay_name: X\ninput_kind: text\n", "doesn't match the file name"),
+        ("display_name: X\ninput_kind: text\ninput_builder: mystery\n", "mystery"),
+    ],
+)
+def test_a_bad_seed_file_is_named(tmp_path, text, match):
+    (tmp_path / "bad.yaml").write_text(text)
+    with pytest.raises(ValueError, match=match) as e:
+        load_seed_files(tmp_path)
+    assert "bad.yaml" in str(e.value)
+
+
+def test_model_validation_raises_a_validation_error_too():
+    with pytest.raises(ValidationError):
+        AgentDefinition.model_validate(base(input_builder="mystery"))

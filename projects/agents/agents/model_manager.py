@@ -69,6 +69,20 @@ class ModelManager:
         return cls._model
 
     @classmethod
+    def build_model(cls, api_key: str, model_name: str = "default") -> OpenAIChatModel:
+        """A model calling LiteLLM with API_KEY (an agent's own key, or the one key of single-key mode: keys.py),
+        with the same Retry-After transport as the shared model. Not cached: the runner (step 3b) builds one per run
+        attempt."""
+        return OpenAIChatModel(
+            model_name=model_name,
+            provider=OpenAIProvider(
+                base_url=cls._base_url,
+                api_key=api_key,
+                http_client=create_rate_limit_client(headers=litellm_auth_headers(api_key)),
+            ),
+        )
+
+    @classmethod
     def is_available(cls) -> bool:
         """Check if a model is available for use."""
         return cls._token is not None

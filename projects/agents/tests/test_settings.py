@@ -3,7 +3,7 @@
 import logging
 
 import pytest
-from agents.settings import ChatbotSettings, LlmSettings, PhoenixSettings, Settings, TaskSettings
+from agents.settings import ChatbotSettings, LlmSettings, PhoenixSettings, RuntimeSettings, Settings, TaskSettings
 from common.env_hints import warn_unknown_env
 from common.settings import SettingsError, cached_settings, env_names, load_settings
 
@@ -86,3 +86,70 @@ def test_agents_read_at_most_agent_max_text_bytes(monkeypatch):
     monkeypatch.setenv("AGENT_MAX_TEXT_BYTES", "0")
     with pytest.raises(SettingsError, match="AGENT_MAX_TEXT_BYTES="):
         load_settings(TaskSettings)
+
+
+def test_runtime_defaults():
+    """The agent runtime's defaults (plan §15 Q3, and the ones this step picked)."""
+    s = load_settings(RuntimeSettings)
+    assert (s.agents_paused, s.agents_max_concurrent_runs, s.agent_max_depth, s.agent_max_batch_size) == (
+        False,
+        4,
+        2,
+        1000,
+    )
+    assert (s.agent_single_shot_max_requests, s.agent_single_shot_timeout_seconds) == (3, 60)
+    assert (s.agent_tool_loop_max_requests, s.agent_tool_loop_max_tool_calls, s.agent_tool_loop_timeout_seconds) == (
+        30,
+        50,
+        600,
+    )
+    assert (s.agent_max_attempts, s.agent_max_total_tokens) == (2, 1_000_000)
+    assert (s.agent_max_concurrent_runs, s.agent_max_runs_per_hour) == (2, 500)
+    assert (s.agent_max_budget, s.agent_budget_duration) == (10, "30d")
+    assert (s.agent_breaker_threshold, s.agent_lease_seconds, s.agent_shutdown_grace_seconds) == (5, 120, 8)
+    assert s.agent_litellm_key_mode == "auto" and s.litellm_api_key is None
+    host, _, pid = s.agent_worker_id.rpartition("-")
+    assert host and pid == str(__import__("os").getpid())
+
+
+def test_runtime_values_come_from_the_environment(monkeypatch):
+    for name, value in {
+        "AGENTS_PAUSED": "true",
+        "AGENTS_MAX_CONCURRENT_RUNS": "9",
+        "AGENT_MAX_DEPTH": "0",
+        "AGENT_MAX_BUDGET": "2.5",
+        "AGENT_BUDGET_DURATION": "12h",
+        "AGENT_LEASE_SECONDS": "300",
+        "AGENT_WORKER_ID": "agents-7",
+        "AGENT_LITELLM_KEY_MODE": "single",
+    }.items():
+        monkeypatch.setenv(name, value)
+    s = load_settings(RuntimeSettings)
+    assert (s.agents_paused, s.agents_max_concurrent_runs, s.agent_max_depth) == (True, 9, 0)
+    assert (s.agent_max_budget, s.agent_budget_duration, s.agent_lease_seconds) == (2.5, "12h", 300)
+    assert (s.agent_worker_id, s.agent_litellm_key_mode) == ("agents-7", "single")
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("AGENTS_PAUSED", "maybe"),
+        ("AGENTS_MAX_CONCURRENT_RUNS", "0"),
+        ("AGENT_MAX_DEPTH", "-1"),
+        ("AGENT_MAX_BATCH_SIZE", "0"),
+        ("AGENT_MAX_ATTEMPTS", "0"),
+        ("AGENT_SINGLE_SHOT_TIMEOUT_SECONDS", "0"),
+        ("AGENT_TOOL_LOOP_MAX_TOOL_CALLS", "many"),
+        ("AGENT_MAX_BUDGET", "-1"),
+        ("AGENT_BUDGET_DURATION", "1 month"),
+        ("AGENT_BUDGET_DURATION", "0d"),
+        ("AGENT_BREAKER_THRESHOLD", "0"),
+        ("AGENT_LEASE_SECONDS", "30"),  # shorter than two renewals
+        ("AGENT_SHUTDOWN_GRACE_SECONDS", "-1"),
+        ("AGENT_LITELLM_KEY_MODE", "both"),
+    ],
+)
+def test_a_bad_runtime_value_names_its_variable(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    with pytest.raises(SettingsError, match=f"{name}="):
+        load_settings(RuntimeSettings)
