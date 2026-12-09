@@ -269,11 +269,8 @@ const FileViewer = () => {
   const runs = {
     text_summarizer: runOf('text_summarizer'),
     llm_credential_analysis: runOf('llm_credential_analysis'),
-    dotnet_analysis: runOf('dotnet_analysis'),
     translate: runOf('translate'),
   };
-  const [showConfirmDialog, setShowConfirmDialog] = useState(false);
-  const [showSuccessDialog, setShowSuccessDialog] = useState(false);
   const [showTranslateDialog, setShowTranslateDialog] = useState(false);
   const [targetLanguage, setTargetLanguage] = useState('English');
   // The summarize, translate and analysis actions need the LLM services (--llm)
@@ -607,20 +604,6 @@ const FileViewer = () => {
     );
 
     return fileData?.is_plaintext || hasExtractedTextTransform;
-  };
-
-  const shouldShowDotNetAnalysisButton = () => {
-    if (!isLiteLLMAvailable || !offersAgentRun(runs.dotnet_analysis)) return false;
-
-    // Check if a dotnet_analysis transform already exists
-    const hasDotNetAnalysisTransform = fileData?.transforms?.some(transform =>
-      transform.type === 'dotnet_analysis'
-    );
-
-    if (hasDotNetAnalysisTransform) return false;
-
-    // Check if file is a .NET assembly based on magic_type
-    return fileData?.magic_type && fileData.magic_type.toLowerCase().includes('mono/.net assembly');
   };
 
   const shouldShowTranslationButton = () => {
@@ -1428,21 +1411,6 @@ const FileViewer = () => {
     await runAgent('llm_credential_analysis', { object_id: textObjectId() });
   };
 
-  const handleDotNetAnalysis = () => {
-    // Show confirmation dialog
-    setShowConfirmDialog(true);
-  };
-
-  const handleConfirmAnalysis = async () => {
-    setShowConfirmDialog(false);
-    if (!fileData) return;
-    if (await runAgent('dotnet_analysis', { object_id: fileData.object_id })) setShowSuccessDialog(true);
-  };
-
-  const handleCancelAnalysis = () => {
-    setShowConfirmDialog(false);
-  };
-
   const handleTranslation = () => {
     // Show translation dialog
     setShowTranslateDialog(true);
@@ -1587,17 +1555,6 @@ const FileViewer = () => {
                   {agentButtonLabel(runs.llm_credential_analysis, 'Extract Credentials (via LLM)')}
                 </button>
               )}
-              {shouldShowDotNetAnalysisButton() && (
-                <button
-                  type="button"
-                  onClick={handleDotNetAnalysis}
-                  disabled={runs.dotnet_analysis.state === 'running'}
-                  aria-busy={runs.dotnet_analysis.state === 'running'}
-                  className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-wait text-white px-4 py-1.5 rounded-lg transition-colors text-sm font-medium"
-                >
-                  {agentButtonLabel(runs.dotnet_analysis, 'Analyze .NET Assembly (via LLM)')}
-                </button>
-              )}
               {shouldShowTranslationButton() && (
                 <button
                   type="button"
@@ -1630,9 +1587,6 @@ const FileViewer = () => {
               )}
               {runs.llm_credential_analysis.state === 'error' && (
                 <ErrorNotice message={runs.llm_credential_analysis.message} details={runs.llm_credential_analysis.details} onDismiss={() => dismissRun('llm_credential_analysis')} />
-              )}
-              {runs.dotnet_analysis.state === 'error' && (
-                <ErrorNotice message={runs.dotnet_analysis.message} details={runs.dotnet_analysis.details} onDismiss={() => dismissRun('dotnet_analysis')} />
               )}
               {runs.translate.state === 'error' && (
                 <ErrorNotice message={runs.translate.message} details={runs.translate.details} onDismiss={() => dismissRun('translate')} />
@@ -1721,50 +1675,6 @@ const FileViewer = () => {
       />
 
       <EnrichmentStatusSection objectId={objectId} />
-
-      {/* Confirmation Dialog */}
-      <Dialog open={showConfirmDialog} onOpenChange={setShowConfirmDialog}>
-        <div className="text-center">
-          <h3 className="text-lg font-semibold mb-4 text-gray-900 dark:text-gray-100">
-            Confirm .NET Analysis
-          </h3>
-          <p className="text-gray-600 dark:text-gray-300 mb-6">
-            This could take a bit of time and tokens, continue?
-          </p>
-          <div className="flex gap-3 justify-center">
-            <button
-              onClick={handleCancelAnalysis}
-              className="px-4 py-2 bg-gray-300 hover:bg-gray-400 text-gray-800 rounded-lg transition-colors"
-            >
-              No
-            </button>
-            <button
-              onClick={() => void handleConfirmAnalysis()}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
-            >
-              Yes
-            </button>
-          </div>
-        </div>
-      </Dialog>
-
-      {/* Success Dialog */}
-      <Dialog open={showSuccessDialog} onOpenChange={setShowSuccessDialog}>
-        <div className="text-center">
-          <h3 className="text-lg font-semibold mb-4 text-gray-900 dark:text-gray-100">
-            Analysis Started
-          </h3>
-          <p className="text-gray-600 dark:text-gray-300 mb-6">
-            Analysis started, results will appear here when completed
-          </p>
-          <button
-            onClick={() => setShowSuccessDialog(false)}
-            className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
-          >
-            OK
-          </button>
-        </div>
-      </Dialog>
 
       {/* Translation Dialog */}
       <Dialog open={showTranslateDialog} onOpenChange={setShowTranslateDialog}>

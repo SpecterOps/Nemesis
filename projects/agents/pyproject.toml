@@ -32,7 +32,6 @@ dependencies = [
     "pydantic>=2.10.4,<3.0.0",
     "pydantic-ai>=1.107.10,<2.0.0",
     "pydantic-ai-slim>=1.107.10",
-    "pythonnet>=3.0.4,<4.0.0",
     "structlog>=25.1.0,<26.0.0",
     "tenacity>=9.1.2",
     "typing-extensions>=4.12.2,<5.0.0",
@@ -74,12 +73,6 @@ project = "uv"
 [tool.ty.environment]
 python-version = "3.13"
 python-platform = "linux"
-
-[tool.ty.analysis]
-# .NET assemblies loaded at runtime through pythonnet
-allowed-unresolved-imports = ["ICSharpCode.**", "Mono.**"]
-# pythonnet adds clr members (AddReference) at runtime
-replace-imports-with-any = ["clr"]
 
 [tool.ty.src]
 include = ["agents"]

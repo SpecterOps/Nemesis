@@ -1,4 +1,4 @@
-// The LLM actions on a file (summarize, extract credentials, analyze .NET, translate): each asks the agents service
+// The LLM actions on a file (summarize, extract credentials, translate): each asks the agents service
 // to start a background job. The request answers once the job is queued; the results arrive later as transforms.
 
 /**
@@ -11,13 +11,12 @@
  *   | { state: 'error', message: string, details?: string, runId?: string }} AgentRun
  */
 
-/** @typedef {'text_summarizer' | 'llm_credential_analysis' | 'dotnet_analysis' | 'translate'} AgentName */
+/** @typedef {'text_summarizer' | 'llm_credential_analysis' | 'translate'} AgentName */
 
 /** What each job is called in messages @type {Record<AgentName, string>} */
 export const AGENT_JOBS = {
   text_summarizer: 'summarization',
   llm_credential_analysis: 'credential extraction',
-  dotnet_analysis: '.NET analysis',
   translate: 'translation',
 };
 
@@ -28,7 +27,6 @@ export const IDLE = { state: 'idle' };
 export const NO_RUNS = {
   text_summarizer: IDLE,
   llm_credential_analysis: IDLE,
-  dotnet_analysis: IDLE,
   translate: IDLE,
 };
 

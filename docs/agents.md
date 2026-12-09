@@ -10,7 +10,6 @@ Nemesis currently has the following agents:
 | ------------------------ | ------------------ | -------------------------------------------------------------------------------------------------- |
 | `Finding Validator`      | true               | Validates security findings by triaging them as true positives, false positives, or needing review |
 | `Credential Analyzer`    | false              | Extracts credentials and passwords from text content using LLM analysis                            |
-| `.NET Assembly Analyzer` | false              | Adapted .NET vulnerability analyzer from @Dreadnode.                                               |
 | `Text Summarizer`        | false              | Creates concise summaries of text content using LLM analysis                                       |
 | `Text Translator`        | false              | Uses an LLM to translate a document to a target language.                                          |
 | `Report Generator`       | false              | Uses an LLM to translate a document to a target language.                                          |
@@ -59,18 +58,6 @@ The `credential_analyzer` agent is an LLM-powered agent that will examine a text
 Once processing is complete, a markdown file will appear with any results in the transforms tab:
 
 ![Agent Credential Extraction Results](images/agent_credential_extraction_results.png)
-
-### .NET Analyzer
-
-The `dotnet_analyzer` agent is an LLM-powered agent directly adapted from [@Dreadnode](https://x.com/dreadnode)'s [example-agents](https://github.com/dreadnode/example-agents) repo. It will analyze a .NET binary using a number of callable tools, searching for security issues.
-
-It does **not** run automatically, but is triggered manually from a file details interface. A confirmation dialog will confirm running the agent, as it may take a bit of time and tokens.
-
-![.NET Analysis](images/agent_dotnet_analysis.png)
-
-Once processing is complete, a markdown file will appear with any results in the transforms tab under ".NET Assembly Analysis":
-
-![.NET Analysis Results](images/agent_dotnet_analysis_results.png)
 
 ### Text Summarizer
 

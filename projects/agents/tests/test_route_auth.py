@@ -18,7 +18,6 @@ OID = "00000000-0000-0000-0000-0000000000ab"
 FILE_ROUTES = [
     "/agents/text_summarizer",
     "/agents/llm_credential_analysis",
-    "/agents/dotnet_analysis",
     "/agents/translate",
 ]
 
@@ -89,7 +88,6 @@ def test_routes_declare_the_expected_permissions():
         "/agents/spend-data": (Permission.SYSTEM_READ,),
         "/agents/text_summarizer": (Permission.AGENTS_RUN,),
         "/agents/llm_credential_analysis": (Permission.AGENTS_RUN,),
-        "/agents/dotnet_analysis": (Permission.AGENTS_RUN,),
         "/agents/translate": (Permission.AGENTS_RUN,),
         "/agents/report_generator": (Permission.REPORTS_READ,),
         "/agents/chatbot/stream": (Permission.CHATBOT_USE,),

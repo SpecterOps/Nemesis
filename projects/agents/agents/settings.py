@@ -52,8 +52,6 @@ class ConnectorSettings(ServiceSettings):
 
 class TaskSettings(ServiceSettings):
     triage_consensus_threshold: PositiveInt = 3
-    dotnet_analysis_run_request_limit: PositiveInt = 25
-    dotnet_analysis_run_tokens_limit: PositiveInt = 1_000_000
     # The most text an agent reads from a file (a ranged read: never the whole object of a large file); more than a
     # model's context can use
     agent_max_text_bytes: PositiveInt = 2_000_000

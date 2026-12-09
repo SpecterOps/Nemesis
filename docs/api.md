@@ -997,18 +997,6 @@ Get a list of available AI agents with their metadata and capabilities
 
 ---
 
-### `POST /agents/dotnet_analysis`
-
-Run .NET assembly analysis
-
-Trigger .NET assembly analysis in background (non-blocking)
-
-**Request Body:** JSON object
-
-**Returns:** 200 on success
-
----
-
 ### `POST /agents/llm_credential_analysis`
 
 Run credential analysis

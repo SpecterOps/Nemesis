@@ -268,7 +268,6 @@ LLM_ROUTES = [
     ("GET", "/agents/spend-data", None),
     ("POST", "/agents/text_summarizer", {"object_id": "00000000-0000-0000-0000-0000000000ab"}),
     ("POST", "/agents/llm_credential_analysis", {"object_id": "00000000-0000-0000-0000-0000000000ab"}),
-    ("POST", "/agents/dotnet_analysis", {"object_id": "00000000-0000-0000-0000-0000000000ab"}),
     ("POST", "/agents/translate", {"object_id": "00000000-0000-0000-0000-0000000000ab"}),
     ("POST", "/chatbot/stream", {"message": "hi"}),
     ("POST", "/reports/source/synthesize?source=host://a", None),

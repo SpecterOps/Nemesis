@@ -114,7 +114,6 @@ def test_no_token_is_minted_for_a_caller_without_the_permission(as_user, pool, u
         ("GET", "/agents", Permission.AGENTS_RUN, "metadata"),
         ("GET", "/agents/spend-data", Permission.SYSTEM_READ, "spend-data"),
         ("POST", "/agents/llm_credential_analysis", Permission.AGENTS_RUN, "llm_credential_analysis"),
-        ("POST", "/agents/dotnet_analysis", Permission.AGENTS_RUN, "dotnet_analysis"),
     ],
 )
 def test_every_agents_call_goes_out_as_the_caller(as_user, pool, upstream, method, path, permission, agents_path):

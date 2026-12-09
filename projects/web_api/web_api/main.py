@@ -2118,7 +2118,6 @@ async def get_agents_spend_data():
 AGENT_JOBS = {
     "text_summarizer": "summarization",
     "llm_credential_analysis": "credential extraction",
-    "dotnet_analysis": ".NET analysis",
     "translate": "translation",
 }
 
@@ -2219,18 +2218,6 @@ async def run_text_summarizer(request: dict = Body(..., description="Request con
 async def run_llm_credential_analysis(request: dict = Body(..., description="Request containing object_id")):
     """Trigger credential analysis in agents service (returns immediately)."""
     return await _start_agent_job("llm_credential_analysis", request)
-
-
-@app.post(
-    "/agents/dotnet_analysis",
-    dependencies=[Depends(require(Permission.AGENTS_RUN)), Depends(require_llm)],
-    tags=["system"],
-    summary="Run .NET assembly analysis",
-    description="Trigger .NET assembly analysis in background (non-blocking)",
-)
-async def run_dotnet_analysis(request: dict = Body(..., description="Request containing object_id")):
-    """Trigger .NET assembly analysis in agents service (returns immediately)."""
-    return await _start_agent_job("dotnet_analysis", request)
 
 
 @app.post(

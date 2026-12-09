@@ -113,7 +113,6 @@ def test_dpapi_key_material_cannot_be_submitted_to_another_project(as_operator, 
         "/enrichments/yara",
         "/agents/text_summarizer",
         "/agents/llm_credential_analysis",
-        "/agents/dotnet_analysis",
         "/agents/translate",
     ],
 )

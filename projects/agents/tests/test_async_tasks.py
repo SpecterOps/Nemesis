@@ -209,62 +209,6 @@ def test_validate_awaits_the_model(test_model):
     assert set(result) >= {"decision", "explanation", "confidence"}
 
 
-def test_dotnet_analyzer_tools_use_the_run_deps_off_the_loop(monkeypatch, tmp_path):
-    from contextlib import asynccontextmanager
-
-    from agents.tasks import dotnet_analyzer
-
-    model = TestModel(call_tools=["list_types"])
-    monkeypatch.setattr(ModelManager, "get_model", classmethod(lambda cls: model))
-    monkeypatch.setattr(
-        dotnet_analyzer, "get_file_enriched", lambda _id: MagicMock(magic_type="Mono/.Net assembly", file_name="a.dll")
-    )
-    store = AsyncMock(return_value=uuid.uuid4())
-    monkeypatch.setattr(dotnet_analyzer, "store_markdown_transform", store)
-
-    tool_threads: list[int] = []
-
-    class FakeAssembly:
-        def list_types(self):
-            tool_threads.append(threading.get_ident())
-            return ["A.B"]
-
-    monkeypatch.setattr(dotnet_analyzer.DotnetReversing, "from_file", classmethod(lambda cls, path: FakeAssembly()))
-    assembly_file = tmp_path / "a.dll"
-    assembly_file.write_bytes(b"MZ")
-
-    @asynccontextmanager
-    async def download(_object_id):
-        yield MagicMock(name=str(assembly_file))
-
-    storage = MagicMock()
-    storage.download = download
-    task = _task(dotnet_analyzer.DotNetAnalyzer, storage)
-    task.request_limit, task.total_tokens_limit = 10, 1_000_000
-
-    loop_thread: list[int] = []
-
-    async def run():
-        loop_thread.append(threading.get_ident())
-        return await task.execute(None, {"object_id": str(uuid.uuid4())})
-
-    result = asyncio.run(run())
-
-    assert result["success"] is True
-    assert tool_threads and tool_threads[0] != loop_thread[0]
-    store.assert_awaited_once()
-
-
-def test_dotnet_analyzer_rejects_non_dotnet_files(monkeypatch):
-    from agents.tasks import dotnet_analyzer
-
-    monkeypatch.setattr(dotnet_analyzer, "get_file_enriched", lambda _id: MagicMock(magic_type="ASCII text"))
-    storage = MagicMock()
-    result = asyncio.run(_task(dotnet_analyzer.DotNetAnalyzer, storage).execute(None, {"object_id": str(uuid.uuid4())}))
-    assert result == {"success": False, "error": "File is not a .NET assembly"}
-    storage.download.assert_not_called()
-
-
 # --- workflow activity wrapper ---
 
 
@@ -312,15 +256,3 @@ def test_activity_wrapper_propagates_agent_errors():
     manager.agents = {"broken": Broken}
     with pytest.raises(RuntimeError, match="kaput"):
         asyncio.run(manager.get_wrapper_function("broken")(None, {}))
-
-
-def test_dotnet_agent_is_built_once_per_model_and_prompt():
-    from agents.tasks import dotnet_analyzer
-
-    build = dotnet_analyzer.DotNetAnalyzer._build_agent
-    model = TestModel()
-    agent = build(model, "prompt", 0.3)
-    assert build(model, "prompt", 0.3) is agent
-    assert build(model, "other prompt", 0.3) is not agent
-    assert build(TestModel(), "prompt", 0.3) is not agent
-    assert set(agent._function_toolset.tools) >= {"list_types", "decompile_methods", "get_call_flows_to_method"}

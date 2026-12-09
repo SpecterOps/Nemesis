@@ -26,8 +26,7 @@ def test_defaults():
     assert s.phoenix_enabled is False and s.phoenix_sql_database_url is None
     assert (s.mcp_startup_timeout, s.mcp_max_results) == (30, 100)
     assert (s.postgres_host, s.postgres_port, s.postgres_db) == ("postgres", 5432, "enrichment")
-    assert (s.triage_consensus_threshold, s.dotnet_analysis_run_request_limit) == (3, 25)
-    assert s.dotnet_analysis_run_tokens_limit == 1_000_000
+    assert s.triage_consensus_threshold == 3
 
 
 def test_values_come_from_the_environment(monkeypatch):
@@ -53,7 +52,6 @@ def test_values_come_from_the_environment(monkeypatch):
         (ChatbotSettings, "MCP_STARTUP_TIMEOUT", "0"),
         (ChatbotSettings, "POSTGRES_PORT", "pg"),
         (TaskSettings, "TRIAGE_CONSENSUS_THRESHOLD", "three"),
-        (TaskSettings, "DOTNET_ANALYSIS_RUN_TOKENS_LIMIT", "-5"),
     ],
 )
 def test_a_bad_value_names_its_variable(monkeypatch, settings_cls, name, value):

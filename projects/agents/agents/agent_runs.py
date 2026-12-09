@@ -27,7 +27,6 @@ AGENT_RUN_TYPE = "agent_run"
 AGENT_JOBS = {
     "text_summarizer": "summarization",
     "llm_credential_analysis": "credential extraction",
-    "dotnet_analysis": ".NET analysis",
     "translate": "translation",
 }
 

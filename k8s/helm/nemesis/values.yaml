@@ -269,8 +269,6 @@ llm:
       workflowClientLogLevel: WARNING
       maxBudget: "100"
       budgetDuration: 30d
-      dotnetAnalysisRunRequestLimit: "25"
-      dotnetAnalysisRunTokensLimit: "1000000"
       triageConsensusThreshold: "3"
       mcpMaxResults: "100"
       # Trace LLM calls to Phoenix (deployed with llm.enabled)

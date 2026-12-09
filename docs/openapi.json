@@ -3088,49 +3088,6 @@
         }
       }
     },
-    "/agents/dotnet_analysis": {
-      "post": {
-        "tags": [
-          "system"
-        ],
-        "summary": "Run .NET assembly analysis",
-        "description": "Trigger .NET assembly analysis in background (non-blocking)",
-        "operationId": "run_dotnet_analysis_agents_dotnet_analysis_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": true,
-                "type": "object",
-                "title": "Request",
-                "description": "Request containing object_id"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/agents/translate": {
       "post": {
         "tags": [

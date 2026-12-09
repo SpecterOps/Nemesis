@@ -97,6 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Jupyter (the `jupyter` profile, `JUPYTER_PASSWORD`, its egress-proxy role); see [Scripting](docs/scripting.md) instead
 - The `/prometheus` and `/jaeger` routes; Grafana shows the metrics and traces
 - `tools/jaeger_perf_stats.sh`; `tools/trace_perf_stats.sh` reads the same span durations from Tempo with an API token
+- The LLM .NET assembly analysis agent: `POST /agents/dotnet_analysis`, its button in the file viewer, and the `DOTNET_ANALYSIS_RUN_REQUEST_LIMIT` and `DOTNET_ANALYSIS_RUN_TOKENS_LIMIT` settings (`dotnet_analysis_run_request_limit` and `dotnet_analysis_run_tokens_limit` under `[llm]` in `nemesis.toml`, Helm `llm.agents.env.dotnetAnalysisRun*`); remove them from existing configs. Results already stored stay viewable. The decompiler and deserialization analysis are unchanged
 
 ### Fixed
 
@@ -106,7 +107,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Titus and .NET no longer retry hopeless files forever
 - Bulk enrichment failed every task
 - JSON views rounded integers above 2^53
-- AI actions on a file (summarize, extract credentials, .NET analysis, translate) that failed looked started forever; the file page now shows the failure and why as it happens, with **Retry**. A rejected LLM API key fails at once instead of being retried for minutes
+- AI actions on a file (summarize, extract credentials, translate) that failed looked started forever; the file page now shows the failure and why as it happens, with **Retry**. A rejected LLM API key fails at once instead of being retried for minutes
 - File page: CSV transforms opened empty, files with a UTF-32 byte-order mark didn't load, a path linked twice showed an empty badge, and a text transform without a file name crashed the page
 - Leaving the chatbot or clearing its history didn't stop a streaming reply
 - Web interface crashes on missing data: search results with no extension or text, YARA rules with no source, keyboard shortcuts while a file loads, ZIP archives holding a file and a folder of the same name, empty chatbot replies

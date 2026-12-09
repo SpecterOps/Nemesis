@@ -1662,8 +1662,6 @@ services:
       - LITELLM_ADMIN_KEY=sk-${LITELLM_ADMIN_PASSWORD:?LITELLM_ADMIN_PASSWORD must be set}
       - MAX_BUDGET=${LLM_MAX_BUDGET:?LLM_MAX_BUDGET must be set}
       - BUDGET_DURATION=${LLM_BUDGET_DURATION:?LLM_BUDGET_DURATION must be set}
-      - DOTNET_ANALYSIS_RUN_REQUEST_LIMIT=${DOTNET_ANALYSIS_RUN_REQUEST_LIMIT:?DOTNET_ANALYSIS_RUN_REQUEST_LIMIT must be set} # max LLM calls to use per .NET program analysis run
-      - DOTNET_ANALYSIS_RUN_TOKENS_LIMIT=${DOTNET_ANALYSIS_RUN_TOKENS_LIMIT:?DOTNET_ANALYSIS_RUN_TOKENS_LIMIT must be set} # max tokens to use per .NET program analysis run
       # if we hit this number of the same triage values for the same file, all future findings get that value
       - TRIAGE_CONSENSUS_THRESHOLD=${TRIAGE_CONSENSUS_THRESHOLD:?TRIAGE_CONSENSUS_THRESHOLD must be set}
       # Phoenix LLM tracing configuration

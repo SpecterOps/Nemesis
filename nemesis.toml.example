@@ -140,8 +140,6 @@ budget_duration = "30d"
 mcp_max_results = 100                        # results the chatbot's tools return at most
 phoenix_endpoint = "http://phoenix:6006/v1/traces"
 triage_consensus_threshold = 3               # agents that must agree on an alert's triage
-dotnet_analysis_run_request_limit = 25       # LLM calls one .NET program analysis may use
-dotnet_analysis_run_tokens_limit = 1000000   # and its tokens
 aws_region = "us-east-1"                     # Bedrock models' region (credentials: [secrets])
 
 [titus]

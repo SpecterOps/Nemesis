@@ -20,7 +20,6 @@ from agents.schemas import TriageCategory, TriageRequest, TriageResult
 from agents.settings import PhoenixSettings, Settings, TaskSettings, get_settings
 from agents.task_io import get_storage
 from agents.tasks.credential_analyzer import analyze_credentials
-from agents.tasks.dotnet_analyzer import analyze_dotnet_assembly
 from agents.tasks.summarizer import summarize_text
 from agents.tasks.translate import translate_text
 from agents.triage_text import fit_triage_text
@@ -635,14 +634,6 @@ async def run_credential_analysis(request: dict, principal: Principal = RunsAgen
     object_id = await requested_file(request, principal)
     job = analyze_credentials(_mock_activity_ctx(), {"object_id": object_id})
     return await _start_job("llm_credential_analysis", object_id, job, "Credential analysis started in background")
-
-
-@app.post("/agents/dotnet_analysis")
-async def run_dotnet_analysis(request: dict, principal: Principal = RunsAgents):
-    """Run .NET assembly analysis on a file (async, non-blocking)."""
-    object_id = await requested_file(request, principal)
-    job = analyze_dotnet_assembly(_mock_activity_ctx(), {"object_id": object_id})
-    return await _start_job("dotnet_analysis", object_id, job, ".NET analysis started in background")
 
 
 @app.post("/agents/translate")

@@ -55,10 +55,6 @@ spec:
               value: {{ .Values.llm.agents.env.maxBudget | quote }}
             - name: BUDGET_DURATION
               value: {{ .Values.llm.agents.env.budgetDuration | quote }}
-            - name: DOTNET_ANALYSIS_RUN_REQUEST_LIMIT
-              value: {{ .Values.llm.agents.env.dotnetAnalysisRunRequestLimit | quote }}
-            - name: DOTNET_ANALYSIS_RUN_TOKENS_LIMIT
-              value: {{ .Values.llm.agents.env.dotnetAnalysisRunTokensLimit | quote }}
             - name: TRIAGE_CONSENSUS_THRESHOLD
               value: {{ .Values.llm.agents.env.triageConsensusThreshold | quote }}
             - name: MCP_MAX_RESULTS

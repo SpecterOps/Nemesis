@@ -50,9 +50,9 @@ describe('startAgentRun', () => {
     const request = async () => {
       throw new TypeError('Failed to fetch');
     };
-    assert.deepEqual(await startAgentRun('dotnet_analysis', { object_id: 'abc' }, request), {
+    assert.deepEqual(await startAgentRun('translate', { object_id: 'abc' }, request), {
       state: 'error',
-      message: "Nemesis couldn't be reached, so the .NET analysis didn't start. Check your connection and try again.",
+      message: "Nemesis couldn't be reached, so the translation didn't start. Check your connection and try again.",
       details: 'Failed to fetch',
     });
   });

@@ -137,12 +137,6 @@ class TranslationResponse(BaseModel):
     translated_text: str = Field(..., description="Translated text content in the target language")
 
 
-class DotNetAnalysisResponse(BaseModel):
-    """Response from .NET analysis agent."""
-
-    analysis: str = Field(..., description="Detailed analysis of the .NET assembly")
-
-
 class TriageResult(NemesisModel):
     """Schema for the result returned by finding_triage_workflow() (dumps JSON-safe by default)"""
 

@@ -104,8 +104,6 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("MCP_MAX_RESULTS", "llm", "mcp_max_results", INT, minimum=1),
     Setting("PHOENIX_ENDPOINT", "llm", "phoenix_endpoint", TEXT),
     Setting("TRIAGE_CONSENSUS_THRESHOLD", "llm", "triage_consensus_threshold", INT, minimum=1),
-    Setting("DOTNET_ANALYSIS_RUN_REQUEST_LIMIT", "llm", "dotnet_analysis_run_request_limit", INT, minimum=1),
-    Setting("DOTNET_ANALYSIS_RUN_TOKENS_LIMIT", "llm", "dotnet_analysis_run_tokens_limit", INT, minimum=1),
     Setting("AWS_REGION_NAME", "llm", "aws_region", TEXT),
     # [titus]
     Setting("TITUS_MAX_CONCURRENT_FILES", "titus", "max_concurrent_files", INT, minimum=1),
