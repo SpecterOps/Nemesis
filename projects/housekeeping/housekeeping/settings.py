@@ -15,7 +15,8 @@ from pydantic import field_validator
 
 
 class Settings(LoggingSettings, TracingSettings, DaprSettings, DbPoolSettings, StorageSettings):
-    # Files are deleted this long after submission; a project with no files is kept this long after its last update
+    # Files are deleted this long after submission; a project with no files is kept this long after its last update;
+    # agent runs about no file or finding, and the content of decided MCP actions, this long after they ended
     default_expiration_days: PositiveInt = 100
     cleanup_schedule: str = "*/5 * * * *"  # crontab: when the cleanup runs
 

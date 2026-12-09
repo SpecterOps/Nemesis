@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from common.auth.permissions import ADMIN, BUILTIN_ROLES, validate_permissions
+from common.auth.permissions import ADMIN, AGENT, BUILTIN_ROLES, validate_permissions
 from common.auth.principal import Principal
 from common.auth.tokens import TokenKind, new_token, token_hash
 from common.logger import get_logger
@@ -29,6 +29,9 @@ ACCOUNT_LOCKOUT_THRESHOLD = 50  # from all addresses together, before the accoun
 ACCOUNT_LOCKOUT = "15 minutes"
 
 _SEED_LOCK = "SELECT pg_advisory_xact_lock(hashtext('nemesis_auth_seed'))"
+
+# The service account the built-in agents' triggered runs act as (seeded by infra/postgres/01-schema.sql)
+AGENT_SERVICE_ACCOUNT = "triage-agent"
 
 
 # --- startup -------------------------------------------------------------------------------------------------
@@ -54,20 +57,34 @@ def pg_array(values: list[str]) -> str:
 
 
 def sync_builtin_roles(conn: Any) -> None:
-    """Write the built-in roles as the code defines them (several workers may start at once: serialized)."""
+    """Write the built-in roles as the code defines them (several workers may start at once: serialized).
+
+    The start that creates the Agent role also gives it to the agents' service account (triage-agent), if that account
+    has no role. Only that start: afterwards the account's role is an administrator's to change, and removing,
+    narrowing or replacing it sticks across restarts.
+    """
     with conn.cursor() as cur:
         cur.execute(_SEED_LOCK)
         for role in BUILTIN_ROLES:
+            # xmax is 0 only on a row this statement inserted (one it updated carries this transaction's id), so
+            # `created` tells a new role from an existing one in the same statement, under the seed lock
             cur.execute(
                 """
                 INSERT INTO auth.roles (name, description, builtin) VALUES (%s, %s, TRUE)
                 ON CONFLICT (name) DO UPDATE SET description = EXCLUDED.description, builtin = TRUE
-                RETURNING id
+                RETURNING id, (xmax = 0) AS created
                 """,
                 (role.name, role.description),
             )
-            (role_id,) = cur.fetchone()
+            role_id, created = cur.fetchone()
             _replace_permissions(cur, role_id, [p.value for p in role.permissions])
+            if created and role.name == AGENT:
+                cur.execute(
+                    "UPDATE auth.users SET role_id = %s "
+                    "WHERE lower(username) = lower(%s) AND kind = 'service' AND role_id IS NULL",
+                    (role_id, AGENT_SERVICE_ACCOUNT),
+                )
+                logger.info("Gave the agents' service account the Agent role", username=AGENT_SERVICE_ACCOUNT)
 
 
 def ensure_bootstrap_admin(conn: Any, username: str, password: str) -> None:

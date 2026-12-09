@@ -62,13 +62,14 @@ A user has one role. A role is a named set of permissions.
 
 The last three are for the MCP server's write tools only: nothing uses them while `MCP_ENABLE_WRITE_TOOLS` is off, and no write tool exists yet.
 
-Three roles are built in. They are written to the database at every start and can't be edited.
+Four roles are built in. They are written to the database at every start and can't be edited.
 
 | Role | Permissions |
 |---|---|
 | **Operator** | `files:Read`, `files:Upload`, `files:Annotate`, `findings:Read`, `findings:Triage`, `credentials:Read`, `credentials:Submit`, `enrichments:Run`, `agents:Run`, `tokens:Manage`, `findings:Create`, `transforms:Create`. Only in the projects they are assigned to. |
 | **Manager** | Everything an Operator has, plus `projects:AccessAll`, `projects:Manage`, `reports:Read`, `chatbot:Use`, `yara:Manage`, `system:Read`, `mcp:RunSql`, `actions:Approve`. |
 | **Admin** | Every permission. |
+| **Agent** | `files:Read`, `findings:Read`, `findings:Triage`, `files:Annotate`, `findings:Create`, `transforms:Create`, `projects:AccessAll`. For the automated agents' service account, `triage-agent` (see [Agents](#agents)); it can be given to other service accounts too. |
 
 **Custom roles.** Holders of `roles:Manage` create further roles under **Settings > Roles** from the permissions above.
 
@@ -206,6 +207,17 @@ The AI agents act with the access of the user who started them.
 - The chatbot is for users with `chatbot:Use`, which requires `projects:AccessAll`.
 - **Automatic finding triage** has no user. It runs as the service account `triage-agent`, which nobody can sign in as, reads findings of every project, and is named as the author of its triage decisions.
 
+### The agents' service account
+
+What the built-in agents do on their own (triggered runs, such as automatic triage) is done as the service account `triage-agent`. It has no password and no API tokens, so nobody can sign in or call Nemesis as it; only the agents service acts as it.
+
+**Not in effect yet:** today's automatic triage does not check this account's role or projects; it still reads findings of every project. The rules below apply once the agents service acts as the account.
+
+- **Its role.** The start that first creates the built-in **Agent** role gives that role to `triage-agent`, if the account has none, so the agents start with every project, as before. That happens once: from then on Nemesis never changes the account's role, and whatever an administrator sets under **Settings > Accounts** stays across restarts.
+- **Confining the agents to some projects.** Give `triage-agent` a role without `projects:AccessAll` (a custom role with the Agent role's other permissions, for example) and assign the account to the projects the agents may work in, under **Settings > Projects**. Triggered runs then start only in those projects. This applies to every built-in agent, since they share the account.
+- **Stopping them.** Disable an agent to stop that agent, or disable `triage-agent` or remove its role to stop every triggered run: an account that is disabled or has no role starts nothing. Runs a person starts act as that person and are not affected.
+- **Narrowing what they may do.** Give the account a custom role with fewer permissions. A permission the role lacks makes the write that needs it fail; for example, without `findings:Triage` automatic triage records nothing.
+
 External AI clients can use the [MCP server](mcp.md) at `/api/mcp`. It authenticates with the same tokens and applies the same roles and projects, and it is read-only for now. The chatbot does not use it yet: its own database tools still run inside the agents service.
 
 ## Connectors
@@ -271,6 +283,6 @@ The tools still have their own logins where they have one (Hasura's admin secret
 
 - **The chatbot's database tools** query every project. That is why `chatbot:Use` requires `projects:AccessAll`.
 - **The [operations tools](#the-operations-tools)**, including the Hasura console in development. That is why `system:Operate` requires `projects:AccessAll`.
-- **Automatic finding triage**, which reads findings of every project as `triage-agent`.
+- **Automatic finding triage**, which reads findings of every project as `triage-agent` (unless an administrator [confines the account](#the-agents-service-account) to some projects).
 - **Connector tool results**, which come from another system.
 - **Global settings**: YARA rules, agent prompts, alert settings and symbol stores apply to all projects and are guarded by their permissions only.

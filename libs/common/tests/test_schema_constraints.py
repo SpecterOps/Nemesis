@@ -171,3 +171,82 @@ def test_a_triage_entry_points_at_the_mcp_action_that_wrote_it():
 
 def test_nemesis_api_may_add_tag_names():
     assert "GRANT SELECT, INSERT ON file_tags TO nemesis_api;" in SCHEMA
+
+
+# --- the agents' tables: the owner only ------------------------------------------------------------------------------
+
+AGENT_TABLES = ("agent_definitions", "agent_runs", "agent_batches", "agent_spend")
+
+
+def test_agent_runs_statuses_priorities_and_error_kinds_are_checked():
+    columns = table_columns("agent_runs")
+    assert check_values(columns["status"]) == {
+        "queued", "running", "succeeded", "failed", "cancelled", "budget_exceeded", "skipped",
+    }  # fmt: skip
+    assert check_values(columns["error_kind"]) == {"transient", "model", "limit", "tool", "internal"}
+    assert "CHECK (priority IN (0, 1, 2))" in columns["priority"]
+    assert "DEFAULT gen_random_uuid()" in columns["id"]
+    for column in ("agent_name", "definition_snapshot", "trigger_type", "started_by", "principal_user_id", "status"):
+        assert "NOT NULL" in columns[column], column
+    # the file and the finding take their runs with them; the parent and the batch as decided
+    assert "REFERENCES files_enriched(object_id) ON DELETE CASCADE" in columns["object_id"]
+    assert "REFERENCES findings(finding_id) ON DELETE CASCADE" in columns["finding_id"]
+    assert "REFERENCES agent_runs(id) ON DELETE SET NULL" in columns["parent_run_id"]
+    assert "REFERENCES agent_batches(id) ON DELETE SET NULL" in columns["batch_id"]  # a run outlives its batch
+    # a record of who it acted as and which agent: no foreign key (the runtime checks the principal)
+    for column in ("agent_name", "principal_user_id", "project"):
+        assert "REFERENCES" not in columns[column], column
+    assert re.search(
+        r"CREATE UNIQUE INDEX IF NOT EXISTS \w+ ON agent_runs \(agent_name, trigger_key\)\s+WHERE trigger_key IS NOT NULL;",
+        SCHEMA,
+    )
+
+
+def test_agent_definitions_and_batches_are_checked():
+    definitions = table_columns("agent_definitions")
+    assert check_values(definitions["input_kind"]) == {"object_id", "finding_id", "source", "text", "report_data"}
+    assert "DEFAULT 'agents:Run'" in definitions["run_permission"]
+    assert "DEFAULT 'default'" in definitions["model"]
+    assert "DEFAULT FALSE" in definitions["allow_auto_after_untrusted_read"]
+    assert "NOT NULL" not in definitions["updated_by"]  # NULL: never edited
+    batches = table_columns("agent_batches")
+    assert check_values(batches["status"]) == {"running", "completed", "cancelled", "stopped"}
+    assert "NOT NULL" in batches["project"]  # a batch belongs to one project
+    spend = table_columns("agent_spend")
+    assert "REFERENCES" not in " ".join(spend.values())  # outlives runs and files
+
+
+def test_an_action_points_at_its_run_and_outlives_it():
+    assert re.search(
+        r"ADD CONSTRAINT fk_mcp_actions_agent_run_id\s+FOREIGN KEY \(agent_run_id\)\s+REFERENCES agent_runs\(id\)\s+"
+        r"ON DELETE SET NULL;",
+        SCHEMA,
+    )
+    assert SCHEMA.index("ADD CONSTRAINT fk_mcp_actions_agent_run_id") > SCHEMA.index(
+        "CREATE TABLE IF NOT EXISTS agent_runs"
+    )
+    assert "content_expired_at" in table_columns("mcp_actions")
+
+
+def test_the_agent_tables_have_row_level_security_no_policy_and_no_grant_but_the_owners():
+    last_grant = max(m.start() for m in re.finditer(r"GRANT [^;]* ON ALL (TABLES|SEQUENCES) IN SCHEMA", SCHEMA))
+    for table in AGENT_TABLES:
+        assert f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;" in SCHEMA
+        assert not re.search(rf"CREATE POLICY \w+ ON {table}\b", SCHEMA)
+        assert not re.search(rf"GRANT [^;]*\bON (TABLE )?[^;]*\b{table}\b", SCHEMA), table
+    revoke = (
+        "REVOKE ALL ON agent_definitions, agent_runs, agent_batches, agent_spend\n"
+        "    FROM PUBLIC, nemesis_api, mcp_readonly, chatbot_readonly;"
+    )
+    revoke_sequence = (
+        "REVOKE ALL ON SEQUENCE agent_spend_id_seq FROM PUBLIC, nemesis_api, mcp_readonly, chatbot_readonly;"
+    )
+    assert SCHEMA.index(revoke) > last_grant and SCHEMA.index(revoke_sequence) > last_grant
+
+
+def test_agent_definitions_keep_their_updated_at():
+    assert re.search(
+        r"CREATE OR REPLACE TRIGGER update_agent_definitions_updated_at\s+BEFORE UPDATE ON agent_definitions\s+"
+        r"FOR EACH ROW\s+EXECUTE FUNCTION update_updated_at_column\(\);",
+        SCHEMA,
+    )

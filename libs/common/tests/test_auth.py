@@ -23,6 +23,7 @@ from common.auth.deps import (
 )
 from common.auth.permissions import (
     ADMIN,
+    AGENT,
     BUILTIN_ROLES,
     MANAGER,
     OPERATOR,
@@ -81,9 +82,47 @@ def user_row(permissions=("files:Read",), projects=None, credential_id="cred", e
 
 def test_builtin_roles_nest_and_admin_has_everything():
     roles = {role.name: role.permissions for role in BUILTIN_ROLES}
-    assert set(roles) == {OPERATOR, MANAGER, ADMIN}
+    assert set(roles) == {OPERATOR, MANAGER, ADMIN, AGENT}
     assert roles[OPERATOR] < roles[MANAGER] < roles[ADMIN]
     assert roles[ADMIN] == frozenset(Permission)
+
+
+def test_the_agent_role_reads_triages_and_annotates_in_every_project_and_nothing_more():
+    agent = next(role for role in BUILTIN_ROLES if role.name == AGENT)
+    assert {p.value for p in agent.permissions} == {
+        "files:Read",
+        "findings:Read",
+        "findings:Triage",
+        "files:Annotate",
+        "findings:Create",
+        "transforms:Create",
+        "projects:AccessAll",
+    }
+    assert validate_permissions({p.value for p in agent.permissions}) == agent.permissions
+    assert "service account" in agent.description
+    # Nothing that administers, uploads, reads credentials, runs SQL or approves other callers' writes
+    for permission in (
+        Permission.FILES_UPLOAD,
+        Permission.CREDENTIALS_READ,
+        Permission.AGENTS_RUN,
+        Permission.USERS_MANAGE,
+        Permission.ROLES_MANAGE,
+        Permission.SYSTEM_CLEANUP,
+        Permission.MCP_RUN_SQL,
+        Permission.ACTIONS_APPROVE,
+        Permission.CHATBOT_USE,
+    ):
+        assert permission not in agent.permissions
+    # It is within a Manager's permissions, so a Manager could hand it out (and an Admin can always)
+    manager = next(role.permissions for role in BUILTIN_ROLES if role.name == MANAGER)
+    assert agent.permissions <= manager
+
+
+def test_the_agent_role_without_all_projects_is_still_a_valid_role():
+    """How an administrator confines the agents: the same permissions without projects:AccessAll, plus memberships."""
+    agent = next(role.permissions for role in BUILTIN_ROLES if role.name == AGENT)
+    narrowed = {p.value for p in agent - {Permission.PROJECTS_ACCESS_ALL}}
+    assert validate_permissions(narrowed) == agent - {Permission.PROJECTS_ACCESS_ALL}
 
 
 def test_operator_is_limited_to_assigned_projects_and_cannot_administer():

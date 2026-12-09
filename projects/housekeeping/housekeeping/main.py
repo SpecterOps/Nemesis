@@ -1,4 +1,5 @@
 import asyncio
+import re
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -452,6 +453,171 @@ async def delete_expired_containers(expiration_date: datetime | None = None) -> 
         return False
 
 
+# --- agents and MCP actions -----------------------------------------------------------------------------------------
+# A run about a file or finding goes with it (foreign keys); these rules cover what has no such link. They reuse
+# DEFAULT_EXPIRATION_DAYS: a row is kept that long after it finished or was decided. The "all" mode ignores age.
+
+# A run's statuses once it is over; queued and running ones are never deleted here
+_FINAL_RUN_STATUSES = ("succeeded", "failed", "cancelled", "budget_exceeded", "skipped")
+# An MCP action's statuses once it was decided; pending and awaiting_upload ones expire on their own (web-api)
+_DECIDED_ACTION_STATUSES = ("executed", "failed", "rejected", "expired", "denied")
+# What a stripped action's summary reads (the column is NOT NULL, and its text was written from the arguments)
+EXPIRED_SUMMARY = "[expired]"
+# Spend is kept at least this long, and longer when an agent's budget_duration is longer
+MIN_SPEND_RETENTION = timedelta(days=30)
+
+
+def _retention_cutoff(expiration_date: datetime | None) -> datetime:
+    """Rows that ended before this are deleted: DEFAULT_EXPIRATION_DAYS before the comparison date (now, unless the
+    cleanup was given one), or everything in the "all" mode."""
+    if expiration_date == EXPIRE_ALL:
+        return EXPIRE_ALL
+    reference = expiration_date if expiration_date is not None else datetime.now(UTC)
+    return reference - timedelta(days=DEFAULT_EXPIRATION_DAYS)
+
+
+async def delete_expired_agent_runs(expiration_date: datetime | None = None) -> bool:
+    """
+    Delete agent runs about no file or finding once they have been over for DEFAULT_EXPIRATION_DAYS, then the batches
+    left without runs or (with no unfinished run) older than that.
+
+    A run's age counts from finished_at, or created_at for a run that ended without starting (cancelled while
+    queued). Deleting a run clears mcp_actions.agent_run_id and its children's parent_run_id (foreign keys); deleting a
+    batch only detaches its runs (batch_id NULL), which then follow their own rule. Unfinished runs (queued, running) are never deleted here, in any mode.
+
+    Returns:
+        bool: True if successful, False otherwise.
+    """
+    cutoff = _retention_cutoff(expiration_date)
+    try:
+        pool = await get_db_pool()
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                runs = await conn.fetch(
+                    """
+                    DELETE FROM agent_runs
+                    WHERE object_id IS NULL AND finding_id IS NULL
+                      AND status = ANY($2::text[])
+                      AND COALESCE(finished_at, created_at) < $1
+                    RETURNING id
+                    """,
+                    cutoff,
+                    list(_FINAL_RUN_STATUSES),
+                )
+                batches = await conn.fetch(
+                    """
+                    DELETE FROM agent_batches b
+                    WHERE NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.batch_id = b.id)
+                       OR (b.created_at < $1
+                           AND NOT EXISTS (SELECT 1 FROM agent_runs r
+                                           WHERE r.batch_id = b.id AND r.status IN ('queued', 'running')))
+                    RETURNING id
+                    """,
+                    cutoff,
+                )
+        logger.info(
+            "Deleted expired agent runs and batches",
+            runs=len(runs),
+            batches=len(batches),
+            cutoff="all" if expiration_date == EXPIRE_ALL else cutoff,
+        )
+        return True
+    except Exception:
+        logger.exception(message="Error deleting expired agent runs")
+        return False
+
+
+async def strip_expired_mcp_actions(expiration_date: datetime | None = None) -> bool:
+    """
+    Clear the content of MCP actions decided more than DEFAULT_EXPIRATION_DAYS ago, keeping the audit trail.
+
+    An action's content (arguments, summary, decision note, result, error, downstream_ref) can hold text derived from
+    files that are long gone, so it is cleared; who asked (user, principal and credential kind, client, agent), the
+    tool, policy, status, project, who decided and every time are kept. content_expired_at marks it, once. Age counts
+    from the decision (decided_at, else executed_at, else created_at). Pending and awaiting_upload actions are never
+    touched.
+
+    Returns:
+        bool: True if successful, False otherwise.
+    """
+    cutoff = _retention_cutoff(expiration_date)
+    try:
+        pool = await get_db_pool()
+        async with pool.acquire() as conn:
+            stripped = await conn.fetch(
+                """
+                UPDATE mcp_actions
+                SET arguments = '{}'::jsonb, summary = $3, decision_note = NULL, result = NULL, error = NULL,
+                    downstream_ref = NULL, content_expired_at = now()
+                WHERE content_expired_at IS NULL
+                  AND status = ANY($2::text[])
+                  AND COALESCE(decided_at, executed_at, created_at) < $1
+                RETURNING id
+                """,
+                cutoff,
+                list(_DECIDED_ACTION_STATUSES),
+                EXPIRED_SUMMARY,
+            )
+        logger.info(
+            "Cleared the content of expired MCP actions",
+            actions=len(stripped),
+            cutoff="all" if expiration_date == EXPIRE_ALL else cutoff,
+        )
+        return True
+    except Exception:
+        logger.exception(message="Error clearing expired MCP actions")
+        return False
+
+
+_DURATION = re.compile(r"^\s*(\d+)\s*(s|m|h|d|w|mo)\s*$")
+_DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400, "mo": 30 * 86400}
+
+
+def parse_budget_duration(value: object) -> timedelta | None:
+    """A LiteLLM budget_duration ("30d", "12h", "1mo", ...) as a timedelta, or None for anything else."""
+    if not isinstance(value, str):
+        return None
+    match = _DURATION.match(value)
+    if not match:
+        return None
+    return timedelta(seconds=int(match.group(1)) * _DURATION_UNITS[match.group(2)])
+
+
+def spend_retention(durations: list[object]) -> timedelta:
+    """How long spend rows are kept: the longest budget_duration among the agents, and never under 30 days."""
+    parsed = [d for d in (parse_budget_duration(v) for v in durations) if d is not None]
+    return max([MIN_SPEND_RETENTION, *parsed])
+
+
+async def trim_agent_spend() -> bool:
+    """
+    Delete agent_spend rows older than the longest budget_duration of any agent (at least 30 days).
+
+    Spend holds no content and is the record per-agent budgets are enforced from, so it is trimmed by age alone and
+    kept in the "all" mode: purging data must not reset an agent's spend.
+
+    Returns:
+        bool: True if successful, False otherwise.
+    """
+    try:
+        pool = await get_db_pool()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch("SELECT budget->>'budget_duration' AS duration FROM agent_definitions")
+            durations = [r["duration"] for r in rows if r["duration"] is not None]
+            unreadable = sorted({d for d in durations if parse_budget_duration(d) is None})
+            if unreadable:
+                logger.warning("Ignoring budget durations that can't be read", durations=unreadable)
+            retention = spend_retention(durations)
+            deleted = await conn.fetch(
+                "DELETE FROM agent_spend WHERE created_at < $1 RETURNING id", datetime.now(UTC) - retention
+            )
+        logger.info("Trimmed agent spend", rows=len(deleted), retention_days=retention.days)
+        return True
+    except Exception:
+        logger.exception(message="Error trimming agent spend")
+        return False
+
+
 def _log_cleanup_result(result, success_msg: str, error_msg: str, round_num: int):
     """Helper function to log cleanup operation results."""
     if isinstance(result, Exception):
@@ -532,6 +698,9 @@ async def run_cleanup_job(expiration_date: datetime | None = None):
                 chromium_result,
                 file_listings_result,
                 file_linkings_result,
+                agent_runs_result,
+                mcp_actions_result,
+                agent_spend_result,
             ) = await asyncio.gather(
                 delete_database_entries(deletable_object_ids),
                 delete_expired_containers(expiration_date),
@@ -539,6 +708,9 @@ async def run_cleanup_job(expiration_date: datetime | None = None):
                 delete_expired_chromium_data(expiration_date),
                 delete_expired_file_listings(expiration_date),
                 delete_expired_file_linkings(expiration_date),
+                delete_expired_agent_runs(expiration_date),
+                strip_expired_mcp_actions(expiration_date),
+                trim_agent_spend(),
                 return_exceptions=True,
             )
 
@@ -569,6 +741,21 @@ async def run_cleanup_job(expiration_date: datetime | None = None):
                 "Successfully deleted file_linkings",
                 "Failed to delete file_linkings",
                 round_num,
+            )
+            _log_cleanup_result(
+                agent_runs_result,
+                "Successfully deleted expired agent runs and batches",
+                "Failed to delete expired agent runs and batches",
+                round_num,
+            )
+            _log_cleanup_result(
+                mcp_actions_result,
+                "Successfully cleared expired MCP actions",
+                "Failed to clear expired MCP actions",
+                round_num,
+            )
+            _log_cleanup_result(
+                agent_spend_result, "Successfully trimmed agent spend", "Failed to trim agent spend", round_num
             )
 
             logger.info(f"Cleanup job round {round_num} complete")

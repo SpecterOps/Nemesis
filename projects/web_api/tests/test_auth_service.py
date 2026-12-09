@@ -6,7 +6,7 @@ from uuid import UUID
 
 import pytest
 from auth_helpers import ADMIN, make_principal
-from common.auth.permissions import BUILTIN_ROLES, Permission
+from common.auth.permissions import AGENT, BUILTIN_ROLES, Permission
 from common.auth.tokens import TokenKind, token_hash, token_kind
 from fake_db import FakePool
 from fastapi import HTTPException
@@ -159,11 +159,18 @@ def test_change_own_password_signs_out_the_other_sessions():
 # --- startup -------------------------------------------------------------------------------------------------
 
 
-def test_sync_builtin_roles_writes_each_role_with_exactly_its_permissions():
+def sync_results(created=False):
+    """Scripted results for sync_builtin_roles: each role's upsert says whether it was CREATED."""
     results = [[]]
     for role in BUILTIN_ROLES:
-        results += [[(RID,)], [], *[[] for _ in role.permissions]]
-    conn, pool = conn_for(results)
+        results += [[(RID, created)], [], *[[] for _ in role.permissions]]
+        if created and role.name == AGENT:
+            results.append([])  # the account's role assignment
+    return results
+
+
+def test_sync_builtin_roles_writes_each_role_with_exactly_its_permissions():
+    conn, pool = conn_for(sync_results())
 
     service.sync_builtin_roles(conn)
 
@@ -173,6 +180,34 @@ def test_sync_builtin_roles_writes_each_role_with_exactly_its_permissions():
     granted = [params[1] for sql, params in pool.executed if "INSERT INTO auth.role_permissions" in sql]
     assert len(granted) == sum(len(role.permissions) for role in BUILTIN_ROLES)
     assert set(granted) == {p.value for p in Permission}
+    # every role already existed: nobody's role is touched
+    assert not [sql for sql in sql_of(pool) if "UPDATE auth.users" in sql]
+
+
+def test_the_start_that_creates_the_agent_role_gives_it_to_the_agents_account_without_a_role():
+    conn, pool = conn_for(sync_results(created=True))
+
+    service.sync_builtin_roles(conn)
+
+    assigned = [(sql, params) for sql, params in pool.executed if "UPDATE auth.users" in sql]
+    assert len(assigned) == 1  # for the Agent role only, not for the other roles created in the same start
+    sql, params = assigned[0]
+    statement = " ".join(sql.split())
+    assert statement == (
+        "UPDATE auth.users SET role_id = %s WHERE lower(username) = lower(%s) AND kind = 'service' AND role_id IS NULL"
+    )
+    assert params == (RID, "triage-agent")
+    # after the Agent role's upsert and permissions, under the seed lock taken first
+    upsert = next(i for i, (q, p) in enumerate(pool.executed) if "INSERT INTO auth.roles" in q and p[0] == AGENT)
+    assert pool.executed.index(assigned[0]) > upsert
+    assert "pg_advisory_xact_lock" in pool.executed[0][0]
+
+
+def test_the_role_upsert_tells_a_new_role_from_an_existing_one():
+    conn, pool = conn_for(sync_results())
+    service.sync_builtin_roles(conn)
+    upsert = next(" ".join(q.split()) for q, _ in pool.executed if "INSERT INTO auth.roles" in q)
+    assert upsert.endswith("RETURNING id, (xmax = 0) AS created")
 
 
 def test_bootstrap_admin_is_created_as_an_enabled_admin():

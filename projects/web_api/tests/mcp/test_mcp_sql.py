@@ -557,7 +557,10 @@ def test_mcp_readonly_is_granted_exactly_the_allowed_list_and_nothing_else():
     assert not re.search(r"\bTO\s+PUBLIC\b", sql_text, re.I)
     assert "ALTER DEFAULT PRIVILEGES" not in sql_text
     # No dpapi, auth, settings or workflow tables
-    for forbidden in ("dpapi.", "auth.", "agent_prompts", "alert_settings", "workflows", "yara_rules", "mcp_actions"):
+    for forbidden in (
+        "dpapi.", "auth.", "agent_prompts", "alert_settings", "workflows", "yara_rules", "mcp_actions",
+        "agent_definitions", "agent_runs", "agent_batches", "agent_spend",
+    ):  # fmt: skip
         assert not any(forbidden in t for t in tables), forbidden
 
 

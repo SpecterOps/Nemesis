@@ -6,6 +6,14 @@ This service periodically checks for files and database entries that have passed
 
 When the serivce runs, entries in the database with an "expiration" datetime value past the current time will be removed, along with their associated files in the object store.
 
+Records with no expiration of their own are kept for `DEFAULT_EXPIRATION_DAYS` after they end:
+
+- **Agent runs** about a file or finding go with it. Other runs (report synthesis, text input) are deleted `DEFAULT_EXPIRATION_DAYS` after they finished; queued and running ones are never deleted. A batch of runs is deleted when it has no runs left, or when it is that old and nothing in it is still to run; its remaining runs are kept and follow their own rule.
+- **MCP actions** lose their content (arguments, summary, note, result, error) `DEFAULT_EXPIRATION_DAYS` after they were decided, and keep the record of who asked, the tool, the outcome and the times ([details](mcp.md#approving-and-rejecting)).
+- **Agent spend** (what each agent cost, for its budget) is kept as long as the longest agent budget period, and at least 30 days.
+
+The `all` cleanup (`POST /trigger-cleanup` with `{"expiration": "all"}`) ignores these ages, except for agent spend, which it keeps so that a purge does not reset the agents' budgets, and unfinished runs about no file and undecided actions, which it leaves alone (runs about a file still go with the file).
+
 ## Features
 
 - Scheduled daily cleanup of expired data (configurable)
