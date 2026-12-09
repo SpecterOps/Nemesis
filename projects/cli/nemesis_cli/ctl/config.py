@@ -517,6 +517,25 @@ session_ttl_hours = 8   # hours a sign-in lasts
 # Development only: let the identity provider and connectors use plain http:// URLs (anyone on the network path can
 # then read their secrets and users' tokens, and sign in as anyone). Keep false.
 allow_http_auth = false
+# The MCP server's read-only SQL tool (run_readonly_sql), and how long one statement may run (100 to 55000 ms)
+mcp_sql_tool = true
+mcp_sql_timeout_ms = 15000
+# Whether the MCP server has write tools, and the most characters one tool result holds (1000 or more)
+mcp_write_tools = false
+mcp_output_char_budget = 20000
+# MCP writes: "default" (per tool: additive writes run at once, the rest wait for approval), "approve" (all wait) or
+# "auto" (none wait: text planted in a file can then make a client write unseen); hours a write waits before it
+# expires; how many writes one caller may have waiting
+mcp_write_policy = "default"
+mcp_action_ttl_hours = 72
+mcp_max_pending_actions = 200
+# The most characters of text a write tool takes inline (100 to 1000000); for add_transform uploads, the most bytes
+# one may hold (default 100 MiB) and the seconds its single-use upload URL lasts (60 to 86400)
+mcp_inline_text_chars = 16000
+mcp_max_transform_bytes = 104857600
+mcp_upload_ttl_seconds = 900
+# The largest zip whose members read_file lists and reads (default 200 MiB)
+mcp_max_zip_bytes = 209715200
 
 [deploy]
 # Environment used when none is given on the command line: "prod" or "dev".

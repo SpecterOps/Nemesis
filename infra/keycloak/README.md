@@ -9,7 +9,7 @@ mode, and users whose password is in this file.
 Add `127.0.0.1 idp.nemesis.test` to the hosts file of the machine the browser runs on. From this directory:
 
 ```bash
-read -rsp 'Development Keycloak admin password: ' KC_BOOTSTRAP_ADMIN_PASSWORD
+printf 'Development Keycloak admin password: '; read -rs KC_BOOTSTRAP_ADMIN_PASSWORD; echo  # bash and zsh
 export KC_BOOTSTRAP_ADMIN_PASSWORD
 docker compose --env-file /dev/null up -d
 ```
@@ -69,6 +69,20 @@ uv run --with requests python smoke_test.py
 their groups, and that access tokens are for `nemesis-api` while ID tokens are for `nemesis`. To look at a user's
 tokens yourself: `uv run --with requests python dev_token.py dev-manager --claims`.
 
+### Creating the accounts without a browser
+
+Nemesis creates a user's account at their first single sign-on, so after a database reset none of the development
+users has one. To create them all without a browser (development only, for the throwaway users above):
+
+```bash
+uv run --no-project --with requests python dev_signin.py            # or name users: dev_signin.py dev-admin
+```
+
+It walks the same redirects a browser does (Nemesis' sign-in start, Keycloak's login form, Nemesis' callback), then
+checks each account with `/api/auth/me` and prints one line per user with the role and permission count, or the step
+that failed. It exits non-zero if any user failed. `dev-outsider` is expected to show "no role". Certificate
+verification is off for `https://localhost:7443` only.
+
 ### 2. Signing in
 
 1. Open `https://localhost:7443/`. The sign-in page offers "Sign in with Keycloak (dev)" next to the password form.
@@ -127,8 +141,10 @@ TOKEN=$(uv run --with requests python dev_token.py dev-operator)
 curl -ks -H "Authorization: Bearer $TOKEN" https://localhost:7443/api/auth/me
 ```
 
-The answer names `dev-operator` with the Operator role and its permissions: who the token is comes from the provider,
-what they may do comes from Nemesis. The same header works on the other `/api` routes and on
+The answer names `dev-operator` with the Operator role and its permissions: who the token is comes from the provider.
+With `OIDC_GROUP_ROLE_MAP` set, as here, the role comes from the access token's `groups` claim too, exactly as at
+sign-in, so the realm puts that claim in access tokens; a token without it would leave the user with no role.
+Projects come from Nemesis. The same header works on the other `/api` routes and on
 `/hasura/v1/graphql`.
 
 What must be refused, each with HTTP 401:
@@ -152,8 +168,8 @@ curl -ks -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" http
   so they are refused. Nemesis refuses to start with the audience set to the client ID (`nemesis`), which would make
   ID tokens acceptable.
 
-A changed role or project assignment applies to the very next request made with a token already issued, since
-neither is read from the token.
+A changed project assignment applies to the very next request made with a token already issued, since projects
+are not read from the token. The role follows the token's groups while `OIDC_GROUP_ROLE_MAP` is set.
 
 ## Stop it
 

@@ -1,14 +1,16 @@
 import { CheckCell, CheckHeaderCell, SortableHeader, listRowClassName } from '@/components/shared/ListTable';
 import Tooltip from '@/components/shared/Tooltip2';
-import { Bot, HelpCircle, ThumbsDown, ThumbsUp } from 'lucide-react';
+import { Bot, HelpCircle, Plug, ThumbsDown, ThumbsUp } from 'lucide-react';
 import React from 'react';
 import { useFileNavigation } from './navigation';
+import { triageActionId, triageSource } from './triageSource';
 
 // Sortable header component
 
 /**
  * Latest triage entry of a finding (finding_triage_histories[0])
- * @typedef {{ value: string, automated: boolean, explanation: string | null, confidence: number | null }} FindingTriage
+ * @typedef {{ value: string, automated: boolean, explanation: string | null, confidence: number | null,
+ *   username?: string, action_id?: number | null }} FindingTriage
  */
 
 /**
@@ -85,6 +87,35 @@ export const TableHeaders = ({ isTriageMode, sortColumn, sortDirection, onSort }
         </div>
     </div>
 );
+
+/**
+ * The latest triage came from an AI client through the MCP server: a plug (the built-in agent's is a bot), named for
+ * screen readers, with who, which MCP action and the explanation (plain text) in its tooltip.
+ * @param {{ triage: FindingTriage }} props
+ */
+export const McpTriageIcon = ({ triage }) => {
+    const actionId = triageActionId(triage);
+    const label = `Triaged via MCP by ${triage.username || 'unknown user'}${actionId !== null ? ` (action #${actionId})` : ''}`;
+    return (
+        <Tooltip
+            content={
+                <>
+                    <strong>{label}</strong>
+                    <br />
+                    {triage.explanation || "No explanation provided"}
+                    {triage.confidence != null && triage.confidence > 0 && (
+                        <span> (confidence: <strong>{triage.confidence}</strong>)</span>
+                    )}
+                </>
+            }
+            side="top"
+        >
+            <span role="img" aria-label={label} data-triage-source="mcp">
+                <Plug className="w-4 h-4 text-purple-500 dark:text-purple-400" aria-hidden="true" />
+            </span>
+        </Tooltip>
+    );
+};
 
 // One finding row. Props are per-row values and stable callbacks so React.memo skips rows whose
 // selection/triage state didn't change (keyboard navigation re-renders only two rows).
@@ -281,7 +312,9 @@ const TriageActions = ({ finding, latestTriage, onTriage }) => (
             </Tooltip>
 
             <div className="flex items-center justify-center">
-                {latestTriage?.automated ? (
+                {latestTriage && triageSource(latestTriage) === 'mcp' ? (
+                    <McpTriageIcon triage={latestTriage} />
+                ) : latestTriage?.automated ? (
                     <Tooltip
                         content={
                             <>

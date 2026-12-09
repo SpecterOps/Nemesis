@@ -1,0 +1,90 @@
+name: Web API Tests
+
+# The web_api unit tests, then the tests that need a real PostgreSQL: row-level security and the MCP server's tools,
+# project isolation and read-only SQL role (tests/test_rls_integration.py, tests/mcp/test_mcp_integration_*.py).
+# The database is a throwaway service container loaded with infra/postgres/01-schema.sql; its passwords are literals
+# that exist only for this job.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'projects/web_api/**'
+      - 'libs/**'
+      - 'infra/postgres/**'
+      - '.github/workflows/web-api-tests.yml'
+  pull_request:
+    paths:
+      - 'projects/web_api/**'
+      - 'libs/**'
+      - 'infra/postgres/**'
+      - '.github/workflows/web-api-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        # The image compose.yaml runs, pinned to the same digest (keep the two in step: Dependabot updates compose.yaml)
+        image: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+        env:
+          POSTGRES_USER: nemesis
+          POSTGRES_PASSWORD: owner-test-pw
+          # The schema's grants name this database
+          POSTGRES_DB: enrichment
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nemesis -d enrichment"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: nemesis
+      PGPASSWORD: owner-test-pw
+      PGDATABASE: enrichment
+      NEMESIS_TEST_POSTGRES_URL: postgresql://nemesis:owner-test-pw@localhost:5432/enrichment
+      NEMESIS_TEST_POSTGRES_API_URL: postgresql://nemesis_api:api-test-pw@localhost:5432/enrichment
+      NEMESIS_TEST_POSTGRES_MCP_URL: postgresql://mcp_readonly:mcp-test-pw@localhost:5432/enrichment
+    defaults:
+      run:
+        working-directory: projects/web_api
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+
+      # impacket, pytsk3 and unicodecsv are built from source; the same packages the web_api image installs
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpq-dev libtsk-dev postgresql-client build-essential gcc g++ make \
+            autoconf automake libtool pkg-config python3-dev
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+
+      # The dev dependency group (installed by default) holds pytest: it is not a runtime dependency of the image
+      - name: Install Python and dependencies
+        run: |
+          uv python install 3.13
+          uv sync --frozen --group dev
+
+      # The roles' passwords are set by init scripts the service container cannot run; set them here instead
+      - name: Load the database schema
+        working-directory: .
+        run: |
+          psql -q -v ON_ERROR_STOP=1 -f infra/postgres/01-schema.sql
+          psql -q -v ON_ERROR_STOP=1 -c "ALTER ROLE nemesis_api WITH PASSWORD 'api-test-pw'" \
+            -c "ALTER ROLE mcp_readonly WITH PASSWORD 'mcp-test-pw'" \
+            -c "ALTER ROLE chatbot_readonly WITH PASSWORD 'chatbot-test-pw'"
+
+      # With the NEMESIS_TEST_POSTGRES_* URLs set, the database tests run here too; -rs lists any skip and its reason
+      - name: Tests
+        run: uv run pytest tests -q -rs -p no:cacheprovider

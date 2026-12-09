@@ -47,6 +47,8 @@ credentials:
   # Password of nemesis_api, the Postgres role web-api runs each request's queries as (it sees only the rows of the
   # projects the signed-in user can access)
   apiDbPassword: ""
+  # Password of mcp_readonly, the read-only Postgres role the MCP server's SQL tool (run_readonly_sql) runs as
+  mcpDbPassword: ""
   # Key web-api encrypts the connectors' stored credentials with (tokens, client secrets). Leave empty to generate
   # one on install (kept across upgrades). Never change it once connectors are set up: their credentials become
   # unreadable and each one has to be connected again
@@ -501,6 +503,8 @@ dapr:
       prefetchCount: "10"
     workflowMonitor:
       prefetchCount: "25"
+    mcp:
+      prefetchCount: "25"
 
 # ============================================
 # Application Services
@@ -533,6 +537,27 @@ webApi:
     diskSpaceAlertThresholdPercent: "5"
     # The bundled SeaweedFS's Prometheus endpoint the banner reads (disabled for an external store)
     seaweedfsMetricsUrl: http://seaweedfs:9324/metrics
+    # The MCP server's read-only SQL tool (run_readonly_sql): on or off, and how long one statement may run in
+    # milliseconds (100 to 55000)
+    mcpEnableSqlTool: "true"
+    mcpSqlTimeoutMs: "15000"
+    # Whether the MCP server has write tools, and the most characters one tool result holds (1000 or more)
+    mcpEnableWriteTools: "false"
+    mcpOutputCharBudget: "20000"
+    # MCP writes (docs/mcp.md): "default" (per tool: additive writes run at once, the rest wait for approval),
+    # "approve" (every write waits) or "auto" (every write runs at once: text planted in a file can then make a client
+    # write without anyone looking); hours a write waits before it expires (1 to 8760); writes one caller may have
+    # waiting at once (1 to 10000)
+    mcpExternalWritePolicy: "default"
+    mcpActionTtlHours: "72"
+    mcpMaxPendingActions: "200"
+    # The most characters of text a write tool takes inline (100 to 1000000); for add_transform uploads, the most
+    # bytes one may hold (1 to 1073741824, default 100 MiB) and the seconds its single-use URL lasts (60 to 86400)
+    mcpInlineTextChars: "16000"
+    mcpMaxTransformBytes: "104857600"
+    mcpUploadTtlSeconds: "900"
+    # The largest zip whose members read_file lists and reads (1 to 4294967296, default 200 MiB)
+    mcpMaxZipBytes: "209715200"
   resources:
     requests:
       cpu: 100m

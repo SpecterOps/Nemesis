@@ -283,6 +283,7 @@ SECRETS = (
     "EGRESS_PROXY_LLM_PASSWORD", "EGRESS_PROXY_ALERTING_PASSWORD", "EGRESS_PROXY_TITUS_PASSWORD",
     "EGRESS_PROXY_SYMBOLS_PASSWORD", "EGRESS_PROXY_SSO_PASSWORD",
     "EGRESS_PROXY_CONNECTORS_PASSWORD", "NEMESIS_API_DB_PASSWORD", "NEMESIS_SECRETS_KEY", "RABBITMQ_UI_TOKEN_KEY",
+    "MCP_DB_PASSWORD",
 )  # fmt: skip
 
 
@@ -318,6 +319,22 @@ def test_chatbot_password_is_set_from_the_environment_not_the_schema():
     assert not any(re.search(r"\bexit\b", line) for line in code)  # the postgres entrypoint may source it
     postgres = _env(_services()["postgres"])
     assert postgres["CHATBOT_DB_PASSWORD"].startswith("${CHATBOT_DB_PASSWORD:?")
+
+
+def test_mcp_sql_role_password_is_set_from_the_environment_not_the_schema():
+    for schema in (REPO / "infra/postgres/01-schema.sql", REPO / "k8s/helm/nemesis/files/01-schema.sql"):
+        text = schema.read_text()
+        assert "CREATE ROLE mcp_readonly LOGIN" in text
+        assert "PASSWORD" not in text[text.index("CREATE ROLE mcp_readonly") :].split(";")[0]
+        assert "mcp_readonly WITH PASSWORD" not in text
+    script = REPO / "infra/postgres/05-mcp-password.sh"
+    assert script.read_text() == (REPO / "k8s/helm/nemesis/files/05-mcp-password.sh").read_text()
+    assert "ALTER ROLE mcp_readonly WITH PASSWORD :'mcp_password'" in script.read_text()
+    code = [line for line in script.read_text().splitlines() if not line.lstrip().startswith("#")]
+    assert not any(re.search(r"\bexit\b", line) for line in code)  # the postgres entrypoint may source it
+    services = _services()
+    assert _env(services["postgres"])["MCP_DB_PASSWORD"].startswith("${MCP_DB_PASSWORD:?")
+    assert _env(services["web-api"])["MCP_DB_PASSWORD"].startswith("${MCP_DB_PASSWORD:?")
 
 
 def test_rabbitmq_ui_requires_the_operations_sign_in_then_its_own_login():

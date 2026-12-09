@@ -30,4 +30,4 @@ The chatbot can also use MCP servers outside Nemesis, as the user who is asking.
 
 ## MCP
 
-The MCP server the chatbot uses runs inside the agents service and is not reachable from outside Nemesis: there is no `/mcp` route.
+The query tools the chatbot uses run inside the agents service and are not reachable from outside Nemesis. Nemesis also has a separate [MCP server](mcp.md) at `/api/mcp` for outside AI clients; the chatbot does not use it yet.

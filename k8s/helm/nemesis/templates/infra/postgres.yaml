@@ -86,6 +86,12 @@ spec:
                 secretKeyRef:
                   name: nemesis-secrets
                   key: NEMESIS_API_DB_PASSWORD
+            # 05-mcp-password.sh sets the password of mcp_readonly (the MCP server's read-only SQL role) from it
+            - name: MCP_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-secrets
+                  key: MCP_DB_PASSWORD
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql

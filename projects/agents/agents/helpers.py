@@ -147,6 +147,13 @@ async def fetch_finding_details(session, finding_id):
 def check_triage_consensus(session, object_id, threshold=3):
     """Check if there's a consensus for triage decisions on a file.
 
+    Only the built-in triage agent's decisions count: automated triage entries with no action_id. An entry with an
+    action_id was written through the MCP server's triage_finding (a model behind someone's token, which file text
+    may have steered), and must not spread to the file's other findings. The intended rule is "no action_id, or its
+    action has an agent_name" (a built-in agent calling through MCP), but mcp_actions is not tracked in Hasura, and
+    no agent calls the MCP server yet, so every action today is an outside client's: excluding every entry with an
+    action_id is the same rule until agents move to MCP.
+
     Returns:
         dict: {'has_consensus': bool, 'decision': str, 'count': int} if consensus exists
         None: if no consensus
@@ -155,7 +162,7 @@ def check_triage_consensus(session, object_id, threshold=3):
         query TriageConsensus($object_id: uuid!) {
             findings(where: {object_id: {_eq: $object_id}}) {
                 finding_id
-                finding_triage_histories(where: {automated: {_eq: true}}) {
+                finding_triage_histories(where: {automated: {_eq: true}, action_id: {_is_null: true}}) {
                     value
                 }
             }

@@ -1,0 +1,908 @@
+"""Content tools: search_content (full-text search inside file text) and read_file (a slice of a file's text or bytes).
+
+Both read as the caller (db.read_connection): row-level security hides every file of a project the caller can't
+see, and plaintext_content and transforms are visible only when their file is. read_file looks the object up that
+way before it touches object storage, so a stored object is never fetched by an ID the caller merely supplied.
+"""
+
+import asyncio
+import base64
+import codecs
+import io
+import re
+import threading
+import zipfile
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Annotated, Any
+from uuid import UUID
+
+from common.helpers import create_text_reader
+from common.logger import get_logger
+from common.settings import SettingsError, load_settings
+from common.storage import StorageS3
+from pydantic import Field
+from web_api.mcp import zipread
+from web_api.mcp.db import Order, SortKey, clamp_limit, fetch_page, group_counts, read_connection
+from web_api.mcp.filters import (
+    CONTENT,
+    DEFAULT_LIMIT,
+    AgentId,
+    CreatedAfter,
+    Cursor,
+    EndTime,
+    Filters,
+    GroupBy,
+    Limit,
+    PathLike,
+    Project,
+    Source,
+    StartTime,
+    Where,
+    apply_filters,
+    choose,
+    choose_one,
+    refuse_cursor_with_group_by,
+)
+from web_api.mcp.formatting import output_budget, render, render_groups, render_rows
+from web_api.mcp.server import NemesisMcp
+from web_api.settings import McpSettings
+
+from mcp.server.mcpserver.exceptions import ToolError
+
+logger = get_logger(__name__)
+
+# --- search_content ----------------------------------------------------------------------------------------------
+
+GROUP_COLUMNS = {"source": "fe.source", "project": "fe.project", "extension": "fe.extension"}
+COLUMNS = [
+    "object_id",
+    "path",
+    "source",
+    "project",
+    "chunk_number",
+    "offset",
+    "snippet",
+    "original_object_id",
+    "original_path",
+]
+MAX_QUERY_CHARS = 500
+SNIPPET_CELL_CHARS = 600
+# One hit is one chunk of one file, newest file first. The unique tiebreak is (file, chunk) as one text value.
+ORDER = Order(
+    {"timestamp": SortKey("fe.timestamp", "timestamp")},
+    "timestamp",
+    SortKey("(pc.object_id::text || ':' || lpad(pc.chunk_number::text, 10, '0'))", "text"),
+)
+FROM = "FROM plaintext_content pc JOIN files_enriched fe ON fe.object_id = pc.object_id"
+MATCH = "pc.content_vector @@ websearch_to_tsquery('simple', {})"
+# Text around the match, with the matched words in «», cut to one short fragment
+HEADLINE_OPTIONS = "StartSel=«, StopSel=», MaxFragments=1, MinWords=8, MaxWords=30"
+# A query word, escaped for a regular expression: these characters get a backslash (a parameter, not SQL text)
+_REGEX_SPECIAL = r"([.^$*+?()[\]{}|\\])"
+_REGEX_ESCAPED = r"\\\1"
+# websearch_to_tsquery's syntax: a -word or -"phrase" excludes, a bare OR joins; neither is text to look for
+_QUERY_TERM = re.compile(r'-?"[^"]*"?|\S+')
+
+# Only for the page of winners: the snippet, where its match is in the file's text, and (for text extracted from a
+# PDF or Office file, which is indexed under a child file) the original document.
+#
+# The text is searched and highlighted as the index sees it: content_vector parses the content with < and > turned
+# into spaces (01-schema.sql), and so does the headline here. translate() keeps every character's position, so a
+# position in the translated text is a position in the content.
+#
+# Where the match is: the headline is a run of the text with «» around the matched words. Without the «» it is found
+# in the chunk (strpos), and the first « inside it says how far in the match is; a hit that starts or ends inside a
+# longer word (strpos can find the plain text earlier, inside other words) is not taken. When that fails (the text
+# itself has « or »), the first whole-word occurrence of any of the query's words is taken; when that fails too, the
+# chunk's start. Character offsets count from 0, as read_file's do.
+# A word character here is a letter or digit, as for the text parser: it splits words at _ (managed_user_id is three
+# words), and at - it indexes the parts as well as the whole, so a match may be located at a part.
+# Each LATERAL ends in OFFSET 0 so Postgres computes the headline once per row instead of once per use.
+_DETAIL_SQL = f"""
+    WITH terms AS (
+        SELECT websearch_to_tsquery('simple', %(query)s) AS tsq,
+               (SELECT '(?<![[:alnum:]])(?:' || string_agg(regexp_replace(l, %(special)s, %(escaped)s, 'g'), '|')
+                       || ')(?![[:alnum:]])'
+                FROM unnest(tsvector_to_array(to_tsvector('simple', translate(%(words)s, '<>', '  ')))) AS l
+               ) AS pattern
+    )
+    SELECT w.object_id, w.chunk_number, h.snippet,
+           (SELECT COALESCE(sum(length(p2.content)), 0)::bigint FROM plaintext_content p2
+             WHERE p2.object_id = pc.object_id AND p2.chunk_number < pc.chunk_number)
+           + COALESCE(
+               CASE WHEN f.mark > 0 AND f.at > 0
+                     AND NOT (substr(tx.text, f.at - 1, 1) ~ '[[:alnum:]]' AND left(f.plain, 1) ~ '[[:alnum:]]')
+                     AND NOT (right(f.plain, 1) ~ '[[:alnum:]]'
+                              AND substr(tx.text, f.at + length(f.plain), 1) ~ '[[:alnum:]]')
+                    THEN f.at + f.mark - 2 END,
+               NULLIF(regexp_instr(tx.text, terms.pattern, 1, 1, 0, 'i'), 0) - 1,
+               0),
+           orig.object_id, orig.path
+    FROM unnest(%(object_ids)s::uuid[], %(chunk_numbers)s::int[]) AS w(object_id, chunk_number)
+    CROSS JOIN terms
+    JOIN plaintext_content pc ON pc.object_id = w.object_id AND pc.chunk_number = w.chunk_number
+    CROSS JOIN LATERAL (SELECT translate(pc.content, '<>', '  ') AS text OFFSET 0) tx
+    CROSS JOIN LATERAL (SELECT ts_headline('simple', tx.text, terms.tsq, '{HEADLINE_OPTIONS}') AS snippet OFFSET 0) h
+    CROSS JOIN LATERAL (
+        SELECT replace(replace(h.snippet, '«', ''), '»', '') AS plain, strpos(h.snippet, '«') AS mark OFFSET 0
+    ) f0
+    CROSS JOIN LATERAL (SELECT f0.plain, f0.mark, strpos(tx.text, f0.plain) AS at OFFSET 0) f
+    LEFT JOIN LATERAL (
+        SELECT o.object_id, o.path FROM transforms t JOIN files_enriched o ON o.object_id = t.object_id
+        WHERE t.transform_object_id = pc.object_id AND t.type = 'extracted_text' ORDER BY t.transform_id LIMIT 1
+    ) orig ON TRUE
+"""  # noqa: S608  # constant headline options; values are parameters
+
+SEARCH_DESCRIPTION = (
+    "Full-text search inside file text, extracted documents included: one row per matching chunk with a snippet "
+    "(matches in «»), the snippet's match offset (pass it to read_file) and the original document for extracted "
+    'text. Whole words, not stems; "phrase", OR and -word work. Newest files first. group_by: source, project, '
+    "extension."
+)
+
+
+def match_words(query: str) -> str:
+    """The words of QUERY that a matching chunk contains: without -excluded terms and the OR operator."""
+    return " ".join(t for t in _QUERY_TERM.findall(query) if not t.startswith("-") and t.lower() != "or")
+
+
+async def search_content(
+    query: Annotated[str, Field(description="Words to find.", max_length=500)],
+    project: Project = None,
+    source: Source = None,
+    agent_id: AgentId = None,
+    path: PathLike = None,
+    start_time: StartTime = None,
+    end_time: EndTime = None,
+    created_after: CreatedAfter = None,
+    group_by: GroupBy = None,
+    limit: Limit = DEFAULT_LIMIT,
+    cursor: Cursor = None,
+) -> str:
+    query = (query or "").strip()
+    if not query:
+        raise ToolError("query is empty: give the words to search for.")
+    f = Filters(
+        project=project,
+        source=source,
+        agent_id=agent_id,
+        path=path,
+        start_time=start_time,
+        end_time=end_time,
+        created_after=created_after,
+    )
+    where = apply_filters(Where(), f, CONTENT)
+    where.add(MATCH, query)
+    refuse_cursor_with_group_by(choose(group_by, GROUP_COLUMNS, "group_by", max_count=3), cursor)
+    page_size = clamp_limit(limit)
+
+    def work() -> str:
+        with read_connection() as conn, conn.cursor() as cur:
+            if group_by:
+                rows, truncated = group_counts(cur, FROM, where, group_by, GROUP_COLUMNS)
+                return render_groups(
+                    group_by, rows, truncated=truncated, notes=["Counts are matching text chunks, not files."]
+                )
+            keyset = ORDER.keyset(None, True, cursor, scope={"tool": "search_content", "query": query, **f.given()})
+            select = "SELECT pc.object_id, pc.chunk_number, fe.path, fe.source, fe.project " + FROM
+            page = fetch_page(cur, select, where, keyset, page_size)
+            details: dict[tuple[str, int], tuple[Any, ...]] = {}
+            if page.rows:
+                cur.execute(
+                    _DETAIL_SQL,
+                    {
+                        "query": query,
+                        "words": match_words(query),
+                        "special": _REGEX_SPECIAL,
+                        "escaped": _REGEX_ESCAPED,
+                        "object_ids": [r[0] for r in page.rows],
+                        "chunk_numbers": [r[1] for r in page.rows],
+                    },
+                )
+                details = {(str(r[0]), r[1]): r for r in cur.fetchall()}
+            rows = []
+            for object_id, chunk, file_path, file_source, file_project in page.rows:
+                found = details.get((str(object_id), chunk))
+                snippet, offset, original_id, original_path = (
+                    (found[2], found[3], found[4], found[5])
+                    if found
+                    else (
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                )
+                rows.append(
+                    (
+                        object_id,
+                        file_path,
+                        file_source,
+                        file_project,
+                        chunk,
+                        offset,
+                        snippet,
+                        original_id,
+                        original_path,
+                    )
+                )
+            return render_rows(
+                COLUMNS,
+                rows,
+                has_more=page.has_more,
+                cursor_for=page.cursor_after,
+                max_cell_chars=SNIPPET_CELL_CHARS,
+            )
+
+    return await asyncio.to_thread(work)
+
+
+# --- read_file ---------------------------------------------------------------------------------------------------
+
+DEFAULT_LENGTH = 8000
+_RESERVE = 600  # the header lines, the block tags and the cut marker around the text
+# Text read straight from storage (an object that is not in plaintext_content) is read from its start, up to this
+MAX_STORAGE_TEXT_BYTES = 1024 * 1024
+FORMATS = ("text", "hex", "strings", "base64")
+HEX_LINE_BYTES = 32  # one hex line: the byte offset (decimal), then this many bytes as hex digits
+MAX_STRINGS_SCAN = 256 * 1024  # format=strings reads at most this many bytes per call
+MIN_STRING_CHARS = 5  # as the extracted_strings transform (document_conversion) uses
+# What a transform's own row (its metadata) says its object is. Binary: not decoded as text (read its bytes with a
+# byte format). Text: decoded even when it holds NUL bytes (a parser's dump of a table with binary values does).
+_BINARY_DISPLAY_TYPES = frozenset({"pdf"})
+_BINARY_NAME = re.compile(
+    r"\.(pdf|zip|7z|gz|tgz|bz2|xz|tar|rar|cab|png|jpe?g|gif|bmp|ico|exe|dll|sys|bin|db|sqlite|parquet)$", re.I
+)
+_TEXT_DISPLAY_TYPES = frozenset({"monaco", "markdown", "csv"})
+_TEXT_NAME = re.compile(r"\.(txt|md|csv|json|xml|log)$", re.I)
+_TEXT_SAMPLE_BYTES = 4096  # the start of a stored object that must decode before it is read as text
+_ASCII_RUN = re.compile(rb"[\x20-\x7e]+")
+_UTF16_RUN = re.compile(rb"(?:[\x20-\x7e]\x00)+")
+_STORAGE_ERROR = "Object storage could not be read just now; try again shortly."
+_STRINGS_HEAD = 250  # format=strings has more header lines than the other formats: its notes
+_LOOKBEHIND = 2  # bytes before a strings scan, to tell a string that continues from before the offset
+
+
+def max_length() -> int:
+    """The most characters one read_file call returns: what the output budget leaves after the wrapper."""
+    return max(output_budget() - _RESERVE, 1)
+
+
+def _offset_width(total: int) -> int:
+    return max(8, len(str(max(total - 1, 0))))
+
+
+def max_byte_length(fmt: str, total: int) -> int:
+    """The most bytes one call of a byte format reads (a larger length is clamped to this). hex and base64: as many as
+    fit the output budget (whole hex lines; whole base64 groups). strings: the scan size, whatever the budget; its
+    output is cut to the budget instead."""
+    room = max_length()
+    if fmt == "hex":
+        line = _offset_width(total) + 2 + 2 * HEX_LINE_BYTES + 1
+        return max(room // line, 1) * HEX_LINE_BYTES
+    if fmt == "base64":
+        return max(room // 4, 1) * 3
+    return MAX_STRINGS_SCAN
+
+
+@dataclass(frozen=True)
+class _Found:
+    """What the database lookup resolved, before anything is fetched from storage."""
+
+    source: UUID  # the object whose text is read
+    note: str | None  # server-written: which transform was followed
+    in_database: bool  # True: the text is in plaintext_content
+    total: int | None = None  # characters in plaintext_content (when in_database)
+    declared: str | None = None  # what the object's own row says it is: "text", "binary" or nothing
+
+
+_STORAGE: StorageS3 | None = None
+_STORAGE_LOCK = threading.Lock()
+
+
+def get_storage() -> StorageS3:
+    """The object store, built on first use. Construction reads secrets from Dapr, so it is blocking: call this from a
+    worker thread (`await asyncio.to_thread(get_storage)`). The lock makes two first calls build one client."""
+    global _STORAGE  # noqa: PLW0603
+    if _STORAGE is None:
+        with _STORAGE_LOCK:
+            if _STORAGE is None:
+                _STORAGE = StorageS3()
+    return _STORAGE
+
+
+def past_end(offset: int, total: int, what: str) -> None:
+    """The rule read_file and get_enrichment share: an offset at or past the end of a non-empty text is a ToolError
+    (the last slice already said so by having no next_offset); offset 0 of an empty text is an empty slice."""
+    if offset > 0 and offset >= total:
+        last = f"; offsets run from 0 to {total - 1}" if total else ""
+        raise ToolError(f"offset {offset} is at or past the end of the {what} (total_length {total}{last}).")
+
+
+def _not_found() -> ToolError:
+    return ToolError("File not found: check the object_id (search_files lists them).")
+
+
+class _NotText(ToolError):
+    """format=text found no text for an object it may read (read_file then lists its members if it is a zip)."""
+
+
+def _chunk_stats(cur: Any, object_id: UUID) -> tuple[int, int]:
+    cur.execute(
+        "SELECT count(*), COALESCE(sum(length(content)), 0)::bigint FROM plaintext_content WHERE object_id = %(id)s",
+        {"id": object_id},
+    )
+    row = cur.fetchone()
+    return (int(row[0]), int(row[1])) if row else (0, 0)
+
+
+def _visible(cur: Any, object_id: UUID) -> tuple[Any, Any]:
+    """(files_enriched row, transform row) for OBJECT_ID as the caller sees it; one of them is set, or it is not
+    found. Under row-level security a file, or a transform of a file, in a project the caller can't see is not
+    found, the same as one that does not exist. Nothing reaches object storage before this has passed."""
+    cur.execute("SELECT is_plaintext FROM files_enriched WHERE object_id = %(id)s", {"id": object_id})
+    file_row = cur.fetchone()
+    if file_row is not None:
+        return file_row, None
+    # A transform's object: visible only when the file it belongs to is
+    cur.execute(
+        "SELECT t.transform_id, t.type, t.metadata FROM transforms t "
+        "JOIN files_enriched fe ON fe.object_id = t.object_id "
+        "WHERE t.transform_object_id = %(id)s ORDER BY t.transform_id DESC LIMIT 1",
+        {"id": object_id},
+    )
+    transform_row = cur.fetchone()
+    if transform_row is None:
+        raise _not_found()
+    return None, transform_row
+
+
+def _declared(transform_row: Any) -> str | None:
+    """What a transform's own row says its object is: "binary" (shown as a PDF, or named like an archive, image or
+    executable), "text" (shown as text, Markdown or CSV, or named like a text file) or None. Either way its bytes are
+    then checked (_text_encoding)."""
+    metadata = transform_row[2] if isinstance(transform_row[2], dict) else {}
+    display = str(metadata.get("display_type_in_dashboard") or "").lower()
+    name = str(metadata.get("file_name") or "")
+    if display in _BINARY_DISPLAY_TYPES or transform_row[1] == "converted_pdf" or _BINARY_NAME.search(name):
+        return "binary"
+    if display in _TEXT_DISPLAY_TYPES or _TEXT_NAME.search(name):
+        return "text"
+    return None
+
+
+def _resolve(cur: Any, object_id: UUID) -> _Found:
+    """Decide where OBJECT_ID's text is, as the caller (see _visible)."""
+    file_row, transform_row = _visible(cur, object_id)
+    chunks, total = _chunk_stats(cur, object_id)
+    if chunks:
+        return _Found(object_id, None, True, total)
+    if file_row is None:
+        return _Found(object_id, None, False, declared=_declared(transform_row))
+    # A file with no indexed text: follow its extracted_text transform (a transform of a visible file)
+    cur.execute(
+        "SELECT t.transform_id, t.transform_object_id FROM transforms t "
+        "WHERE t.object_id = %(id)s AND t.type = 'extracted_text' ORDER BY t.transform_id DESC LIMIT 1",
+        {"id": object_id},
+    )
+    transform = cur.fetchone()
+    if transform is not None:
+        transform_id, transform_object_id = transform[0], transform[1]
+        note = f"extracted_text transform {transform_id}"
+        chunks, total = _chunk_stats(cur, transform_object_id)
+        if chunks:
+            return _Found(transform_object_id, note, True, total)
+        return _Found(transform_object_id, note, False, declared="text")
+    if file_row[0]:
+        return _Found(object_id, None, False, declared="text")  # plaintext but not indexed (yet)
+    raise _NotText(
+        "This file has no indexed text and no extracted_text transform. Read its bytes with format='strings' (or "
+        "'hex'), or check get_file(include=['transforms']) for a text transform of it."
+    )
+
+
+def _slice_from_database(cur: Any, object_id: UUID, total: int, offset: int, length: int) -> str:
+    """Characters OFFSET to OFFSET+LENGTH of the object's text, from its chunks in order (they are contiguous and
+    do not overlap, so character offsets are exact)."""
+    cur.execute(
+        "SELECT chunk_number, length(content) FROM plaintext_content WHERE object_id = %(id)s ORDER BY chunk_number",
+        {"id": object_id},
+    )
+    parts: list[str] = []
+    start = 0
+    end = min(offset + length, total)
+    for chunk_number, size in cur.fetchall():
+        chunk_end = start + size
+        if chunk_end > offset and start < end:
+            first = max(offset - start, 0) + 1  # substr is 1-based
+            count = min(end, chunk_end) - start - (first - 1)
+            cur.execute(
+                "SELECT substr(content, %(first)s, %(count)s) FROM plaintext_content "
+                "WHERE object_id = %(id)s AND chunk_number = %(chunk)s",
+                {"first": first, "count": count, "id": object_id, "chunk": chunk_number},
+            )
+            row = cur.fetchone()
+            parts.append(row[0] if row and row[0] else "")
+        start = chunk_end
+        if start >= end:
+            break
+    return "".join(parts)
+
+
+async def _object_size(object_id: UUID) -> int:
+    """The stored object's size in bytes. Only called after _visible passed. A missing object is not found; storage
+    that can't be reached is a ToolError that names neither the object's key nor the store."""
+    try:
+        storage = await asyncio.to_thread(get_storage)
+        if not await storage.check_file_exists(object_id):
+            raise _not_found()
+        stats = await storage.get_object_stats(object_id)
+    except ToolError:
+        raise
+    except Exception as error:
+        logger.warning("read_file could not reach object storage", error_type=type(error).__name__)
+        raise ToolError(_STORAGE_ERROR) from None
+    return int(getattr(stats, "size", 0) or 0)
+
+
+async def _object_bytes(object_id: UUID, offset: int, length: int) -> bytes:
+    """LENGTH bytes of the object from OFFSET (a ranged read, as GET /files/{object_id} does with offset/length).
+    LENGTH 0 reads nothing (storage would read 0 as "to the end")."""
+    if length <= 0:
+        return b""
+    try:
+        storage = await asyncio.to_thread(get_storage)
+        return await storage.download_bytes(object_id, offset, length)
+    except Exception as error:
+        logger.warning("read_file could not read object storage", error_type=type(error).__name__)
+        raise ToolError(_STORAGE_ERROR) from None
+
+
+def _text_encoding(data: bytes, declared_text: bool = False) -> str | None:
+    """The encoding to read DATA (a stored object's start) as text, or None when it is not text: a UTF-16 byte order
+    mark, or a start that decodes as UTF-8 and has no NUL (NULs are allowed when the object's row says it is text;
+    they are dropped). A character cut at the end of the sample is not held against it."""
+    if data.startswith(codecs.BOM_UTF16_LE):
+        return "utf-16-le"
+    if data.startswith(codecs.BOM_UTF16_BE):
+        return "utf-16-be"
+    sample = data[:_TEXT_SAMPLE_BYTES]
+    if b"\x00" in sample and not declared_text:
+        return None
+    try:
+        codecs.getincrementaldecoder("utf-8")().decode(sample, final=len(data) <= _TEXT_SAMPLE_BYTES)
+    except UnicodeDecodeError:
+        return None
+    return "utf-8"
+
+
+async def _text_from_storage(object_id: UUID, declared_text: bool = False) -> tuple[str, bool, str]:
+    """The text of a stored object that is not indexed: its first MAX_STORAGE_TEXT_BYTES, decoded. Returns (text, cut,
+    encoding). Only called after the lookup proved the caller can see the object's file."""
+    size = await _object_size(object_id)
+    data = await _object_bytes(object_id, 0, min(size, MAX_STORAGE_TEXT_BYTES))
+    encoding = _text_encoding(data, declared_text)
+    if encoding is None:
+        raise _NotText(
+            "That object is not text: read its bytes with format='strings' or 'hex', or use "
+            "get_file(include=['transforms']) to look for a text transform of it."
+        )
+    with create_text_reader(io.BytesIO(data)) as reader:
+        text = reader.read().replace("\x00", "")
+    return text.removeprefix("﻿"), size > MAX_STORAGE_TEXT_BYTES, encoding
+
+
+def _slice_result(
+    object_id: UUID, piece: str, total: int, offset: int, note: str | None, notes: list[str] | None = None
+) -> str:
+    end = offset + len(piece)
+    meta = {
+        "object_id": object_id,
+        "text_source": note,
+        "total_length": total,
+        "offset": offset,
+        "returned": len(piece),
+        "next_offset": end if end < total else None,
+    }
+    return render(meta, piece, notes=notes or (), hint=f"read_file(object_id=…, offset={end})")
+
+
+async def _read_text(oid: UUID, offset: int, length: int) -> str:
+    if length > max_length():
+        raise ToolError(f"length is at most {max_length()} characters; read the rest with offset.")
+
+    def lookup() -> tuple[_Found, str]:
+        with read_connection() as conn, conn.cursor() as cur:
+            found = _resolve(cur, oid)
+            text = ""
+            if found.in_database:
+                assert found.total is not None
+                past_end(offset, found.total, "text")
+                text = _slice_from_database(cur, found.source, found.total, offset, length)
+            return found, text
+
+    found, text = await asyncio.to_thread(lookup)
+    if found.in_database:
+        assert found.total is not None
+        return _slice_result(oid, text, found.total, offset, found.note)
+    if found.declared == "binary":
+        raise _NotText("That object is not text (its transform is a PDF or an archive): use format='strings' or 'hex'.")
+    # Not indexed: the lookup above showed the caller can see this object's file, so its bytes may be fetched
+    full, cut, encoding = await _text_from_storage(found.source, found.declared == "text")
+    past_end(offset, len(full), "text")
+    source = f"{found.note}, decoded from storage ({encoding})" if found.note else f"storage, decoded as {encoding}"
+    notes = [f"Only the first {MAX_STORAGE_TEXT_BYTES} bytes of this object can be read; total_length counts those."]
+    return _slice_result(oid, full[offset : offset + length], len(full), offset, source, notes if cut else None)
+
+
+def _hex_lines(data: bytes, start: int, width: int) -> str:
+    return "\n".join(
+        f"{start + i:0{width}d}: {data[i : i + HEX_LINE_BYTES].hex()}" for i in range(0, len(data), HEX_LINE_BYTES)
+    )
+
+
+@dataclass(frozen=True)
+class _String:
+    start: int  # byte offset of its first character
+    end: int  # byte offset after its last character
+    wide: bool  # UTF-16LE (two bytes a character), else ASCII
+    continued: bool  # it began before the scan's offset: only its part from there is listed
+    reaches: bool = False  # it reaches the end of a scan that is not the object's end: it may go on
+
+    @property
+    def step(self) -> int:
+        return 2 if self.wide else 1
+
+
+def scan_strings(data: bytes, base: int, offset: int, end: int, total: int) -> tuple[list[_String], int | None]:
+    """The strings of bytes OFFSET..END of an object of TOTAL bytes, and where the next scan starts (None: the object
+    is done). DATA holds bytes BASE..END (BASE is up to _LOOKBEHIND bytes before OFFSET).
+
+    A string is a run of at least MIN_STRING_CHARS printable ASCII characters (0x20-0x7e), one byte each (ASCII) or
+    each followed by a zero byte (UTF-16LE). A run that begins before OFFSET is listed from OFFSET whatever its
+    length (it continues one an earlier call cut). A run that reaches END (it may go on past it) is left for the
+    next scan, which then starts where it starts, so no string is split by a scan boundary; only when such a run
+    fills the whole scan is it listed cut at END, and the next scan lists the rest as a continued string."""
+    found: list[_String] = []
+    for wide, pattern in ((False, _ASCII_RUN), (True, _UTF16_RUN)):
+        step = 2 if wide else 1
+        for match in pattern.finditer(data):
+            start, stop = base + match.start(), base + match.end()
+            if stop <= offset:
+                continue
+            continued = start < offset
+            if continued:
+                start = offset + (offset - start) % step
+                if start >= stop:
+                    continue
+            reaches = end < total and stop >= end - (step - 1)
+            if continued or reaches or (stop - start) // step >= MIN_STRING_CHARS:
+                found.append(_String(start, stop, wide, continued, reaches))
+    found.sort(key=lambda s: (s.start, s.wide))
+    if end >= total:
+        return found, None
+    reaching = [s.start for s in found if s.reaches]
+    if reaching and min(reaching) > offset:
+        # Leave the runs that reach the end to the next scan, which starts at the first of them
+        cut = min(reaching)
+        return [s for s in found if s.start < cut], cut
+    # Nothing reaches the end, or a run fills the whole scan: list it cut at END; the next scan continues it
+    return found, end
+
+
+def _string_text(data: bytes, base: int, s: _String, chars: int | None = None) -> str:
+    raw = data[s.start - base : s.end - base]
+    text = (raw[::2] if s.wide else raw).decode("ascii")
+    return text if chars is None else text[:chars]
+
+
+def _strings_block(
+    data: bytes, base: int, strings: list[_String], next_offset: int | None, room: int
+) -> tuple[str, int, int | None, bool]:
+    """The strings as lines `offset<TAB>a|u<TAB>text`, cut to ROOM characters at a whole line. Returns (lines, how
+    many, next_offset, whether the last line is a long string cut short). A cut moves next_offset back to the first
+    string not listed; a string that can't be left for later (the first, or one that starts where the scan does) is
+    listed in part, and next_offset is where it goes on."""
+    lines: list[str] = []
+    used = 0
+    for s in strings:
+        prefix = f"{s.start}\t{'u' if s.wide else 'a'}\t"
+        line = prefix + _string_text(data, base, s)
+        if used + len(line) + 1 > room:
+            if lines and s.start > strings[0].start:
+                return "\n".join(lines), len(lines), s.start, False
+            keep = max(room - used - len(prefix) - 1, 1)
+            lines.append(prefix + _string_text(data, base, s, keep))
+            return "\n".join(lines), len(lines), s.start + keep * s.step, True
+        lines.append(line)
+        used += len(line) + 1
+    return "\n".join(lines), len(lines), next_offset, False
+
+
+def _check_visible(oid: UUID) -> None:
+    with read_connection() as conn, conn.cursor() as cur:
+        _visible(cur, oid)
+
+
+async def _read_bytes(oid: UUID, fmt: str, offset: int, length: int | None) -> str:
+    await asyncio.to_thread(_check_visible, oid)  # before storage: only a visible file's or transform's object is read
+    total = await _object_size(oid)
+    past_end(offset, total, "file")
+
+    async def read(start: int, count: int) -> bytes:
+        return await _object_bytes(oid, start, count)
+
+    meta: dict[str, Any] = {"object_id": oid, "format": fmt, "total_length": total, "offset": offset}
+    return await _bytes_result(
+        meta, total, fmt, offset, length, read, f"read_file(object_id=…, format='{fmt}', offset=…)"
+    )
+
+
+async def _bytes_result(
+    meta: dict[str, Any],
+    total: int,
+    fmt: str,
+    offset: int,
+    length: int | None,
+    read: Callable[[int, int], Awaitable[bytes]],
+    hint: str,
+    notes: list[str] | None = None,
+) -> str:
+    """A byte format's slice of something TOTAL bytes long (a stored object, a zip member) that READ(start, count)
+    reads: hex, base64 or strings, with its length clamped to what one result holds."""
+    most = max_byte_length(fmt, total)
+    notes = list(notes or [])
+    if length is not None and length > most:
+        unit = "the scan size" if fmt == "strings" else f"what one {fmt} result holds"
+        notes.append(f"length clamped to {most} bytes ({unit}); continue with next_offset.")
+    want = min(length or most, most)
+    end = min(offset + want, total)
+    if fmt == "strings":
+        base = max(offset - _LOOKBEHIND, 0)
+        data = await read(base, end - base)
+        end = base + len(data)
+        strings, next_offset = scan_strings(data, base, offset, end, total)
+        room = max(max_length() - _STRINGS_HEAD, 100)
+        text, count, next_offset, split = _strings_block(data, base, strings, next_offset, room)
+        meta |= {"scanned": (next_offset if next_offset is not None else end) - offset, "strings": count}
+        meta["next_offset"] = next_offset
+        notes.append(
+            f"Lines: byte offset, a (ASCII) or u (UTF-16LE), the string (at least {MIN_STRING_CHARS} characters)."
+        )
+        if split:
+            notes.append("The last string is longer than the output limit; it goes on at next_offset.")
+        if strings and strings[0].continued:
+            notes.append("The first string began before offset; only its part from offset is listed.")
+        return render(meta, text, notes=notes, hint=hint)
+    data = await read(offset, end - offset)
+    stop = offset + len(data)
+    meta |= {"returned": len(data), "next_offset": stop if stop < total else None}
+    if fmt == "hex":
+        text = _hex_lines(data, offset, _offset_width(total))
+        notes.append(f"Each line: the decimal byte offset, then {HEX_LINE_BYTES} bytes in hex.")
+    else:
+        text = base64.b64encode(data).decode("ascii")
+    return render(meta, text, notes=notes, hint=hint)
+
+
+# --- read_file: zip members ---------------------------------------------------------------------------------------
+
+DEFAULT_MAX_ZIP_BYTES = 200 * 1024 * 1024  # MCP_MAX_ZIP_BYTES's default
+ZIP_LIST_MAX = 1000  # members one listing shows at most
+_LIST_RESERVE = 400  # the listing's header lines and notes
+_LIST_NOTE = (
+    "Lines: the member's size in bytes (uncompressed), how it is stored (stored, deflate, bzip2, lzma, directory, "
+    "encrypted, or an unreadable method), its path. offset, length and next_offset count members. "
+    "read_file(object_id=…, member=<path as listed>) reads one (format text, hex, base64 or strings)."
+)
+
+
+def _max_zip_bytes() -> int:
+    """MCP_MAX_ZIP_BYTES (validated at startup; a bad value met later falls back to the default)."""
+    try:
+        return load_settings(McpSettings).mcp_max_zip_bytes
+    except SettingsError:
+        return DEFAULT_MAX_ZIP_BYTES
+
+
+@dataclass(frozen=True)
+class _Zip:
+    archive: zipfile.ZipFile
+    reader: zipread.RangedReader
+
+
+async def _open_zip(oid: UUID) -> _Zip:
+    """The zip OID holds, read through ranged reads of object storage (zipread). Only called once the row check has
+    passed. Raises zipread.NotAZip when its content is not a zip, and a ToolError for one this server won't read."""
+    size = await _object_size(oid)
+    loop = asyncio.get_running_loop()
+    deadline = zipread.now() + zipread.CALL_SECONDS
+
+    def fetch(offset: int, length: int) -> bytes:
+        # On the worker thread zipfile runs on: the ranged read itself runs on the event loop, as every other read
+        future = asyncio.run_coroutine_threadsafe(_object_bytes(oid, offset, length), loop)
+        try:
+            return future.result(timeout=max(deadline - zipread.now(), 0.1))
+        except TimeoutError:
+            future.cancel()
+            reader.check_time()
+            raise ToolError(_STORAGE_ERROR) from None
+
+    reader = zipread.RangedReader(size, fetch, deadline)
+    archive = await asyncio.to_thread(zipread.open_zip, reader, _max_zip_bytes())
+    return _Zip(archive, reader)
+
+
+def _listing_lines(found: _Zip, offset: int, most: int) -> tuple[list[str], int]:
+    entries = zipread.members(found.archive)
+    room = max(max_length() - _LIST_RESERVE, 100)
+    lines: list[str] = []
+    used = 0
+    for member in entries[offset : offset + most]:
+        line = f"{member.size}\t{member.kind}\t{member.shown}"
+        if lines and used + len(line) + 1 > room:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    return lines, len(entries)
+
+
+async def _zip_listing(oid: UUID, found: _Zip, offset: int, length: int | None) -> str:
+    """One page of the zip's member listing: OFFSET is the index of the first member (central-directory order),
+    LENGTH the most members (at most ZIP_LIST_MAX; fewer when the output budget is reached)."""
+    notes = [_LIST_NOTE]
+    if length is not None and length > ZIP_LIST_MAX:
+        notes.append(f"length clamped to {ZIP_LIST_MAX} members; continue with next_offset.")
+    most = min(length or ZIP_LIST_MAX, ZIP_LIST_MAX)
+    lines, total = await asyncio.to_thread(_listing_lines, found, offset, most)
+    past_end(offset, total, "member listing")
+    end = offset + len(lines)
+    meta = {
+        "object_id": oid,
+        "zip_members": total,
+        "offset": offset,
+        "returned": len(lines),
+        "next_offset": end if end < total else None,
+    }
+    return render(meta, "\n".join(lines), notes=notes, hint='read_file(object_id=…, member="", offset=…)')
+
+
+async def _member_text(
+    oid: UUID, found: _Zip, info: zipfile.ZipInfo, offset: int, length: int, notes: list[str]
+) -> str:
+    if length > max_length():
+        raise ToolError(f"length is at most {max_length()} characters; read the rest with offset.")
+    want = min(int(info.file_size), zipread.MAX_MEMBER_TEXT_BYTES)
+    data = await asyncio.to_thread(zipread.member_bytes, found.archive, info, found.reader, 0, want)
+    encoding = _text_encoding(data)
+    if encoding is None:
+        raise ToolError("That member is not text: read it with format='strings' or 'hex' (with the same member).")
+    with create_text_reader(io.BytesIO(data)) as reader:
+        text = reader.read().replace("\x00", "").removeprefix("﻿")
+    past_end(offset, len(text), "text")
+    if info.file_size > zipread.MAX_MEMBER_TEXT_BYTES:
+        notes.append(
+            f"Only the first {zipread.MAX_MEMBER_TEXT_BYTES} bytes of this member are read as text; total_length counts "
+            "those. Read further with format='hex', 'base64' or 'strings'."
+        )
+    piece = text[offset : offset + length]
+    end = offset + len(piece)
+    meta = {
+        "object_id": oid,
+        "text_source": f"zip member, decoded as {encoding}",
+        "total_length": len(text),
+        "offset": offset,
+        "returned": len(piece),
+        "next_offset": end if end < len(text) else None,
+    }
+    return render(meta, piece, notes=notes, hint=f"read_file(object_id=…, member=…, offset={end})")
+
+
+async def _read_member(oid: UUID, found: _Zip, member: str, fmt: str, offset: int, length: int | None) -> str:
+    info, same = zipread.find_member(found.archive, member)
+    zipread.check_member(info)
+    notes: list[str] = []
+    if same > 1:
+        notes.append(f"{same} members have this path; the last of them in the zip's directory is read.")
+    if fmt == "text":
+        return await _member_text(
+            oid, found, info, offset, min(DEFAULT_LENGTH, max_length()) if length is None else length, notes
+        )
+    total = zipread.readable_size(info)
+    if total < info.file_size:
+        notes.append(
+            f"Only the first {total} bytes of this compressed member can be read here (reaching further means "
+            "decompressing everything before it); total_length counts those."
+        )
+    past_end(offset, total, "member")
+
+    async def read(start: int, count: int) -> bytes:
+        return await asyncio.to_thread(zipread.member_bytes, found.archive, info, found.reader, start, count)
+
+    meta: dict[str, Any] = {
+        "object_id": oid,
+        "format": fmt,
+        "member_size": int(info.file_size),
+        "total_length": total,
+        "offset": offset,
+    }
+    hint = f"read_file(object_id=…, member=…, format='{fmt}', offset=…)"
+    return await _bytes_result(meta, total, fmt, offset, length, read, hint, notes)
+
+
+async def _read_zip(oid: UUID, fmt: str, offset: int, length: int | None, member: str) -> str:
+    """read_file with `member`: "" lists the zip's members, a path reads that member in FMT."""
+    if member == "" and fmt != "text":
+        raise ToolError(
+            "member=\"\" lists a zip's members and takes no format. Give a member's path to read it in that format, or "
+            "leave member out to read the zip's own bytes."
+        )
+    await asyncio.to_thread(_check_visible, oid)  # before storage: only a visible file's or transform's object is read
+    try:
+        found = await _open_zip(oid)
+    except zipread.NotAZip:
+        raise ToolError("That object is not a zip archive, so it has no members: leave member out.") from None
+    try:
+        if member == "":
+            return await _zip_listing(oid, found, offset, length)
+        return await _read_member(oid, found, member, fmt, offset, length)
+    finally:
+        found.archive.close()
+
+
+async def _listing_instead(oid: UUID, offset: int, length: int | None) -> str | None:
+    """format=text found no text in OID: its member listing if it is a zip (decided by its content), else None (the
+    text error stands). A zip this server won't read says why (zipread.ZipRefused); anything else that goes wrong
+    looking (not a zip, a damaged one, an object missing from storage, storage unreachable) leaves the text error."""
+    try:
+        found = await _open_zip(oid)
+    except zipread.ZipRefused:
+        raise
+    except (zipread.NotAZip, ToolError):
+        return None
+    try:
+        return await _zip_listing(oid, found, offset, length)
+    finally:
+        found.archive.close()
+
+
+READ_DESCRIPTION = (
+    "Read a file or transform object in slices, with total_length and next_offset. format text (default) gives "
+    "characters, a PDF's or Office file's through its extracted text; hex, base64 and strings give this object's own "
+    "bytes. A zip without text of its own (decompiler output) lists its members instead; member=<path> reads one in "
+    'any format, member="" lists any zip\'s members.'
+)
+
+
+async def read_file(
+    object_id: Annotated[str, Field(description="object_id or transform_object_id.")],
+    offset: Annotated[int, Field(description="First character (text), byte or listed member.", ge=0)] = 0,
+    length: Annotated[int | None, Field(description="Characters (text), bytes or members.", ge=1)] = None,
+    format: Annotated[str, Field(description="text, hex, strings or base64.")] = "text",  # noqa: A002
+    member: Annotated[
+        str | None, Field(description='A zip member\'s path, as listed; "" lists the members.', max_length=65535)
+    ] = None,
+) -> str:
+    try:
+        oid = UUID(object_id.strip())
+    except (ValueError, AttributeError):
+        raise ToolError("object_id must be a UUID, as returned by search_files or get_file.") from None
+    fmt = choose_one(format, FORMATS, "format", "text")
+    if member is not None:
+        return await _read_zip(oid, fmt, offset, length, member)
+    if fmt == "text":
+        try:
+            return await _read_text(oid, offset, min(DEFAULT_LENGTH, max_length()) if length is None else length)
+        except _NotText:
+            # The object was found and may be read, but has no text: a zip's member listing, if it is one
+            listing = await _listing_instead(oid, offset, length)
+            if listing is None:
+                raise
+            return listing
+    return await _read_bytes(oid, fmt, offset, length)
+
+
+def register(server: NemesisMcp) -> None:
+    server.add_tool(search_content, description=SEARCH_DESCRIPTION)
+    server.add_tool(read_file, description=READ_DESCRIPTION)

@@ -20,6 +20,11 @@ DOTNET_OUTPUT_TOPIC = "dotnet_output"
 DPAPI_PUBSUB = "dpapi"
 DPAPI_EVENTS_TOPIC = "dpapi_events"
 
+# web_api -> (nothing yet; the agents runtime later): an MCP write reached its end (executed, failed, rejected or
+# expired), with its action_id, status and agent_run_id
+MCP_PUBSUB = "mcp"
+MCP_ACTION_DECIDED_TOPIC = "mcp_action_decided"
+
 FILES_PUBSUB = "files"
 FILES_NEW_FILE_TOPIC = "new_file"  # Emitted when a new file is uploaded
 FILES_BULK_ENRICHMENT_TASK_TOPIC = "bulk_enrichment_task"

@@ -192,6 +192,24 @@ describe('transform tabs', () => {
     await screen.findByText('alice');
     screen.getByText('ws01');
   });
+
+  it('renders a markdown transform without loading its external images', async () => {
+    const noteId = '33333333-3333-3333-3333-333333333333';
+    const note = {
+      type: 'mcp_note', transform_object_id: noteId,
+      metadata: { file_name: 'note.md', display_title: 'Note', display_type_in_dashboard: 'markdown' },
+    };
+    serve(fileRecord({ transforms: [note] }), new TextEncoder().encode('hello world'), {
+      [noteId]: new TextEncoder().encode('# Note\n\n![x](https://example.invalid/a.png)\n\n<script>alert(1)</script>'),
+    });
+    const user = userEvent.setup();
+    const { container } = renderFile();
+
+    await user.click(await screen.findByRole('tab', { name: /Note/ }));
+    await screen.findByText('https://example.invalid/a.png');
+    assert.equal(container.querySelectorAll('img[src*="example.invalid"], script').length, 0);
+    screen.getByText('<script>alert(1)</script>');
+  });
 });
 
 describe("a failed decompilation's log", () => {
