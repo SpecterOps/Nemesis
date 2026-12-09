@@ -1,11 +1,13 @@
 import logging
 import os
+from contextvars import ContextVar
 from importlib.metadata import version
+from typing import Any
 
 import colorlog
 import structlog
 from agents.settings import PhoenixSettings
-from common.settings import LoggingSettings, TracingSettings, cached_settings, load_settings
+from common.settings import LoggingSettings, TracingSettings, load_settings
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter as HTTPOTLPSpanExporter
@@ -13,9 +15,6 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
 from opentelemetry.semconv._incubating.attributes import service_attributes
-
-WORKFLOW_RUNTIME_LOG_LEVEL = cached_settings(LoggingSettings).workflow_runtime_log_level
-WORKFLOW_CLIENT_LOG_LEVEL = cached_settings(LoggingSettings).workflow_client_log_level
 
 
 # Create a processor to add worker ID
@@ -68,12 +67,6 @@ def configure_logging():
     logging.getLogger("openai").setLevel(logging.WARN)
     logging.getLogger("openai._base_client").setLevel(logging.WARN)
     logging.getLogger("anthropic").setLevel(logging.WARN)
-    logging.getLogger("websockets").setLevel(logging.WARN)
-    logging.getLogger("websockets.client").setLevel(logging.WARN)
-    logging.getLogger("gql").setLevel(logging.WARN)
-    logging.getLogger("gql.transport").setLevel(logging.WARN)
-    logging.getLogger("gql.transport.websockets").setLevel(logging.WARN)
-    logging.getLogger("gql.dsl").setLevel(logging.WARN)
 
     # Configure structlog to use the same handler
     structlog.configure(
@@ -150,14 +143,20 @@ def get_tracer(tracer_name: str, otel_exporter_enabled: bool = True):
     return trace_provider.get_tracer(tracer_name)
 
 
-# Global storage for agent metadata
-_agent_metadata = {}
+# The metadata the next agent span started in this context gets (Phoenix). A context variable, not a global: each run
+# is its own asyncio task, with its own copy, so runs at the same time can't label each other's spans
+_agent_metadata: ContextVar[dict[str, Any] | None] = ContextVar("nemesis_agent_metadata", default=None)
 
 
-def set_agent_metadata(agent_name: str, **kwargs):
-    """Set metadata that will be added to the next agent span"""
-    global _agent_metadata
-    _agent_metadata = {"agent_name": agent_name, **kwargs}
+def set_agent_metadata(agent_name: str, **kwargs: Any) -> None:
+    """Set the metadata the agent spans started from here on, in this task (and the tasks it starts), are labelled
+    with."""
+    _agent_metadata.set({"agent_name": agent_name, **kwargs})
+
+
+def agent_metadata() -> dict[str, Any]:
+    """The metadata set_agent_metadata set in this context ({} when none)."""
+    return dict(_agent_metadata.get() or {})
 
 
 def setup_phoenix_llm_tracing():
@@ -185,7 +184,7 @@ def setup_phoenix_llm_tracing():
                     # Check if this is a Pydantic AI span
                     span_name = getattr(span, "name", None)
                     if isinstance(span_name, str) and "agent" in span_name.lower():
-                        global _agent_metadata
+                        _agent_metadata = agent_metadata()
                         if _agent_metadata:
                             # Update span name if agent_name provided
                             if "agent_name" in _agent_metadata:

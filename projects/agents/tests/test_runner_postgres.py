@@ -287,6 +287,7 @@ async def test_the_transform_handler_stores_the_output_as_a_markdown_transform(w
             },
         )
     ]
+    assert stored.module_names == ["agents:text-summarizer:text_summary"]  # it replaces the earlier one
     assert outcome.tool_calls == [
         {
             "handler": "transform",
@@ -314,6 +315,7 @@ async def test_the_transform_handler_defaults_and_uses_the_target_language_as_th
     [(_, transform_type, text, metadata)] = stored
     assert (transform_type, text) == ("translator", "Bonjour")  # the name, and the one text field
     assert (metadata["file_name"], metadata["display_title"]) == ("translator_french.md", "Translator (French)")
+    assert stored.module_names == ["agents:translator:translator:french"]
 
 
 async def test_a_run_about_no_file_can_not_use_the_transform_handler(world, reads, stored):

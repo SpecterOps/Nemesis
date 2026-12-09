@@ -583,3 +583,7 @@ def load_seed_files(directory: Path = BUILTIN_DIR) -> list[AgentDefinition]:
         except ValueError as e:
             raise ValueError(f"{path.name}: {e}") from e
     return seeds
+
+
+# The built-in agents' own hooks and output types, registered before any built-in definition is checked
+from agents.builtin import hooks as _builtin_hooks  # noqa: E402, F401

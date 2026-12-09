@@ -68,21 +68,10 @@ def test_startup_hints(caplog):
     assert messages == ["MCP_MAX_RESULT is not read: did you mean MCP_MAX_RESULTS?"]
 
 
-def test_agents_read_at_most_agent_max_text_bytes(monkeypatch):
-    """A large text file is read with a ranged request, never whole."""
-    import asyncio
-    from unittest.mock import AsyncMock, MagicMock
-
-    from agents import task_io
-
+def test_agent_max_text_bytes(monkeypatch):
+    """A large text file is read with a ranged request of this many bytes, never whole (test_task_io.py)."""
     monkeypatch.setenv("AGENT_MAX_TEXT_BYTES", "1234")
     assert load_settings(TaskSettings).agent_max_text_bytes == 1234
-    storage = MagicMock()
-    storage.download_bytes = AsyncMock(return_value=b"text")
-    monkeypatch.setattr(task_io, "get_file_enriched", lambda _id: MagicMock(is_plaintext=True))
-    object_id = __import__("uuid").uuid4()
-    assert asyncio.run(task_io.read_text_content(storage, "postgresql://unused", object_id)) == "text"
-    storage.download_bytes.assert_awaited_once_with(object_id, length=1234)
     monkeypatch.setenv("AGENT_MAX_TEXT_BYTES", "0")
     with pytest.raises(SettingsError, match="AGENT_MAX_TEXT_BYTES="):
         load_settings(TaskSettings)

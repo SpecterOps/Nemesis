@@ -1,10 +1,8 @@
 from enum import StrEnum
-from typing import Any, Literal
-from uuid import UUID
+from typing import Literal
 
 from common.models import TRIAGE_TEXT_MAX_LENGTH
-from common.models2.base import NemesisModel
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 
 # TRIAGE_TEXT_MAX_LENGTH: findings_triage_history.explanation / true_positive_context are VARCHAR(5000). LLM output is
 # not rejected for exceeding it (that would lose the triage); insert_triage_result truncates and logs instead.
@@ -25,37 +23,6 @@ class TriageDecision(BaseModel):
 
     decision: str = Field(..., description="Triage decision: true_positive, false_positive, or needs_review")
     explanation: str = Field(..., description="One sentence explaining the reasoning for this decision")
-
-
-class TriageRequest(NemesisModel):
-    """Schema for triage workflow input (dumps JSON-safe by default: it is a Dapr workflow input)"""
-
-    finding_id: int = Field(..., description="Unique finding identifier")
-    finding_name: str = Field(..., description="Name/type of the finding")
-    category: str | None = Field(None, description="Finding category")
-    severity: int | str | None = Field(None, description="Finding severity level (0-10 or string)")
-    object_id: UUID = Field(..., description="Object storage ID")
-    origin_type: str | None = Field(None, description="Type of the finding's origin")
-    origin_name: str | None = Field(None, description="Name of the finding's origin")
-    data: list[dict[str, Any]] = Field(..., description="Finding data payload: findings.data, one object per item")
-    raw_data: dict[str, Any] | None = Field(None, description="Raw finding data")
-    file_path: str = Field(..., description="Path of the file associated with finding")
-
-    @field_validator("severity")
-    @classmethod
-    def validate_severity(cls, v):
-        if v is None:
-            return v
-
-        try:
-            severity_int = int(v)
-        except (ValueError, TypeError) as e:
-            raise ValueError(f"Severity must be convertible to integer, got: {v}") from e
-
-        if not 0 <= severity_int <= 10:
-            raise ValueError(f"Severity must be between 0 and 10, got: {severity_int}")
-
-        return severity_int
 
 
 class TitusLocation(BaseModel):
@@ -135,17 +102,6 @@ class TranslationResponse(BaseModel):
     """Response from text translation agent."""
 
     translated_text: str = Field(..., description="Translated text content in the target language")
-
-
-class TriageResult(NemesisModel):
-    """Schema for the result returned by finding_triage_workflow() (dumps JSON-safe by default)"""
-
-    finding_id: int = Field(..., description="ID of the finding that was triaged")
-    decision: TriageCategory = Field(..., description="Triage decision made")
-    explanation: str = Field(..., description="Explanation for the triage decision")
-    confidence: float | None = Field(None, ge=0.0, le=1.0, description="Confidence score 0-1.0 (optional)")
-    true_positive_context: str | None = Field(None, description="Context/risk for true_positive decisions")
-    success: bool = Field(..., description="Whether the triage process completed successfully")
 
 
 class ReportSynthesisResponse(BaseModel):

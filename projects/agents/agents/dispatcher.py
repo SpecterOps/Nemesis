@@ -5,8 +5,8 @@ timer only decide when to look.
 selects the findings that match the trigger and have no run of this agent yet, and a run is queued for each (priority
 1, `started_by = 'trigger'`, acting as the definition's service account, in the finding's project):
 
-- the trigger's `categories`, `min_severity` and `untriaged_only` (never triaged, as the Hasura subscription it
-  replaces), oldest finding first;
+- the trigger's `categories`, `min_severity` and `untriaged_only` (never triaged: no `triage_id` and no triage history
+  entry, the rule of the Hasura subscription it replaces), oldest finding first;
 - no `agent_runs` row with `trigger_key = 'finding:<id>'` for this agent, whatever became of it (layer 4 of §6: a
   failed run stays failed until a person re-runs it), and a unique index backs this when two replicas pass at once;
 - not a finding this agent created (`origin_name = 'agent:<name>'`);
@@ -21,7 +21,7 @@ disabled or paused agent and the global pause. `dispatch_status(name)` says why,
 
 Wake-ups: `Dispatcher.wake()` runs a pass now (thread-safe); the loop also passes every TICK_SECONDS. The handlers for
 the pub/sub topics (`on_finding_alert`, `on_workflow_completed`, `on_mcp_action_decided`, `on_run_request`) only call
-`wake()`: a lost event delays a run and never loses it. Step 4 registers them with Dapr.
+`wake()`: a lost event delays a run and never loses it. main.py registers them with Dapr.
 
 Only the `manual` and `finding` triggers are handled here; `file` and `action_decided` come with their phases.
 """
@@ -63,7 +63,9 @@ _MATCHING_FINDINGS: LiteralString = """
     WHERE e.project IN (SELECT pa.project FROM auth.project_access pa WHERE pa.user_id = %(account)s)
       AND (cardinality(%(categories)s::text[]) = 0 OR f.category = ANY (%(categories)s::text[]))
       AND (%(min_severity)s::int IS NULL OR f.severity >= %(min_severity)s::int)
-      AND (NOT %(untriaged_only)s OR f.triage_id IS NULL)
+      AND (NOT %(untriaged_only)s OR (
+          f.triage_id IS NULL
+          AND NOT EXISTS (SELECT 1 FROM findings_triage_history h WHERE h.finding_id = f.finding_id)))
       AND f.origin_name <> 'agent:' || %(agent)s
       AND NOT EXISTS (
           SELECT 1 FROM agent_runs r WHERE r.agent_name = %(agent)s AND r.trigger_key = 'finding:' || f.finding_id

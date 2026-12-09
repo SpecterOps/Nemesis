@@ -1,6 +1,6 @@
 {{/*
-Workflow access policy (Compose: infra/dapr/components/workflow_access.yaml), for the apps Compose gives the actor
-state store that workflows need. They only operate on their own workflows, so no other app may start, read, signal,
+Workflow access policy (Compose: infra/dapr/components/workflow_access.yaml), for the apps that run workflows (agents
+runs none). They only operate on their own workflows, so no other app may start, read, signal,
 pause, terminate, purge or rerun them, or schedule their activities. Dapr denies whatever a loaded policy's rules
 don't allow, and these allow nothing; an app's calls on its own workflows are always allowed. The caller's app ID
 comes from its sidecar's mTLS certificate, which Sentry signs for the pod's service account.
@@ -16,8 +16,5 @@ scopes:
   - {{ .Values.fileEnrichment.dapr.appId }}
   - {{ .Values.documentConversion.dapr.appId }}
   - {{ .Values.housekeeping.dapr.appId }}
-  {{- if .Values.llm.enabled }}
-  - {{ .Values.llm.agents.dapr.appId }}
-  {{- end }}
 spec:
   rules: []

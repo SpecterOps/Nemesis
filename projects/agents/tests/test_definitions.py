@@ -347,7 +347,13 @@ def test_duration_seconds():
 
 
 def test_the_builtin_directory_loads(tmp_path):
-    assert load_seed_files() == []  # the agents are ported in step 4
+    assert sorted(d.name for d in load_seed_files()) == [
+        "credential-analyzer",
+        "finding-validator",
+        "report-synthesizer",
+        "text-summarizer",
+        "translator",
+    ]
 
 
 def test_seed_files_load_as_builtins(tmp_path):

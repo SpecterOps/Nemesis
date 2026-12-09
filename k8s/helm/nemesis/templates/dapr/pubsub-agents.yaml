@@ -1,0 +1,47 @@
+{{- if .Values.llm.enabled }}
+{{/*
+agents subscribes to finding_alert and workflow_completed through this component (Compose:
+infra/dapr/components/pubsub/agents.yaml), not through alerting or workflow-monitor: their fixed consumerIDs would make
+a second subscriber compete for their messages. With its own consumerID, agents gets its own queue per topic
+(agents-<topic>) bound to the topic's exchange, a copy of every message; the events only wake its dispatcher.
+*/}}
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: agents
+  namespace: {{ include "nemesis.namespace" . }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+spec:
+  type: pubsub.rabbitmq
+  version: v1
+  metadata:
+    - name: connectionString
+      secretKeyRef:
+        name: RABBITMQ_CONNECTION_STRING
+        key: RABBITMQ_CONNECTION_STRING
+    - name: consumerID
+      value: agents
+    - name: durable
+      value: "true"
+    - name: deletedWhenUnused
+      value: "false"
+    - name: autoAck
+      value: "false"
+    - name: deliveryMode
+      value: "2"
+    - name: publisherConfirm
+      value: "true"
+    - name: requeueInFailure
+      value: "false"
+    - name: enableDeadLetter
+      value: "true"
+    - name: maxPriority
+      value: "3"
+    - name: prefetchCount
+      value: {{ .Values.dapr.pubsub.agents.prefetchCount | quote }}
+auth:
+  secretStore: nemesis-secret-store
+scopes:
+  - {{ .Values.llm.agents.dapr.appId }}
+{{- end }}

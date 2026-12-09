@@ -23,6 +23,7 @@ from typing import LiteralString
 import httpx
 import openai
 from agents.definitions import AgentDefinition, EffectiveLimits, effective_limits
+from agents.errors import TransientError
 from agents.settings import RuntimeSettings
 from psycopg import AsyncConnection
 from pydantic_ai.exceptions import (
@@ -131,6 +132,8 @@ def classify(error: BaseException) -> Failure:
             return Failure(LIMIT, message)
         if isinstance(cause, ToolFailed):
             return Failure(TOOL, message)
+        if isinstance(cause, TransientError):
+            return Failure(TRANSIENT, message)
         if isinstance(cause, UnexpectedModelBehavior):  # bad output after the framework's own retries, and the like
             return Failure(MODEL, message)
         if isinstance(cause, ModelHTTPError):

@@ -11,7 +11,7 @@ spec:
         name: RABBITMQ_CONNECTION_STRING
         key: RABBITMQ_CONNECTION_STRING
     - name: consumerID
-      value: mcp                # web-api publishes mcp_action_decided (an MCP write reached its end); nothing subscribes yet
+      value: mcp                # web-api publishes mcp_action_decided (an MCP write reached its end); agents subscribes (it wakes its dispatcher)
     - name: durable
       value: true
     - name: deletedWhenUnused    # Ensure the queue remains if the workers all die (controls RabbitMQ auto-delete)

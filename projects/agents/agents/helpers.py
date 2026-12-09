@@ -8,7 +8,6 @@ from agents.litellm_startup import litellm_auth_headers, litellm_startup
 from agents.settings import LlmSettings
 from common.logger import get_logger
 from common.settings import load_settings
-from gql import gql
 from httpx import AsyncBaseTransport, AsyncClient, AsyncHTTPTransport, HTTPStatusError, Request, Response
 from pydantic_ai.retries import AsyncTenacityTransport, wait_retry_after
 from tenacity import retry_if_exception, stop_after_attempt, wait_exponential
@@ -178,94 +177,4 @@ async def get_litellm_token():
 
     except Exception as e:
         logger.exception("Error initializing LiteLLM connection", error=str(e))
-        return None
-
-
-async def fetch_finding_details(session, finding_id):
-    """Fetch full details for a finding after receiving its ID from subscription"""
-    FINDING_DETAILS_QUERY = gql("""
-        query FindingDetails($finding_id: bigint!) {
-            findings_by_pk(finding_id: $finding_id) {
-                finding_name
-                category
-                severity
-                object_id
-                origin_type
-                origin_name
-                data
-                raw_data
-                files_enriched {
-                    path
-                    object_id
-                }
-            }
-        }
-    """)
-
-    try:
-        result = await session.execute(FINDING_DETAILS_QUERY, variable_values={"finding_id": finding_id})
-
-        finding_details = result.get("findings_by_pk")
-        if not finding_details:
-            logger.warning(f"No details found for finding ID {finding_id}")
-            return None
-
-        return finding_details
-    except Exception:
-        logger.exception(message=f"Error fetching details for finding ID {finding_id}")
-        return None
-
-
-def check_triage_consensus(session, object_id, threshold=3):
-    """Check if there's a consensus for triage decisions on a file.
-
-    Only the built-in triage agent's decisions count: automated triage entries with no action_id. An entry with an
-    action_id was written through the MCP server's triage_finding (a model behind someone's token, which file text
-    may have steered), and must not spread to the file's other findings. The intended rule is "no action_id, or its
-    action has an agent_name" (a built-in agent calling through MCP), but mcp_actions is not tracked in Hasura, and
-    no agent calls the MCP server yet, so every action today is an outside client's: excluding every entry with an
-    action_id is the same rule until agents move to MCP.
-
-    Returns:
-        dict: {'has_consensus': bool, 'decision': str, 'count': int} if consensus exists
-        None: if no consensus
-    """
-    TRIAGE_CONSENSUS_QUERY = gql("""
-        query TriageConsensus($object_id: uuid!) {
-            findings(where: {object_id: {_eq: $object_id}}) {
-                finding_id
-                finding_triage_histories(where: {automated: {_eq: true}, action_id: {_is_null: true}}) {
-                    value
-                }
-            }
-        }
-    """)
-
-    try:
-        result = session.execute(TRIAGE_CONSENSUS_QUERY, variable_values={"object_id": object_id})
-
-        findings = result.get("findings", [])
-        if not findings:
-            return None
-
-        decision_counts = {"true_positive": 0, "false_positive": 0}
-
-        for finding in findings:
-            triage_histories = finding.get("finding_triage_histories", [])
-            if triage_histories:
-                # Get the most recent triage decision for this finding
-                latest_value = triage_histories[0].get("value")
-                if latest_value in decision_counts:
-                    decision_counts[latest_value] += 1
-
-        # Check if we have consensus
-        for decision, count in decision_counts.items():
-            if count >= threshold:
-                logger.info(f"Found triage consensus for object {object_id}: {decision} ({count} findings)")
-                return {"has_consensus": True, "decision": decision, "count": count}
-
-        return None
-
-    except Exception:
-        logger.exception(message=f"Error checking triage consensus for object {object_id}")
         return None

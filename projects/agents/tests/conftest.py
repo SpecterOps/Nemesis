@@ -59,12 +59,21 @@ def reads(monkeypatch):
     return seen
 
 
+class StoredCalls(list):
+    """The transforms stored: (object_id, transform_type, text, metadata) each, and their module names in order."""
+
+    def __init__(self):
+        super().__init__()
+        self.module_names: list[str | None] = []
+
+
 @pytest.fixture
 def stored(monkeypatch):
-    calls: list[tuple] = []
+    calls = StoredCalls()
 
-    async def store(storage, conninfo, object_id, transform_type, text, metadata):
+    async def store(storage, conninfo, object_id, transform_type, text, metadata, *, module_name=None):
         calls.append((object_id, transform_type, text, metadata))
+        calls.module_names.append(module_name)
         return UUID(int=7)
 
     monkeypatch.setattr(task_io, "store_markdown_transform", store)

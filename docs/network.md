@@ -37,7 +37,7 @@ sidecar refuses every other caller's certificate:
 | --- | --- |
 | file-enrichment, decompiler-service, alerting, housekeeping | web-api |
 | agents | web-api, alerting |
-| gotenberg | web-api, file-enrichment, document-conversion, agents |
+| gotenberg | web-api, file-enrichment, document-conversion |
 | web-api, document-conversion, titus-scanner, dotnet-service | no app |
 
 (`infra/dapr/configuration/`; Helm builds its configurations and the sidecars' NetworkPolicies from one list,

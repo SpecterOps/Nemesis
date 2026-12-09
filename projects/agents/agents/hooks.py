@@ -15,6 +15,11 @@ except the values in TRUSTED_VALUES. It raises NothingToDo when there is nothing
 `tool_calls`. It runs inside the runner after the model calls, so a failure ends the run as `tool` without a retry,
 and the model calls are not made again.
 
+**A failure handler** is `async (run, outcome, ctx) -> None`, registered under an output handler's name: it runs once
+a run of an agent with that output handler has ended for good as `failed` or `budget_exceeded` (not when it is retried,
+cancelled or refused by the access check), for writes that must happen whatever the outcome (triage's `not_triaged`
+row, which alerting waits for).
+
 `none` does nothing; `file_text`, `finding_summary` and `transform` are here; the `findings` handler is a placeholder
 until step 4 or Phase 3 (a definition naming it fails before any model call).
 """
@@ -54,6 +59,7 @@ RAW_DATA_CHARS = 20_000
 
 INPUT_BUILDERS: dict[str, Hook] = {}
 OUTPUT_HANDLERS: dict[str, Hook] = {}
+FAILURE_HANDLERS: dict[str, Hook] = {}  # by output handler name
 # A built-in agent may name a Pydantic class instead of a JSON Schema for its output: the schema's
 # `x-nemesis-output-type` key holds the name registered here
 OUTPUT_TYPES: dict[str, type] = {}
@@ -61,7 +67,12 @@ OUTPUT_TYPE_KEY = "x-nemesis-output-type"
 
 
 class NothingToDo(Exception):  # noqa: N818  (not an error: the run ends `skipped`)
-    """The run has nothing to send a model (no text in the file, no summary in the finding)."""
+    """The run has nothing to send a model (no text in the file, no summary in the finding). RECORD, when given, is
+    what the builder wrote instead (recorded on the run as one entry of `tool_calls`)."""
+
+    def __init__(self, message: str, record: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.record = record
 
 
 class InputError(Exception):
@@ -102,6 +113,10 @@ def register_input_builder(name: str, hook: Hook) -> None:
 
 def register_output_handler(name: str, hook: Hook) -> None:
     OUTPUT_HANDLERS[name] = hook
+
+
+def register_failure_handler(output_handler: str, hook: Hook) -> None:
+    FAILURE_HANDLERS[output_handler] = hook
 
 
 def register_output_type(name: str, cls: type) -> None:
@@ -204,7 +219,8 @@ async def transform(run: "ClaimedRun", output: Any, ctx: HookContext) -> dict[st
     """Attach OUTPUT to the run's file as a markdown transform, as the agents do today
     (task_io.store_markdown_transform): the definition's `transform_type` (default: its name with underscores) and
     `transform_title` (default: its display name); when the run's input has a `target_language` it is the variant, in
-    the title and the file name."""
+    the title and the file name. It replaces this agent's earlier transform of the same type and variant on the file
+    (task_io.transform_module_name)."""
     if run.object_id is None:
         raise InputError("The transform handler needs the run's file (object_id)")
     defn = run.definition
@@ -219,7 +235,13 @@ async def transform(run: "ClaimedRun", output: Any, ctx: HookContext) -> dict[st
         "default_display": True,
     }
     transform_id = await task_io.store_markdown_transform(
-        ctx.storage, ctx.conninfo, run.object_id, transform_type, output_text(output), metadata
+        ctx.storage,
+        ctx.conninfo,
+        run.object_id,
+        transform_type,
+        output_text(output),
+        metadata,
+        module_name=task_io.transform_module_name(defn.name, transform_type, _slug(variant) if variant else None),
     )
     return {
         "handler": "transform",

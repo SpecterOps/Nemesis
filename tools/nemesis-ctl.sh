@@ -150,6 +150,8 @@ PII_MODEL=true
 OCR_LANGUAGES=true
 if [ "$ACTION" = "start" ]; then
   # env.example's secrets are <N_CHAR_RANDOM_STRING> placeholders: replace them with random values, saved in .env
+  # (a .env from an older release lacks the generated secrets added since: append those first)
+  add_missing_generated_secrets .env env.example || exit 1
   fill_random_placeholders .env || exit 1
   # Every setting compose needs must be in .env: there are no hidden defaults
   check_required_settings .env compose.yaml || exit 1

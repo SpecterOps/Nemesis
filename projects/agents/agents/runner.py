@@ -200,9 +200,15 @@ class Runner:
         try:
             output = await self._execute(run, attempt)
         except NothingToDo as e:
-            return RunOutcome(runs.SKIPPED, error=str(e), usage=attempt.usage_dict())
-        except (RunRefused, InputError) as e:
-            logger.warning("Agent run refused or can't be built", run_id=run.id, agent=run.agent_name, reason=str(e))
+            records = [e.record] if e.record else []
+            return RunOutcome(runs.SKIPPED, error=str(e), usage=attempt.usage_dict(), tool_calls=records)
+        except RunRefused as e:
+            logger.warning("Agent run refused", run_id=run.id, agent=run.agent_name, reason=str(e))
+            outcome = self._failed(attempt, limits.INTERNAL, str(e))
+            outcome.refused = True
+            return outcome
+        except InputError as e:
+            logger.warning("Agent run can't be built", run_id=run.id, agent=run.agent_name, reason=str(e))
             return self._failed(attempt, limits.INTERNAL, str(e))
         except LostRun:
             logger.info("Agent run stopped: cancelled or no longer held", run_id=run.id, agent=run.agent_name)
@@ -214,6 +220,20 @@ class Runner:
                 limits.classify(e), output=attempt.output, usage=attempt.usage_dict(), tool_calls=attempt.tool_calls
             )
         return RunOutcome(runs.SUCCEEDED, output=output, usage=attempt.usage_dict(), tool_calls=attempt.tool_calls)
+
+    async def on_final(self, run: ClaimedRun, outcome: RunOutcome) -> None:
+        """The worker's hook once RUN has ended for good: a failed (or budget-refused) run of an agent whose output
+        handler has a failure handler (hooks.FAILURE_HANDLERS) gets it, unless the access check refused the run (its
+        principal may not touch what the run is about). A failure here is logged; the run's end is already written."""
+        if outcome.status not in (runs.FAILED, runs.BUDGET_EXCEEDED) or outcome.refused:
+            return
+        handler = hooks.FAILURE_HANDLERS.get(run.definition.output_handler)
+        if handler is None:
+            return
+        try:
+            await handler(run, outcome, self.ctx)
+        except Exception:
+            logger.exception("An agent's failure handler failed", run_id=run.id, agent=run.agent_name)
 
     def _failed(self, attempt: _Attempt, kind: str, message: str) -> RunOutcome:
         return RunOutcome(

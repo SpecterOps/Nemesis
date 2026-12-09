@@ -292,8 +292,12 @@ class Controller:
         envfile.warn_renamed_names(self.env_file, self.environ)
         try:
             if self.dry_run:
-                self.echo("(dry run: secrets in .env are not generated)")
+                self.echo("(dry run: secrets in .env are not generated or added)")
             else:
+                # A .env from an older release lacks the generated secrets added since (nemesis.toml's win)
+                envfile.add_missing_generated_secrets(
+                    self.env_file, self.project_dir / "env.example", self.settings_names
+                )
                 envfile.fill_random_placeholders(self.env_file)
             # Every setting compose needs must be in .env: there are no hidden defaults
             envfile.check_required_settings(self.env_file, self.compose_file, self.environ)

@@ -1,0 +1,30 @@
+# A built-in agent definition (agents/definitions.py AgentDefinition; builtin/README.md). An unedited row in
+# agent_definitions takes this file at every start; an edited one is kept.
+display_name: Text Translator
+description: Translates text content to a specified target language using a LLM
+run_permission: agents:Run
+temperature: 0.3
+input_kind: object_id
+# The file's text, and English when the run names no target_language (builtin/hooks.py)
+input_builder: translation_text
+output_schema:
+  type: object
+  x-nemesis-output-type: TranslationResponse
+# A text_translation transform per target language (the run's input target_language)
+output_handler: translation
+# A text longer than one piece is translated piece by piece and the pieces joined in order (one call for any text that
+# fits in a piece, as before)
+chunking:
+  mode: map
+  chunk_chars: 50000
+limits:
+  max_requests: 12
+  timeout_seconds: 1800
+triggers:
+  - type: manual
+system_prompt: |-
+  You are a document translation assistant. Translate the provided text to the specified target language. Preserve the original formatting, structure, and meaning as much as possible. If the document contains multiple languages, translate all text to the target language. Use markdown formatting where appropriate.
+prompt_template: |-
+  Please translate this text to {target_language}. If the document contains multiple languages, translate all text to {target_language}:
+
+  {content}

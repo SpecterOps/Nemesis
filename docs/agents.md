@@ -1,19 +1,21 @@
 # Nemesis Agents
 
-Nemesis integrates a number of LLM agents as well as some rule-based agents for different actions. These agents are run from the `agents` container and utilize Dapr workflows as well as [Pydantic AI](https://ai.pydantic.dev/) for the core agent execution. LLM powered agents are not enabled by default (see Setup and Configuration below for details).
+Nemesis integrates a number of LLM agents. They run in the `agents` container on the agent runtime described below: each agent is a definition (data, not code), every run is queued and recorded in Postgres (`agent_runs`) and bounded by limits and budgets, and [Pydantic AI](https://ai.pydantic.dev/) makes the model calls through LiteLLM. LLM powered agents are not enabled by default (see Setup and Configuration below for details).
 
 ## Overview
 
 Nemesis currently has the following agents:
 
-| Agent Name               | Runs Automatically | Purpose                                                                                            |
-| ------------------------ | ------------------ | -------------------------------------------------------------------------------------------------- |
-| `Finding Validator`      | true               | Validates security findings by triaging them as true positives, false positives, or needing review |
-| `Credential Analyzer`    | false              | Extracts credentials and passwords from text content using LLM analysis                            |
-| `Text Summarizer`        | false              | Creates concise summaries of text content using LLM analysis                                       |
-| `Text Translator`        | false              | Uses an LLM to translate a document to a target language.                                          |
-| `Report Generator`       | false              | Uses an LLM to translate a document to a target language.                                          |
-| `Chatbot`                | false              | Allows LLM-powered chat over Nemesis data via the "Chatbot" icon on the left nav bar               |
+| Agent (definition)                          | Runs automatically | Acts as                    | Purpose                                                                    |
+| ------------------------------------------- | ------------------ | -------------------------- | -------------------------------------------------------------------------- |
+| Finding Validator (`finding-validator`)     | yes, per finding   | `triage-agent`             | Triages findings as true positives, false positives, or needing review     |
+| Credential Analyzer (`credential-analyzer`) | no                 | the person who starts it   | Extracts credentials and passwords from a file's text                      |
+| Text Summarizer (`text-summarizer`)         | no                 | the person who starts it   | Summarizes a file's text                                                   |
+| Text Translator (`translator`)              | no                 | the person who starts it   | Translates a file's text to a target language                              |
+| Report Generator (`report-synthesizer`)     | no                 | the person who asks for it | Writes the AI risk assessment of a source's or the whole system's report   |
+| Chatbot                                     | no                 | the person chatting        | Chat over Nemesis data via the "Chatbot" icon (not on the runtime)         |
+
+The five built-in definitions are seeded from `projects/agents/agents/builtin/*.yaml` at every start of the agents service: a built-in definition nobody has edited takes the file's version, an edited one is kept. A run started from the web interface acts as the person who started it, within their projects (and their API token's project limit, and the project they are working in); it is refused, without a model call, if they can't see the file. Triage acts as the `triage-agent` service account, and only in the projects that account can reach (see [Triggers](#triggers)).
 
 ## Setup
 
@@ -31,16 +33,11 @@ Agent settings/prompts can be viewed and modified in the `Settings` tab on the l
 
 ![Nemesis Agents Configuration](./images/nemesis_agents_configuration.png)
 
-You can modify agent system prompts by clicking "Edit", making your changes to the prompt, and clicking "Save":
+You can modify agent system prompts by clicking "Edit", making your changes to the prompt, and clicking "Save". ***Note:*** for now this edits only the chatbot's prompt: the other agents' prompts are part of their definitions, and the page that edits definitions comes with the agents page in the next release.
 
 ![Agents Web Interface Prompts](images/nemesis_dashboard_agents_prompt.png)
 
 ## The Agent Runtime
-
-> **Not active yet.** Nemesis is moving its agents to a runtime where each agent is a definition (data, not code),
-> every run is recorded and bounded, and tools are reached through the [MCP server](mcp.md). The settings below are
-> already read, but nothing uses them until the agents are ported to the runtime; until then the agents work as the
-> rest of this page describes.
 
 Every agent run is a row in the `agent_runs` table, which is also the queue: a worker in the agents service claims
 queued runs, holds each through a lease it renews every 30 seconds, and runs it. A run whose worker goes away (a
@@ -81,11 +78,15 @@ for one attempt:
    project, and the principal must reach that project (as a member or with `projects:AccessAll`, within the token's
    project limit). A run that fails the check ends as `internal` with the reason, makes no model call and is not
    retried; so does a run whose user was disabled or lost the project while it waited.
-2. **Input.** The definition's input builder (`file_text`: the file's text, read as the agents read it today;
-   `finding_summary`: the finding's name, category, severity, file path and match, read from Postgres; or `none`)
+2. **Input.** The definition's input builder (`file_text`: the file's text, read from the file when it is plain text,
+   else from its extracted text, at most `AGENT_MAX_TEXT_BYTES`; `finding_summary`: the finding's name, category,
+   severity, file path and match, read from Postgres; or `none`; the built-in agents also have their own:
+   `finding_triage`, `translation_text` and `report_data`)
    gives the values of the `prompt_template`'s `{placeholders}`. Values are put in literally and never formatted
    again, so braces in a file stay as they are. A placeholder with no value ends the run as `internal` before the
    model is called; a file with no text, or a finding with no match, ends the run as `skipped`, also with no call.
+   Storage or the database failing while the text is read is not "no text": the run ends as `transient` and is
+   retried.
 3. **Untrusted content.** Text from files is data, not instructions. Every agent's system prompt starts with a fixed
    notice saying so, and what a builder returns (file text, names, paths, a finding's match) is placed in a delimited
    field, `<untrusted-data-<random id>> ... </untrusted-data-<random id>>`, the same one the
@@ -104,9 +105,11 @@ for one attempt:
    if not; a step already under way finishes first and nothing is written.
 7. **After the model.** The output handler writes what the output means: `transform` attaches the output to the file
    as a markdown tab (the definition's `transform_type` and `transform_title`, else its name and display name; a
-   `target_language` in the run's input is added to the title); `none` does nothing. A handler failure ends the run
-   as `tool` and is not retried, so the model calls are not paid for twice. (The `findings` handler is not
-   implemented yet.)
+   `target_language` in the run's input is added to the title), and replaces the agent's earlier transform of the
+   same type (and language) on that file; `none` does nothing (the output stays on the run). The built-in agents
+   have their own: `triage`, `translation` and `credential_analysis` (below). A handler failure ends the run as
+   `tool` and is not retried, so the model calls are not paid for twice. (The `findings` handler is not implemented
+   yet.)
 8. **Tools.** A definition with MCP `toolsets` runs without them for now and says so in the run's usage notes;
    connecting them comes with the next phase.
 
@@ -149,45 +152,78 @@ was down are picked up when it returns.
   reached its budget.
 - **`auto`** (the default): `per_agent` when the admin key is set (always, with the bundled LiteLLM), else `single`.
 
+In `single` mode without `LITELLM_API_KEY`, a key LiteLLM couldn't provision at startup (LiteLLM not ready yet) is
+provisioned at the first run; until then runs end as `transient` and are retried.
+
+### A LiteLLM you don't run
+
+The agents can use a LiteLLM gateway outside Nemesis (one your organisation already runs, or one on the host):
+
+- `LITELLM_API_URL` (`nemesis.toml`: `[llm] litellm_url`; default `http://litellm:4000`, the bundled one): its
+  address, without `/v1`.
+- `LITELLM_API_KEY` (`nemesis.toml`: `[secrets] litellm_api_key`, or `.env`): a virtual key it issued. With it set
+  and no admin key, the agents run in `single` mode: every agent uses this key, and Nemesis keeps each agent to its
+  budget from the spend it records per run. The key needs no admin rights.
+- The gateway must serve a model named `default` (the agents' and the chatbot's) to that key, and answer
+  `/v1/chat/completions` and `/v1/models`. Phoenix's pricing sync reads `/model/info` and needs the admin key;
+  without it, pricing is not synced.
+- **Reaching it.** The agents container is on Nemesis's internal network, which has no route out. With Docker Compose
+  a gateway outside that network can't be reached yet (the [egress proxy](network.md#the-egress-proxy) has no role
+  for the agents), so run the gateway as a container on that network. With Helm, the NetworkPolicies do not restrict
+  the agents' egress.
+
 ## Agent Details
 
 ### Finding Validator
 
-The `validate` agent uses the configured LLM to triage findings as true_positive, false_positive, or needs_review. This is based off of the finding details and the file path/name. It also will provide a 1-sentence reason for the decision along with a confidence score. Automated triage values are displayed in the main file-listing interface with a small robot icon for agent-powered triage. Mousing over the robot icon will give the explanation and confidence score:
+The `finding-validator` agent uses the configured LLM to triage findings as true_positive, false_positive, or needs_review, from the finding's summary and the file's path. It gives a 1-sentence reason for the decision along with a confidence score, and for a true positive a 1-sentence risk statement. Automated triage values are displayed in the main file-listing interface with a small robot icon for agent-powered triage. Mousing over the robot icon will give the explanation and confidence score:
 
 ![Nemesis Agents Finding Triage](images/agents_finding_triage.png)
 
-If the finding is true_positive, a 1-sentence risk statement is also generated. Clicking the finding will give more details along with the risk statement if appliable
+Clicking the finding will give more details along with the risk statement if applicable:
 
 ![True Positive Finding Details](images/agents_true_positive_details.png)
 
-This agent will run/triage all findings that come in except for the following categories: "extracted_hash", "yara_match", "extracted_data".
+It runs on every new finding that has never been triaged, except the categories "extracted_hash", "yara_match" and "extracted_data", each finding as its own run (several at once, within the concurrency limits above). Each run acts as the `triage-agent` service account, and only in the projects that account can reach ([Authentication](authentication.md#the-agents-service-account)): web-api gives it the built-in Agent role once; an administrator can take projects away from it on the accounts page, and that project's findings are then left untriaged. Its decisions are recorded under `triage-agent`.
+
+Every outcome leaves a triage row, so alerting (which holds an alert until the finding's LLM triage) is never left waiting:
+
+| Outcome                                                                     | Triage row                                          |
+| --------------------------------------------------------------------------- | --------------------------------------------------- |
+| the model triaged it                                                        | its decision, explanation, confidence (and context) |
+| the finding has no summary                                                  | `not_triaged`, "No summary available"               |
+| `TRIAGE_CONSENSUS_THRESHOLD` (3) of the file's other findings agree         | that decision, confidence 1.0, no model call        |
+| the run failed for good (bad output, a limit, configuration, a failed retry, budget spent, its worker lost) | `not_triaged`, "Validation error: ..." |
+| a transient failure with an attempt left                                    | none yet: the run is retried                        |
+| refused because `triage-agent` can no longer reach the finding's project    | none                                                |
+
+The consensus counts only the agent's own decisions (not a person's, nor one an outside MCP client made).
 
 ### Credential Analyzer
 
-The `credential_analyzer` agent is an LLM-powered agent that will examine a text file for any credentials that might be present. It does **not** run automatically, but is triggered manually from a file details interface:
+The `credential-analyzer` agent examines a file's text for any credentials that might be present. It does **not** run automatically, but is started manually from a file details interface:
 
 ![Agent Credential Extraction](images/agent_credential_extraction.png)
 
-Once processing is complete, a markdown file will appear with any results in the transforms tab:
+Once processing is complete, a markdown file will appear with any results in the transforms tab (replacing the previous analysis), and when it found credentials, a `credential` finding (severity 8):
 
 ![Agent Credential Extraction Results](images/agent_credential_extraction_results.png)
 
 ### Text Summarizer
 
-The text `summarizer` agent is an LLM-powered agent that will summarize. Like the credential analizer, it does **not** run automatically, but is triggered manually from a file details interface. After processing, it will display the markdown-formatted text summary:
+The `text-summarizer` agent summarizes a file's text. Like the credential analyzer, it does **not** run automatically, but is started manually from a file details interface. After processing, it will display the markdown-formatted text summary (replacing the previous one). A very long text is summarized in pieces whose summaries are then combined:
 
 ![Agent Text Summarizer](images/agent_text_summarizer.png)
 
 ### Text Translator
 
-Almost the same as the text summarizer, the Translator agent can be manually triggered for appropriate documents, but has a target language to translate the entire document to:
+Almost the same as the text summarizer, the `translator` agent can be started manually for appropriate documents, with a target language to translate the entire document to (English when none is given). Each language gets its own tab; translating into the same language again replaces it. A very long text is translated in pieces, in order:
 
 ![Agent Translate](images/agent_translate_prompt.png)
 
 ### Report Generator
 
-The Report Generator agent used in the [Reporting](./reporting.md) interface to synthesize various statistical and finding details for a particular host, or the entire system, into a LLM-driven report.
+The `report-synthesizer` agent is used in the [Reporting](./reporting.md) interface to synthesize various statistical and finding details for a particular source, or the entire system, into an LLM-driven report. It needs `reports:Read`; the report's figures are gathered for the person asking, from their projects, and the page waits for the run (up to about two minutes).
 
 ### Chatbot
 

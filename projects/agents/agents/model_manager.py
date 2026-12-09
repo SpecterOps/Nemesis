@@ -1,4 +1,4 @@
-"""Centralized model management for all agent activities."""
+"""The LiteLLM models: the chatbot's shared one (initialize/get_model) and one per agent run (build_model)."""
 
 import structlog
 from agents.helpers import CostMeter, create_rate_limit_client
@@ -44,6 +44,12 @@ class ModelManager:
         cls._instrumentation_enabled = setup_phoenix_llm_tracing()
 
         logger.info(f"ModelManager initialized with model: {model_name}", phoenix_enabled=cls._instrumentation_enabled)
+
+    @classmethod
+    def setup_tracing(cls) -> None:
+        """Turn on Phoenix tracing of LLM calls (PHOENIX_ENABLED) without a shared token: the agent runs use their own
+        keys (keys.py), and initialize() does this too."""
+        cls._instrumentation_enabled = setup_phoenix_llm_tracing()
 
     @classmethod
     def get_model(cls) -> OpenAIChatModel | None:

@@ -108,7 +108,9 @@ _RECOVER: LiteralString = """
         finished_at = CASE WHEN attempt < max_attempts THEN NULL ELSE CURRENT_TIMESTAMP END,
         next_attempt_at = CURRENT_TIMESTAMP, locked_by = NULL, locked_until = NULL
     WHERE status = 'running' AND locked_until <= CURRENT_TIMESTAMP
-    RETURNING id, agent_name, status
+    RETURNING id, agent_name, status, error, definition_snapshot, input, attempt, max_attempts, priority, created_at,
+              trigger_type, trigger_key, started_by, principal_user_id, token_projects, project, object_id, finding_id,
+              parent_run_id, depth, batch_id
 """
 
 _RENEW: LiteralString = """
@@ -158,6 +160,7 @@ class RunOutcome:
     tool_calls: list[Any] = field(default_factory=list)
     error_kind: str | None = None
     error: str | None = None
+    refused: bool = False  # the access check refused the run (runner.py): no failure handler runs for it
 
     @classmethod
     def from_failure(cls, failure: limits.Failure, **kwargs: Any) -> "RunOutcome":
@@ -167,6 +170,8 @@ class RunOutcome:
 
 
 Execute = Callable[[ClaimedRun], Awaitable[RunOutcome]]
+# Called once a run has ended for good (not when it is queued again): the runner's on_final
+OnFinal = Callable[[ClaimedRun, RunOutcome], Awaitable[None]]
 Connect = Callable[[], AbstractAsyncContextManager[AsyncConnection]]
 
 
@@ -218,11 +223,14 @@ class Worker:
         slots: int | None = None,
         tick_seconds: float = TICK_SECONDS,
         renew_seconds: float = RENEW_SECONDS,
+        on_final: OnFinal | None = None,
     ):
         """ENFORCE_BUDGET: single-key mode (keys.KeyMode.SINGLE), where the runtime enforces each agent's budget from
-        the spend ledger. SLOTS: runs this replica holds at once (default AGENTS_MAX_CONCURRENT_RUNS)."""
+        the spend ledger. SLOTS: runs this replica holds at once (default AGENTS_MAX_CONCURRENT_RUNS). ON_FINAL: called
+        once a run this worker settled, or a run recovery ended as failed, has ended for good."""
         self.connect = connect
         self.execute = execute
+        self.on_final = on_final
         self.settings = settings
         self.id = settings.agent_worker_id
         self.enforce_budget = enforce_budget
@@ -336,12 +344,32 @@ class Worker:
 
     async def recover(self, conn: AsyncConnection) -> list[tuple[UUID, str, str]]:
         """Send running rows whose lease lapsed back to the queue (attempts left) or to failed. Returns (run, agent,
-        new status) for each."""
-        cur = await conn.execute(_RECOVER)
-        rows = [(run_id, agent, status) for run_id, agent, status in await cur.fetchall()]
+        new status) for each. A run that ends failed here goes to ON_FINAL, as one the worker settled would."""
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(_RECOVER)
+            found = await cur.fetchall()
+        rows = [(row["id"], row["agent_name"], row["status"]) for row in found]
         for run_id, agent, status in rows:
             logger.warning("Recovered an agent run whose worker went away", run_id=run_id, agent=agent, status=status)
+        if self.on_final is not None:
+            for row in found:
+                if row["status"] != runs.FAILED:
+                    continue
+                try:
+                    run = _claimed(row, self.id)
+                except ValueError:
+                    continue
+                outcome = RunOutcome(runs.FAILED, error_kind=limits.INTERNAL, error=row["error"])
+                await self._final(run, outcome)
         return rows
+
+    async def _final(self, run: ClaimedRun, outcome: RunOutcome) -> None:
+        if self.on_final is None:
+            return
+        try:
+            await self.on_final(run, outcome)
+        except Exception:
+            logger.exception("An agent run's final hook failed", run_id=run.id, agent=run.agent_name)
 
     async def claim(self, conn: AsyncConnection, free: int) -> list[ClaimedRun]:
         """Claim up to FREE runs (the claim statement above). Runs whose snapshot no longer parses end at once."""
@@ -438,6 +466,7 @@ class Worker:
             )
             if not wrote:
                 return False
+            await self._final(run, outcome)
             if outcome.status == runs.BUDGET_EXCEEDED:
                 if await limits.pause(conn, run.agent_name, "Budget spent: LiteLLM refused a request"):
                     logger.warning("Agent paused: LiteLLM refused it for budget", agent=run.agent_name)

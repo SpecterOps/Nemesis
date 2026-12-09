@@ -6,7 +6,7 @@ import json
 
 import httpx
 import pytest
-from agents import keys
+from agents import keys, limits
 from agents.definitions import AgentDefinition
 from agents.keys import AgentKeys, KeyMode, LiteLLMKeyError, StoredKey
 from agents.settings import LlmSettings, RuntimeSettings
@@ -208,6 +208,33 @@ async def test_single_mode_uses_one_key_for_every_agent():
         await AgentKeys(KeyMode.SINGLE, runtime(), llm(None)).key_for(defn())
     with pytest.raises(ValueError, match="ledger"):
         await provisioned.spend(defn())
+
+
+@pytest.mark.asyncio
+async def test_single_mode_provisions_its_key_at_the_first_call_when_litellm_was_not_ready_at_start():
+    answers = [None, "sk-late"]
+    calls = []
+
+    async def provision():
+        calls.append(1)
+        return answers.pop(0)
+
+    late = AgentKeys(KeyMode.SINGLE, runtime(), llm(), provision=provision)
+    with pytest.raises(keys.LiteLLMNotReady) as not_ready:  # still not ready: the run is retried
+        await late.key_for(defn())
+    assert limits.classify(not_ready.value).kind == limits.TRANSIENT
+    assert await late.key_for(defn()) == "sk-late"
+    assert await late.key_for(defn("beta")) == "sk-late"
+    assert len(calls) == 2  # not asked again once it has one
+
+
+@pytest.mark.asyncio
+async def test_a_supplied_key_is_never_provisioned_over():
+    async def provision():
+        raise AssertionError("not called")
+
+    keys_ = AgentKeys(KeyMode.SINGLE, runtime(litellm_api_key="sk-remote"), llm(None), provision=provision)
+    assert await keys_.key_for(defn()) == "sk-remote"
 
 
 @needs_postgres

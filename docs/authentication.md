@@ -203,17 +203,15 @@ To call Nemesis on behalf of a user, the other system exchanges the user's token
 
 The AI agents act with the access of the user who started them.
 
-- When a user starts an agent on a file, web-api gives the agents service a token for that user that lasts 2 minutes and is valid only at the agents service. The agents service checks the user's permission for the route, and that the user can see the file, before doing anything.
+- When a user starts an agent on a file, web-api gives the agents service a token for that user that lasts 2 minutes and is valid only at the agents service, with the project the user is working in. The agents service checks the user's permission for the route, and that the user can see the file, before queuing the run; the run acts as that user (within their token's project limit and that project), and the same check is made again before it reads the file.
 - The chatbot is for users with `chatbot:Use`, which requires `projects:AccessAll`.
-- **Automatic finding triage** has no user. It runs as the service account `triage-agent`, which nobody can sign in as, reads findings of every project, and is named as the author of its triage decisions.
+- **Automatic finding triage** has no user. It runs as the service account `triage-agent`, which nobody can sign in as, reads findings only of the projects that account can reach, and is named as the author of its triage decisions.
 
 ### The agents' service account
 
 What the built-in agents do on their own (triggered runs, such as automatic triage) is done as the service account `triage-agent`. It has no password and starts with no API tokens, so nobody can sign in as it; only the agents service acts as it.
 
 **Don't create API tokens for it.** Like any service account, an administrator with `users:Manage` can create a token for `triage-agent` under **Settings > Accounts**, and that token acts with the account's role: with the Agent role, it can read, triage and annotate every project. Nothing needs such a token. To give an external tool access, create a separate service account with a role of its own.
-
-**Not in effect yet:** today's automatic triage does not check this account's role or projects; it still reads findings of every project. The rules below apply once the agents service acts as the account.
 
 - **Its role.** The start that first creates the built-in **Agent** role gives that role to `triage-agent`, if the account has none, so the agents start with every project, as before. That happens once: from then on Nemesis never changes the account's role, and whatever an administrator sets under **Settings > Accounts** stays across restarts.
 - **Confining the agents to some projects.** Give `triage-agent` a role without `projects:AccessAll` (a custom role with the Agent role's other permissions, for example) and assign the account to the projects the agents may work in, under **Settings > Projects**. Triggered runs then start only in those projects. This applies to every built-in agent, since they share the account.

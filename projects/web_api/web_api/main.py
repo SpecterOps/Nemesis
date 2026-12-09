@@ -19,7 +19,16 @@ from uuid import UUID
 
 import httpx
 import psycopg
-from common.auth.deps import any_project, any_project_routes, bind_caller, caller, internal, public, require
+from common.auth.deps import (
+    ACTIVE_PROJECT_HEADER,
+    any_project,
+    any_project_routes,
+    bind_caller,
+    caller,
+    internal,
+    public,
+    require,
+)
 from common.auth.permissions import Permission
 from common.auth.store import mint_delegated_token
 from common.auth.tokens import AGENTS_AUDIENCE
@@ -419,11 +428,17 @@ AGENTS_URL = f"http://localhost:{DAPR_PORT}/v1.0/invoke/agents/method/agents"
 
 
 def _agents_headers() -> dict[str, str]:
-    """Headers for a call to the agents service on behalf of the request's caller: the sidecar's token, and a token
-    with which the agents service acts as that user (it checks the user's permissions and projects itself)."""
+    """Headers for a call to the agents service on behalf of the request's caller: the sidecar's token, a token with
+    which the agents service acts as that user (it checks the user's permissions and projects itself), and the
+    caller's active project (X-Nemesis-Project, URL-encoded), which narrows what the agents service reaches as it
+    does here."""
+    principal = caller()
     with get_db_pool().connection() as conn:
-        token = mint_delegated_token(conn, caller(), AGENTS_AUDIENCE)
-    return dapr_api_headers({"Authorization": f"Bearer {token}"})
+        token = mint_delegated_token(conn, principal, AGENTS_AUDIENCE)
+    headers = {"Authorization": f"Bearer {token}"}
+    if principal.active_project is not None:
+        headers[ACTIVE_PROJECT_HEADER] = urllib.parse.quote(principal.active_project, safe="")
+    return dapr_api_headers(headers)
 
 
 async def _agents_request(

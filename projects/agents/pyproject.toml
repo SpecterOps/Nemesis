@@ -10,10 +10,9 @@ dependencies = [
     "asyncpg>=0.30.0,<0.31.0",
     "colorlog>=6.9.0,<7.0.0",
     "common",
-    "dapr[fastapi,workflow]==1.19.0",
+    "dapr[fastapi]==1.19.0",
     "fastapi>=0.136.1,<0.137.0",
     "fastmcp-slim>=3.4",
-    "gql[requests]>=3.5.3,<4.0.0",
     "httpx>=0.28.1",
     "jsonschema==4.26.0",
     "logfire>=4.3.3,<6.0.0",
@@ -38,7 +37,6 @@ dependencies = [
     "tenacity>=9.1.2",
     "typing-extensions>=4.12.2,<5.0.0",
     "uvicorn>=0.35.0,<0.36.0",
-    "websockets>=15.0.1,<16.0",
 ]
 
 [dependency-groups]
@@ -84,8 +82,6 @@ error-on-warning = true
 
 [tool.uv]
 constraint-dependencies = ["pyasn1>=0.6.3"]
-# gql 3.5.x caps graphql-core <3.2.7; 3.2.12 fixes GHSA-r77w-qph3-7vf8 / GHSA-vj8h-fx38-h3vc
-override-dependencies = ["graphql-core>=3.2.12,<3.3"]
 
 [tool.uv.sources]
 common = { path = "../../libs/common", editable = true }

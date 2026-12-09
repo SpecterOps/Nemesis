@@ -186,3 +186,16 @@ def test_global_pause_is_the_setting():
 
     assert limits.globally_paused(RuntimeSettings(agents_paused=True))
     assert not limits.globally_paused(RuntimeSettings(agents_paused=False))
+
+
+@pytest.mark.parametrize(
+    ("status", "retried"),
+    [(401, False), (403, False), (400, False), (404, False), (429, True), (408, True), (500, True), (503, True)],
+)
+def test_the_llm_client_retries_only_what_waiting_can_fix(status, retried):
+    from agents.helpers import _is_retryable
+
+    request = httpx.Request("POST", "http://litellm:4000/chat/completions")
+    error = httpx.HTTPStatusError("x", request=request, response=httpx.Response(status, request=request))
+    assert _is_retryable(error) is retried
+    assert _is_retryable(RuntimeError("not an HTTP error")) is False

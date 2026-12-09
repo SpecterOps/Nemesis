@@ -162,6 +162,9 @@ agent_breaker_threshold = 5                  # failed runs in a row that pause a
 agent_lease_seconds = 120                    # a run's lease; a lapsed one is run again or failed
 agent_shutdown_grace_seconds = 8             # time running runs get to end on stop
 agent_litellm_key_mode = "auto"              # per_agent, single, or auto (per_agent with LiteLLM's admin key)
+# LiteLLM's address: point it at a remote LiteLLM (then also set agent_litellm_key_mode = "single" and the
+# litellm_api_key secret, that LiteLLM's key)
+litellm_url = "http://litellm:4000"
 
 [titus]
 max_concurrent_files = 2
@@ -248,3 +251,4 @@ rabbitmq_user = "nemesis"
 # aws_access_key_id = "..."
 # aws_secret_access_key = "..."
 # oidc_client_secret = "..."
+# litellm_api_key = "..."           # the agents' one LiteLLM key (agent_litellm_key_mode = "single")

@@ -101,7 +101,7 @@ async def test_a_run_succeeds_through_the_worker_and_records_output_and_usage(wo
 
 
 async def test_a_handler_failure_through_the_worker_is_tool_and_not_retried(world, reads, monkeypatch):
-    async def broken(*_args):
+    async def broken(*_args, **_kwargs):
         raise OSError("storage is down")
 
     monkeypatch.setattr(task_io, "store_markdown_transform", broken)

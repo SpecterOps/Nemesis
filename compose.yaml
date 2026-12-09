@@ -1646,6 +1646,9 @@ services:
     environment:
       # Sent to the Dapr sidecar with every call (the Dapr SDKs read it from the environment)
       - DAPR_API_TOKEN=${DAPR_API_TOKEN:?DAPR_API_TOKEN must be set}
+      # What the sidecar presents on the calls it makes to this app (pub/sub deliveries); other callers are refused.
+      # Its own secret, held by agents and its sidecar only (not web-api's DAPR_APP_API_TOKEN)
+      - APP_API_TOKEN=${DAPR_AGENTS_APP_API_TOKEN:?DAPR_AGENTS_APP_API_TOKEN must be set}
       # The object store (env.example); the start scripts set S3_PROXY_URL for an external store
       - STORAGE_BACKEND=${STORAGE_BACKEND:?STORAGE_BACKEND must be set}
       - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT must be set}
@@ -1657,8 +1660,10 @@ services:
       - S3_PROXY_URL=${S3_PROXY_URL?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_HTTP_PORT=3509
       - DAPR_GRPC_PORT=50009
-      - WORKFLOW_RUNTIME_LOG_LEVEL=${WORKFLOW_RUNTIME_LOG_LEVEL:?WORKFLOW_RUNTIME_LOG_LEVEL must be set}
-      - WORKFLOW_CLIENT_LOG_LEVEL=${WORKFLOW_CLIENT_LOG_LEVEL:?WORKFLOW_CLIENT_LOG_LEVEL must be set}
+      # LiteLLM's address (the bundled one, or a remote LiteLLM) and the one key of AGENT_LITELLM_KEY_MODE "single"
+      # (empty unless set: env.example)
+      - LITELLM_API_URL=${LITELLM_API_URL:?LITELLM_API_URL must be set}
+      - LITELLM_API_KEY=${LITELLM_API_KEY?LITELLM_API_KEY must be set}
       - LITELLM_ADMIN_KEY=sk-${LITELLM_ADMIN_PASSWORD:?LITELLM_ADMIN_PASSWORD must be set}
       - MAX_BUDGET=${LLM_MAX_BUDGET:?LLM_MAX_BUDGET must be set}
       - BUDGET_DURATION=${LLM_BUDGET_DURATION:?LLM_BUDGET_DURATION must be set}
@@ -1743,10 +1748,14 @@ services:
       ]
     volumes:
       - ./infra/dapr/pki/agents.token:/dapr/sentry-token:ro
-      - ./infra/dapr/components/workflow_access.yaml:/dapr/components/workflow_access.yaml:ro
       - ./infra/dapr/components/secretstore.yaml:/dapr/components/secretstore.yaml:ro
       - ./infra/dapr/components/resiliency.yaml:/dapr/components/resiliency.yaml:ro
+      # The Dapr state store (component statestore) agents keeps its LiteLLM keys in; agents runs no workflows
       - ./infra/dapr/components/workflowstate.yaml:/dapr/components/workflowstate.yaml:ro
+      # Its own copy of finding_alert and workflow_completed (component agents), and mcp_action_decided (component mcp):
+      # the events only wake its dispatcher
+      - ./infra/dapr/components/pubsub/agents.yaml:/dapr/components/agents.yaml:ro
+      - ./infra/dapr/components/pubsub/mcp.yaml:/dapr/components/mcp.yaml:ro
       - ./infra/dapr/configuration/:/dapr/configuration/
     environment:
       # Required on every call to this sidecar's API (the app sends it too)
@@ -1754,6 +1763,8 @@ services:
       # Sentry's root certificate and this app's token (see web-api-dapr)
       - DAPR_TRUST_ANCHORS=${DAPR_TRUST_ANCHORS:?start Nemesis with tools/nemesis-ctl.sh or the nemesis CLI}
       - DAPR_SENTRY_TOKEN_FILE=/dapr/sentry-token
+      # Sent to agents with every call the sidecar makes to it; agents refuses its pub/sub routes without it
+      - APP_API_TOKEN=${DAPR_AGENTS_APP_API_TOKEN:?DAPR_AGENTS_APP_API_TOKEN must be set}
       - POSTGRES_USER=${POSTGRES_USER:?POSTGRES_USER must be set}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       # Dapr state store: a URL with encoded credentials (its separate user/password fields are not escaped)

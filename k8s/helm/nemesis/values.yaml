@@ -60,6 +60,12 @@ credentials:
   daprApiToken: ""
   # Token web-api's sidecar presents to web-api (stored in the nemesis-dapr-app-token Secret; generated when empty)
   daprAppApiToken: ""
+  # Token agents' sidecar presents to agents (llm.enabled; stored in the nemesis-dapr-agents-app-token Secret; generated
+  # when empty). Its own: not web-api's
+  daprAgentsAppApiToken: ""
+  # The one LiteLLM key of the agents' "single" key mode (llm.agents.env.agentLitellmKeyMode), e.g. for a remote
+  # LiteLLM (llm.agents.env.litellmApiUrl). Not generated: empty unless set
+  litellmApiKey: ""
   hasura:
     # Leave empty to generate a random secret on install (kept across upgrades); read it back with
     #   kubectl get secret nemesis-secrets -n <namespace> -o jsonpath='{.data.HASURA_ADMIN_SECRET}' | base64 -d
@@ -265,8 +271,9 @@ llm:
       appId: agents
       config: agents-config
     env:
-      workflowRuntimeLogLevel: WARNING
-      workflowClientLogLevel: WARNING
+      # LiteLLM's address. Point it at a remote LiteLLM (then also set agentLitellmKeyMode "single" and
+      # credentials.litellmApiKey, that LiteLLM's key)
+      litellmApiUrl: "http://litellm:4000"
       maxBudget: "100"
       budgetDuration: 30d
       triageConsensusThreshold: "3"
@@ -497,6 +504,10 @@ dapr:
     maxInterval: 60s
   # Pubsub prefetch counts (per component)
   pubsub:
+    # agents (llm.enabled): its own copy of finding_alert and workflow_completed, and mcp_action_decided; they only
+    # wake its dispatcher
+    agents:
+      prefetchCount: "25"
     files:
       # About 2x fileEnrichment.env.maxParallelWorkflows. KEDA's RabbitMQ scaler counts only messages still in the
       # queue, so a pod that prefetches more hides the backlog: a burst it holds never scales out, and new pods can't

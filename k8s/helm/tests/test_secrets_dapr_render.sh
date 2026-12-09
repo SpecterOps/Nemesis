@@ -82,6 +82,11 @@ token = find(full, "Secret", "nemesis-dapr-api-token")["stringData"]["token"]
 check("Dapr API token is generated", len(token) == 48 and token not in {secrets[n] for n in GENERATED})
 app_token = find(full, "Secret", "nemesis-dapr-app-token")["stringData"]["token"]
 check("web-api's app token is generated and differs from the API token", len(app_token) == 48 and app_token != token)
+agents_app_token = find(full, "Secret", "nemesis-dapr-agents-app-token")["stringData"]["token"]
+check("agents' app token is generated and differs from web-api's and the API token",
+      len(agents_app_token) == 48 and agents_app_token not in {token, app_token})
+check("no agents app token without the LLM services",
+      not [d for d in docs("minimal.yaml") if d["kind"] == "Secret" and d["metadata"]["name"] == "nemesis-dapr-agents-app-token"])
 full2 = find(docs("full2.yaml"), "Secret", "nemesis-secrets")["stringData"]
 check("each render without an installed release generates new values", full2["POSTGRES_PASSWORD"] != secrets["POSTGRES_PASSWORD"])
 
@@ -144,11 +149,13 @@ ALLOWED = {
     "decompiler-service": PG,
     "gotenberg": set(),
 }
+# The apps that check the token their sidecar presents, and the Secret of each one's own token
+APP_TOKENS = {"web-api": "nemesis-dapr-app-token", "agents": "nemesis-dapr-agents-app-token"}
 # Who may invoke each app through Dapr (grep /v1.0/invoke/ in projects/); compose's configurations list the same
 CALLERS = {
     "web-api": set(), "document-conversion": set(), "titus-scanner": set(), "dotnet-service": set(),
     "file-enrichment": {"web-api"}, "decompiler-service": {"web-api"}, "alerting": {"web-api"}, "housekeeping": {"web-api"},
-    "agents": {"web-api", "alerting"}, "gotenberg": {"web-api", "file-enrichment", "document-conversion", "agents"},
+    "agents": {"web-api", "alerting"}, "gotenberg": {"web-api", "file-enrichment", "document-conversion"},
 }
 for name, objs in (("full", full), ("minimal", docs("minimal.yaml"))):
     dapr_pods = [d for d in pods(objs) if annotations(d).get("dapr.io/enabled") == "true"]
@@ -159,16 +166,21 @@ for name, objs in (("full", full), ("minimal", docs("minimal.yaml"))):
         ann, app = annotations(d), annotations(d)["dapr.io/app-id"]
         check(f"{name}/{app}: sidecar requires the API token", ann.get("dapr.io/api-token-secret") == "nemesis-dapr-api-token")
         check(f"{name}/{app}: sidecar API on loopback only", ann.get("dapr.io/sidecar-listen-addresses") == "[::1],127.0.0.1")
-        # Only web-api checks the token its sidecar presents, and it has its own Secret: the other apps hold the API token
-        expected_app_token = "nemesis-dapr-app-token" if app == "web-api" else None
-        check(f"{name}/{app}: sidecar presents its own app token only to web-api",
+        # Only web-api and agents check the token their sidecar presents, each with its own Secret: the other apps
+        # hold the API token
+        expected_app_token = APP_TOKENS.get(app)
+        check(f"{name}/{app}: sidecar presents an app token only to web-api and agents, each its own",
               ann.get("dapr.io/app-token-secret") == expected_app_token)
         containers = d["spec"]["template"]["spec"]["containers"]
         token_env = [c["name"] for c in containers
                      if from_secret({e["name"]: e for e in c.get("env", [])}, "DAPR_API_TOKEN", "nemesis-dapr-api-token", "token")]
         app_token_env = [c["name"] for c in containers
-                         if from_secret({e["name"]: e for e in c.get("env", [])}, "APP_API_TOKEN", "nemesis-dapr-app-token", "token")]
-        check(f"{name}/{app}: only web-api reads the app token", len(app_token_env) == (app == "web-api"))
+                         if expected_app_token
+                         and from_secret({e["name"]: e for e in c.get("env", [])}, "APP_API_TOKEN", expected_app_token, "token")]
+        check(f"{name}/{app}: only web-api and agents read their app token", len(app_token_env) == (app in APP_TOKENS))
+        check(f"{name}/{app}: no container reads another app's token",
+              not any(e.get("name") == "APP_API_TOKEN" for c in containers for e in c.get("env", []))
+              or app in APP_TOKENS)
         if app == "gotenberg":
             check(f"{name}/gotenberg: the renderer gets no Dapr API token", not token_env)
         else:

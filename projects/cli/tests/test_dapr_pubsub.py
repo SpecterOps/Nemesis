@@ -49,7 +49,7 @@ def _helm_requeue() -> dict[str, str]:
 
 def test_only_files_requeues_and_everything_dead_letters():
     components = _compose_components()
-    assert len(components) == 9
+    assert len(components) == 10
     for name, meta in components.items():
         assert meta["enabledeadletter"] == "true", name
         assert meta["requeueinfailure"] == ("true" if name in REQUEUEING else "false"), name
@@ -91,6 +91,7 @@ RABBITMQ_CONFS = [REPO / "infra/rabbitmq/rabbitmq.conf", REPO / "k8s/helm/nemesi
 HELM_VALUES = REPO / "k8s/helm/nemesis/values.yaml"
 # Helm values key for each component
 HELM_KEYS = {
+    "agents": "agents",
     "alerting": "alerting",
     "decompiler": "decompiler",
     "document-conversion": "documentConversion",

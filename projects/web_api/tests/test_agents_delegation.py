@@ -93,6 +93,20 @@ def test_the_token_keeps_the_project_limit_of_the_callers_own_token(as_user, poo
     assert stored_token(pool)[3] == ["alpha"]
 
 
+@pytest.mark.parametrize(("active", "sent"), [("alpha", "alpha"), ("Équipe rouge/2", "%C3%89quipe%20rouge%2F2")])
+def test_the_callers_active_project_goes_with_the_call(as_user, pool, upstream, active, sent):
+    """The agents service narrows to it as web-api does (a run started from the web interface is in its project)."""
+    with signed_in_as(make_principal(Permission.AGENTS_RUN, active_project=active)):
+        assert as_user.post("/agents/text_summarizer", json={"object_id": OID}).status_code == 200
+    assert upstream.call_args.kwargs["headers"]["X-Nemesis-Project"] == sent
+
+
+def test_no_active_project_sends_no_project_header(as_user, pool, upstream):
+    with signed_in_as(make_principal(Permission.AGENTS_RUN)):
+        as_user.post("/agents/text_summarizer", json={"object_id": OID})
+    assert "X-Nemesis-Project" not in upstream.call_args.kwargs["headers"]
+
+
 def test_each_call_gets_its_own_token(as_user, pool, upstream):
     with signed_in_as(make_principal(Permission.AGENTS_RUN)):
         as_user.post("/agents/text_summarizer", json={"object_id": OID})

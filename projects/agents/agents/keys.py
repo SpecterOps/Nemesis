@@ -12,8 +12,9 @@
 AGENT_LITELLM_KEY_MODE picks one; `auto` (the default) is per_agent when LITELLM_ADMIN_KEY is set, else single.
 """
 
+import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
@@ -21,6 +22,7 @@ from typing import Any, Protocol
 import httpx
 import structlog
 from agents.definitions import AgentDefinition, duration_seconds, effective_budget
+from agents.errors import TransientError
 from agents.litellm_startup import litellm_auth_headers
 from agents.settings import LlmSettings, RuntimeSettings
 from dapr.aio.clients import DaprClient
@@ -75,6 +77,10 @@ class LiteLLMKeyError(RuntimeError):
     """LiteLLM refused or failed a key-management call."""
 
 
+class LiteLLMNotReady(LiteLLMKeyError, TransientError):
+    """Single mode's key couldn't be provisioned yet (LiteLLM isn't reachable): the run is retried (`transient`)."""
+
+
 @dataclass(frozen=True)
 class StoredKey:
     key: str
@@ -104,15 +110,19 @@ class AgentKeys:
         *,
         store: KeyStore | None = None,
         single_key: str | None = None,
+        provision: Callable[[], Awaitable[str | None]] | None = None,
         http: Callable[[], httpx.AsyncClient] | None = None,
     ):
         """SINGLE_KEY: the key of single mode when LITELLM_API_KEY isn't set (the token litellm_startup provisions).
+        PROVISION: called for that token when there is none yet (LiteLLM wasn't ready at startup), until it gives one.
         HTTP: makes the client for LiteLLM's API (tests pass one with a mock transport)."""
         self.mode = mode
         self.runtime = runtime
         self.llm = llm
         self.store = store
         self.single_key = runtime.litellm_api_key or single_key
+        self._provision = provision
+        self._provision_lock = asyncio.Lock()
         self._http = http or (lambda: httpx.AsyncClient(timeout=HTTP_TIMEOUT))
         if mode is KeyMode.PER_AGENT and (not llm.litellm_admin_key or store is None):
             raise ValueError("Per-agent LiteLLM keys need LITELLM_ADMIN_KEY and a key store")
@@ -136,6 +146,12 @@ class AgentKeys:
     async def key_for(self, defn: AgentDefinition) -> str:
         """The key DEFN's model calls use. Per-agent mode: its own key, created or updated to its current budget."""
         if self.mode is KeyMode.SINGLE:
+            if not self.single_key and self._provision is not None:
+                async with self._provision_lock:
+                    if not self.single_key:
+                        self.single_key = await self._provision()
+                if not self.single_key:
+                    raise LiteLLMNotReady("No LiteLLM key yet: LiteLLM could not be reached to provision one")
             if not self.single_key:
                 raise LiteLLMKeyError("No LiteLLM key: set LITELLM_API_KEY, or LITELLM_ADMIN_KEY to provision one")
             return self.single_key
