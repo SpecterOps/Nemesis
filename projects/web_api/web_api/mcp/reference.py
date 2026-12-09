@@ -7,11 +7,10 @@ description lists the topics from it.
     ctx = default_context(principal)
     text = await render_topic(ctx, "guide", None)
 
-Everything here is written by us or read from the catalog (table and column names, module names), never taken from
+Everything here is written by us or read from other services (module and decompiler names), never taken from
 files, so it needs no data block. Topics a caller may not read raise a ToolError that says so.
 """
 
-import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -19,12 +18,9 @@ from typing import Any
 from common.auth.permissions import Permission
 from common.auth.principal import Principal
 from web_api.mcp.formatting import output_budget, truncate
-from web_api.mcp.policy import may_run_sql
 from web_api.settings import get_settings
 
 from mcp.server.mcpserver.exceptions import ToolError
-
-SCHEMA_ROLE = "mcp_readonly"  # the role run_readonly_sql runs as (db.SQL_ROLE)
 
 
 @dataclass(frozen=True)
@@ -34,8 +30,6 @@ class ReferenceContext:
     principal: Principal
     # Names of the enrichment modules the file-enrichment service runs
     enrichment_modules: Callable[[], Awaitable[list[str]]]
-    # (schema, table, column, type, comment) of every column SCHEMA_ROLE can read; blocking
-    schema_columns: Callable[[], list[tuple[str, str, str, str, str | None]]]
     # The decompiler service's decompilers (DecompilerInfo-shaped dicts), as GET /decompilers lists them
     decompilers: Callable[[], Awaitable[list[dict[str, Any]]]] = lambda: _fetch_decompilers()
 
@@ -77,8 +71,7 @@ Typical order: get_overview -> browse (a source's tree) or search_files / search
 search_extracted_data -> get_file or get_finding for one object -> read_file or get_enrichment for its content.
 A search_content hit's offset is where its snippet's match is: read_file(object_id, offset) starts there.
 Use group_by on a search tool to count (e.g. findings per category) instead of paging through rows. Prefer a
-narrow filter over a long page. For one question none of the tools answers, run_readonly_sql (if you have it; see
-the schema topic).""",
+narrow filter over a long page.""",
     "filters": """\
 Search tools share these filters (a tool lists the ones it takes):
 - project: exactly this project. source, path: contain this text, case-insensitive; % and _ are literal.
@@ -281,35 +274,6 @@ def _echo_name(name: str) -> str:
     return text if len(text) <= 60 else text[:59] + "…'"
 
 
-# --- schema -----------------------------------------------------------------------------------------------------
-
-
-def _may_read_schema(principal: Principal) -> bool:
-    """The callers who have run_readonly_sql (the tool is on and policy.may_run_sql): the topic describes what that
-    tool reads."""
-    return get_settings().mcp_enable_sql_tool and may_run_sql(principal)
-
-
-async def _schema(ctx: ReferenceContext, name: str | None) -> str:
-    columns = await asyncio.to_thread(ctx.schema_columns)
-    tables: dict[str, list[tuple[str, str, str | None]]] = {}
-    for schema, table, column, type_, comment in columns:
-        label = table if schema == "public" else f"{schema}.{table}"
-        tables.setdefault(label, []).append((column, type_, comment))
-    if not tables:
-        raise ToolError("The schema is not available: the read-only SQL role has no tables on this server.")
-    if name is not None:
-        if name not in tables:
-            raise ToolError(f"Unknown table {name!r}. Valid values: {', '.join(sorted(tables))}.")
-        tables = {name: tables[name]}
-    blocks = []
-    for label, cols in sorted(tables.items()):
-        lines = [f"## {label}"]
-        lines += [f"{c} {t}" + (f"  -- {note}" if note else "") for c, t, note in cols]
-        blocks.append("\n".join(lines))
-    return "\n\n".join(blocks)
-
-
 # --- decompilers ------------------------------------------------------------------------------------------------
 
 
@@ -385,15 +349,6 @@ TOPICS: dict[str, Topic] = {
             names="a section: " + ", ".join(GUIDE_SECTIONS),
         ),
         Topic(
-            "schema",
-            "tables and columns run_readonly_sql can read",
-            _schema,
-            available=_may_read_schema,
-            needs="run_readonly_sql (mcp:RunSql, files:Read, findings:Read, credentials:Read and projects:AccessAll, "
-            "with a token not limited to projects)",
-            names="one table",
-        ),
-        Topic(
             "enrichment_modules",
             "modules the enrichment service runs; results can have others",
             _enrichment_modules,
@@ -420,7 +375,7 @@ def tool_description() -> str:
     listed = "; ".join(f"{t.name} ({t.summary})" for t in TOPICS.values())
     return (
         "Reference information about this Nemesis instance and how to use its tools. Read topic 'guide' first. "
-        f"Topics: {listed}. Pass name to narrow a topic to one section, table, module or kind."
+        f"Topics: {listed}. Pass name to narrow a topic to one section, module or kind."
     )
 
 
@@ -475,33 +430,6 @@ async def _fetch_decompilers() -> list[dict[str, Any]]:
     ]
 
 
-_SCHEMA_SQL = """
-SELECT n.nspname, c.relname, a.attname, format_type(a.atttypid, a.atttypmod), col_description(c.oid, a.attnum)
-FROM pg_class c
-JOIN pg_namespace n ON n.oid = c.relnamespace
-JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
-WHERE c.relkind IN ('r', 'p', 'v', 'm')
-  AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
-  AND NOT EXISTS (SELECT 1 FROM pg_depend d
-                  WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
-  AND CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = %(role)s)
-           THEN has_table_privilege(%(role)s, c.oid, 'SELECT') ELSE false END
-ORDER BY n.nspname, c.relname, a.attnum
-"""
-
-
-def _fetch_schema_columns() -> list[tuple[str, str, str, str, str | None]]:
-    """Every column the read-only SQL role can SELECT, from the catalog at call time (so it can't drift). Objects of
-    extensions (pg_stat_statements, which every role may read) are left out: they aren't Nemesis data."""
-    from web_api.mcp.db import read_connection  # noqa: PLC0415
-
-    with read_connection() as conn, conn.cursor() as cur:
-        cur.execute(_SCHEMA_SQL, {"role": SCHEMA_ROLE})
-        return [tuple(r) for r in cur.fetchall()]
-
-
 def default_context(principal: Principal) -> ReferenceContext:
     """The context with the real data sources, for PRINCIPAL (looked up at call time, so tests can replace them)."""
-    return ReferenceContext(
-        principal, lambda: _fetch_enrichment_modules(), lambda: _fetch_schema_columns(), lambda: _fetch_decompilers()
-    )
+    return ReferenceContext(principal, lambda: _fetch_enrichment_modules(), lambda: _fetch_decompilers())

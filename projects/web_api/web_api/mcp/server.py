@@ -606,8 +606,8 @@ class NemesisMcp:
 def create_mcp(
     nemesis_url: str, resolve: Callable[[Request], Principal], *, enable_write_tools: bool | None = None
 ) -> NemesisMcp:
-    """A new server with every tool registered (run_readonly_sql only while MCP_ENABLE_SQL_TOOL is on; get_action and
-    the write tools only while MCP_ENABLE_WRITE_TOOLS is on, or ENABLE_WRITE_TOOLS when given: tests)."""
+    """A new server with every tool registered (get_action and the write tools only while MCP_ENABLE_WRITE_TOOLS is
+    on, or ENABLE_WRITE_TOOLS when given: tests)."""
     from web_api.mcp import prompts, resources
     from web_api.mcp.tools import (
         annotate,  # triage_finding, tag_file
@@ -620,7 +620,6 @@ def create_mcp(
         files,
         findings,
         orient,
-        sql,
         status,
         transforms,  # add_transform
     )
@@ -634,8 +633,6 @@ def create_mcp(
     findings.register(server)
     extracted.register(server)
     files.register(server)
-    if settings.mcp_enable_sql_tool:
-        sql.register(server)
     status.register(server)  # get_action: registered only while write tools are enabled
     create_finding.register(server)
     annotate.register(server)  # triage_finding, tag_file

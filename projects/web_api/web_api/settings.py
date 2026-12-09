@@ -128,11 +128,6 @@ class ConnectorSettings(ServiceSettings):
 class McpSettings(ServiceSettings):
     """The MCP server (/api/mcp; docs/mcp.md)."""
 
-    # run_readonly_sql: whether it exists, how long one statement may run (under the 60 s request timeout), and the
-    # password of mcp_readonly, the database role it runs as. Without the password the tool answers with an error.
-    mcp_enable_sql_tool: bool = True
-    mcp_sql_timeout_ms: Annotated[int, Field(ge=100, le=55_000)] = 15_000
-    mcp_db_password: str = ""
     # Write tools exist only while this is on (the switch is read once, when the server is built).
     mcp_enable_write_tools: bool = False
     # What happens to an outside client's write: `default` per tool (web_api/mcp/policy.py: additive tools run at

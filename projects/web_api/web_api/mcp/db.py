@@ -17,11 +17,6 @@ Also here, for the search tools (a typical one: filters.py builds the WHERE, the
 Paging is by keyset (the sort value and a unique tiebreak column), never OFFSET: a page costs the same however deep,
 and rows added meanwhile don't shift it. Cursors are opaque to the client and checked on the way back in.
 
-run_readonly_sql is the exception: it runs SQL a model wrote, so it does not use nemesis_api (which may write) but
-`mcp_readonly`, a role that can only SELECT a fixed list of tables (infra/postgres/01-schema.sql), from its own small
-pool (sql_connection). Its grants are the control; the read-only transaction and time limits set here are defence
-in depth, and every call's transaction is rolled back.
-
 Blocking: call from a worker thread (asyncio.to_thread), like the rest of web_api's database code.
 """
 
@@ -29,7 +24,6 @@ import base64
 import binascii
 import hashlib
 import json
-import threading
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -37,14 +31,9 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from common.auth.scoped import scoped_connection_str
-from common.db import get_postgres_connection_str
 from common.logger import get_logger
-from psycopg.pq import TransactionStatus
-from psycopg_pool import ConnectionPool, PoolTimeout
 from web_api.db import user_db
 from web_api.mcp.filters import DEFAULT_LIMIT, MAX_LIMIT, Where, choose, choose_one, no_percent
-from web_api.settings import get_settings
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -61,105 +50,6 @@ def read_connection(statement_timeout_ms: int = READ_STATEMENT_TIMEOUT_MS) -> Ge
     Raises LookupError outside an authenticated request (see web_api.db.user_db)."""
     with user_db().connection(read_only=True, statement_timeout_ms=statement_timeout_ms) as conn:
         yield conn
-
-
-# --- run_readonly_sql: the mcp_readonly role ---------------------------------------------------------------------
-
-SQL_ROLE = "mcp_readonly"
-SQL_POOL_MAX_SIZE = 2  # statements at once per web-api replica; more wait up to SQL_POOL_WAIT_SECONDS
-SQL_POOL_WAIT_SECONDS = 5.0
-SQL_LOCK_TIMEOUT_MS = 2_000  # a statement waiting for a lock gives up after this
-SQL_IDLE_IN_TRANSACTION_TIMEOUT_MS = 60_000  # a transaction left open (web-api stopped mid-call) is ended
-SQL_SEARCH_PATH = "public"  # other schemas (chromium) are named in the SQL
-
-# Every call's transaction starts with this: read-only, the time limits, and the search path, all transaction-local,
-# so they hold whatever the role's defaults or an earlier session said and end with the transaction.
-_SQL_TRANSACTION = (
-    "SELECT set_config('transaction_read_only', 'on', true), set_config('statement_timeout', %s, true), "
-    "set_config('lock_timeout', %s, true), set_config('idle_in_transaction_session_timeout', %s, true), "
-    "set_config('search_path', %s, true)"
-)
-
-_sql_pool: ConnectionPool | None = None
-_sql_pool_lock = threading.Lock()
-
-
-def _get_sql_pool() -> ConnectionPool:
-    """The mcp_readonly pool, created on first use. A ToolError when the role's password isn't configured."""
-    global _sql_pool
-    with _sql_pool_lock:
-        if _sql_pool is None:
-            password = get_settings().mcp_db_password
-            if not password:
-                raise ToolError("run_readonly_sql is not set up on this server (MCP_DB_PASSWORD is not set).")
-            _sql_pool = ConnectionPool(
-                scoped_connection_str(get_postgres_connection_str(), password, role=SQL_ROLE),
-                min_size=0,
-                max_size=SQL_POOL_MAX_SIZE,
-                # No server-side prepared statements: nothing named is left on a connection (or a pgbouncer server
-                # connection) for a later call to meet
-                kwargs={"prepare_threshold": None},
-                name="mcp-readonly-sql",
-                open=True,
-            )
-        return _sql_pool
-
-
-@contextmanager
-def sql_connection(statement_timeout_ms: int) -> Generator[Any]:
-    """One read-only transaction as mcp_readonly, each statement limited to STATEMENT_TIMEOUT_MS, always rolled back.
-
-    For run_readonly_sql only. Nothing a statement does in it outlasts it: SET and set_config end with the rollback,
-    and DISCARD ALL then drops what a rollback leaves (PREPAREd statements, LISTEN, session settings made after a
-    COMMIT). A connection that cannot be cleaned is closed, not returned to the pool."""
-    if isinstance(statement_timeout_ms, bool) or not isinstance(statement_timeout_ms, int) or statement_timeout_ms < 1:
-        # 0 would mean "no limit" to Postgres
-        raise ValueError(f"statement_timeout_ms must be a positive integer, not {statement_timeout_ms!r}")
-    pool = _get_sql_pool()
-    try:
-        conn = pool.getconn(timeout=SQL_POOL_WAIT_SECONDS)
-    except PoolTimeout:
-        raise ToolError("The SQL tool is busy with other statements; try again shortly.") from None
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                _SQL_TRANSACTION,
-                (
-                    str(statement_timeout_ms),
-                    str(SQL_LOCK_TIMEOUT_MS),
-                    str(SQL_IDLE_IN_TRANSACTION_TIMEOUT_MS),
-                    SQL_SEARCH_PATH,
-                ),
-            )
-        yield conn
-    finally:
-        _clean_and_return(pool, conn)
-
-
-def _clean_and_return(pool: ConnectionPool, conn: Any) -> None:
-    """Roll back, clear the session (DISCARD ALL, which cannot run inside a transaction block: so with autocommit on
-    for that one statement), and give CONN back to POOL. Any failure closes CONN instead: the pool discards a
-    closed connection and opens a new one, and nothing a caller left behind is ever served to the next."""
-    try:
-        if conn.pgconn.transaction_status == TransactionStatus.INTRANS:
-            # Inside the call's own transaction, so behind pgbouncer's transaction pooling it reaches the same server
-            # connection as the call did; a PREPARE would otherwise stay on that one
-            with conn.cursor() as cur:
-                cur.execute("DEALLOCATE ALL")
-        conn.rollback()
-        conn.autocommit = True
-        try:
-            with conn.cursor() as cur:
-                cur.execute("DISCARD ALL")
-        finally:
-            conn.autocommit = False
-    except Exception:  # noqa: BLE001 - whatever went wrong, this connection is not reused
-        logger.warning("run_readonly_sql: could not clean a connection; closing it")
-        try:
-            conn.close()
-        except Exception:  # noqa: BLE001, S110 - already broken
-            pass
-    pool.putconn(conn)
 
 
 # --- Row caps and paging -----------------------------------------------------------------------------------------

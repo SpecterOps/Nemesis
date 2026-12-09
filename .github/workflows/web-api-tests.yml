@@ -51,7 +51,6 @@ jobs:
       PGDATABASE: enrichment
       NEMESIS_TEST_POSTGRES_URL: postgresql://nemesis:owner-test-pw@localhost:5432/enrichment
       NEMESIS_TEST_POSTGRES_API_URL: postgresql://nemesis_api:api-test-pw@localhost:5432/enrichment
-      NEMESIS_TEST_POSTGRES_MCP_URL: postgresql://mcp_readonly:mcp-test-pw@localhost:5432/enrichment
     defaults:
       run:
         working-directory: projects/web_api
@@ -82,7 +81,6 @@ jobs:
         run: |
           psql -q -v ON_ERROR_STOP=1 -f infra/postgres/01-schema.sql
           psql -q -v ON_ERROR_STOP=1 -c "ALTER ROLE nemesis_api WITH PASSWORD 'api-test-pw'" \
-            -c "ALTER ROLE mcp_readonly WITH PASSWORD 'mcp-test-pw'" \
             -c "ALTER ROLE chatbot_readonly WITH PASSWORD 'chatbot-test-pw'"
 
       # With the NEMESIS_TEST_POSTGRES_* URLs set, the database tests run here too; -rs lists any skip and its reason

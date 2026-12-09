@@ -405,7 +405,7 @@ def _topic(monkeypatch, principal, *, writes: bool, write_policy: str = "default
     async def decompilers():
         return DECOMPILERS["decompilers"]
 
-    ctx = reference.ReferenceContext(principal, AsyncMock(return_value=[]), list, decompilers)
+    ctx = reference.ReferenceContext(principal, AsyncMock(return_value=[]), decompilers)
     return asyncio.run(reference.render_topic(ctx, "decompilers"))
 
 

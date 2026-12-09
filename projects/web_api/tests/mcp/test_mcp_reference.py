@@ -9,25 +9,11 @@ from common.auth.permissions import Permission
 from fastapi.testclient import TestClient
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_helpers import Tokens, build_app, call, headers, text_of, tool_names
-from web_api.mcp import formatting, policy, reference
+from web_api.mcp import formatting, reference
 from web_api.mcp.reference import EXTRACTED_DATA_KINDS, GUIDE_SECTIONS, TOPICS, ReferenceContext
 
 READER = make_principal(Permission.FILES_READ)
 CREDS = make_principal(Permission.FILES_READ, Permission.CREDENTIALS_READ)
-SQL_USER = make_principal(
-    Permission.MCP_RUN_SQL,
-    Permission.FILES_READ,
-    Permission.FINDINGS_READ,
-    Permission.CREDENTIALS_READ,
-    Permission.PROJECTS_ACCESS_ALL,
-)
-
-COLUMNS = [
-    ("public", "findings", "finding_id", "bigint", None),
-    ("public", "findings", "category", "character varying(255)", "One of the finding categories"),
-    ("chromium", "logins", "origin_url", "text", "extracted from the Chromium DB"),
-]
-
 
 DECOMPILERS = [
     {"name": "ilspy", "display_name": "ILSpy", "formats": ["pe"], "available": True, "version": "9.1"},
@@ -35,14 +21,14 @@ DECOMPILERS = [
 ]
 
 
-def context(principal, modules=("yara", "pe_analysis"), columns=COLUMNS, decompilers=DECOMPILERS):
+def context(principal, modules=("yara", "pe_analysis"), decompilers=DECOMPILERS):
     async def fetch_modules():
         return list(modules)
 
     async def fetch_decompilers():
         return list(decompilers)
 
-    return ReferenceContext(principal, fetch_modules, lambda: list(columns), fetch_decompilers)
+    return ReferenceContext(principal, fetch_modules, fetch_decompilers)
 
 
 def render(principal, topic, name=None, **kw):
@@ -50,7 +36,7 @@ def render(principal, topic, name=None, **kw):
 
 
 def test_the_registry_has_the_phase_1_topics():
-    assert list(TOPICS) == ["guide", "schema", "enrichment_modules", "decompilers", "extracted_data_kinds"]
+    assert list(TOPICS) == ["guide", "enrichment_modules", "decompilers", "extracted_data_kinds"]
 
 
 def test_decompilers_lists_name_display_name_installed_and_formats():
@@ -80,7 +66,7 @@ def test_decompilers_when_the_service_is_down_is_a_clean_error_and_the_real_sour
     async def down():
         raise ToolError("The decompiler service isn't reachable. Try again shortly.")
 
-    ctx = ReferenceContext(READER, down, list, down)
+    ctx = ReferenceContext(READER, down, down)
     with pytest.raises(ToolError, match="isn't reachable"):
         asyncio.run(reference.render_topic(ctx, "decompilers"))
 
@@ -199,7 +185,7 @@ def test_enrichment_modules_when_the_service_is_down_is_a_clean_error():
     async def down():
         raise ToolError("The enrichment service is not available right now; try again later.")
 
-    ctx = ReferenceContext(READER, down, list)
+    ctx = ReferenceContext(READER, down)
     with pytest.raises(ToolError, match="not available right now"):
         asyncio.run(reference.render_topic(ctx, "enrichment_modules"))
 
@@ -254,91 +240,13 @@ def test_each_kinds_default_sort_is_its_first():
         assert spec.sort and all(isinstance(s, str) for s in spec.sort)
 
 
-# --- schema -----------------------------------------------------------------------------------------------------
-
-
-def test_schema_lists_tables_and_columns_with_comments():
-    text = render(SQL_USER, "schema")
-    assert "## findings\nfinding_id bigint\ncategory character varying(255)  -- One of the finding categories" in text
-    assert "## chromium.logins\norigin_url text  -- extracted from the Chromium DB" in text
-
-
-def test_schema_can_be_narrowed_to_one_table_and_refuses_an_unknown_one():
-    text = render(SQL_USER, "schema", "findings")
-    assert "chromium.logins" not in text
-    with pytest.raises(ToolError, match=r"Unknown table 'x'.*chromium.logins, findings"):
-        render(SQL_USER, "schema", "x")
-
-
-def test_schema_is_only_for_callers_who_may_run_sql():
-    for principal in (READER, CREDS):
-        with pytest.raises(ToolError, match="not available to you"):
-            render(principal, "schema")
-    limited = type(SQL_USER)(**{**SQL_USER.__dict__, "token_projects": ("alpha",)})
-    with pytest.raises(ToolError, match="not available to you"):
-        render(limited, "schema")
-    assert "schema" in reference.topic_names(SQL_USER)
-    assert "schema" not in reference.topic_names(READER)
-    assert set(reference.topic_names()) == set(TOPICS)
-
-
-@pytest.mark.parametrize(
-    "missing",
-    [
-        Permission.MCP_RUN_SQL,
-        Permission.FILES_READ,
-        Permission.FINDINGS_READ,
-        Permission.CREDENTIALS_READ,
-        Permission.PROJECTS_ACCESS_ALL,
-    ],
-)
-def test_schema_follows_the_sql_tools_own_test(missing):
-    without = make_principal(*({p for p in Permission if p in policy.RUN_SQL.permissions} - {missing}))
-    assert not policy.may_run_sql(without)
-    assert "schema" not in reference.topic_names(without)
-
-
-def test_schema_is_unavailable_while_the_sql_tool_is_off(monkeypatch):
-    monkeypatch.setattr(reference, "get_settings", lambda: type("S", (), {"mcp_enable_sql_tool": False})())
-    assert "schema" not in reference.topic_names(SQL_USER)
-    with pytest.raises(ToolError, match="not available to you"):
-        render(SQL_USER, "schema")
-
-
-def test_schema_with_no_readable_tables_is_a_clean_error():
-    with pytest.raises(ToolError, match="schema is not available"):
-        render(SQL_USER, "schema", columns=[])
-
-
-def test_the_catalog_query_asks_for_the_role_privilege_and_guards_a_missing_role(monkeypatch):
-    from contextlib import contextmanager
-
-    from fake_db import FakeCursor
-
-    cur = FakeCursor([[("public", "findings", "finding_id", "bigint", None)]])
-
-    class Conn:
-        def cursor(self):
-            return cur
-
-    @contextmanager
-    def fake_connection():
-        yield Conn()
-
-    monkeypatch.setattr("web_api.mcp.db.read_connection", fake_connection)
-    assert reference._fetch_schema_columns() == [("public", "findings", "finding_id", "bigint", None)]
-    sql, params = cur.executed[0]
-    assert "has_table_privilege(%(role)s" in sql and "pg_roles" in sql and "CASE WHEN EXISTS" in sql
-    assert params == {"role": "mcp_readonly"}
-
-
 # --- the registry in general ------------------------------------------------------------------------------------
 
 
 def test_an_unknown_topic_lists_the_valid_ones_and_does_not_echo_a_long_value():
     with pytest.raises(ToolError) as e:
         render(READER, "x" * 500)
-    assert "guide, schema, enrichment_modules, decompilers, extracted_data_kinds" in str(e.value)
+    assert "guide, enrichment_modules, decompilers, extracted_data_kinds" in str(e.value)
     assert len(str(e.value)) < 200
 
 
@@ -387,10 +295,9 @@ def test_the_tool_serves_each_topic(client, tokens):
     assert not error and "created_after" in text
 
 
-def test_the_tool_refuses_unknown_topics_unavailable_topics_and_bad_names(client, tokens):
+def test_the_tool_refuses_unknown_topics_and_bad_names(client, tokens):
     for arguments, expected in (
         ({"topic": "nope"}, "Valid topics"),
-        ({"topic": "schema"}, "not available to you"),
         ({"topic": "guide", "name": "nope"}, "Unknown section"),
         ({}, "topic"),
     ):

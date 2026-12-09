@@ -6,7 +6,6 @@ passwords), named by environment variables, and skipped when they are not set:
 
     NEMESIS_TEST_POSTGRES_URL       the database owner (writes the seed, then removes it)
     NEMESIS_TEST_POSTGRES_API_URL   nemesis_api, the role the curated tools query as
-    NEMESIS_TEST_POSTGRES_MCP_URL   mcp_readonly, the role of run_readonly_sql (only its tests need it)
 
 Each test module takes the harness as a module fixture (a conftest here would shadow the tests' own `conftest`
 imports):
@@ -47,14 +46,9 @@ from common.auth.tokens import TokenKind
 
 OWNER_URL = os.environ.get("NEMESIS_TEST_POSTGRES_URL")
 API_URL = os.environ.get("NEMESIS_TEST_POSTGRES_API_URL")
-MCP_URL = os.environ.get("NEMESIS_TEST_POSTGRES_MCP_URL")
 
 needs_postgres = pytest.mark.skipif(
     not (OWNER_URL and API_URL), reason="set NEMESIS_TEST_POSTGRES_URL and NEMESIS_TEST_POSTGRES_API_URL to run"
-)
-needs_sql_role = pytest.mark.skipif(
-    not (OWNER_URL and API_URL and MCP_URL),
-    reason="set NEMESIS_TEST_POSTGRES_URL, NEMESIS_TEST_POSTGRES_API_URL and NEMESIS_TEST_POSTGRES_MCP_URL to run",
 )
 
 T0 = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
@@ -628,7 +622,6 @@ class Harness:
         self.client = client
         self.tokens = tokens
         self.storage = storage
-        self.sql_timeout_ms = 15_000
 
     def call(self, who: str, tool: str, *, active_project: str | None = None, **arguments: Any) -> Out:
         from mcp_helpers import call, headers, text_of  # noqa: PLC0415
@@ -664,7 +657,7 @@ def _record(conn) -> None:
 
 @contextmanager
 def harness(register: Any = None, *, write_tools: bool = False) -> Generator[Harness]:
-    """Seed the database, build a fresh MCP server whose tools query it as nemesis_api (and mcp_readonly), yield a
+    """Seed the database, build a fresh MCP server whose tools query it as nemesis_api, yield a
     Harness to call it; then remove the seed and undo every patch. REGISTER(server) adds tools (a test write tool);
     WRITE_TOOLS builds the server as with MCP_ENABLE_WRITE_TOOLS on. actions.py's mcp_actions queries run as the
     owner, as in production (its own pool, here from the owner's URL)."""
@@ -676,13 +669,11 @@ def harness(register: Any = None, *, write_tools: bool = False) -> Generator[Har
         actions,  # noqa: PLC0415
         reference,  # noqa: PLC0415
     )
-    from web_api.mcp import db as mcp_db  # noqa: PLC0415
-    from web_api.mcp.tools import content, sql  # noqa: PLC0415
+    from web_api.mcp.tools import content  # noqa: PLC0415
 
     owner = psycopg.connect(OWNER_URL, autocommit=True)
     patch = pytest.MonkeyPatch()
     storage = FakeStorage()
-    found: list[Harness] = []
     world = None
     owner_pool = ConnectionPool(OWNER_URL, min_size=1, max_size=8, open=True)
     try:
@@ -697,12 +688,6 @@ def harness(register: Any = None, *, write_tools: bool = False) -> Generator[Har
         real_pool = web_db.ConnectionPool
         patch.setattr(web_db, "ConnectionPool", lambda *a, **kw: real_pool(*a, configure=_record, **kw))
         patch.setattr(web_db, "_scoped_pool", None)
-        if MCP_URL:
-            # The same for run_readonly_sql's mcp_readonly pool (db._get_sql_pool)
-            patch.setattr(mcp_db, "get_settings", lambda: SimpleNamespace(mcp_db_password=password_of(MCP_URL)))
-            patch.setattr(mcp_db, "get_postgres_connection_str", lambda: MCP_URL)
-            patch.setattr(mcp_db, "_sql_pool", None)
-        patch.setattr(sql, "get_settings", lambda: SimpleNamespace(mcp_sql_timeout_ms=found[0].sql_timeout_ms))
 
         async def modules():
             return ["module_one", "module_two"]
@@ -712,12 +697,10 @@ def harness(register: Any = None, *, write_tools: bool = False) -> Generator[Har
         patch.setattr(actions, "_owner_pool", lambda: owner_pool)
         app, _server = build_app(register, write_tools=write_tools)
         with TestClient(app, base_url=BASE_URL) as client:
-            found.append(Harness(world, client, issued, storage))
-            yield found[0]
+            yield Harness(world, client, issued, storage)
     finally:
-        for pool in (web_db._scoped_pool, mcp_db._sql_pool):
-            if pool is not None:
-                pool.close()
+        if web_db._scoped_pool is not None:
+            web_db._scoped_pool.close()
         patch.undo()
         owner_pool.close()
         if world is not None:

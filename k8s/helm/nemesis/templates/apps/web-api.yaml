@@ -58,12 +58,6 @@ spec:
                 secretKeyRef:
                   name: nemesis-secrets
                   key: NEMESIS_API_DB_PASSWORD
-            # The MCP server's read-only SQL tool: on or off, its statement time limit, and the password of
-            # mcp_readonly, the database role it runs as
-            - name: MCP_ENABLE_SQL_TOOL
-              value: {{ .Values.webApi.env.mcpEnableSqlTool | quote }}
-            - name: MCP_SQL_TIMEOUT_MS
-              value: {{ .Values.webApi.env.mcpSqlTimeoutMs | quote }}
             - name: MCP_ENABLE_WRITE_TOOLS
               value: {{ .Values.webApi.env.mcpEnableWriteTools | quote }}
             - name: MCP_OUTPUT_CHAR_BUDGET
@@ -85,11 +79,6 @@ spec:
             # The largest zip whose members read_file lists and reads
             - name: MCP_MAX_ZIP_BYTES
               value: {{ .Values.webApi.env.mcpMaxZipBytes | quote }}
-            - name: MCP_DB_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: nemesis-secrets
-                  key: MCP_DB_PASSWORD
             - name: NEMESIS_LOCAL_LOGIN
               value: {{ .Values.auth.localLogin | quote }}
             - name: NEMESIS_SESSION_TTL_HOURS

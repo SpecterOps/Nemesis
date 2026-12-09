@@ -670,15 +670,9 @@ def test_bulk_decisions_report_each_id(pg, test_client):
 
 
 def test_no_role_but_the_owner_can_touch_the_table():
-    for url in filter(None, (API_URL, mcp_pg.MCP_URL)):
-        with psycopg.connect(url, autocommit=True) as conn:
-            with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                conn.execute("SELECT count(*) FROM mcp_actions")
-            # (mcp_readonly's sessions are read-only besides: a write may fail on that first)
-            for sql in ("INSERT INTO mcp_actions (tool_name) VALUES ('x')", "SELECT nextval('mcp_actions_id_seq')"):
-                with pytest.raises((psycopg.errors.InsufficientPrivilege, psycopg.errors.ReadOnlySqlTransaction)):
-                    conn.execute(sql)
     with psycopg.connect(API_URL, autocommit=True) as conn:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute("SELECT count(*) FROM mcp_actions")
         for sql in ("INSERT INTO mcp_actions (tool_name) VALUES ('x')", "SELECT nextval('mcp_actions_id_seq')"):
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 conn.execute(sql)
