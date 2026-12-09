@@ -125,7 +125,7 @@ describe('the LLM action buttons', () => {
     const alert = await screen.findByRole('alert');
     assert.match(alert.textContent ?? '', /The AI service could not start the summarization\./);
     // The agents service's reason is the details, folded away, and in the console
-    assert.equal(within(alert).getByText('file has no text').closest('details')?.open, false);
+    assert.equal(within(alert).getByText('file has no text').hidden, true);
     assert.ok(vi.mocked(console.error).mock.calls.some((call) => call.includes('file has no text')));
     screen.getByRole('button', { name: `Retry: ${SUMMARIZE}` });
   });
@@ -209,6 +209,31 @@ describe('transform tabs', () => {
     await screen.findByText('https://example.invalid/a.png');
     assert.equal(container.querySelectorAll('img[src*="example.invalid"], script').length, 0);
     screen.getByText('<script>alert(1)</script>');
+  });
+});
+
+describe("a failed decompilation's log", () => {
+  it('opens as a text tab of its own', async () => {
+    const logId = '66666666-6666-6666-6666-666666666666';
+    const log = {
+      type: 'decompilation',
+      transform_object_id: logId,
+      metadata: {
+        decompiler: 'kuna', status: 'failed', file_name: 'tool.exe.kuna.log', display_title: 'Decompilation failed (kuna)',
+        offer_as_download: true, display_type_in_dashboard: 'monaco', error: 'kuna exited with status 137',
+      },
+    };
+    serve(fileRecord({ transforms: [log] }), new TextEncoder().encode('hello world'), {
+      [logId]: new TextEncoder().encode('Decompilation with kuna failed: kuna exited with status 137\n\nout of memory'),
+    });
+    const user = userEvent.setup();
+    renderFile();
+
+    await user.click(await screen.findByRole('tab', { name: /Decompilation failed \(kuna\)/ }));
+    await waitFor(() => {
+      const texts = screen.getAllByTestId('editor').map((editor) => editor.textContent ?? '');
+      assert.ok(texts.some((text) => text.includes('out of memory')), JSON.stringify(texts));
+    });
   });
 });
 

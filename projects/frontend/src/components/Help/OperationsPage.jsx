@@ -57,7 +57,7 @@ const OperationsPage = () => {
   if (error) {
     return (
       <div className="max-w-2xl mx-auto">
-        <ErrorNotice variant="banner" className="m-2" message={error.message} details={error.details} />
+        <ErrorNotice className="m-2" message={error.message} details={error.details} />
       </div>
     );
   }

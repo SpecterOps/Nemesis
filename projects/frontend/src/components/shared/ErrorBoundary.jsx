@@ -2,7 +2,7 @@ import React from 'react';
 
 import { toFailure } from '@/utils/failure';
 
-import ErrorNotice from './ErrorNotice';
+import ErrorNotice, { noticeActionClass } from './ErrorNotice';
 
 /** @extends {React.Component<{ children?: React.ReactNode }, { hasError: boolean, error: Error | null }>} */
 class ErrorBoundary extends React.Component {
@@ -32,11 +32,8 @@ class ErrorBoundary extends React.Component {
       const failure = toFailure(this.state.error, "This page couldn't be shown");
       return (
         <div className="max-w-xl mx-auto p-8">
-          <ErrorNotice variant="banner" message={failure.message} details={failure.details}>
-            <button
-              onClick={() => window.location.reload()}
-              className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors"
-            >
+          <ErrorNotice message={failure.message} details={failure.details}>
+            <button type="button" onClick={() => window.location.reload()} className={noticeActionClass}>
               Reload Page
             </button>
           </ErrorNotice>

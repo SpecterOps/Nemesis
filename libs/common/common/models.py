@@ -670,6 +670,8 @@ class DecompilationMetadata(NemesisModel):
     file_name: str
     display_title: str
     offer_as_download: bool = False
+    # A failed run's log shows as text in its own tab on the file page
+    display_type_in_dashboard: Literal["monaco"] | None = None
     symbols: DecompilerSymbols | None = None
     # The decompiler options the run used (defaults filled in)
     options: dict[DecompilerOptionName, DecompilerOptionValue] | None = None

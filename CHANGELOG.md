@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Connectors find `settings_<connector>.yaml` without `--config`; `--showconfig` prints an example
 - Connector `agent_id` to tell C2 instances apart (#111, #112 by @IC3-512)
 - CA file option for every CLI command and connector; `-k` for `--ignore-cert-errors`
-- Decompiler service: decompile PEs with [kuna](https://github.com/noelo-Lab/kuna), PDBs from symbol stores managed in Settings
+- Decompiler service: decompile PEs with [kuna](https://github.com/noelo-Lab/kuna), PDBs from symbol stores managed in Settings; a failed run's log opens in a tab on the file page
 - Egress proxy ([VEY](https://github.com/VEY-OSS/vey)) as the only route to the internet, with per-role allowlists ([docs](docs/network.md))
 - Configurable time and memory limits for modules and parsers ([docs](docs/enrichment_configuration.md#module-timeouts-and-parser-limits))
 - End-to-end tracing of file deliveries
@@ -47,6 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The web interface explains errors in plain words, with the underlying error under **Details**, and logs them to the browser console; web-api logs failed AI and decompiler requests. A failed download, AI action or decompilation can be dismissed
+- UI: the logo opens the dashboard (no Dashboard link); Files leads the sidebar; Containers is now **Container Upload**, a tab of **File Upload**, which shows a badge while containers are being processed
+- The low-storage warning stays hidden when storage can't be checked
+- File Upload: uploaded files link to their page; files added after an upload start a new list (**Upload More Files**)
 - Smaller service images (up to 350 MB less): locked `uv sync` installs, no pip, pytest or Rust; stripped genai-toolbox, .NET runtime only
 - OCR languages are a runtime setting: English is built in, others come from the `ocr-languages` image (pulled only for them); no rebuild
 - PII detection's spaCy model is a separate `pii-model` image, pulled only with PII detection on (file-enrichment is ~350 MB smaller)
@@ -145,6 +148,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opt-in smoke test suite (`tests/smoke`)
 - web_api's tests run in CI (`web-api-tests.yml`), with a PostgreSQL service for the row-level security and MCP tests
 - Replacing a file's transforms by module is shared code, `common.transforms_store`, used by enrichment and by the MCP `add_transform`
+- Services call Dapr (secrets, state, publishing, workflows) through its async clients, not blocking calls on worker threads
 
 ## [2.2.3]
 

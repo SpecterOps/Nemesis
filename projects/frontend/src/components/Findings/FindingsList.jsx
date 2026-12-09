@@ -504,7 +504,7 @@ const FindingsList = () => {
 
   if (error && rows.length === 0) {
     // usePagedList keeps the error (and logs it)
-    return <ErrorNotice variant="banner" {...toFailure(error, "Couldn't load the findings")} />;
+    return <ErrorNotice {...toFailure(error, "Couldn't load the findings")} />;
   }
 
   return (
@@ -566,7 +566,7 @@ const FindingsList = () => {
           </div>
         )}
         {error && rows.length > 0 && (
-          <ErrorNotice className="px-4 py-1" {...toFailure(error, "Couldn't refresh the findings")} />
+          <ErrorNotice className="mx-4 my-1" {...toFailure(error, "Couldn't refresh the findings")} />
         )}
       </div>
 

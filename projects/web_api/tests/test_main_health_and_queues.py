@@ -106,9 +106,8 @@ def _secret(store_name, key):
 @pytest.fixture
 def dapr(monkeypatch):
     queue_monitor.clear_rabbitmq_auth_cache()
-    client = MagicMock()
-    client.__enter__.return_value = client
-    client.get_secret.side_effect = _secret
+    client = MagicMock(get_secret=AsyncMock(side_effect=_secret))
+    client.__aenter__.return_value = client
     factory = MagicMock(return_value=client)
     monkeypatch.setattr(queue_monitor, "DaprClient", factory)
     yield client

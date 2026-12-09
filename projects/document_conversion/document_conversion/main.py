@@ -13,8 +13,8 @@ from common.queues import DOCUMENT_CONVERSION_INPUT_TOPIC, DOCUMENT_CONVERSION_P
 from common.tracing import setup_tracing
 from common.workflows.setup import set_workflow_runtime_loop, wf_runtime
 from common.workflows.workflow_purger import WorkflowPurger
+from dapr.aio.clients import DaprClient
 from dapr.ext.fastapi import DaprApp
-from dapr.ext.workflow import DaprWorkflowClient
 from dapr.ext.workflow.aio import DaprWorkflowClient as AsyncDaprWorkflowClient
 from dapr.ext.workflow.logger.options import LoggerOptions
 from document_conversion.settings import Settings, get_settings
@@ -86,12 +86,9 @@ async def lifespan(app: FastAPI):
         wf_runtime.start()
         stack.callback(wf_runtime.shutdown)
 
-        global_vars.workflow_client = DaprWorkflowClient(
-            logger_options=LoggerOptions(log_level=WORKFLOW_CLIENT_LOG_LEVEL),
-        )
-        global_vars.async_workflow_client = AsyncDaprWorkflowClient(
-            logger_options=LoggerOptions(log_level=WORKFLOW_CLIENT_LOG_LEVEL),
-        )
+        global_vars.dapr_client = await stack.enter_async_context(DaprClient())
+        workflow_client = AsyncDaprWorkflowClient(logger_options=LoggerOptions(log_level=WORKFLOW_CLIENT_LOG_LEVEL))
+        global_vars.async_workflow_client = workflow_client
 
         # Initialize tracking service
         from common.workflows.tracking_service import WorkflowTrackingService
@@ -99,7 +96,6 @@ async def lifespan(app: FastAPI):
         global_vars.tracking_service = WorkflowTrackingService(
             name="document_conversion",
             pool=global_vars.asyncpg_pool,
-            workflow_client=global_vars.workflow_client,
         )
 
         try:
@@ -107,7 +103,7 @@ async def lifespan(app: FastAPI):
             purger = WorkflowPurger(
                 "document_conversion",
                 global_vars.asyncpg_pool,
-                global_vars.workflow_client,
+                workflow_client,
                 max_execution_time=max_workflow_execution_time,
                 batch_size=50,
                 interval_seconds=workflow_purge_interval,

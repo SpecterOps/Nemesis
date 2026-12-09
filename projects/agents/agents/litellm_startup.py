@@ -7,7 +7,7 @@ import structlog
 from agents.settings import LlmSettings
 from common.log_safety import mask
 from common.settings import cached_settings
-from dapr.clients import DaprClient
+from dapr.aio.clients import DaprClient
 
 # Set up logging
 logger = structlog.get_logger(module=__name__)
@@ -72,16 +72,16 @@ async def get_token_from_dapr() -> str | None:
     try:
         logger.info(f"Checking Dapr state store for existing token (key: {TOKEN_KEY})...")
 
-        with DaprClient() as client:
-            result = client.get_state(DAPR_STATE_STORE, TOKEN_KEY)
+        async with DaprClient() as client:
+            result = await client.get_state(DAPR_STATE_STORE, TOKEN_KEY)
 
-            if result.data:
-                token = result.data.decode("utf-8")
-                if token:
-                    logger.info("Found existing token in Dapr state store")
-                    return token
+        if result.data:
+            token = result.data.decode("utf-8")
+            if token:
+                logger.info("Found existing token in Dapr state store")
+                return token
 
-            logger.info("No existing token found in Dapr state store")
+        logger.info("No existing token found in Dapr state store")
     except Exception as e:
         logger.exception(f"Unexpected error retrieving token from Dapr: {e}")
 
@@ -93,10 +93,10 @@ async def save_token_to_dapr(token: str) -> bool:
     try:
         logger.info(f"Saving token to Dapr state store (key: {TOKEN_KEY})...")
 
-        with DaprClient() as client:
-            client.save_state(DAPR_STATE_STORE, TOKEN_KEY, token)
-            logger.info("Successfully saved token to Dapr state store")
-            return True
+        async with DaprClient() as client:
+            await client.save_state(DAPR_STATE_STORE, TOKEN_KEY, token)
+        logger.info("Successfully saved token to Dapr state store")
+        return True
 
     except Exception as e:
         logger.exception(f"Unexpected error saving token to Dapr: {e}")

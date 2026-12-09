@@ -94,8 +94,8 @@ class WorkflowManager:
 
                 # Schedule the workflow in Dapr
                 try:
-                    await asyncio.to_thread(
-                        global_vars.workflow_client.schedule_new_workflow,
+                    assert global_vars.async_workflow_client is not None
+                    await global_vars.async_workflow_client.schedule_new_workflow(
                         instance_id=instance_id,
                         workflow=enrichment_pipeline_workflow,
                         input=file.model_dump(exclude_unset=True),
@@ -109,8 +109,6 @@ class WorkflowManager:
                     except Exception:
                         logger.warning("Could not mark unscheduled workflow as failed", instance_id=instance_id)
                     raise
-
-                # await asyncio.to_thread(global_vars.workflow_client.wait_for_workflow_completion, instance_id)
 
                 return instance_id
 
@@ -179,9 +177,8 @@ class WorkflowManager:
                     else workflow_input
                 )
 
-                # Use asyncio.to_thread() to prevent blocking the event loop
-                await asyncio.to_thread(
-                    global_vars.workflow_client.schedule_new_workflow,
+                assert global_vars.async_workflow_client is not None
+                await global_vars.async_workflow_client.schedule_new_workflow(
                     instance_id=instance_id,
                     workflow=single_enrichment_workflow,
                     input=workflow_input_dict,

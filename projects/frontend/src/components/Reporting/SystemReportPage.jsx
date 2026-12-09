@@ -150,7 +150,7 @@ const SystemReportPage = () => {
   if (error) {
     return (
       <div className="p-6">
-        <ErrorNotice variant="banner" message={error.message} details={error.details} />
+        <ErrorNotice message={error.message} details={error.details} />
       </div>
     );
   }
@@ -217,7 +217,7 @@ const SystemReportPage = () => {
         </div>
       </div>
 
-      {pdfError && <ErrorNotice variant="banner" message={pdfError.message} details={pdfError.details} />}
+      {pdfError && <ErrorNotice message={pdfError.message} details={pdfError.details} />}
 
       {/* Summary Stats */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
@@ -336,7 +336,7 @@ const SystemReportPage = () => {
 
       {/* AI Risk Assessment Section */}
       {llmError && (
-        <ErrorNotice variant="banner" message={llmError.message} details={llmError.details} />
+        <ErrorNotice message={llmError.message} details={llmError.details} />
       )}
 
       {llmReport && (

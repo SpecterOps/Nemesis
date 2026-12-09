@@ -46,7 +46,7 @@ const DataSection = () => {
       </div>
       {deleteStatus === 'success' && <p role="status" className={successClass}>Data deletion started.</p>}
       {deleteError && !showDeleteConfirmation && (
-        <ErrorNotice variant="banner" message={deleteError.message} details={deleteError.details} />
+        <ErrorNotice message={deleteError.message} details={deleteError.details} />
       )}
 
 

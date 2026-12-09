@@ -51,7 +51,7 @@ def test_zip_members_carry_modification_time_and_unix_mode(tmp_path, storage, lo
         unix.external_attr = 0o100600 << 16
         zf.writestr(unix, b"alpha")
         zf.writestr(zipfile.ZipInfo("b.txt", date_time=(2023, 1, 2, 3, 4, 6)), b"bravo")
-    dapr = MagicMock()
+    dapr = MagicMock(publish_event=AsyncMock())
     assert asyncio.run(extractor(storage, dapr).extract_and_process(path)) == 2
 
     published = messages(dapr)
@@ -64,23 +64,19 @@ def test_zip_members_carry_modification_time_and_unix_mode(tmp_path, storage, lo
     assert len(assumed) == 1 and assumed[0]["files"] == 2 and assumed[0]["container_id"] == str(CID)
 
 
-def test_publish_passes_disk_image_details(storage, tmp_path):
-    dapr = MagicMock()
+def test_publish_passes_disk_image_details(storage):
+    dapr = MagicMock(publish_event=AsyncMock())
     zip_extractor = extractor(storage, dapr)
-    member = tmp_path / "m"
-    member.write_bytes(b"x")
     meta = SimpleNamespace(crtime=1_600_000_000, atime=1_700_000_100, mtime=1_700_000_000, uid=0, gid=0, mode=0o644)
-    zip_extractor.publish_file_message(str(member), UUID(int=7), "/loot/Windows/x.dll", tsk_meta_details(meta))
+    asyncio.run(zip_extractor.publish_file_message(1, UUID(int=7), "/loot/Windows/x.dll", tsk_meta_details(meta)))
     message = json.loads(dapr.publish_event.call_args.kwargs["data"])
     assert datetime.fromisoformat(message["creation_time"]) == datetime.fromtimestamp(1_600_000_000, UTC)
     assert datetime.fromisoformat(message["access_time"]) == datetime.fromtimestamp(1_700_000_100, UTC)
     assert message["security_info"] == {"owner": "0", "group": "0", "mode": 0o644}
 
 
-def test_publish_without_details_has_no_original_fields(storage, tmp_path):
-    dapr = MagicMock()
-    member = tmp_path / "m"
-    member.write_bytes(b"x")
-    extractor(storage, dapr).publish_file_message(str(member), UUID(int=8), "/loot/x")
+def test_publish_without_details_has_no_original_fields(storage):
+    dapr = MagicMock(publish_event=AsyncMock())
+    asyncio.run(extractor(storage, dapr).publish_file_message(1, UUID(int=8), "/loot/x"))
     message = json.loads(dapr.publish_event.call_args.kwargs["data"])
     assert not {"creation_time", "access_time", "modification_time", "security_info"} & message.keys()

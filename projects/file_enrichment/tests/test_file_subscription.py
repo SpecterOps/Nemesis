@@ -237,8 +237,8 @@ async def test_schedule_failure_marks_registered_workflow_failed(monkeypatch):
     tracking = SimpleNamespace(register_workflow=AsyncMock(return_value="wf-1"), update_status=AsyncMock())
     monkeypatch.setattr(global_vars, "tracking_service", tracking)
     client = MagicMock()
-    client.schedule_new_workflow.side_effect = RuntimeError("dapr down")
-    monkeypatch.setattr(global_vars, "workflow_client", client)
+    client.schedule_new_workflow = AsyncMock(side_effect=RuntimeError("dapr down"))
+    monkeypatch.setattr(global_vars, "async_workflow_client", client)
     file = sub.File.model_validate(event()["data"])
 
     with pytest.raises(RuntimeError):

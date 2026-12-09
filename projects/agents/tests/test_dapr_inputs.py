@@ -1,19 +1,12 @@
 """Every input the triage workflow hands to Dapr must survive Dapr's own JSON encoder (UUIDs included)."""
 
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
+import agents.main as agents_main
 import pytest
 from agents.schemas import TriageCategory, TriageRequest, TriageResult
 from dapr.ext.workflow._durabletask.internal.shared import from_json, to_json
-
-# agents.main fetches a secret through DaprClient at import time
-with patch("dapr.clients.DaprClient") as _client:
-    _client.return_value.__enter__.return_value.get_secret.return_value = SimpleNamespace(
-        secret={"HASURA_ADMIN_SECRET": "x"}
-    )
-    import agents.main as agents_main
 
 
 def triage_request(object_id: UUID) -> TriageRequest:

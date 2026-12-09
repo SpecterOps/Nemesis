@@ -464,7 +464,7 @@ const FileBrowser = () => {
   if (error) {
     return (
       <div className="space-y-6 p-6">
-        <ErrorNotice variant="banner" message={error.message} details={error.details} />
+        <ErrorNotice message={error.message} details={error.details} />
       </div>
     );
   }

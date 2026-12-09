@@ -450,7 +450,7 @@ const ChatbotPage = () => {
       {/* Scrollable Content Area */}
       <div className="flex-1 overflow-y-auto space-y-4 min-h-0">
         {/* Error Display */}
-        {error && <ErrorNotice variant="banner" message={error.message} details={error.details} />}
+        {error && <ErrorNotice message={error.message} details={error.details} />}
 
         {/* Example Queries (show when no messages) */}
         {messages.length === 0 && (

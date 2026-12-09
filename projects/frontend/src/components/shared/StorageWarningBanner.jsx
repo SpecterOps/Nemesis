@@ -69,8 +69,9 @@ const StorageWarningBanner = () => {
           setModel(getStorageWarningModel(data));
         }
       } catch {
+        // Storage that can't be checked is no reason to bother anyone: show nothing until a check succeeds
         if (mounted && !controller.signal.aborted) {
-          setModel({ kind: 'unavailable' });
+          setModel({ kind: 'hidden' });
         }
       } finally {
         if (mounted) timeoutId = window.setTimeout(() => void poll(), POLL_INTERVAL_MS);
@@ -101,7 +102,7 @@ const StorageWarningBanner = () => {
 export const StorageWarningNotice = ({ model, onDismiss, onSnooze }) => {
   return (
     <aside
-      role={model.kind === 'unavailable' ? 'status' : 'alert'}
+      role="alert"
       className="relative mb-3 rounded-md border border-amber-400 bg-amber-50 py-3 pl-4 pr-20 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-100"
     >
       <div className="absolute right-3 top-3 flex items-start gap-1">
@@ -166,24 +167,18 @@ export const StorageWarningNotice = ({ model, onDismiss, onSnooze }) => {
           <X size={16} aria-hidden="true" />
         </button>
       </div>
-      {model.kind === 'unavailable' ? (
-        <p>Storage capacity could not be checked.</p>
-      ) : (
-        <>
-          <h2 className="font-semibold">Low storage space</h2>
-          <p className="mt-1">
-            Storage is below the configured warning threshold of {model.thresholdPercent}% free.
-            Uploads and processing may fail until space is freed.
-          </p>
-          <ul className="mt-2 space-y-1">
-            {model.disks.map((disk) => (
-              <li key={disk.path} className="break-words">
-                {disk.path}: {disk.freePercent.toFixed(1)}% free ({disk.available} available)
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
+      <h2 className="font-semibold">Low storage space</h2>
+      <p className="mt-1">
+        Storage is below the configured warning threshold of {model.thresholdPercent}% free.
+        Uploads and processing may fail until space is freed.
+      </p>
+      <ul className="mt-2 space-y-1">
+        {model.disks.map((disk) => (
+          <li key={disk.path} className="break-words">
+            {disk.path}: {disk.freePercent.toFixed(1)}% free ({disk.available} available)
+          </li>
+        ))}
+      </ul>
     </aside>
   );
 };

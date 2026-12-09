@@ -80,7 +80,7 @@ const RoleEditor = ({ role, catalog, editable, onSaved }) => {
           </div>
         )}
       </div>
-      {action.error && <ErrorNotice variant="banner" message={action.error.message} details={action.error.details} />}
+      {action.error && <ErrorNotice message={action.error.message} details={action.error.details} />}
       {editable ? (
         <input aria-label={`Description of ${role.name}`} value={description} onChange={(e) => setDescription(e.target.value)} className={inputClass} maxLength={1000} placeholder="Description" />
       ) : (
@@ -133,7 +133,7 @@ const RolesTab = () => {
               </div>
             </div>
             <PermissionBoxes catalog={catalog.rows} selected={permissions} onChange={setPermissions} disabled={false} idPrefix="new-role" />
-            {action.error && <ErrorNotice variant="banner" message={action.error.message} details={action.error.details} />}
+            {action.error && <ErrorNotice message={action.error.message} details={action.error.details} />}
             <Button kind="primary" type="submit" disabled={action.busy || !name.trim()}>Create role</Button>
           </form>
         </Panel>
@@ -149,7 +149,7 @@ const RolesTab = () => {
           </>
         }
       >
-        {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
+        {failure && <ErrorNotice message={failure.message} details={failure.details} />}
         <ul className="divide-y divide-gray-200 dark:divide-gray-700">
           {roles.rows.map((role) => (
             <RoleEditor

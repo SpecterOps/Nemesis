@@ -427,7 +427,7 @@ const DocumentSearch = () => {
       )}
 
       {error && (
-        <ErrorNotice variant="banner" className="mb-6" message={error.message} details={error.details} />
+        <ErrorNotice className="mb-6" message={error.message} details={error.details} />
       )}
 
       {loading && (

@@ -52,7 +52,7 @@ const LoginPage = () => {
         </div>
         <h1 className="text-xl font-semibold text-center text-gray-900 dark:text-gray-100 mb-4">Sign in</h1>
 
-        {failure && <ErrorNotice variant="banner" className="mb-4" message={failure.message} details={failure.details} />}
+        {failure && <ErrorNotice className="mb-4" message={failure.message} details={failure.details} />}
 
         {config?.sso && (
           // A navigation, not a request: the server redirects the browser to the identity provider

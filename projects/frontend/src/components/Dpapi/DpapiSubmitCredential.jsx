@@ -499,7 +499,7 @@ const DpapiSubmitCredential = () => {
 
         {/* Success/Error Messages */}
         {message.type === 'error' && message.text && (
-          <ErrorNotice variant="banner" className="mt-4" message={message.text} details={message.details} />
+          <ErrorNotice className="mt-4" message={message.text} details={message.details} />
         )}
         {message.type === 'success' && message.text && (
           <div className="mt-4 rounded-md bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-700">

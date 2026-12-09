@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
 import { Button, inputClass, labelClass } from '@/components/Access/shared';
-import ErrorNotice from '@/components/shared/ErrorNotice';
+import ErrorNotice, { noticeActionClass } from '@/components/shared/ErrorNotice';
 import { LoadingState } from '@/components/shared/LoadingSpinner';
 import { reportFailure } from '@/utils/failure';
 
@@ -240,7 +240,7 @@ const McpActionsPage = () => {
         </p>
       )}
       {decisionError && (
-        <ErrorNotice variant="banner" message={decisionError.message} details={decisionError.details} onDismiss={() => setDecisionError(null)} />
+        <ErrorNotice message={decisionError.message} details={decisionError.details} onDismiss={() => setDecisionError(null)} />
       )}
       {notice && (
         <p role="status" className="rounded-md bg-green-50 dark:bg-green-900/20 p-3 text-sm text-green-700 dark:text-green-300">{notice}</p>
@@ -270,8 +270,8 @@ const McpActionsPage = () => {
           Nemesis runs with a current database.
         </div>
       ) : loadError ? (
-        <ErrorNotice variant="banner" message={loadError.failure.message} details={loadError.failure.details}>
-          <Button size="sm" onClick={reload}>Retry</Button>
+        <ErrorNotice message={loadError.failure.message} details={loadError.failure.details}>
+          <button type="button" className={noticeActionClass} onClick={reload}>Retry</button>
         </ErrorNotice>
       ) : !page ? (
         <LoadingState message="Loading MCP actions..." />

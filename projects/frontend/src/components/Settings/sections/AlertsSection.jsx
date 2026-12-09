@@ -461,7 +461,7 @@ const AlertsSection = () => {
         {/* Alert Information section - shown when alert channels are configured, or when they couldn't be read */}
         {alertInfoError && (
           <Panel icon={Bell} title="Alert Information">
-            <ErrorNotice variant="banner" message={alertInfoError.message} details={alertInfoError.details} />
+            <ErrorNotice message={alertInfoError.message} details={alertInfoError.details} />
           </Panel>
         )}
         {alertInfo && alertInfo.channels && alertInfo.channels.length > 0 && (

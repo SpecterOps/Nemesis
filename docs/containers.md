@@ -88,7 +88,7 @@ Extraction is bounded so a crafted archive can't fill the disk or recurse foreve
 
 ## Tracking Containers
 
-Whether a container is submitted via the cli or the mounted folder option, it will appear in the "Containers" page accessible from the left navigation page:
+Whether a container is submitted via the cli or the mounted folder option, it will appear under **File Upload > Container Upload** in the left navigation. While any container is still being processed, **File Upload** shows a badge with their count.
 
 ![Containers Dashboard](images/containers_dashboard.png)
 

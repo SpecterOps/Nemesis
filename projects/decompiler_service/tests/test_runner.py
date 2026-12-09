@@ -242,6 +242,8 @@ async def test_backend_failure_is_a_failed_run_with_its_log(store):
     assert result.status == "failed" and "exited with code 2" in result.error
     (log,) = result.transforms
     assert log.type == "decompilation" and log.metadata.status == "failed" and log.metadata.file_name.endswith(".log")
+    # Readable on the file page, in a tab of its own (the failure's notice links to downloading it)
+    assert log.metadata.display_type_in_dashboard == "monaco" and not log.metadata.offer_as_download
     assert b"unsupported relocation" in storage.objects[log.object_id]
     assert result.derived_files == []
 

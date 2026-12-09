@@ -79,7 +79,7 @@ const ConnectorsTab = () => {
           </>
         }
       >
-        {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
+        {failure && <ErrorNotice message={failure.message} details={failure.details} />}
         {connectors.rows.length === 0 && !connectors.loading ? (
           <p className="text-sm text-gray-600 dark:text-gray-400">No connectors yet.</p>
         ) : (

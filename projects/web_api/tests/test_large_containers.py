@@ -102,7 +102,7 @@ def test_normalize_container_path(path, expected):
 
 
 def _extractor(cls=ZipContainerExtractor, storage=None, dapr=None):
-    return cls(storage or MagicMock(), dapr or MagicMock(), ContainerProgress())
+    return cls(storage or MagicMock(), dapr or MagicMock(publish_event=AsyncMock()), ContainerProgress())
 
 
 def test_default_expiration_is_timestamp_plus_default_days():
@@ -236,7 +236,7 @@ def _zip_extractor(storage, dapr, **meta):
 
 
 def test_zip_extracts_and_publishes_normalized_paths(zip_path, storage):
-    dapr = MagicMock()
+    dapr = MagicMock(publish_event=AsyncMock())
     extractor = _zip_extractor(storage, dapr)
     processed = asyncio.run(extractor.extract_and_process(zip_path))
 
@@ -250,7 +250,9 @@ def test_zip_extracts_and_publishes_normalized_paths(zip_path, storage):
 
 
 def test_zip_filter_skips_counted_once(zip_path, storage):
-    extractor = _zip_extractor(storage, MagicMock(), file_filters={"pattern_type": "glob", "exclude": ["*.log"]})
+    extractor = _zip_extractor(
+        storage, MagicMock(publish_event=AsyncMock()), file_filters={"pattern_type": "glob", "exclude": ["*.log"]}
+    )
     count, _ = extractor.estimate_container_contents(zip_path)
     processed = asyncio.run(extractor.extract_and_process(zip_path))
 
@@ -259,7 +261,7 @@ def test_zip_filter_skips_counted_once(zip_path, storage):
 
 
 def test_zip_publish_failure_deletes_uploaded_objects(zip_path, storage):
-    dapr = MagicMock()
+    dapr = MagicMock(publish_event=AsyncMock())
     dapr.publish_event.side_effect = RuntimeError("pubsub down")
     extractor = _zip_extractor(storage, dapr)
 
@@ -272,7 +274,7 @@ def test_zip_publish_failure_deletes_uploaded_objects(zip_path, storage):
 
 
 def test_zip_publish_failure_with_delete_failure_is_logged_not_raised(zip_path, storage):
-    dapr = MagicMock()
+    dapr = MagicMock(publish_event=AsyncMock())
     dapr.publish_event.side_effect = RuntimeError("pubsub down")
     storage.delete_object.side_effect = RuntimeError("s3 down")
     extractor = _zip_extractor(storage, dapr)
@@ -290,7 +292,7 @@ def test_zip_upload_failure_removes_temp_file(zip_path, storage):
         raise ConnectionError("s3 down")
 
     storage.upload_file.side_effect = failing_upload
-    dapr = MagicMock()
+    dapr = MagicMock(publish_event=AsyncMock())
     extractor = _zip_extractor(storage, dapr)
 
     assert asyncio.run(extractor.extract_and_process(zip_path)) == 0
@@ -303,7 +305,7 @@ def test_zip_upload_failure_removes_temp_file(zip_path, storage):
 def test_bad_zip_raises_extraction_error(tmp_path, storage):
     p = tmp_path / "bad.zip"
     p.write_bytes(b"not a zip")
-    extractor = _zip_extractor(storage, MagicMock())
+    extractor = _zip_extractor(storage, MagicMock(publish_event=AsyncMock()))
     with pytest.raises(ContainerExtractionError):
         asyncio.run(extractor.extract_and_process(p))
 
@@ -337,7 +339,7 @@ def test_members_upload_in_parallel_up_to_the_limit(many_zip):
 
     storage = MagicMock()
     storage.upload_file = AsyncMock(side_effect=slow_upload)
-    dapr = MagicMock()
+    dapr = MagicMock(publish_event=AsyncMock())
     extractor = _zip_extractor(storage, dapr)
 
     assert asyncio.run(extractor.extract_and_process(many_zip)) == 12
@@ -359,7 +361,7 @@ def test_extraction_failure_part_way_still_stores_handed_off_members(storage):
                 self._extract_member(lambda dest, name=name: dest.write(name.encode()), f"/loot/{name}")
             raise ContainerExtractionError("truncated image")
 
-    dapr = MagicMock()
+    dapr = MagicMock(publish_event=AsyncMock())
     extractor = _zip_extractor(storage, dapr)
     extractor.__class__ = Failing
     with pytest.raises(ContainerExtractionError):
@@ -386,7 +388,7 @@ def test_cancelled_extraction_stops_the_thread_and_removes_temp_files(many_zip, 
 
     storage = MagicMock()
     storage.upload_file = AsyncMock(side_effect=hanging_upload)
-    dapr = MagicMock()
+    dapr = MagicMock(publish_event=AsyncMock())
     extractor = _zip_extractor(storage, dapr)
 
     async def run():
@@ -423,8 +425,8 @@ def processor(storage):
 
 @pytest.fixture
 def mock_dapr():
-    client = MagicMock()
-    client.__enter__.return_value = client
+    client = MagicMock(publish_event=AsyncMock())
+    client.__aenter__.return_value = client
     with patch("web_api.large_containers.DaprClient", return_value=client):
         yield client
 

@@ -1,18 +1,17 @@
 // src/App.jsx
 import { useFeatures } from '@/hooks/useFeatures';
+import { ACTIVE_CONTAINERS_BADGE, activeContainersLabel, useActiveContainers } from '@/hooks/useActiveContainers';
 import {
   BarChart2,
   Bot,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
-  FileArchive,
   FileSearch,
   FileText,
   FolderTree,
   Globe,
   HelpCircle,
-  LayoutDashboard,
   Menu,
   Search,
   Settings,
@@ -43,11 +42,10 @@ import { useWaitingActionCount } from '@/components/McpActions/useWaitingActionC
 const ChatbotPage = lazy(() => import('./components/Chatbot/ChatbotPage'));
 const CliLoginPage = lazy(() => import('./components/CliLogin/CliLoginPage'));
 const ChromiumDpapi = lazy(() => import('./components/ChromiumDpapi/ChromiumDpapi'));
-const Containers = lazy(() => import('./components/Containers/Containers'));
 const StatsOverview = lazy(() => import('./components/Dashboard/StatsOverview'));
 const FileBrowser = lazy(() => import('./components/FileBrowser/FileBrowser'));
 const FileList = lazy(() => import('./components/FileList/FileList'));
-const FileUpload = lazy(() => import('./components/FileUpload/FileUpload'));
+const UploadPage = lazy(() => import('./components/FileUpload/UploadPage'));
 const FileViewer = lazy(() => import('./components/FileViewer/FileViewer'));
 const FindingsListContainer = lazy(() => import('./components/Findings/FindingsList'));
 const HelpPage = lazy(() => import('./components/Help/HelpPage'));
@@ -63,6 +61,8 @@ const YaraRulesManager = lazy(() => import('./components/Yara/YaraManager'));
 // Assets
 import logoDark from './img/nemesis_logo_dark.png';
 import logoLight from './img/nemesis_logo_light.png';
+import markDark from './img/nemesis_mark_dark.png';
+import markLight from './img/nemesis_mark_light.png';
 
 // Phones and narrow windows: the sidebar becomes a drawer over the page (Tailwind's md breakpoint)
 const NARROW_QUERY = '(max-width: 767px)';
@@ -84,7 +84,7 @@ const Logo = () => (
   </>
 );
 
-/** @typedef {{ id: string, label: string, icon: import('lucide-react').LucideIcon, path: string, count?: number, countLabel?: string, needs?: string }} NavEntry */
+/** @typedef {{ id: string, label: string, icon: import('lucide-react').LucideIcon, path: string, count?: number, countLabel?: string, busy?: number, busyLabel?: string, needs?: string }} NavEntry */
 
 // A sidebar link; ISCOLLAPSED shows only its icon, with the label as a tooltip
 /** @param {{ item: NavEntry, isCollapsed: boolean, onClose?: () => void }} props */
@@ -93,9 +93,11 @@ const NavItem = ({ item, isCollapsed, onClose }) => {
   const navigate = useNavigate();
 
   const itemPath = item.path.split('?')[0];
-  const isActive = location.pathname === itemPath || (itemPath === '/settings' && location.pathname.startsWith('/settings/'));
+  const isActive = location.pathname === itemPath
+    || (['/settings', '/upload'].includes(itemPath) && location.pathname.startsWith(`${itemPath}/`));
   const isFindingsItem = item.id === 'findings';
   const count = item.count ?? 0;
+  const busy = item.busy ?? 0;
 
   const baseClasses = `w-full flex ${isCollapsed ? 'justify-center' : ''} items-center px-3 py-3 text-left transition-colors group relative`;
   const activeClasses = isActive
@@ -115,7 +117,8 @@ const NavItem = ({ item, isCollapsed, onClose }) => {
 
   const tooltipContent = isFindingsItem
     ? `Findings - ${item.count} Untriaged`
-    : count > 0 && item.countLabel ? `${item.label} - ${count} ${item.countLabel}` : item.label;
+    : busy > 0 && item.busyLabel ? `${item.label} - ${item.busyLabel}`
+      : count > 0 && item.countLabel ? `${item.label} - ${count} ${item.countLabel}` : item.label;
 
   const button = (
     <button
@@ -123,7 +126,7 @@ const NavItem = ({ item, isCollapsed, onClose }) => {
       onClick={handleClick}
       className={`${baseClasses} ${activeClasses}`}
       data-active={isActive}
-      aria-label={isFindingsItem || item.countLabel ? tooltipContent : item.label}
+      aria-label={isFindingsItem || item.countLabel || busy > 0 ? tooltipContent : item.label}
       aria-current={isActive ? 'page' : undefined}
     >
       <item.icon className="w-5 h-5 flex-shrink-0" />
@@ -136,7 +139,18 @@ const NavItem = ({ item, isCollapsed, onClose }) => {
               {count >= 1000 ? '999+' : count}
             </span>
           )}
+          {busy > 0 && (
+            <span className={`ml-2 px-2 py-0.5 text-xs font-medium rounded-full ${ACTIVE_CONTAINERS_BADGE}`}>
+              {busy >= 1000 ? '999+' : busy}
+            </span>
+          )}
         </div>
+      )}
+
+      {isCollapsed && busy > 0 && (
+        <span className={`absolute top-0.5 right-0.5 px-1.5 py-0.5 text-xs font-medium rounded-full min-w-[1.25rem] text-center ${ACTIVE_CONTAINERS_BADGE}`}>
+          {busy >= 1000 ? '999+' : busy}
+        </span>
       )}
 
       {isCollapsed && count > 0 && (
@@ -147,8 +161,8 @@ const NavItem = ({ item, isCollapsed, onClose }) => {
     </button>
   );
 
-  // Show tooltip if sidebar is collapsed OR if it's the Findings item
-  if (isCollapsed || isFindingsItem) {
+  // Show tooltip if sidebar is collapsed, for the Findings item, or while the item shows work in progress
+  if (isCollapsed || isFindingsItem || busy > 0) {
     return (
       <div className="w-full flex justify-center">
         <Tooltip
@@ -258,6 +272,8 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
     };
   }, [canReadFindings, project]);
 
+  const activeContainers = useActiveContainers();
+
   const toggleCollapse = () => {
     const newState = !storedCollapsed;
     setIsCollapsed(newState);
@@ -267,15 +283,17 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
 
   // Pages are listed only for those who can use them (the server decides; this keeps dead ends out of the menu)
   const navigationItems = [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, path: '/', needs: 'files:Read' },
-    { id: 'upload', label: 'File Upload', icon: Upload, path: '/upload', needs: 'files:Upload' },
     { id: 'files', label: 'Files', icon: FileText, path: '/files', needs: 'files:Read' },
+    // The upload form, and the container uploads beside it (which reading files is enough for)
+    {
+      id: 'upload', label: 'File Upload', icon: Upload, path: '/upload', needs: can('files:Upload') ? 'files:Upload' : 'files:Read',
+      busy: activeContainers, busyLabel: activeContainersLabel(activeContainers),
+    },
     { id: 'findings', label: `Findings - ${findingsCount} Untriaged`, icon: Siren, path: '/findings', count: findingsCount, needs: 'findings:Read' },
     { id: 'search', label: 'Document Search', icon: Search, path: '/search', needs: 'files:Read' },
     { id: 'file-browser', label: 'File Browser', icon: FolderTree, path: '/file-browser', needs: 'files:Read' },
     { id: 'chromium-dpapi', label: 'Chrome/DPAPI', icon: Globe, path: '/chrome-dpapi', needs: 'credentials:Read' },
     { id: 'yara', label: 'Yara Rules', icon: FileSearch, path: '/yara-rules', needs: 'files:Read' },
-    { id: 'containers', label: 'Containers', icon: FileArchive, path: '/containers', needs: 'files:Read' },
     { id: 'reporting', label: 'Reporting', icon: BarChart2, path: '/reporting', needs: 'reports:Read' },
     // Every signed-in user: their own MCP clients' writes, and everyone's for a holder of actions:Approve
     ...(hasRole ? [{ id: 'mcp-actions', label: 'MCP Actions', icon: ClipboardCheck, path: '/mcp-actions', count: waitingActions, countLabel: 'waiting' }] : []),
@@ -294,11 +312,17 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
       className={`${isCollapsed ? 'w-14' : 'w-48'} sidebar-scrollbar bg-white dark:bg-dark-secondary border-r dark:border-gray-700 h-full min-h-0 flex flex-col overflow-y-auto overflow-x-hidden overscroll-contain transition-all duration-300 ease-in-out z-[60] relative`}
     >
       {/* Logo Section */}
-      <div className={`${isCollapsed ? 'px-2 py-4' : 'p-4'} shrink-0 border-b dark:border-gray-700 flex items-center justify-between`}>
-        {!isCollapsed && (
-          <div className="h-8 flex items-center flex-1">
+      <div className={`${isCollapsed ? 'px-2 py-4 flex-col gap-2' : 'p-4 justify-between'} shrink-0 border-b dark:border-gray-700 flex items-center`}>
+        {/* The logo leads to the dashboard (collapsed: the Nemesis mark) */}
+        {isCollapsed ? (
+          <Link to="/" aria-label="Dashboard" className="p-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800">
+            <img src={markLight} alt="" className="w-7 h-7 dark:hidden" />
+            <img src={markDark} alt="" className="w-7 h-7 hidden dark:block" />
+          </Link>
+        ) : (
+          <Link to="/" onClick={onClose} aria-label="Dashboard" className="h-8 flex items-center flex-1">
             <Logo />
-          </div>
+          </Link>
         )}
         <button
           onClick={narrow ? onClose : toggleCollapse}
@@ -338,11 +362,11 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
 
 // Remount the viewer when navigating between files (e.g. via linked files): its fetch guards,
 // lazily loaded content and initial-tab selection are all per file and are never reset in place.
-// A redirect that keeps the URL's #fragment (connector sign-in outcomes arrive in it)
+// A redirect that keeps the URL's query and #fragment (connector sign-in outcomes arrive in it)
 /** @param {{ path: string }} props */
 const MovedTo = ({ path }) => {
   const location = useLocation();
-  return <Navigate to={`${path}${location.hash}`} replace />;
+  return <Navigate to={`${path}${location.search}${location.hash}`} replace />;
 };
 
 // Pages that need the LLM services (--llm): the dashboard instead when the deployment has none
@@ -501,12 +525,13 @@ const Shell = () => {
                     <Route path="/files" element={<Needs permission="files:Read" what="files"><FileList /></Needs>} />
                     <Route path="/files/:objectId" element={<Needs permission="files:Read" what="files"><FileViewerRoute /></Needs>} />
                     <Route path="/file-browser" element={<Needs permission="files:Read" what="files"><FileBrowser /></Needs>} />
-                    <Route path="/upload" element={<Needs permission="files:Upload" what="uploading files"><FileUpload /></Needs>} />
+                    <Route path="/upload" element={<UploadPage tab="files" />} />
+                    <Route path="/upload/containers" element={<UploadPage tab="containers" />} />
                     <Route path="/search" element={<Needs permission="files:Read" what="files"><DocumentSearch /></Needs>} />
                     <Route path="/findings" element={<Needs permission="findings:Read" what="findings"><FindingsListContainer /></Needs>} />
                     <Route path="/chrome-dpapi" element={<Needs permission="credentials:Read" what="credentials"><ChromiumDpapi /></Needs>} />
                     <Route path="/yara-rules" element={<Needs permission="files:Read" what="files"><YaraRulesManager /></Needs>} />
-                    <Route path="/containers" element={<Needs permission="files:Read" what="files"><Containers /></Needs>} />
+                    <Route path="/containers" element={<MovedTo path="/upload/containers" />} />
                     <Route path="/chatbot" element={<LlmOnly><Needs permission="chatbot:Use" what="the chatbot"><ChatbotPage /></Needs></LlmOnly>} />
                     <Route path="/reporting" element={<Needs permission="reports:Read" what="reports"><ReportingPage /></Needs>} />
                     <Route path="/reporting/source/:sourceName" element={<Needs permission="reports:Read" what="reports"><SourceReportPage /></Needs>} />

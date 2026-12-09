@@ -1,13 +1,12 @@
 /**
- * What the storage warning shows: nothing (`hidden`), that the status couldn't be read (`unavailable`), or the disks
- * running low on space (`low`; `available` is null when the byte count can't be shown).
+ * What the storage warning shows: nothing (`hidden`, also when the status couldn't be read), or the disks running low
+ * on space (`low`; `available` is null when the byte count can't be shown).
  * @typedef {{ kind: 'hidden' }
- *   | { kind: 'unavailable' }
  *   | { kind: 'low', thresholdPercent: number, disks: { path: string, freePercent: number, available: string | null }[] }} StorageWarningModel
  */
 
 /** @type {StorageWarningModel} */
-const UNAVAILABLE_MODEL = { kind: 'unavailable' };
+const HIDDEN_MODEL = { kind: 'hidden' };
 
 /** @param {number} bytes @returns {string | null} null for a negative or non-finite count */
 export const formatAvailableBytes = (bytes) => {
@@ -23,14 +22,13 @@ export const formatAvailableBytes = (bytes) => {
 
 /** @param {any} data the JSON of GET /api/system/storage-status, unchecked @returns {StorageWarningModel} */
 export const getStorageWarningModel = (data) => {
-  if (!data || typeof data !== 'object') return UNAVAILABLE_MODEL;
-  if (data.enabled === false || data.status === 'disabled') return { kind: 'hidden' };
-  if (data.enabled !== true) return UNAVAILABLE_MODEL;
-  if (data.status === 'ok') return { kind: 'hidden' };
-  if (data.status === 'unavailable') return UNAVAILABLE_MODEL;
-  if (data.status !== 'low' || !Number.isFinite(data.threshold_percent)) return UNAVAILABLE_MODEL;
+  if (!data || typeof data !== 'object') return HIDDEN_MODEL;
+  if (data.enabled === false || data.status === 'disabled') return HIDDEN_MODEL;
+  if (data.enabled !== true) return HIDDEN_MODEL;
+  if (data.status === 'ok' || data.status === 'unavailable') return HIDDEN_MODEL;
+  if (data.status !== 'low' || !Number.isFinite(data.threshold_percent)) return HIDDEN_MODEL;
 
-  if (!Array.isArray(data.disks) || data.disks.length === 0) return UNAVAILABLE_MODEL;
+  if (!Array.isArray(data.disks) || data.disks.length === 0) return HIDDEN_MODEL;
   /** @type {any[]} unchecked JSON, validated field by field below */
   const rawDisks = data.disks;
   const validDisks = rawDisks.filter((disk) => (
@@ -43,7 +41,7 @@ export const getStorageWarningModel = (data) => {
   ));
   const lowDisks = validDisks.filter((disk) => disk.low === true);
   const disks = lowDisks.length > 0 ? lowDisks : validDisks;
-  if (disks.length === 0) return UNAVAILABLE_MODEL;
+  if (disks.length === 0) return HIDDEN_MODEL;
 
   return {
     kind: 'low',

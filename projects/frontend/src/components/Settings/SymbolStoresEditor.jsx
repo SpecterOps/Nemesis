@@ -38,7 +38,7 @@ const statusStyle = {
 /** @typedef {import('@/utils/failure').Failure} Failure */
 
 /** @param {{ text?: string }} props */
-const FieldError = ({ text }) => (text ? <ErrorNotice message={text} className="mt-1" /> : null);
+const FieldError = ({ text }) => (text ? <ErrorNotice variant="field" message={text} className="mt-1" /> : null);
 
 // One store: edit its URL, priority and authentication, enable/disable it, set or clear its secret, delete it
 /** @param {{ store: SymbolStore, onSaved: (saved: SymbolStore) => void, onDeleted: (name: string) => void }} props */
@@ -236,7 +236,7 @@ const SymbolStoresEditor = () => {
   };
 
   if (loadError) {
-    return <ErrorNotice variant="banner" message={loadError.message} details={loadError.details} />;
+    return <ErrorNotice message={loadError.message} details={loadError.details} />;
   }
   if (!stores) return <p className="text-sm text-gray-500 dark:text-gray-400">Loading…</p>;
 

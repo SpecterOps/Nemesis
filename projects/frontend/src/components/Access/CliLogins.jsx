@@ -28,7 +28,7 @@ const CliLogins = () => {
   return (
     <div className="space-y-3">
       {confirm.dialog}
-      {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
+      {failure && <ErrorNotice message={failure.message} details={failure.details} />}
       <p className="text-xs text-gray-500 dark:text-gray-400">
         <code>nemesis login</code> signs the CLI in through this browser. It acts as you, with your current role and
         all of your projects, and renews itself while it is used: unused for 30 days, it signs out.

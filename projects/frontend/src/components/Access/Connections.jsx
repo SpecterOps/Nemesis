@@ -61,7 +61,7 @@ const Connections = () => {
 
   return (
     <div className="space-y-3">
-      {failure && <ErrorNotice variant="banner" message={failure.message} details={failure.details} />}
+      {failure && <ErrorNotice message={failure.message} details={failure.details} />}
       {outcome?.connected && (
         <p role="status" className={successClass}>Connected to {outcome.connected}.</p>
       )}

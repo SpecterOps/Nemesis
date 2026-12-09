@@ -7,7 +7,6 @@ from common.models import File, Transform
 from common.queues import FILES_NEW_FILE_TOPIC, FILES_PUBSUB
 from common.state_helpers import get_file_enriched_async
 from common.workflows.setup import workflow_activity
-from dapr.aio.clients import DaprClient
 from dapr.ext.workflow.workflow_activity_context import WorkflowActivityContext
 
 logger = get_logger(__name__)
@@ -36,13 +35,12 @@ async def publish_file_message(ctx: WorkflowActivityContext, activity_input: dic
             path=f"{file_enriched.path}/{transform.metadata['file_name']}",
         )
 
-        async with DaprClient() as client:
-            await client.publish_event(
-                pubsub_name=FILES_PUBSUB,
-                topic_name=FILES_NEW_FILE_TOPIC,
-                data=new_file.model_dump_json(),
-                data_content_type="application/json",
-            )
+        await global_vars.get_dapr_client().publish_event(
+            pubsub_name=FILES_PUBSUB,
+            topic_name=FILES_NEW_FILE_TOPIC,
+            data=new_file.model_dump_json(),
+            data_content_type="application/json",
+        )
 
         logger.info(
             "Published new file message for transform",

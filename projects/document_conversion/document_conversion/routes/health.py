@@ -24,7 +24,7 @@ async def health_check():
         if not jpype.isJVMStarted():
             return {"status": "unhealthy", "error": "JVM not started"}
 
-        if not wf_runtime or not global_vars.workflow_client:
+        if not wf_runtime or not global_vars.async_workflow_client:
             return {"status": "unhealthy", "error": "Workflow runtime not initialized"}
 
         return {"status": "healthy"}

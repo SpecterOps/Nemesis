@@ -1,23 +1,14 @@
 import asyncpg
-import dapr.ext.workflow as wf
-from common.logger import WORKFLOW_CLIENT_LOG_LEVEL
 from common.storage import StorageS3
 from common.workflows.tracking_service import WorkflowTrackingService
 from dapr.aio.clients import DaprClient
 from dapr.ext.workflow.aio import DaprWorkflowClient as AsyncDaprWorkflowClient
-from dapr.ext.workflow.logger.options import LoggerOptions
 from file_enrichment.settings import get_settings
 from file_enrichment_modules.module_loader import EnrichmentModule
 from file_linking import FileLinkingEngine
 
 from .module_runner import ModuleRunner
 from .workflow_manager import WorkflowManager
-
-workflow_client = wf.DaprWorkflowClient(
-    logger_options=LoggerOptions(
-        log_level=WORKFLOW_CLIENT_LOG_LEVEL,
-    ),
-)
 
 # Set in the controller lifespan (both need the running event loop)
 async_workflow_client: AsyncDaprWorkflowClient | None = None

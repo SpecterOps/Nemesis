@@ -4,7 +4,8 @@ import Tooltip from '@/components/shared/Tooltip2';
 import { useActiveProjectOpen } from '@/components/shared/ProjectSelect';
 import { useUser } from '@/contexts/UserContext';
 import { AlertTriangle, Clock, FileText, HelpCircle, Loader2, X, MapPin, FolderArchive } from 'lucide-react';
-import React, { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { folderCompressor, CompressionProgress } from '@/utils/FolderCompressor';
 
 interface UploadResponse {
@@ -104,7 +105,7 @@ const FileListItem: React.FC<{
   fileStatus: FileUploadStatus;
   onRemove: () => void;
 }> = ({ fileStatus, onRemove }) => {
-  const { file, status, progress, error, isFolder, folderName, compressionProgress } = fileStatus;
+  const { file, status, progress, error, isFolder, folderName, compressionProgress, objectId } = fileStatus;
 
   const getStatusIcon = () => {
     if (isFolder) {
@@ -208,6 +209,14 @@ const FileListItem: React.FC<{
           )}
         </div>
       </div>
+      {status === 'success' && objectId && (
+        <Link
+          to={`/files/${objectId}`}
+          className="ml-2 text-sm text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
+        >
+          View file
+        </Link>
+      )}
       {status !== 'uploading' && status !== 'compressing' && (
         <button
           type="button"
@@ -232,6 +241,10 @@ const FileUpload: React.FC = () => {
   const [sourceType, setSourceType] = useState('Host');
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  // For the drop handler, which is created once: files dropped while uploading are ignored (as the browse button is
+  // disabled), since the uploads find their rows by position in the list
+  const uploadingRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [successCount, setSuccessCount] = useState(0);
 
@@ -283,6 +296,13 @@ const FileUpload: React.FC = () => {
     setError(null);
   };
 
+  // Files added after an upload start a new list: the finished (or failed) rows and the outcome go
+  const startNewSelection = () => {
+    setFileStatuses(prev => (prev.some(fs => fs.status !== 'pending') ? [] : prev));
+    setSuccessCount(0);
+    setError(null);
+  };
+
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(true);
@@ -296,9 +316,9 @@ const FileUpload: React.FC = () => {
   const handleDrop = useCallback(async (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
+    if (uploadingRef.current) return;
 
-    // Clear previously uploaded files before adding new ones
-    setFileStatuses(prev => prev.filter(fs => fs.status !== 'success'));
+    startNewSelection();
 
     const items = Array.from(e.dataTransfer.items);
     const regularFiles: File[] = [];
@@ -353,8 +373,7 @@ const FileUpload: React.FC = () => {
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = Array.from(e.target.files || []);
     if (selectedFiles.length > 0) {
-      // Clear previously uploaded files before adding new ones
-      setFileStatuses(prev => prev.filter(fs => fs.status !== 'success'));
+      startNewSelection();
       addFiles(selectedFiles);
     }
     // Reset the input so the same files can be selected again if needed
@@ -577,6 +596,7 @@ const FileUpload: React.FC = () => {
     }
 
     setIsUploading(true);
+    uploadingRef.current = true;
     setError(null);
     setSuccessCount(0);
 
@@ -592,10 +612,13 @@ const FileUpload: React.FC = () => {
       setError(err instanceof Error ? err.message : 'An unknown error occurred');
     } finally {
       setIsUploading(false);
+      uploadingRef.current = false;
     }
   };
 
   const pendingFiles = fileStatuses.filter(fs => fs.status === 'pending');
+  // Everything in the list has been uploaded (or failed): the button then offers to pick the next files
+  const uploadDone = !isUploading && fileStatuses.length > 0 && pendingFiles.length === 0;
 
   return (
     <div className="max-w-2xl mx-auto">
@@ -641,6 +664,7 @@ const FileUpload: React.FC = () => {
               <label className="cursor-pointer text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300">
                 <span>browse for files</span>
                 <input
+                  ref={fileInputRef}
                   type="file"
                   multiple
                   onChange={handleFileSelect}
@@ -753,24 +777,34 @@ const FileUpload: React.FC = () => {
             </div>
           )}
 
-          <button
-            type="submit"
-            disabled={isUploading || fileStatuses.length === 0 || !project}
-            className={`w-full py-2 px-4 rounded-md text-white font-medium transition-colors ${
-              isUploading || fileStatuses.length === 0 || !project
-                ? 'bg-gray-400 dark:bg-gray-600 cursor-not-allowed'
-                : 'bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600'
-            }`}
-          >
-            {isUploading ? (
-              <div className="flex items-center justify-center">
-                <Loader2 className="w-5 h-5 animate-spin mr-2" />
-                Uploading {pendingFiles.length} file{pendingFiles.length !== 1 ? 's' : ''}...
-              </div>
-            ) : (
-              `Upload ${fileStatuses.length} File${fileStatuses.length !== 1 ? 's' : ''}`
-            )}
-          </button>
+          {uploadDone ? (
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="w-full py-2 px-4 rounded-md text-white font-medium transition-colors bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600"
+            >
+              Upload More Files
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={isUploading || pendingFiles.length === 0 || !project}
+              className={`w-full py-2 px-4 rounded-md text-white font-medium transition-colors ${
+                isUploading || pendingFiles.length === 0 || !project
+                  ? 'bg-gray-400 dark:bg-gray-600 cursor-not-allowed'
+                  : 'bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600'
+              }`}
+            >
+              {isUploading ? (
+                <div className="flex items-center justify-center">
+                  <Loader2 className="w-5 h-5 animate-spin mr-2" />
+                  Uploading {pendingFiles.length} file{pendingFiles.length !== 1 ? 's' : ''}...
+                </div>
+              ) : (
+                `Upload ${pendingFiles.length} File${pendingFiles.length !== 1 ? 's' : ''}`
+              )}
+            </button>
+          )}
 
           {successCount > 0 && (
             <div className="p-4 bg-green-50 dark:bg-green-900/20 rounded-lg flex items-center space-x-2">

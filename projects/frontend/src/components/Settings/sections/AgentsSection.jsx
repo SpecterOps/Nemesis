@@ -313,7 +313,7 @@ const AgentsSection = () => {
   return (
         <Panel icon={Bot} title="Agents" description="The AI agents, and the prompts of the LLM-based ones">
           {agentsError && (
-            <ErrorNotice variant="banner" className="mb-4" message={agentsError.message} details={agentsError.details} />
+            <ErrorNotice className="mb-4" message={agentsError.message} details={agentsError.details} />
           )}
 
           <div className="space-y-6">

@@ -182,7 +182,7 @@ const EnrichmentStatusSection = ({ objectId }) => {
           <CardTitle className="text-gray-900 dark:text-gray-100">Enrichment Status</CardTitle>
         </CardHeader>
         <CardContent className="p-4">
-          <ErrorNotice variant="banner" message={error.message} details={error.details} />
+          <ErrorNotice message={error.message} details={error.details} />
         </CardContent>
       </Card>
     );
