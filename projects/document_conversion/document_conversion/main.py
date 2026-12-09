@@ -12,7 +12,7 @@ from common.logger import WORKFLOW_CLIENT_LOG_LEVEL, get_logger
 from common.queues import DOCUMENT_CONVERSION_INPUT_TOPIC, DOCUMENT_CONVERSION_PUBSUB
 from common.tracing import setup_tracing
 from common.workflows.setup import set_workflow_runtime_loop, wf_runtime
-from common.workflows.workflow_purger import WorkflowPurger
+from common.workflows.timeouts import WorkflowTimeoutSweeper, register_timeout_job, timeout_job_router
 from dapr.aio.clients import DaprClient
 from dapr.ext.fastapi import DaprApp
 from dapr.ext.workflow.aio import DaprWorkflowClient as AsyncDaprWorkflowClient
@@ -34,10 +34,6 @@ logger.info(f"max_parallel_workflows: {max_parallel_workflows}")
 logger.info(f"max_workflow_execution_time: {max_workflow_execution_time}")
 
 postgres_connection_string = get_postgres_connection_str()
-
-# Workflow purge interval in seconds
-workflow_purge_interval = get_settings().workflow_purge_interval_seconds
-workflow_purge_grace_seconds = get_settings().workflow_purge_grace_seconds
 
 
 async def cancel_task(task: asyncio.Task | None, task_name: str) -> None:
@@ -86,7 +82,8 @@ async def lifespan(app: FastAPI):
         wf_runtime.start()
         stack.callback(wf_runtime.shutdown)
 
-        global_vars.dapr_client = await stack.enter_async_context(DaprClient())
+        dapr_client = await stack.enter_async_context(DaprClient())
+        global_vars.dapr_client = dapr_client
         workflow_client = AsyncDaprWorkflowClient(logger_options=LoggerOptions(log_level=WORKFLOW_CLIENT_LOG_LEVEL))
         global_vars.async_workflow_client = workflow_client
 
@@ -99,18 +96,14 @@ async def lifespan(app: FastAPI):
         )
 
         try:
-            # Initialize and start workflow purger as background task
-            purger = WorkflowPurger(
+            # Dapr purges finished workflows itself (stateRetentionPolicy); a Dapr job ends the overdue ones
+            app.state.workflow_timeout_sweeper = WorkflowTimeoutSweeper(
                 "document_conversion",
                 global_vars.asyncpg_pool,
                 workflow_client,
                 max_execution_time=max_workflow_execution_time,
-                batch_size=50,
-                interval_seconds=workflow_purge_interval,
-                purge_grace_seconds=workflow_purge_grace_seconds,
             )
-            cleanup_dapr_workflow_state_task = asyncio.create_task(purger.run())
-            logger.info("Workflow purger initialized")
+            register_timeout_job_task = asyncio.create_task(register_timeout_job(dapr_client))
 
             logger.info("Document conversion service initialized successfully")
 
@@ -120,7 +113,7 @@ async def lifespan(app: FastAPI):
             logger.info("FastAPI lifespan is shutting down...")
 
             # Cancel background tasks
-            await cancel_task(cleanup_dapr_workflow_state_task, "Dapr workflow state purger")
+            await cancel_task(register_timeout_job_task, "workflow timeout job registration")
 
 
 app = FastAPI(lifespan=lifespan)
@@ -128,6 +121,7 @@ setup_tracing(app, "document_conversion")
 dapr_app = DaprApp(app)
 
 app.include_router(health_router)
+app.include_router(timeout_job_router)
 dapr_app.subscribe(pubsub=DOCUMENT_CONVERSION_PUBSUB, topic=DOCUMENT_CONVERSION_INPUT_TOPIC)(
     conversion_input_subscription_handler
 )

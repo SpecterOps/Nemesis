@@ -29,7 +29,7 @@ class WorkflowManager:
         self.pool = pool
 
     async def __aenter__(self):
-        """Async context manager entry. Timed-out workflows are handled by common's WorkflowPurger (see controller)."""
+        """Async context manager entry. Timed-out workflows are ended by common's timeout sweep (see controller)."""
         logger.info("WorkflowManager fully initialized")
 
         return self

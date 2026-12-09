@@ -718,18 +718,16 @@ CREATE TABLE IF NOT EXISTS workflows (
     enrichments_failure TEXT[] DEFAULT '{}',
     status TEXT NOT NULL CHECK (status IN ('SCHEDULED', 'RUNNING', 'COMPLETED', 'FAILED', 'TIMEOUT')),
     runtime_seconds REAL,
-    start_time TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    is_purged BOOLEAN NOT NULL DEFAULT false
+    start_time TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
 -- Used by subscription handlers (noseyparker, dotnet) for workflow updates by object_id
 -- Partial index: only indexes active workflows to reduce size and write overhead
 CREATE INDEX IF NOT EXISTS idx_workflows_object_id_active ON workflows(object_id) WHERE status IN ('SCHEDULED', 'RUNNING');
 
--- Index for workflow purger queries (workflow_purger.py)
--- Optimizes queries that find non-scheduled workflows needing purge verification
--- Partial index: only indexes non-scheduled workflows to minimize size and write overhead
-CREATE INDEX IF NOT EXISTS idx_workflows_purge_candidates ON workflows(status, is_purged, start_time) WHERE status != 'SCHEDULED';
+-- The workflow timeout sweep (common/workflows/timeouts.py) reads the running workflows oldest first
+-- Partial index: only running workflows, so it stays small
+CREATE INDEX IF NOT EXISTS idx_workflows_running_start ON workflows(start_time, wf_id) WHERE status = 'RUNNING';
 
 
 -----------------------

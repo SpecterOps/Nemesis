@@ -102,8 +102,7 @@ class WorkflowTrackingService:
             error_message: Optional error message (appended to enrichments_failure)
 
         Moving a workflow from SCHEDULED to RUNNING also resets ``start_time`` to now. ``start_time`` is first set at
-        registration, and the timeout checks (WorkflowPurger and the file_enrichment WorkflowManager) and the runtime
-        count from it, so without the reset time spent waiting in the queue counted against the execution limit.
+        registration, and the timeout sweep (common.workflows.timeouts) and the runtime count from it, so without the reset time spent waiting in the queue counted against the execution limit.
         """
         try:
             async with self.pool.acquire() as conn:
