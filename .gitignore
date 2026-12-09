@@ -202,3 +202,6 @@ infra/traefik/certs/*
 # The Dapr sidecars' CA and tokens (generated per deployment by nemesis-ctl)
 infra/dapr/pki/*
 !infra/dapr/pki/README.md
+
+# Local planning notes
+/plans/
