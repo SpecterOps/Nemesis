@@ -35,7 +35,7 @@ from common.models2.api import (
 )
 from common.queues import FILES_NEW_FILE_TOPIC, FILES_PUBSUB
 from common.storage import StorageS3
-from dapr.clients import DaprClient
+from dapr.aio.clients import DaprClient
 from fastapi import HTTPException
 from web_api.settings import get_settings
 
@@ -329,8 +329,8 @@ class BaseContainerExtractor:
         # Relative to the mounted folder (no leading "/")
         return posixpath.join(base_dir, member_path).removeprefix(f"{MOUNTED_CONTAINER_PATH}/")
 
-    def publish_file_message(
-        self, temp_file_path: str, object_id: UUID, real_path: str, details: dict[str, Any] | None = None
+    async def publish_file_message(
+        self, file_size: int, object_id: UUID, real_path: str, details: dict[str, Any] | None = None
     ):
         """Publish file message to the message bus.
 
@@ -353,9 +353,7 @@ class BaseContainerExtractor:
         )
 
         data = json.dumps(file_message.model_dump(exclude_unset=True, mode="json"))
-        file_size = os.path.getsize(temp_file_path)
-
-        self.dapr_client.publish_event(
+        await self.dapr_client.publish_event(
             pubsub_name=FILES_PUBSUB,
             topic_name=FILES_NEW_FILE_TOPIC,
             data=data,
@@ -416,13 +414,13 @@ class BaseContainerExtractor:
             with tempfile.NamedTemporaryFile(delete=False) as temp_extracted:
                 temp_path = temp_extracted.name
                 write_content(temp_extracted)
-            self._hand_off(temp_path, real_path, details)
+            self._hand_off(temp_path, os.path.getsize(temp_path), real_path, details)
         except BaseException:
             if temp_path is not None:
                 _remove_temp_file(temp_path)
             raise
 
-    def _hand_off(self, temp_path: str, real_path: str, details: dict[str, Any] | None) -> None:
+    def _hand_off(self, temp_path: str, file_size: int, real_path: str, details: dict[str, Any] | None) -> None:
         loop = self._loop
         if loop is None:
             raise RuntimeError("members are only handed off while extract_and_process runs")
@@ -433,7 +431,9 @@ class BaseContainerExtractor:
             self._slots.release()
             raise ExtractionCancelled
         try:
-            future = asyncio.run_coroutine_threadsafe(self._store_member(temp_path, real_path, details), loop)
+            future = asyncio.run_coroutine_threadsafe(
+                self._store_member(temp_path, file_size, real_path, details), loop
+            )
         except BaseException:
             self._slots.release()
             raise
@@ -446,17 +446,17 @@ class BaseContainerExtractor:
         future.add_done_callback(done)
         self._pending.append(future)
 
-    async def _store_member(self, temp_path: str, real_path: str, details: dict[str, Any] | None) -> bool:
+    async def _store_member(
+        self, temp_path: str, file_size: int, real_path: str, details: dict[str, Any] | None
+    ) -> bool:
         """(event loop) Upload one extracted member and publish its file message; False (counted as an error) if
         either fails. The temp file is always removed. If publishing fails after the upload succeeded, the uploaded
         object is deleted (best-effort) so it is not orphaned in storage.
         """
-        temp_removed = False
         try:
             object_id = await self.storage.upload_file(temp_path)
-            temp_removed = True  # by _publish_and_remove, whatever happens (one thread hop for both)
             try:
-                await asyncio.to_thread(self._publish_and_remove, temp_path, object_id, real_path, details)
+                await self.publish_file_message(file_size, object_id, real_path, details)
             except Exception:
                 try:
                     deleted = await self.storage.delete_object(object_id)
@@ -484,16 +484,7 @@ class BaseContainerExtractor:
             self._count("files_skipped_by_error")
             return False
         finally:
-            if not temp_removed:
-                await asyncio.to_thread(_remove_temp_file, temp_path)
-
-    def _publish_and_remove(
-        self, temp_path: str, object_id: UUID, real_path: str, details: dict[str, Any] | None
-    ) -> None:
-        try:
-            self.publish_file_message(temp_path, object_id, real_path, details)
-        finally:
-            _remove_temp_file(temp_path)
+            await asyncio.to_thread(_remove_temp_file, temp_path)
 
     def get_processing_stats(self) -> dict:
         """Get processing statistics including filter stats"""
@@ -1383,9 +1374,8 @@ class LargeContainerProcessor:
             # Get appropriate extractor
             extractor_class = self.extractors[container_type]
 
-            # Connecting may wait for the sidecar, so off the loop; publishing happens on worker threads too
-            dapr_client = await asyncio.to_thread(DaprClient)
-            try:
+            # One client per container, on the loop that publishes the members (the monitor runs its own loop)
+            async with DaprClient() as dapr_client:
                 extractor = extractor_class(self.storage, dapr_client, self.progress_tracker)
                 extractor.set_container_info(container_id, metadata)
 
@@ -1472,8 +1462,6 @@ class LargeContainerProcessor:
                     "success": success,
                     "error_message": error_message,
                 }
-            finally:
-                await asyncio.to_thread(dapr_client.close)
 
         except Exception as e:
             logger.exception(f"Error processing container {container_id}: {e}")

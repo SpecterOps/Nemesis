@@ -34,10 +34,11 @@ from common.env_hints import warn_unknown_env
 from common.helpers import as_uuid, jsonable
 from common.log_safety import mask
 from common.settings import load_settings
-from dapr.clients import DaprClient
+from dapr.aio.clients import DaprClient
 
 # from dapr.ext.fastapi import DaprApp # needed if we're doing pub/sub
-from dapr.ext.workflow import DaprWorkflowClient, DaprWorkflowContext, WorkflowRuntime
+from dapr.ext.workflow import DaprWorkflowContext, WorkflowRuntime
+from dapr.ext.workflow.aio import DaprWorkflowClient
 from dapr.ext.workflow.logger.options import LoggerOptions
 from dapr.ext.workflow.workflow_activity_context import WorkflowActivityContext
 from fastapi import Depends, FastAPI, HTTPException
@@ -61,10 +62,14 @@ TRIAGE_AGENT_USERNAME = "triage-agent"
 
 workflow_runtime = WorkflowRuntime(logger_options=LoggerOptions(log_level=WORKFLOW_RUNTIME_LOG_LEVEL))
 
-with DaprClient() as client:
-    secret = client.get_secret(store_name="nemesis-secret-store", key="HASURA_ADMIN_SECRET")
-    hasura_admin_secret = secret.secret["HASURA_ADMIN_SECRET"]
+hasura_admin_secret = ""  # read from Dapr in the lifespan, before the workflow runtime and subscription start
+
+
+async def load_hasura_admin_secret() -> str:
+    async with DaprClient() as client:
+        secret = await client.get_secret(store_name="nemesis-secret-store", key="HASURA_ADMIN_SECRET")
     logger.info("[agents] HASURA_ADMIN_SECRET retrieved")
+    return secret.secret["HASURA_ADMIN_SECRET"]
 
 
 # Configuration
@@ -75,10 +80,12 @@ gotenberg_url = f"http://localhost:{dapr_port}/v1.0/invoke/gotenberg/method/form
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan manager for FastAPI - handles startup and shutdown events"""
-    global workflow_runtime, workflow_client, litellm_model
+    global workflow_runtime, workflow_client, litellm_model, hasura_admin_secret
     get_settings()  # a bad value stops the service here, naming the variable
     warn_unknown_env(Settings, logger)
     try:
+        hasura_admin_secret = await load_hasura_admin_secret()
+
         # setup the LiteLLM connection/token (if available)
         litellm_token = await get_litellm_token()
 
@@ -478,10 +485,7 @@ async def handle_findings_subscription():
 
                             instance_id = f"agents-triage-{finding_id}"
                             assert workflow_client is not None
-                            # In a thread: a blocking gRPC call here stalls the event loop, and at startup
-                            # daprd waits for the app port before it answers, so the two deadlock.
-                            await asyncio.to_thread(
-                                workflow_client.schedule_new_workflow,
+                            await workflow_client.schedule_new_workflow(
                                 workflow=finding_triage_workflow,
                                 instance_id=instance_id,
                                 input=triage_request.model_dump(),
@@ -489,9 +493,8 @@ async def handle_findings_subscription():
 
                             try:
                                 state = await asyncio.wait_for(
-                                    asyncio.to_thread(
-                                        workflow_client.wait_for_workflow_completion,
-                                        instance_id=instance_id,
+                                    workflow_client.wait_for_workflow_completion(
+                                        instance_id,
                                         timeout_in_seconds=3 * 60,  # internal timeout in workflow client
                                     ),
                                     timeout=3 * 60 + 10,  # small outer buffer, in seconds

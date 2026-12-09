@@ -126,7 +126,7 @@ def storage():
 
 @pytest.fixture
 def dapr():
-    return MagicMock()
+    return MagicMock(publish_event=AsyncMock())
 
 
 def make_extractor(storage, dapr, path="/mounted-containers/case1/disk.dd", **meta):

@@ -11,9 +11,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import asyncpg
-import dapr.ext.workflow as wf
 import grpc
 from common.logger import get_logger
+from dapr.ext.workflow.aio import DaprWorkflowClient
 from dapr.ext.workflow.workflow_state import WorkflowStatus as DaprWorkflowStatus
 
 logger = get_logger(__name__)
@@ -40,7 +40,7 @@ class WorkflowPurger:
         self,
         workflow_name: str,
         db_pool: asyncpg.Pool,
-        workflow_client: wf.DaprWorkflowClient,
+        workflow_client: DaprWorkflowClient,
         *,
         max_execution_time: int = 300,
         batch_size=50,
@@ -53,7 +53,7 @@ class WorkflowPurger:
         Args:
             name: Workflow name prefix to filter workflows (e.g., 'FileEnrichment')
             db_pool: asyncpg connection pool for database operations
-            workflow_client: Dapr workflow client for querying and purging workflows
+            workflow_client: Async Dapr workflow client for querying and purging workflows
             max_execution_time: Maximum time (in seconds) until a workflow is considered timed out (default: 300)
             on_timeout: Awaited after this purger marks a workflow TIMEOUT (not when another replica or the workflow
                 itself got there first); errors are logged and do not stop the purge
@@ -134,7 +134,7 @@ class WorkflowPurger:
 
             # Terminate the workflow in Dapr
             try:
-                await asyncio.to_thread(self._workflow_client.terminate_workflow, wf_id)
+                await self._workflow_client.terminate_workflow(wf_id)
             except Exception:
                 logger.exception(
                     message="Error terminating timed-out workflow",
@@ -245,7 +245,7 @@ class WorkflowPurger:
         """
         try:
             # Get the current state from Dapr
-            state = await asyncio.to_thread(self._workflow_client.get_workflow_state, wf_id, fetch_payloads=False)
+            state = await self._workflow_client.get_workflow_state(wf_id, fetch_payloads=False)
 
             if state is None:
                 logger.debug(
@@ -256,7 +256,7 @@ class WorkflowPurger:
 
             # Handle COMPLETED workflows - purge them
             if state.runtime_status in [DaprWorkflowStatus.COMPLETED, DaprWorkflowStatus.TERMINATED]:
-                await asyncio.to_thread(self._workflow_client.purge_workflow, wf_id, True)
+                await self._workflow_client.purge_workflow(wf_id, recursive=True)
 
                 logger.debug(
                     "Purged workflow from Dapr state",
@@ -274,7 +274,7 @@ class WorkflowPurger:
                 )
 
                 # Purge the failed workflow from Dapr state
-                await asyncio.to_thread(self._workflow_client.purge_workflow, wf_id, True)
+                await self._workflow_client.purge_workflow(wf_id, recursive=True)
 
                 logger.debug(
                     "Purged failed workflow from Dapr state",

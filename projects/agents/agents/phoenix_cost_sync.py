@@ -8,7 +8,7 @@ import structlog
 from agents.litellm_startup import litellm_auth_headers
 from agents.settings import LlmSettings, PhoenixSettings
 from common.settings import load_settings
-from dapr.clients import DaprClient
+from dapr.aio.clients import DaprClient
 
 logger = structlog.get_logger(__name__)
 
@@ -197,9 +197,9 @@ async def sync_pricing_to_phoenix(model_name: str = "default") -> bool:
         admin_key = load_settings(LlmSettings).litellm_admin_key
         if not admin_key:
             try:
-                with DaprClient() as client:
-                    secret = client.get_secret(store_name="nemesis-secret-store", key="LITELLM_ADMIN_KEY")
-                    admin_key = secret.secret.get("LITELLM_ADMIN_KEY")
+                async with DaprClient() as client:
+                    secret = await client.get_secret(store_name="nemesis-secret-store", key="LITELLM_ADMIN_KEY")
+                admin_key = secret.secret.get("LITELLM_ADMIN_KEY")
             except Exception as e:
                 logger.warning(f"Could not get LITELLM_ADMIN_KEY from Dapr: {e}")
 

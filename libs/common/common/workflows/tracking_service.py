@@ -22,17 +22,15 @@ class WorkflowStatus(StrEnum):
 class WorkflowTrackingService:
     """Service for tracking workflow lifecycle states in the database."""
 
-    def __init__(self, name: str, pool: asyncpg.Pool, workflow_client):
+    def __init__(self, name: str, pool: asyncpg.Pool):
         """Initialize the workflow tracking service.
 
         Args:
             name: Name prefix for workflow instance IDs
             pool: asyncpg connection pool for database operations
-            workflow_client: Dapr workflow client for monitoring workflow states
         """
         self._name = name
         self.pool = pool
-        self.workflow_client = workflow_client
 
     def _create_instance_id(self, object_id: UUID) -> str:
         """Create a workflow instance ID.

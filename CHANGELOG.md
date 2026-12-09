@@ -141,6 +141,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dev images keep their dependency layers across code edits; the venv lives at `/venv`
 - Opt-in smoke test suite (`tests/smoke`)
 - `tools/nemesis-ctl.sh` reads its settings from `--env-file PATH` or `NEMESIS_ENV_FILE` instead of `.env`
+- Services call Dapr (secrets, state, publishing, workflows) through its async clients, not blocking calls on worker threads
 
 ## [2.2.3]
 
