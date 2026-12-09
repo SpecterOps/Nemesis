@@ -1,0 +1,34 @@
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: mcp
+spec:
+  type: pubsub.rabbitmq
+  version: v1
+  metadata:
+    - name: connectionString
+      secretKeyRef:
+        name: RABBITMQ_CONNECTION_STRING
+        key: RABBITMQ_CONNECTION_STRING
+    - name: consumerID
+      value: mcp                # web-api publishes mcp_action_decided (an MCP write reached its end); nothing subscribes yet
+    - name: durable
+      value: true
+    - name: deletedWhenUnused    # Ensure the queue remains if the workers all die (controls RabbitMQ auto-delete)
+      value: false
+    - name: autoAck             # Workers need to ack that work is completed
+      value: false
+    - name: deliveryMode
+      value: 2                  # 1=transient messages(messages stay in-memory), 2=Persistent messages(use in conjunction with durable queues)
+    - name: publisherConfirm
+      value: true
+    - name: requeueInFailure    # false: a message that still fails after the resiliency.yaml retries is dead-lettered, not requeued forever
+      value: false
+    - name: enableDeadLetter    # Enable forwarding Messages that cannot be handled to a dead-letter topic
+      value: true
+    - name: maxPriority   # set so we can prioritize some messages if wanted
+      value: "3"
+    - name: prefetchCount
+      value: "25"
+auth:
+  secretStore: nemesis-secret-store

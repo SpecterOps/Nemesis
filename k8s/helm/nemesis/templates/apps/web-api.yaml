@@ -58,6 +58,38 @@ spec:
                 secretKeyRef:
                   name: nemesis-secrets
                   key: NEMESIS_API_DB_PASSWORD
+            # The MCP server's read-only SQL tool: on or off, its statement time limit, and the password of
+            # mcp_readonly, the database role it runs as
+            - name: MCP_ENABLE_SQL_TOOL
+              value: {{ .Values.webApi.env.mcpEnableSqlTool | quote }}
+            - name: MCP_SQL_TIMEOUT_MS
+              value: {{ .Values.webApi.env.mcpSqlTimeoutMs | quote }}
+            - name: MCP_ENABLE_WRITE_TOOLS
+              value: {{ .Values.webApi.env.mcpEnableWriteTools | quote }}
+            - name: MCP_OUTPUT_CHAR_BUDGET
+              value: {{ .Values.webApi.env.mcpOutputCharBudget | quote }}
+            # MCP writes: run at once or wait for approval, how long they wait, and how many may
+            - name: MCP_EXTERNAL_WRITE_POLICY
+              value: {{ .Values.webApi.env.mcpExternalWritePolicy | quote }}
+            - name: MCP_ACTION_TTL_HOURS
+              value: {{ .Values.webApi.env.mcpActionTtlHours | quote }}
+            - name: MCP_MAX_PENDING_ACTIONS
+              value: {{ .Values.webApi.env.mcpMaxPendingActions | quote }}
+            # Inline text a write tool takes, and add_transform uploads: their size and how long the URL lasts
+            - name: MCP_INLINE_TEXT_CHARS
+              value: {{ .Values.webApi.env.mcpInlineTextChars | quote }}
+            - name: MCP_MAX_TRANSFORM_BYTES
+              value: {{ .Values.webApi.env.mcpMaxTransformBytes | quote }}
+            - name: MCP_UPLOAD_TTL_SECONDS
+              value: {{ .Values.webApi.env.mcpUploadTtlSeconds | quote }}
+            # The largest zip whose members read_file lists and reads
+            - name: MCP_MAX_ZIP_BYTES
+              value: {{ .Values.webApi.env.mcpMaxZipBytes | quote }}
+            - name: MCP_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: nemesis-secrets
+                  key: MCP_DB_PASSWORD
             - name: NEMESIS_LOCAL_LOGIN
               value: {{ .Values.auth.localLogin | quote }}
             - name: NEMESIS_SESSION_TTL_HOURS

@@ -3,6 +3,7 @@ the variable); TEMP_CONTAINER_PATH and the disk-space alert settings are read pe
 for mistyped names."""
 
 import json
+from typing import Annotated, Literal
 
 from common.settings import (
     DaprSettings,
@@ -15,7 +16,7 @@ from common.settings import (
     TracingSettings,
     cached_settings,
 )
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 
 DEFAULT_METRICS_URL = "http://seaweedfs:9324/metrics"
 
@@ -124,6 +125,40 @@ class ConnectorSettings(ServiceSettings):
     connectors_proxy_url: str = ""
 
 
+class McpSettings(ServiceSettings):
+    """The MCP server (/api/mcp; docs/mcp.md)."""
+
+    # run_readonly_sql: whether it exists, how long one statement may run (under the 60 s request timeout), and the
+    # password of mcp_readonly, the database role it runs as. Without the password the tool answers with an error.
+    mcp_enable_sql_tool: bool = True
+    mcp_sql_timeout_ms: Annotated[int, Field(ge=100, le=55_000)] = 15_000
+    mcp_db_password: str = ""
+    # Write tools exist only while this is on (the switch is read once, when the server is built).
+    mcp_enable_write_tools: bool = False
+    # What happens to an outside client's write: `default` per tool (web_api/mcp/policy.py: additive tools run at
+    # once, the rest wait for approval), `approve` every write waits, `auto` every write runs at once.
+    mcp_external_write_policy: Literal["default", "approve", "auto"] = "default"
+    # How long a write waits for approval before it expires, and how many may wait per caller at once
+    mcp_action_ttl_hours: Annotated[int, Field(ge=1, le=8760)] = 72
+    mcp_max_pending_actions: Annotated[int, Field(ge=1, le=10_000)] = 200
+    # Text a write tool takes inline (add_transform's text, create_finding's summary): the most characters
+    mcp_inline_text_chars: Annotated[int, Field(ge=100, le=1_000_000)] = 16_000
+    # add_transform with upload=true: the most bytes one upload may hold, and how long its single-use URL lasts
+    mcp_max_transform_bytes: Annotated[int, Field(ge=1, le=1_073_741_824)] = 104_857_600
+    mcp_upload_ttl_seconds: Annotated[int, Field(ge=60, le=86_400)] = 900
+    # read_file on a zip (its member listing, a member's content): the largest zip it opens; larger ones are refused
+    # (download them from the web interface). A zip's own bytes are read whatever its size.
+    mcp_max_zip_bytes: Annotated[int, Field(ge=1, le=4_294_967_296)] = 209_715_200
+    # The most characters one tool result holds (long text is cut with a marker that says how to read the rest)
+    # (never under 1000: a smaller value counts as 1000)
+    mcp_output_char_budget: int = 20_000
+
+    @field_validator("mcp_output_char_budget")
+    @classmethod
+    def _budget_minimum(cls, value: int) -> int:
+        return max(value, 1_000)
+
+
 class Settings(
     LoggingSettings,
     TracingSettings,
@@ -135,6 +170,7 @@ class Settings(
     UploadSettings,
     AuthSettings,
     ConnectorSettings,
+    McpSettings,
 ):
     default_expiration_days: PositiveInt = 100  # housekeeping deletes files this long after submission
     mounted_container_path: str = "/mounted-containers"  # large containers dropped here are processed

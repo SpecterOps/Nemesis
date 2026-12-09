@@ -12,8 +12,8 @@ import { toFailure } from '@/utils/failure';
 import FindingModal from './FindingModal';
 import FindingsFilters from './FindingsFilters';
 import {
-  ALL_CATEGORIES, ALL_SEVERITIES, DEFAULT_TRIAGE_STATE, FINDINGS_PAGE_SIZE, SORT_COLUMNS, TRIAGE_SOURCES,
-  TRIAGE_STATES, buildFindingsOrderBy, buildFindingsWhere, matchesAfterHumanTriage,
+  ALL_CATEGORIES, ALL_SEVERITIES, DEFAULT_TRIAGE_STATE, FINDING_ROW_FIELDS, FINDINGS_PAGE_SIZE, SORT_COLUMNS,
+  TRIAGE_SOURCES, TRIAGE_STATES, buildFindingsOrderBy, buildFindingsWhere, matchesAfterHumanTriage,
 } from './findingsQuery';
 import { keyboardFocusedElement } from '@/utils/inputModality';
 import { ignoreFindingsKey } from './keyboardNavigation';
@@ -25,21 +25,6 @@ import { TableHeaders, TableRow } from './Table';
 
 const ROW_HEIGHT = LIST_ROW_HEIGHT;
 const PAGE_SIZE = FINDINGS_PAGE_SIZE;
-
-// Only what the list renders; the (possibly large) finding `data` is loaded when the modal opens
-const ROW_FIELDS = `
-  finding_id
-  finding_name
-  object_id
-  origin_type
-  origin_name
-  category
-  severity
-  created_at
-  files_enriched { path agent_id source magic_type }
-  finding_triage_histories(order_by: {timestamp: desc}, limit: 1) {
-    id automated username value explanation confidence true_positive_context timestamp
-  }`;
 
 // Tiny live queries: any new/deleted finding or new triage entry refreshes the current page
 const SIGNAL_QUERIES = [
@@ -133,7 +118,7 @@ const FindingsList = () => {
     ...finding,
     finding_triage_histories: [{
       id: null, automated: false, username, value, explanation: null, confidence: null,
-      true_positive_context: null, timestamp: new Date().toISOString(),
+      true_positive_context: null, timestamp: new Date().toISOString(), action_id: null,
     }],
   });
 
@@ -160,7 +145,7 @@ const FindingsList = () => {
 
   const fetcher = useCallback((/** @type {PageRequest} */ { offset, limit, knownTotal, withCount, signal }) => fetchPage({
     table: 'findings',
-    fields: ROW_FIELDS,
+    fields: FINDING_ROW_FIELDS,
     where: buildFindingsWhere(filters),
     orderBy: buildFindingsOrderBy(sortColumn, sortDirection),
     offset, limit, knownTotal: knownTotal ?? undefined, withCount, signal,
@@ -329,7 +314,7 @@ const FindingsList = () => {
     let cancelled = false;
     hasuraRequest(`
       query FindingDetails($id: bigint!) {
-        findings_by_pk(finding_id: $id) { ${ROW_FIELDS} data }
+        findings_by_pk(finding_id: $id) { ${FINDING_ROW_FIELDS} data }
       }`, { id: modalFindingId })
       .then((data) => { if (!cancelled) setModalDetails(data.findings_by_pk); })
       .catch((err) => console.error('Failed to load finding details:', err));

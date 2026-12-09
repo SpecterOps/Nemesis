@@ -1,0 +1,40 @@
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: mcp
+  namespace: {{ include "nemesis.namespace" . }}
+  labels:
+    {{- include "nemesis.labels" . | nindent 4 }}
+spec:
+  type: pubsub.rabbitmq
+  version: v1
+  metadata:
+    - name: connectionString
+      secretKeyRef:
+        name: RABBITMQ_CONNECTION_STRING
+        key: RABBITMQ_CONNECTION_STRING
+    - name: consumerID
+      value: mcp
+    - name: durable
+      value: "true"
+    - name: deletedWhenUnused
+      value: "false"
+    - name: autoAck
+      value: "false"
+    - name: deliveryMode
+      value: "2"
+    - name: publisherConfirm
+      value: "true"
+    - name: requeueInFailure
+      value: "false"
+    - name: enableDeadLetter
+      value: "true"
+    - name: maxPriority
+      value: "3"
+    - name: prefetchCount
+      value: {{ .Values.dapr.pubsub.mcp.prefetchCount | quote }}
+auth:
+  secretStore: nemesis-secret-store
+# web-api publishes mcp_action_decided (an MCP write reached its end); nothing subscribes yet
+scopes:
+  - web-api

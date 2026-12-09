@@ -112,7 +112,7 @@
             "claim.name": "groups",
             "full.path": "false",
             "id.token.claim": "true",
-            "access.token.claim": "false",
+            "access.token.claim": "true",
             "userinfo.token.claim": "true"
           }
         },

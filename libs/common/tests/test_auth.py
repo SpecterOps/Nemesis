@@ -1,5 +1,7 @@
 """common.auth: permissions and built-in roles, tokens, the token lookup, and the FastAPI dependencies."""
 
+import asyncio
+import threading
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -11,6 +13,7 @@ from common.auth.deps import (
     Authenticator,
     any_project,
     bind_caller,
+    bound_caller,
     caller,
     internal,
     public,
@@ -18,10 +21,19 @@ from common.auth.deps import (
     route_permissions,
     unprotected_routes,
 )
-from common.auth.permissions import ADMIN, BUILTIN_ROLES, MANAGER, OPERATOR, Permission, validate_permissions
+from common.auth.permissions import (
+    ADMIN,
+    BUILTIN_ROLES,
+    MANAGER,
+    OPERATOR,
+    REQUIRES,
+    REQUIRES_ALL_PROJECTS,
+    Permission,
+    validate_permissions,
+)
 from common.auth.principal import ExternalIdentity, Principal
 from common.auth.scoped import ScopedPool, scoped_connection_str
-from common.auth.store import DELEGATED_TOKEN_TTL, mint_delegated_token, resolve_identity, resolve_token
+from common.auth.store import DELEGATED_TOKEN_TTL, mint_delegated_token, resolve_identity, resolve_token, resolve_user
 from common.auth.tokens import TokenKind, new_token, token_hash, token_kind
 from fastapi import Depends, FastAPI, Request
 from fastapi.routing import APIRoute
@@ -83,8 +95,32 @@ def test_operator_is_limited_to_assigned_projects_and_cannot_administer():
         Permission.ROLES_MANAGE,
         Permission.SYSTEM_CLEANUP,
         Permission.CHATBOT_USE,
+        Permission.MCP_RUN_SQL,
     ):
         assert permission not in operator
+
+
+def test_manager_and_admin_may_run_mcp_sql():
+    roles = {role.name: role.permissions for role in BUILTIN_ROLES}
+    assert Permission.MCP_RUN_SQL in roles[MANAGER]
+    assert Permission.MCP_RUN_SQL in roles[ADMIN]
+
+
+def test_the_mcp_write_permissions_are_placed_by_role():
+    roles = {role.name: role.permissions for role in BUILTIN_ROLES}
+    for permission in (Permission.FINDINGS_CREATE, Permission.TRANSFORMS_CREATE):
+        assert permission in roles[OPERATOR] and permission in roles[MANAGER] and permission in roles[ADMIN]
+    assert Permission.ACTIONS_APPROVE not in roles[OPERATOR]
+    assert Permission.ACTIONS_APPROVE in roles[MANAGER] and Permission.ACTIONS_APPROVE in roles[ADMIN]
+    # Each acts within the caller's projects: no project-wide requirement, nothing needed next to it
+    for permission in (Permission.FINDINGS_CREATE, Permission.TRANSFORMS_CREATE, Permission.ACTIONS_APPROVE):
+        assert permission not in REQUIRES_ALL_PROJECTS and permission not in REQUIRES
+        assert validate_permissions({permission.value}) == {permission}
+    assert (Permission.FINDINGS_CREATE, Permission.TRANSFORMS_CREATE, Permission.ACTIONS_APPROVE) == (
+        "findings:Create",
+        "transforms:Create",
+        "actions:Approve",
+    )
 
 
 def test_builtin_roles_are_valid_role_definitions():
@@ -98,11 +134,18 @@ def test_validate_permissions_rejects_unknown_names():
 
 
 @pytest.mark.parametrize(
-    "permission", ["chatbot:Use", "system:Operate", "system:Cleanup", "users:Manage", "projects:Manage"]
+    "permission", ["chatbot:Use", "system:Operate", "system:Cleanup", "users:Manage", "projects:Manage", "mcp:RunSql"]
 )
 def test_validate_permissions_rejects_unscoped_permission_without_all_projects(permission):
     with pytest.raises(ValueError, match=rf"{permission}.*projects:AccessAll"):
         validate_permissions([permission, "files:Read", "findings:Read", "credentials:Read"])
+
+
+def test_mcp_sql_needs_only_all_projects_next_to_it():
+    assert validate_permissions(["mcp:RunSql", "projects:AccessAll"]) == {
+        Permission.MCP_RUN_SQL,
+        Permission.PROJECTS_ACCESS_ALL,
+    }
 
 
 def test_the_chatbot_needs_every_read_permission_its_tools_use():
@@ -114,7 +157,7 @@ def test_the_chatbot_needs_every_read_permission_its_tools_use():
 
 
 @pytest.mark.parametrize(
-    "permission", ["chatbot:Use", "system:Operate", "system:Cleanup", "users:Manage", "projects:Manage"]
+    "permission", ["chatbot:Use", "system:Operate", "system:Cleanup", "users:Manage", "projects:Manage", "mcp:RunSql"]
 )
 def test_a_token_limited_to_some_projects_cant_use_a_permission_that_reaches_every_project(permission):
     unlimited = Principal(UUID(int=1), "admin", "user", ADMIN, frozenset(Permission), TokenKind.API, "t")
@@ -318,6 +361,29 @@ def test_resolve_identity_finds_the_user_linked_to_the_providers_subject():
     ((sql, params),) = conn.cur.executed
     assert "u.oidc_issuer = %s AND u.oidc_subject = %s" in sql and "NOT u.disabled" in sql
     assert params == ("https://idp.example.test/realms/dev", "subject-1")
+
+
+def test_resolve_user_rebuilds_the_principal_as_the_user_is_now_within_the_credentials_limit():
+    conn = FakeConn([(USER_ID, "alice", "user", "Operator", ["findings:Triage"])])
+    principal = resolve_user(
+        conn, USER_ID, credential=TokenKind.API, credential_id="mcp-action:7", token_projects=("alpha",)
+    )
+    assert principal == Principal(
+        user_id=USER_ID,
+        username="alice",
+        kind="user",
+        role="Operator",
+        permissions=frozenset({"findings:Triage"}),
+        credential=TokenKind.API,
+        credential_id="mcp-action:7",
+        token_projects=("alpha",),
+    )
+    ((sql, params),) = conn.cur.executed
+    assert "u.id = %s" in sql and "NOT u.disabled" in sql and params == (USER_ID,)
+
+
+def test_resolve_user_is_none_for_a_disabled_or_removed_user():
+    assert resolve_user(FakeConn([None]), USER_ID, credential=TokenKind.SESSION, credential_id="x") is None
 
 
 def test_resolve_identity_is_none_for_a_subject_nobody_is_linked_to():
@@ -641,11 +707,74 @@ def test_an_empty_project_limit_is_a_limit_not_the_absence_of_one():
     assert pool.conn.cur.executed[0][1][1] == "[]"
 
 
+SET_CALLER = "SELECT set_config('nemesis.user_id', %s, true), set_config('nemesis.token_projects', %s, true)"
+
+
+@pytest.mark.parametrize(
+    ("options", "sql", "params"),
+    [
+        ({}, SET_CALLER, (str(USER_ID), "")),
+        ({"read_only": False, "statement_timeout_ms": None}, SET_CALLER, (str(USER_ID), "")),
+        ({"read_only": True}, SET_CALLER + ", set_config('transaction_read_only', 'on', true)", (str(USER_ID), "")),
+        (
+            {"statement_timeout_ms": 1500},
+            SET_CALLER + ", set_config('statement_timeout', %s, true)",
+            (str(USER_ID), "", "1500"),
+        ),
+        (
+            {"read_only": True, "statement_timeout_ms": 15000},
+            SET_CALLER + ", set_config('transaction_read_only', 'on', true), set_config('statement_timeout', %s, true)",
+            (str(USER_ID), "", "15000"),
+        ),
+    ],
+    ids=["defaults", "explicit-defaults", "read-only", "timeout", "read-only-and-timeout"],
+)
+def test_scoped_pool_folds_read_only_and_timeout_into_the_one_caller_statement(options, sql, params):
+    pool = RecordingPool()
+    with ScopedPool(pool, principal_with()).connection(**options) as conn:
+        conn.cursor().execute("SELECT 1")
+    # One statement before the caller's own, every setting transaction-local (true)
+    (first_sql, first_params), (second_sql, _) = pool.conn.cur.executed
+    assert (first_sql, first_params) == (sql, params)
+    assert second_sql == "SELECT 1"
+
+
+class ConnectionLevelGuard(FakeConn):
+    """Fails the test if anything sets an attribute on the connection (psycopg's read_only, autocommit, ...):
+    those outlive the transaction on a pooled connection."""
+
+    def __setattr__(self, name, value):
+        if name != "cur":
+            raise AssertionError(f"connection-level {name} was set")
+        super().__setattr__(name, value)
+
+
+def test_scoped_pool_sets_nothing_on_the_connection_itself():
+    pool = RecordingPool()
+    pool.conn = ConnectionLevelGuard([None])
+    with ScopedPool(pool, principal_with()).connection(read_only=True, statement_timeout_ms=1000):
+        pass
+    assert len(pool.conn.cur.executed) == 1
+
+
+@pytest.mark.parametrize("timeout", [0, -5, 1.5, "1000", True])
+def test_scoped_pool_refuses_a_timeout_that_is_not_a_positive_integer(timeout):
+    pool = RecordingPool()
+    with pytest.raises(ValueError, match="statement_timeout_ms"):
+        with ScopedPool(pool, principal_with()).connection(statement_timeout_ms=timeout):
+            pass
+    assert pool.conn.cur.executed == []
+
+
 def test_scoped_connection_str_swaps_only_the_login():
     owner = "postgresql://nemesis:s3cr%40t@postgres:5432/enrichment?sslmode=disable"
     assert (
         scoped_connection_str(owner, "p@ss/word")
         == "postgresql://nemesis_api:p%40ss%2Fword@postgres:5432/enrichment?sslmode=disable"
+    )
+    assert (
+        scoped_connection_str(owner, "x", role="mcp_readonly")
+        == "postgresql://mcp_readonly:x@postgres:5432/enrichment?sslmode=disable"
     )
     with pytest.raises(ValueError, match="connection string"):
         scoped_connection_str("postgres:5432/enrichment", "x")
@@ -678,6 +807,63 @@ def test_caller_is_bound_per_request_and_absent_outside_one():
     assert client.get("/open").json() == {"caller": None}
     with pytest.raises(LookupError):
         caller()
+
+
+def test_bound_caller_binds_for_the_block_and_restores_what_was_there():
+    alice, bob = principal_with(), principal_with(username="bob")
+    with pytest.raises(LookupError):
+        caller()
+    with bound_caller(alice):
+        assert caller() is alice
+        with bound_caller(bob):
+            assert caller() is bob
+        assert caller() is alice
+    with pytest.raises(LookupError):
+        caller()
+
+
+def test_bound_caller_resets_when_the_block_raises():
+    with pytest.raises(RuntimeError), bound_caller(principal_with()):
+        raise RuntimeError("boom")
+    with pytest.raises(LookupError):
+        caller()
+
+
+def test_bound_caller_with_none_binds_nobody():
+    with bound_caller(principal_with()), bound_caller(None), pytest.raises(LookupError):
+        caller()
+
+
+def test_bound_caller_reaches_worker_threads_and_stays_in_its_own_task():
+    async def request(principal, seen):
+        with bound_caller(principal):
+            await asyncio.sleep(0.01)  # the other request runs meanwhile
+            seen.append((caller().username, await asyncio.to_thread(lambda: caller().username)))
+
+    async def both():
+        seen = []
+        await asyncio.gather(
+            request(principal_with(username="alice"), seen), request(principal_with(username="bob"), seen)
+        )
+        return seen
+
+    assert sorted(asyncio.run(both())) == [("alice", "alice"), ("bob", "bob")]
+    # Nothing leaked into this thread's context, nor into a thread started without the request's context
+    with pytest.raises(LookupError):
+        caller()
+    errors = []
+    thread = threading.Thread(target=lambda: errors.append(_raises_lookup_error(caller)))
+    thread.start()
+    thread.join()
+    assert errors == [True]
+
+
+def _raises_lookup_error(fn) -> bool:
+    try:
+        fn()
+    except LookupError:
+        return True
+    return False
 
 
 # --- the active project ----------------------------------------------------------------------------------------

@@ -2,12 +2,12 @@ from enum import StrEnum
 from typing import Any, Literal
 from uuid import UUID
 
+from common.models import TRIAGE_TEXT_MAX_LENGTH
 from common.models2.base import NemesisModel
 from pydantic import BaseModel, Field, field_validator
 
-# findings_triage_history.explanation / true_positive_context are VARCHAR(5000). LLM output is not rejected for
-# exceeding it (that would lose the triage); insert_triage_result truncates and logs instead.
-TRIAGE_TEXT_MAX_LENGTH = 5000
+# TRIAGE_TEXT_MAX_LENGTH: findings_triage_history.explanation / true_positive_context are VARCHAR(5000). LLM output is
+# not rejected for exceeding it (that would lose the triage); insert_triage_result truncates and logs instead.
 
 
 class TriageCategory(StrEnum):

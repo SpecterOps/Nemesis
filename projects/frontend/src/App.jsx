@@ -6,6 +6,7 @@ import {
   Bot,
   ChevronLeft,
   ChevronRight,
+  ClipboardCheck,
   FileSearch,
   FileText,
   FolderTree,
@@ -35,6 +36,7 @@ import ProjectGate from '@/components/shared/ProjectGate';
 import StorageWarningBanner from '@/components/shared/StorageWarningBanner';
 import Tooltip from '@/components/shared/Tooltip2';
 import LoginPage from '@/components/Auth/LoginPage';
+import { useWaitingActionCount } from '@/components/McpActions/useWaitingActionCount';
 
 // Pages load on first visit (each is its own chunk; Monaco, sql.js, charts etc. only load where used)
 const ChatbotPage = lazy(() => import('./components/Chatbot/ChatbotPage'));
@@ -47,6 +49,7 @@ const UploadPage = lazy(() => import('./components/FileUpload/UploadPage'));
 const FileViewer = lazy(() => import('./components/FileViewer/FileViewer'));
 const FindingsListContainer = lazy(() => import('./components/Findings/FindingsList'));
 const HelpPage = lazy(() => import('./components/Help/HelpPage'));
+const McpActionsPage = lazy(() => import('./components/McpActions/McpActionsPage'));
 const OperationsPage = lazy(() => import('./components/Help/OperationsPage'));
 const ReportingPage = lazy(() => import('./components/Reporting/ReportingPage'));
 const SourceReportPage = lazy(() => import('./components/Reporting/SourceReportPage'));
@@ -81,7 +84,7 @@ const Logo = () => (
   </>
 );
 
-/** @typedef {{ id: string, label: string, icon: import('lucide-react').LucideIcon, path: string, count?: number, busy?: number, busyLabel?: string, needs?: string }} NavEntry */
+/** @typedef {{ id: string, label: string, icon: import('lucide-react').LucideIcon, path: string, count?: number, countLabel?: string, busy?: number, busyLabel?: string, needs?: string }} NavEntry */
 
 // A sidebar link; ISCOLLAPSED shows only its icon, with the label as a tooltip
 /** @param {{ item: NavEntry, isCollapsed: boolean, onClose?: () => void }} props */
@@ -114,7 +117,8 @@ const NavItem = ({ item, isCollapsed, onClose }) => {
 
   const tooltipContent = isFindingsItem
     ? `Findings - ${item.count} Untriaged`
-    : busy > 0 && item.busyLabel ? `${item.label} - ${item.busyLabel}` : item.label;
+    : busy > 0 && item.busyLabel ? `${item.label} - ${item.busyLabel}`
+      : count > 0 && item.countLabel ? `${item.label} - ${count} ${item.countLabel}` : item.label;
 
   const button = (
     <button
@@ -122,7 +126,7 @@ const NavItem = ({ item, isCollapsed, onClose }) => {
       onClick={handleClick}
       className={`${baseClasses} ${activeClasses}`}
       data-active={isActive}
-      aria-label={isFindingsItem || busy > 0 ? tooltipContent : item.label}
+      aria-label={isFindingsItem || item.countLabel || busy > 0 ? tooltipContent : item.label}
       aria-current={isActive ? 'page' : undefined}
     >
       <item.icon className="w-5 h-5 flex-shrink-0" />
@@ -191,6 +195,9 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
   const canReadFindings = can('findings:Read');
   // The count is the active project's: counted again when it changes
   const { project } = useUser();
+  // Anyone with a role may have MCP clients asking for writes: their own actions are theirs to see and decide
+  const hasRole = useCurrentUser().permissions.length > 0;
+  const waitingActions = useWaitingActionCount(hasRole && Boolean(project), project);
 
   useEffect(() => {
     document.documentElement.style.setProperty('--navbar-width', `${isCollapsed ? 64 : 256}px`);
@@ -288,9 +295,11 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
     { id: 'chromium-dpapi', label: 'Chrome/DPAPI', icon: Globe, path: '/chrome-dpapi', needs: 'credentials:Read' },
     { id: 'yara', label: 'Yara Rules', icon: FileSearch, path: '/yara-rules', needs: 'files:Read' },
     { id: 'reporting', label: 'Reporting', icon: BarChart2, path: '/reporting', needs: 'reports:Read' },
+    // Every signed-in user: their own MCP clients' writes, and everyone's for a holder of actions:Approve
+    ...(hasRole ? [{ id: 'mcp-actions', label: 'MCP Actions', icon: ClipboardCheck, path: '/mcp-actions', count: waitingActions, countLabel: 'waiting' }] : []),
     // The chatbot needs the LLM services (--llm)
     ...(features.llm ? [{ id: 'chatbot', label: 'Chatbot', icon: Bot, path: '/chatbot', needs: 'chatbot:Use' }] : []),
-  ].filter((item) => can(item.needs));
+  ].filter((item) => !item.needs || can(item.needs));
 
   const utilityItems = [
     { id: 'settings', label: 'Settings', icon: Settings, path: '/settings' },
@@ -527,6 +536,7 @@ const Shell = () => {
                     <Route path="/reporting" element={<Needs permission="reports:Read" what="reports"><ReportingPage /></Needs>} />
                     <Route path="/reporting/source/:sourceName" element={<Needs permission="reports:Read" what="reports"><SourceReportPage /></Needs>} />
                     <Route path="/reporting/system" element={<Needs permission="reports:Read" what="reports"><SystemReportPage /></Needs>} />
+                    <Route path="/mcp-actions" element={<McpActionsPage />} />
                     {/* The former Access and Account pages are sections of Settings now */}
                     <Route path="/access" element={<Navigate to="/settings/projects" replace />} />
                     <Route path="/account" element={<MovedTo path="/settings/profile" />} />

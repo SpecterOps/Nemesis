@@ -49,7 +49,7 @@ def _helm_requeue() -> dict[str, str]:
 
 def test_only_files_requeues_and_everything_dead_letters():
     components = _compose_components()
-    assert len(components) == 8
+    assert len(components) == 9
     for name, meta in components.items():
         assert meta["enabledeadletter"] == "true", name
         assert meta["requeueinfailure"] == ("true" if name in REQUEUEING else "false"), name
@@ -97,6 +97,7 @@ HELM_KEYS = {
     "dotnet": "dotnet",
     "dpapi": "dpapi",
     "files": "files",
+    "mcp": "mcp",
     "titus": "titus",
     "workflow-monitor": "workflowMonitor",
 }

@@ -1,9 +1,10 @@
-import ReactMarkdown from 'react-markdown';
 // Async light build: each language's grammar is fetched when a code block first uses it, instead of bundling
 // every Prism language up front
 import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism-async-light';
 import oneLight from 'react-syntax-highlighter/dist/esm/styles/prism/one-light';
 import remarkGfm from 'remark-gfm';
+
+import SafeMarkdown from './SafeMarkdown';
 
 /** @import { Components } from 'react-markdown' */
 
@@ -192,10 +193,7 @@ const markdownComponents = {
     <td {...omitNode(props)} className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400" />
   ),
 
-  // Inline elements
-  a: (props) => (
-    <a {...omitNode(props)} className="text-blue-600 dark:text-blue-400 hover:underline">{props.children}</a>
-  ),
+  // Inline elements (links and images are SafeMarkdown's own)
   strong: (props) => (
     <strong {...omitNode(props)} className="font-bold text-gray-900 dark:text-gray-100" />
   ),
@@ -249,11 +247,16 @@ const markdownComponents = {
   ),
 };
 
-/** @param {{ content: string | null | undefined }} props */
+const REMARK_PLUGINS = [remarkGfm];
+
+/**
+ * Markdown with GitHub extensions, under SafeMarkdown's rules (no raw HTML, no external images, safe links).
+ * @param {{ content: string | null | undefined }} props
+ */
 const MarkdownRenderer = ({ content }) => (
-  <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+  <SafeMarkdown remarkPlugins={REMARK_PLUGINS} components={markdownComponents}>
     {content}
-  </ReactMarkdown>
+  </SafeMarkdown>
 );
 
 export default MarkdownRenderer;

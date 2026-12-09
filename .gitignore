@@ -3,6 +3,8 @@ version.json
 
 k8s/helm/nemesis/values-eks.yaml
 
+sample_files/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]

@@ -28,5 +28,6 @@ spec:
       document-conversion: {inbound: {retry: pubsubDelivery}}
       dotnet: {inbound: {retry: pubsubDelivery}}
       dpapi: {inbound: {retry: pubsubDelivery}}
+      mcp: {inbound: {retry: pubsubDelivery}}
       titus: {inbound: {retry: pubsubDelivery}}
       workflow-monitor: {inbound: {retry: pubsubDelivery}}

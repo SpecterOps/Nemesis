@@ -129,6 +129,58 @@ CREATE TABLE IF NOT EXISTS files_feedback (
 
 
 -----------------------
+-- MCP ACTIONS
+-----------------------
+-- Every write an MCP client asks for (docs/mcp.md, "Write tools and approval"), whatever became of it: run at once,
+-- queued for a person to approve or reject, or refused. The caller is copied onto the row (who, with which kind of
+-- credential and its project limit, through which client), with the one project everything the call names is in.
+-- Only web-api's MCP server (web_api/mcp/actions.py) reads and writes it, as the owner, with the caller and project
+-- filters in its own queries: no other role is granted anything on it (see the end of this file), and it is not
+-- tracked in Hasura.
+-- A record, so no foreign keys: it outlives the user, project, file or finding it names (like the usernames in
+-- findings_triage_history). A triage entry an action wrote points back at it (findings_triage_history.action_id).
+CREATE TABLE IF NOT EXISTS mcp_actions (
+    id BIGSERIAL PRIMARY KEY,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    tool_name VARCHAR(64) NOT NULL CHECK (btrim(tool_name) <> ''),
+    arguments JSONB NOT NULL,  -- as validated; secret ones are removed once the action is over
+    summary TEXT NOT NULL,  -- one line for the approval page, written by the tool
+    user_id UUID NOT NULL,
+    username VARCHAR(255) NOT NULL,
+    principal_kind VARCHAR(16) NOT NULL CHECK (principal_kind IN ('user', 'service')),
+    credential_kind VARCHAR(16) NOT NULL CHECK (credential_kind IN ('session', 'api', 'delegated', 'cli', 'external')),
+    token_projects TEXT[],  -- the credential's project limit (NULL: none), applied again when an approved action runs
+    client_label VARCHAR(64),  -- X-Nemesis-Client: the client's own label, for the record only
+    agent_name VARCHAR(255),  -- set for an agent run (not yet: no agent calls the MCP server)
+    agent_run_id UUID,
+    project VARCHAR(255) NOT NULL CHECK (btrim(project) <> ''),
+    policy VARCHAR(16) NOT NULL CHECK (policy IN ('auto', 'approve', 'deny')),
+    status VARCHAR(16) NOT NULL CHECK (status IN (
+        'pending', 'awaiting_upload', 'executed', 'failed', 'rejected', 'expired', 'denied'
+    )),
+    -- Who approved or rejected it, from their sign-in. A pending action with decided_at set was approved and is
+    -- running: approval claims it so, and only one approval can
+    decided_by_user_id UUID,
+    decided_by VARCHAR(255),
+    decided_at TIMESTAMP WITH TIME ZONE,
+    decision_note TEXT,
+    executed_at TIMESTAMP WITH TIME ZONE,
+    result JSONB,
+    error TEXT,
+    downstream_ref JSONB,  -- what the action started, for get_action to follow
+    expires_at TIMESTAMP WITH TIME ZONE,  -- a pending action not decided by then expires (MCP_ACTION_TTL_HOURS)
+    upload_token_hash CHAR(64)  -- an upload's single-use token (SHA-256), while the action is awaiting_upload
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_actions_status_created ON mcp_actions (status, created_at);
+CREATE INDEX IF NOT EXISTS idx_mcp_actions_user_status ON mcp_actions (user_id, status);
+CREATE INDEX IF NOT EXISTS idx_mcp_actions_agent_run ON mcp_actions (agent_run_id);
+-- The upload route finds its action by the token's hash. Unique: a token is 256 random bits, so two live ones sharing a
+-- hash can only be a bug, and the database refuses it.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mcp_actions_upload_token ON mcp_actions (upload_token_hash)
+    WHERE upload_token_hash IS NOT NULL;
+
+
+-----------------------
 -- FINDINGS
 -----------------------
 CREATE TABLE IF NOT EXISTS findings (
@@ -168,7 +220,10 @@ CREATE TABLE IF NOT EXISTS findings_triage_history (
     explanation VARCHAR(5000),
     confidence REAL,
     true_positive_context VARCHAR(5000),
-    timestamp TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    timestamp TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    -- The MCP action that wrote this entry (NULL: written in the web interface, through the API or by a built-in
+    -- agent). Kept as long as the entry is: an action an entry points at can't be deleted
+    action_id BIGINT REFERENCES mcp_actions(id)
 );
 
 
@@ -313,8 +368,10 @@ CREATE TABLE IF NOT EXISTS plaintext_content (
     object_id UUID REFERENCES files_enriched(object_id) ON DELETE CASCADE,
     chunk_number INTEGER,
     content TEXT,
-    -- Use simple configuration to preserve all terms without stemming
-    content_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', content)) STORED,
+    -- Use simple configuration to preserve all terms without stemming. < and > become spaces first: the parser
+    -- would otherwise drop everything between them as markup, so nothing inside an XML/HTML tag (names, attribute
+    -- values such as password="...") would be searchable. One space per character keeps character positions.
+    content_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', translate(content, '<>', '  '))) STORED,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (object_id, chunk_number)
 );
@@ -1545,11 +1602,117 @@ CREATE POLICY project_access ON projects FOR SELECT TO nemesis_api
     USING (name = ANY ((SELECT auth.current_projects())::text[]));
 GRANT SELECT ON projects TO nemesis_api;
 
+-- The chatbot's read-only role reads every project. Row-level security denies a role that no policy names, so
+-- without these chatbot_readonly would see no rows in the tables it was granted. web-api allows the chatbot only
+-- to users who may see every project (chatbot:Use requires projects:AccessAll), and the chatbot narrows its
+-- queries to the active project itself. Interim: the role goes away when the chatbot moves to the MCP server.
+DO $$
+DECLARE
+    t regclass;
+BEGIN
+    FOREACH t IN ARRAY ARRAY[
+        'files_enriched', 'enrichments', 'findings', 'file_linkings', 'findings_triage_history',
+        'plaintext_content', 'chromium.cookies', 'chromium.logins'
+    ]::regclass[] LOOP
+        EXECUTE format('DROP POLICY IF EXISTS chatbot_read_all ON %s', t);
+        EXECUTE format('CREATE POLICY chatbot_read_all ON %s FOR SELECT TO chatbot_readonly USING (true)', t);
+    END LOOP;
+END
+$$;
+
 -- Finding an object by the ID of something derived from it (web-api checks a download against the caller's projects)
 CREATE INDEX IF NOT EXISTS idx_transforms_transform_object_id ON transforms (transform_object_id);
 
 -- Shared configuration, the same for every project: readable, and changed only through its own routes
-GRANT SELECT ON yara_rules, file_tags TO nemesis_api;
+GRANT SELECT ON yara_rules TO nemesis_api;
+-- The list of tag names, shared by every project (no project column, no row-level security): readable, and a name
+-- can be added (the MCP server's tag_file adds the names it tags a file with, as the web interface does)
+GRANT SELECT, INSERT ON file_tags TO nemesis_api;
 
 -- Sequences of the tables above (INSERT needs them)
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public, chromium, dpapi TO nemesis_api;
+
+-----------------------
+-- READ-ONLY SQL FOR THE MCP SERVER (run_readonly_sql)
+-----------------------
+-- web-api's MCP tool run_readonly_sql (docs/mcp.md) runs SQL that a model wrote, as mcp_readonly. What this role is
+-- granted is the control: SELECT on the tables listed here and nothing else (no dpapi or auth schema, no settings,
+-- prompts, workflows or YARA rules), no CREATE anywhere, no temporary tables, no session advisory locks. The role
+-- settings below are defaults a session could change: web-api also sets them for each call's transaction, which it
+-- always rolls back.
+-- It reads every project: web-api offers the tool only to callers who may see every project (mcp:RunSql requires
+-- projects:AccessAll).
+-- The role has no password here (so it can't log in): 05-mcp-password.sh sets one from MCP_DB_PASSWORD.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'mcp_readonly') THEN
+        CREATE ROLE mcp_readonly LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS
+            CONNECTION LIMIT 20;
+    END IF;
+END
+$$;
+
+ALTER ROLE mcp_readonly SET default_transaction_read_only = on;
+ALTER ROLE mcp_readonly SET statement_timeout = '15s';
+ALTER ROLE mcp_readonly SET lock_timeout = '2s';
+ALTER ROLE mcp_readonly SET idle_in_transaction_session_timeout = '60s';
+ALTER ROLE mcp_readonly SET search_path = public;
+-- Disk a statement may spill to (sorts, hashes); only a superuser can raise it
+ALTER ROLE mcp_readonly SET temp_file_limit = '1GB';
+
+GRANT CONNECT ON DATABASE enrichment TO mcp_readonly;
+GRANT USAGE ON SCHEMA public, chromium TO mcp_readonly;
+GRANT SELECT ON
+    files_enriched, enrichments, transforms, findings, findings_triage_history, plaintext_content,
+    file_linkings, file_listings, projects, file_tags,
+    chromium.logins, chromium.cookies, chromium.history, chromium.downloads
+TO mcp_readonly;
+
+-- Every role may create temporary tables (PUBLIC holds TEMPORARY on a new database), and revoking it from one role
+-- alone doesn't take it away. So PUBLIC loses it, and the other login roles get it back.
+REVOKE TEMPORARY ON DATABASE enrichment FROM PUBLIC;
+GRANT TEMPORARY ON DATABASE enrichment TO nemesis_api, chatbot_readonly;
+
+-- A session-level advisory lock outlives the transaction (a rollback doesn't release it) and, behind pgbouncer in
+-- transaction mode, the client: a statement could hold a lock the services take (e.g. web-api's account setup) for
+-- as long as the server connection lives. PUBLIC loses the functions that take one; transaction-level locks stay.
+REVOKE EXECUTE ON FUNCTION
+    pg_advisory_lock(bigint), pg_advisory_lock(integer, integer),
+    pg_advisory_lock_shared(bigint), pg_advisory_lock_shared(integer, integer),
+    pg_try_advisory_lock(bigint), pg_try_advisory_lock(integer, integer),
+    pg_try_advisory_lock_shared(bigint), pg_try_advisory_lock_shared(integer, integer)
+FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION
+    pg_advisory_lock(bigint), pg_advisory_lock(integer, integer),
+    pg_advisory_lock_shared(bigint), pg_advisory_lock_shared(integer, integer),
+    pg_try_advisory_lock(bigint), pg_try_advisory_lock(integer, integer),
+    pg_try_advisory_lock_shared(bigint), pg_try_advisory_lock_shared(integer, integer)
+TO nemesis_api, chatbot_readonly;
+
+-- Row-level security denies a role no policy names. These tables have policies for nemesis_api only; mcp_readonly
+-- reads all of their rows. (file_tags has no row-level security.)
+DO $$
+DECLARE
+    t regclass;
+BEGIN
+    FOREACH t IN ARRAY ARRAY[
+        'files_enriched', 'enrichments', 'transforms', 'findings', 'findings_triage_history', 'plaintext_content',
+        'file_linkings', 'file_listings', 'projects',
+        'chromium.logins', 'chromium.cookies', 'chromium.history', 'chromium.downloads'
+    ]::regclass[] LOOP
+        EXECUTE format('DROP POLICY IF EXISTS mcp_read_all ON %s', t);
+        EXECUTE format('CREATE POLICY mcp_read_all ON %s FOR SELECT TO mcp_readonly USING (true)', t);
+    END LOOP;
+END
+$$;
+
+-----------------------
+-- MCP ACTIONS: THE OWNER ONLY
+-----------------------
+-- mcp_actions (above) is read and written by web-api's MCP server as the owner, which row-level security does not
+-- apply to. Row-level security is on with no policy, and every other role loses whatever it was given, so a role
+-- that is ever granted the table by mistake still reads no row. Last in this file, after the grants on every
+-- sequence above.
+ALTER TABLE mcp_actions ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api, mcp_readonly, chatbot_readonly;
+REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api, mcp_readonly, chatbot_readonly;

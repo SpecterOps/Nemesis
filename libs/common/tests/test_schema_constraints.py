@@ -118,3 +118,56 @@ def test_dead_dataset_table_removed():
 
 def test_helm_schema_matches():
     assert HELM_SCHEMA.read_text() == SCHEMA
+
+
+# --- mcp_actions: the owner only ---------------------------------------------------------------------------------
+
+
+def test_mcp_actions_statuses_policies_and_caller_kinds_are_checked():
+    columns = table_columns("mcp_actions")
+    assert check_values(columns["status"]) == {
+        "pending",
+        "awaiting_upload",
+        "executed",
+        "failed",
+        "rejected",
+        "expired",
+        "denied",
+    }
+    assert check_values(columns["policy"]) == {"auto", "approve", "deny"}
+    assert check_values(columns["principal_kind"]) == {"user", "service"}
+    assert check_values(columns["credential_kind"]) == {"session", "api", "delegated", "cli", "external"}
+    for column in ("created_at", "tool_name", "arguments", "summary", "user_id", "username", "project", "policy"):
+        assert "NOT NULL" in columns[column], column
+    assert set(columns) >= {
+        "id", "agent_name", "agent_run_id", "token_projects", "client_label", "decided_by_user_id", "decided_by",
+        "decided_at", "decision_note", "executed_at", "result", "error", "downstream_ref", "expires_at",
+        "upload_token_hash",
+    }  # fmt: skip
+    assert "REFERENCES" not in " ".join(columns.values())  # a record: no foreign keys
+    # the upload route's claim finds its action by the token's hash: a unique partial index
+    assert re.search(
+        r"CREATE UNIQUE INDEX IF NOT EXISTS \w+ ON mcp_actions \(upload_token_hash\)\s+WHERE upload_token_hash IS NOT NULL;",
+        SCHEMA,
+    )
+
+
+def test_mcp_actions_has_row_level_security_no_policy_and_no_grant_but_the_owners():
+    assert "ALTER TABLE mcp_actions ENABLE ROW LEVEL SECURITY;" in SCHEMA
+    assert not re.search(r"CREATE POLICY \w+ ON mcp_actions\b", SCHEMA)
+    assert not re.search(r"GRANT [^;]*\bON (TABLE )?mcp_actions\b", SCHEMA)
+    revoke = "REVOKE ALL ON mcp_actions FROM PUBLIC, nemesis_api, mcp_readonly, chatbot_readonly;"
+    revoke_sequence = (
+        "REVOKE ALL ON SEQUENCE mcp_actions_id_seq FROM PUBLIC, nemesis_api, mcp_readonly, chatbot_readonly;"
+    )
+    # after every blanket grant (ALL TABLES / ALL SEQUENCES) that could have reached it
+    last_grant = max(m.start() for m in re.finditer(r"GRANT [^;]* ON ALL (TABLES|SEQUENCES) IN SCHEMA", SCHEMA))
+    assert SCHEMA.index(revoke) > last_grant and SCHEMA.index(revoke_sequence) > last_grant
+
+
+def test_a_triage_entry_points_at_the_mcp_action_that_wrote_it():
+    assert table_columns("findings_triage_history")["action_id"] == "action_id BIGINT REFERENCES mcp_actions(id)"
+
+
+def test_nemesis_api_may_add_tag_names():
+    assert "GRANT SELECT, INSERT ON file_tags TO nemesis_api;" in SCHEMA

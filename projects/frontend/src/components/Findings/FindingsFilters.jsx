@@ -321,6 +321,7 @@ const FindingsFilters = ({
                         >
                             <option value="all">All Triage Sources</option>
                             <option value="automated">Automated Triage Sources</option>
+                            <option value="mcp">MCP Triage (AI Clients)</option>
                             <option value="human">Human Triage Sources</option>
                         </select>
                     </div>
