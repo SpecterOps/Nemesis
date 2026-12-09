@@ -209,7 +209,9 @@ The AI agents act with the access of the user who started them.
 
 ### The agents' service account
 
-What the built-in agents do on their own (triggered runs, such as automatic triage) is done as the service account `triage-agent`. It has no password and no API tokens, so nobody can sign in or call Nemesis as it; only the agents service acts as it.
+What the built-in agents do on their own (triggered runs, such as automatic triage) is done as the service account `triage-agent`. It has no password and starts with no API tokens, so nobody can sign in as it; only the agents service acts as it.
+
+**Don't create API tokens for it.** Like any service account, an administrator with `users:Manage` can create a token for `triage-agent` under **Settings > Accounts**, and that token acts with the account's role: with the Agent role, it can read, triage and annotate every project. Nothing needs such a token. To give an external tool access, create a separate service account with a role of its own.
 
 **Not in effect yet:** today's automatic triage does not check this account's role or projects; it still reads findings of every project. The rules below apply once the agents service acts as the account.
 
