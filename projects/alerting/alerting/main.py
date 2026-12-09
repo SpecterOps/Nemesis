@@ -24,7 +24,7 @@ from common.queues import (
     ALERTING_PUBSUB,
 )
 from common.settings import load_settings
-from dapr.clients import DaprClient
+from dapr.aio.clients import DaprClient
 from dapr.ext.fastapi import DaprApp
 from fastapi import FastAPI, HTTPException
 from gql import Client, gql
@@ -68,10 +68,24 @@ alert_semaphore = asyncio.Semaphore(MAX_CONCURRENT_ALERTS)
 nemesis_url = get_settings().nemesis_url  # ends with "/"
 
 
-with DaprClient() as client:
-    secret = client.get_secret(store_name="nemesis-secret-store", key="HASURA_ADMIN_SECRET")
-    hasura_admin_secret = secret.secret["HASURA_ADMIN_SECRET"]
-    logger.info("[alerting] HASURA_ADMIN_SECRET retrieved", secret=mask(hasura_admin_secret))
+# Read from Dapr by start_background_services, before anything that talks to Hasura starts
+hasura_admin_secret = ""
+SECRET_RETRY_SECONDS = 5
+
+
+async def load_hasura_admin_secret() -> None:
+    """Read the Hasura admin secret from the Dapr secret store, retrying until the store answers."""
+    global hasura_admin_secret
+    while True:
+        try:
+            async with DaprClient() as client:
+                secret = await client.get_secret(store_name="nemesis-secret-store", key="HASURA_ADMIN_SECRET")
+            hasura_admin_secret = secret.secret["HASURA_ADMIN_SECRET"]
+            logger.info("[alerting] HASURA_ADMIN_SECRET retrieved", secret=mask(hasura_admin_secret))
+            return
+        except Exception:
+            logger.exception(f"Could not read HASURA_ADMIN_SECRET from Dapr, retrying in {SECRET_RETRY_SECONDS}s")
+            await asyncio.sleep(SECRET_RETRY_SECONDS)
 
 
 def process_apprise_url(url):
@@ -210,9 +224,10 @@ def _start_background(coro) -> asyncio.Task:
 
 
 async def start_background_services() -> None:
-    """Load the alert settings, then start the Hasura subscriptions and (with the LLM services) the LLM availability
-    watch."""
+    """Read the Hasura admin secret and load the alert settings, then start the Hasura subscriptions and (with the LLM
+    services) the LLM availability watch. Until the settings are loaded, alerts wait (at most SETTINGS_WAIT_SECONDS)."""
     try:
+        await load_hasura_admin_secret()
         await load_alert_settings()  # falls back to the defaults on failure
     finally:
         settings_loaded.set()

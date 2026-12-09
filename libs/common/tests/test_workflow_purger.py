@@ -63,10 +63,10 @@ class _Client:
         self.error = error
         self.purged = []
 
-    def get_workflow_state(self, wf_id, fetch_payloads=False):
+    async def get_workflow_state(self, wf_id, fetch_payloads=False):
         raise self.error
 
-    def purge_workflow(self, wf_id, recursive=True):
+    async def purge_workflow(self, wf_id, recursive=True):
         self.purged.append(wf_id)
 
 
@@ -136,7 +136,7 @@ class _TerminatingClient:
     def __init__(self):
         self.terminated = []
 
-    def terminate_workflow(self, wf_id):
+    async def terminate_workflow(self, wf_id):
         self.terminated.append(wf_id)
 
 

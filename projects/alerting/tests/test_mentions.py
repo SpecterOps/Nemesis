@@ -2,21 +2,11 @@
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import alerting.main as alerting_main
 import pytest
 from alerting.mentions import neutralize_mentions
 from common.helpers import sanitize_file_path
 from common.models import Alert
-
-# Mock DaprClient before importing alerting.main (it runs DaprClient at module level)
-_mock_secret = MagicMock()
-_mock_secret.secret = {"HASURA_ADMIN_SECRET": "test-secret"}
-_mock_dapr = MagicMock()
-_mock_dapr.get_secret.return_value = _mock_secret
-_mock_dapr.__enter__ = MagicMock(return_value=_mock_dapr)
-_mock_dapr.__exit__ = MagicMock(return_value=False)
-
-with patch("dapr.clients.DaprClient", return_value=_mock_dapr):
-    import alerting.main as alerting_main
 
 ZWSP = "\u200b"  # zero-width space
 NEMESIS = "https://nemesis.example/"

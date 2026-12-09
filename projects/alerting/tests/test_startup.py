@@ -3,20 +3,11 @@ RabbitMQ discards what is published to its topics (on a fresh deploy the queues 
 on nothing; settings and LLM detection load in the background, and alerts wait for the settings instead."""
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock
 
+import alerting.main as alerting_main
 import pytest
 from common.models import Alert, CloudEvent
-
-_mock_secret = MagicMock()
-_mock_secret.secret = {"HASURA_ADMIN_SECRET": "test-secret"}
-_mock_dapr = MagicMock()
-_mock_dapr.get_secret.return_value = _mock_secret
-_mock_dapr.__enter__ = MagicMock(return_value=_mock_dapr)
-_mock_dapr.__exit__ = MagicMock(return_value=False)
-
-with patch("dapr.clients.DaprClient", return_value=_mock_dapr):
-    import alerting.main as alerting_main
 
 
 @pytest.fixture
@@ -32,6 +23,7 @@ def fresh(monkeypatch):
     async def never():
         await asyncio.sleep(3600)
 
+    monkeypatch.setattr(alerting_main, "load_hasura_admin_secret", AsyncMock())
     monkeypatch.setattr(alerting_main, "load_alert_settings", slow_settings)
     monkeypatch.setattr(alerting_main, "handle_alert_settings_subscription", never)
     monkeypatch.setattr(alerting_main, "handle_feedback_subscription", never)
@@ -89,6 +81,7 @@ async def test_settings_wait_is_bounded(monkeypatch):
 async def test_failed_settings_load_still_releases_alerts(monkeypatch):
     monkeypatch.setattr(alerting_main, "settings_loaded", asyncio.Event())
     monkeypatch.setattr(alerting_main, "background_tasks", set())
+    monkeypatch.setattr(alerting_main, "load_hasura_admin_secret", AsyncMock())
     monkeypatch.setattr(alerting_main, "load_alert_settings", AsyncMock(side_effect=RuntimeError("hasura down")))
     with pytest.raises(RuntimeError):
         await alerting_main.start_background_services()

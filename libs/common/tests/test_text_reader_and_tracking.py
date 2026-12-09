@@ -46,7 +46,7 @@ def make_service():
     acquire.__aexit__ = AsyncMock(return_value=False)
     pool = MagicMock()
     pool.acquire.return_value = acquire
-    return WorkflowTrackingService("file_enrichment", pool, MagicMock()), conn
+    return WorkflowTrackingService("file_enrichment", pool), conn
 
 
 @pytest.mark.asyncio

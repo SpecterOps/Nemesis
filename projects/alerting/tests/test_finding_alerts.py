@@ -4,22 +4,13 @@ The message format is the one file_enrichment used to build (kept byte for byte:
 habits rely on it).
 """
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import alerting.finding_alerts as finding_alerts
+import alerting.main as alerting_main
 import pytest
 from common.models import CloudEvent, FindingAlert
-
-_mock_secret = MagicMock()
-_mock_secret.secret = {"HASURA_ADMIN_SECRET": "test-secret"}
-_mock_dapr = MagicMock()
-_mock_dapr.get_secret.return_value = _mock_secret
-_mock_dapr.__enter__ = MagicMock(return_value=_mock_dapr)
-_mock_dapr.__exit__ = MagicMock(return_value=False)
-
-with patch("dapr.clients.DaprClient", return_value=_mock_dapr):
-    import alerting.main as alerting_main
 
 OBJECT_ID = UUID("8c4ad9b5-3c1a-4c55-9f5e-1f8f2a6e0c11")
 URL = "https://nemesis.example/"

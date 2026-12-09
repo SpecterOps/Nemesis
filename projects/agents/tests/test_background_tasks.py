@@ -1,15 +1,9 @@
 """Fire-and-forget agent tasks stay referenced until done, and their failures are logged rather than lost."""
 
 import asyncio
-from types import SimpleNamespace
 from unittest.mock import patch
 
-# agents.main fetches a secret through DaprClient at import time
-with patch("dapr.clients.DaprClient") as _client:
-    _client.return_value.__enter__.return_value.get_secret.return_value = SimpleNamespace(
-        secret={"HASURA_ADMIN_SECRET": "x"}
-    )
-    import agents.main as agents_main
+import agents.main as agents_main
 
 
 def test_background_task_is_held_until_it_finishes():

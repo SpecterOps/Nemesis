@@ -1,10 +1,10 @@
 """Every agents route acts for a user: who may call it, and which files it will work on."""
 
 from contextlib import contextmanager
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
+import agents.main as agents_main
 import pytest
 from common.auth.deps import route_permissions, unprotected_routes
 from common.auth.permissions import Permission
@@ -13,13 +13,6 @@ from common.auth.tokens import AGENTS_AUDIENCE, TokenKind
 from fastapi import Request
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
-
-# agents.main fetches a secret through DaprClient at import time
-with patch("dapr.clients.DaprClient") as _client:
-    _client.return_value.__enter__.return_value.get_secret.return_value = SimpleNamespace(
-        secret={"HASURA_ADMIN_SECRET": "x"}
-    )
-    import agents.main as agents_main
 
 OID = "00000000-0000-0000-0000-0000000000ab"
 FILE_ROUTES = [
