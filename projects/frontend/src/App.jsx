@@ -12,6 +12,7 @@ import {
   FolderTree,
   Globe,
   HelpCircle,
+  ListChecks,
   Menu,
   Search,
   Settings,
@@ -39,6 +40,8 @@ import LoginPage from '@/components/Auth/LoginPage';
 import { useWaitingActionCount } from '@/components/McpActions/useWaitingActionCount';
 
 // Pages load on first visit (each is its own chunk; Monaco, sql.js, charts etc. only load where used)
+const AgentRunDetail = lazy(() => import('./components/AgentRuns/AgentRunDetail'));
+const AgentRunsPage = lazy(() => import('./components/AgentRuns/AgentRunsPage'));
 const ChatbotPage = lazy(() => import('./components/Chatbot/ChatbotPage'));
 const CliLoginPage = lazy(() => import('./components/CliLogin/CliLoginPage'));
 const ChromiumDpapi = lazy(() => import('./components/ChromiumDpapi/ChromiumDpapi'));
@@ -94,7 +97,7 @@ const NavItem = ({ item, isCollapsed, onClose }) => {
 
   const itemPath = item.path.split('?')[0];
   const isActive = location.pathname === itemPath
-    || (['/settings', '/upload'].includes(itemPath) && location.pathname.startsWith(`${itemPath}/`));
+    || (['/settings', '/upload', '/agent-runs'].includes(itemPath) && location.pathname.startsWith(`${itemPath}/`));
   const isFindingsItem = item.id === 'findings';
   const count = item.count ?? 0;
   const busy = item.busy ?? 0;
@@ -299,6 +302,8 @@ const Sidebar = ({ onCollapse, narrow = false, onClose = undefined }) => {
     ...(hasRole ? [{ id: 'mcp-actions', label: 'MCP Actions', icon: ClipboardCheck, path: '/mcp-actions', count: waitingActions, countLabel: 'waiting' }] : []),
     // The chatbot needs the LLM services (--llm)
     ...(features.llm ? [{ id: 'chatbot', label: 'Chatbot', icon: Bot, path: '/chatbot', needs: 'chatbot:Use' }] : []),
+    // The agents' runs: the LLM services (--llm) and agents:Run
+    ...(features.llm ? [{ id: 'agent-runs', label: 'Agent Runs', icon: ListChecks, path: '/agent-runs', needs: 'agents:Run' }] : []),
   ].filter((item) => !item.needs || can(item.needs));
 
   const utilityItems = [
@@ -533,6 +538,8 @@ const Shell = () => {
                     <Route path="/yara-rules" element={<Needs permission="files:Read" what="files"><YaraRulesManager /></Needs>} />
                     <Route path="/containers" element={<MovedTo path="/upload/containers" />} />
                     <Route path="/chatbot" element={<LlmOnly><Needs permission="chatbot:Use" what="the chatbot"><ChatbotPage /></Needs></LlmOnly>} />
+                    <Route path="/agent-runs" element={<LlmOnly><Needs permission="agents:Run" what="agent runs"><AgentRunsPage /></Needs></LlmOnly>} />
+                    <Route path="/agent-runs/:runId" element={<LlmOnly><Needs permission="agents:Run" what="agent runs"><AgentRunDetail /></Needs></LlmOnly>} />
                     <Route path="/reporting" element={<Needs permission="reports:Read" what="reports"><ReportingPage /></Needs>} />
                     <Route path="/reporting/source/:sourceName" element={<Needs permission="reports:Read" what="reports"><SourceReportPage /></Needs>} />
                     <Route path="/reporting/system" element={<Needs permission="reports:Read" what="reports"><SystemReportPage /></Needs>} />

@@ -1,23 +1,24 @@
-// The LLM actions on a file (summarize, extract credentials, translate): each asks the agents service
-// to start a background job. The request answers once the job is queued; the results arrive later as transforms.
+// The LLM actions on a file (summarize, extract credentials, translate): each starts a run of an agent
+// (POST /api/agents/{name}/runs), and the file's runs (GET /api/agent-runs?object_id=) say how it went. The results
+// arrive as transforms, which hide the button.
+import { errorText, isActive } from '../AgentRuns/agentRunModel.js';
 
 /**
- * Where one action stands on the page: not asked yet, being asked, accepted (its results will arrive), or refused,
- * in which case its button is offered again so the user can retry.
+ * Where one action stands on the page: not asked yet, being asked, accepted or under way (its results will arrive),
+ * or refused or failed, in which case its button is offered again so the user can retry.
  * A refusal has what went wrong in plain words, and the underlying error as details when there is one.
- * An accepted job has the ID of its run (the agents service's record of it, below, carries the same), and so does
- * a failure read from that record (dismissing it hides that run's failure).
+ * A started job has the ID of its run, and so does a failure read from a run (dismissing it hides that run's failure).
  * @typedef {{ state: 'idle' } | { state: 'running' } | { state: 'started', runId?: string }
  *   | { state: 'error', message: string, details?: string, runId?: string }} AgentRun
  */
 
-/** @typedef {'text_summarizer' | 'llm_credential_analysis' | 'translate'} AgentName */
+/** The agents behind the actions, by their definitions' names. @typedef {'text-summarizer' | 'credential-analyzer' | 'translator'} AgentName */
 
 /** What each job is called in messages @type {Record<AgentName, string>} */
 export const AGENT_JOBS = {
-  text_summarizer: 'summarization',
-  llm_credential_analysis: 'credential extraction',
-  translate: 'translation',
+  'text-summarizer': 'summarization',
+  'credential-analyzer': 'credential extraction',
+  translator: 'translation',
 };
 
 /** @type {AgentRun} */
@@ -25,28 +26,27 @@ export const IDLE = { state: 'idle' };
 
 /** @type {Record<AgentName, AgentRun>} */
 export const NO_RUNS = {
-  text_summarizer: IDLE,
-  llm_credential_analysis: IDLE,
-  translate: IDLE,
+  'text-summarizer': IDLE,
+  'credential-analyzer': IDLE,
+  translator: IDLE,
 };
 
+/** How often the file's runs are read while one is queued or running. */
+export const POLL_MS = 3000;
+
 /**
- * Ask the agents service to start AGENT's job; resolves to `started`, or to `error` with what went wrong (web-api
- * explains the agents service's refusals; its answer comes as details). Never rejects.
+ * Ask the agents service to start AGENT on the input; resolves to `started` with the run's ID, or to `error` with
+ * what went wrong. A refusal (403 for a missing permission, 409 for a disabled or paused agent, 422 for bad input)
+ * brings its `detail` as the message; web-api explains the others. Never rejects.
  * @param {AgentName} agent
- * @param {Record<string, unknown>} body
+ * @param {Record<string, unknown>} input e.g. { object_id, target_language }
  * @param {(path: string, options: { method: string, body: unknown }) => Promise<unknown>} request apiJson
  * @returns {Promise<AgentRun>}
  */
-export async function startAgentRun(agent, body, request) {
+export async function startAgentRun(agent, input, request) {
   const job = AGENT_JOBS[agent];
   try {
-    const answer = await request(`/api/agents/${agent}`, { method: 'POST', body });
-    // A 200 answer with { success: false, error }: the agents service did not start the job
-    if (answer && typeof answer === 'object' && 'success' in answer && answer.success === false) {
-      const reason = 'error' in answer && typeof answer.error === 'string' ? answer.error : undefined;
-      return withDetails(`The AI service could not start the ${job}.`, reason);
-    }
+    const answer = await request(`/api/agents/${agent}/runs`, { method: 'POST', body: { input } });
     const runId = answer && typeof answer === 'object' && 'run_id' in answer && typeof answer.run_id === 'string'
       ? answer.run_id
       : undefined;
@@ -86,46 +86,51 @@ export const agentButtonLabel = (run, label) => {
   return run.state === 'error' ? `Retry: ${label}` : label;
 };
 
-// The agents service's record of a file's last run of each job: an `agent_run` transform, status running until the
-// job stores its result (the record then goes) or failed with what went wrong (message, details).
-export const AGENT_RUN_TYPE = 'agent_run';
-// A run still marked running after this long stopped without saying so (the AI service restarted mid-job)
-export const RUN_STALE_MS = 60 * 60 * 1000;
+/** Whether the file's runs should be read again: one is queued or running. @param {Array<{ status: string }> | null | undefined} runs */
+export const shouldPoll = (runs) => Boolean(runs?.some(isActive));
 
 /**
- * @typedef {{ agent?: string, run_id?: string, status?: string, message?: string, details?: string,
- *   updated_at?: string }} AgentRunRecord
+ * @typedef {{ id: string, agent_name: string, status: string, error_kind: string | null, error: string | null }} FileRun
+ * a run of the file, as the list gives it (newest first)
  */
 
 /**
- * Where AGENT's job stands: this page's own request while it is under way or was refused, else the agents service's
- * record of the run (running, failed with why, or stopped responding), else what this page last saw.
- * @param {AgentRun} local this page's request (see startAgentRun)
- * @param {Array<{ type: string, metadata?: unknown }> | undefined} transforms the file's
+ * What a run says about its action: under way (started), failed or refused (error, with its kind and message), or
+ * nothing to show (it succeeded, which its transform shows, or it was cancelled).
+ * @param {FileRun} run
  * @param {AgentName} agent
- * @param {number} now
+ * @param {(runId: string | undefined) => boolean} isDismissed
+ * @returns {AgentRun}
+ */
+function fromRun(run, agent, isDismissed) {
+  const job = AGENT_JOBS[agent];
+  if (isActive(run)) return { state: 'started', runId: run.id };
+  /** @param {string} message @returns {AgentRun} */
+  const failure = (message) => (isDismissed(run.id) ? IDLE : { state: 'error', message, runId: run.id });
+  const reason = errorText(run);
+  if (run.status === 'failed') return failure(`The ${job} failed${reason ? `: ${reason}` : '.'}`);
+  if (run.status === 'budget_exceeded') {
+    return failure(`The ${job} stopped because the agent's budget is spent${reason ? `: ${reason}` : '.'}`);
+  }
+  if (run.status === 'skipped') return failure(`The ${job} had nothing to do${reason ? `: ${reason}` : '.'}`);
+  return IDLE;
+}
+
+/**
+ * Where AGENT's job stands: this page's own request while it is under way or was refused, else the run it started
+ * (kept as started until the file's runs list it), else the file's newest run of the agent.
+ * @param {AgentRun} local this page's request (see startAgentRun)
+ * @param {FileRun[] | null | undefined} runs the file's runs, newest first
+ * @param {AgentName} agent
  * @param {(runId: string | undefined) => boolean} [isDismissed] whether the user dismissed a run's failure
  * @returns {AgentRun}
  */
-export function agentRunStatus(local, transforms, agent, now, isDismissed = () => false) {
+export function agentRunStatus(local, runs, agent, isDismissed = () => false) {
   if (local.state === 'running' || local.state === 'error') return local;
-  const record = /** @type {AgentRunRecord | undefined} */ (
-    transforms?.find((t) => t.type === AGENT_RUN_TYPE && /** @type {AgentRunRecord | undefined} */ (t.metadata)?.agent === agent)
-      ?.metadata
-  );
-  // Once this page started a run, an older run's record (not yet replaced) says nothing about it
-  if (!record || (local.state === 'started' && local.runId && record.run_id !== local.runId)) return local;
-  const job = AGENT_JOBS[agent];
-  const stale = record.status === 'running' && now - Date.parse(record.updated_at ?? '') > RUN_STALE_MS;
-  if ((record.status === 'failed' || stale) && isDismissed(record.run_id)) return IDLE;
-  /** @param {AgentRun} failure */
-  const ofRun = (failure) => (record.run_id ? { ...failure, runId: record.run_id } : failure);
-  if (record.status === 'failed') return ofRun(withDetails(record.message || `The ${job} failed.`, record.details));
-  if (record.status === 'running') {
-    if (stale) {
-      return ofRun(withDetails(`The ${job} stopped without finishing (the AI service may have restarted). Run it again.`, undefined));
-    }
-    return record.run_id ? { state: 'started', runId: record.run_id } : { state: 'started' };
+  if (local.state === 'started' && local.runId) {
+    const mine = runs?.find((run) => run.id === local.runId);
+    return mine ? fromRun(mine, agent, isDismissed) : local;
   }
-  return local;
+  const latest = runs?.find((run) => run.agent_name === agent);
+  return latest ? fromRun(latest, agent, isDismissed) : local;
 }

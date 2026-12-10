@@ -29,13 +29,27 @@ Without `--llm` (Helm: `llm.enabled: false`) none of this is deployed, and Nemes
 
 ## Agent Settings
 
-Agent settings/prompts can be viewed and modified in the `Settings` tab on the left, in the "Agents Configuration" section. This includes the LLM usage statistics for all LLM usage across Nemesis:
+The agents have three screens in the web interface. All of them need the LLM services (`--llm`); the first two need `agents:Run`, and what changes anything needs `settings:Manage` (the server checks each, the page only hides what you couldn't use).
+
+**Settings, Agents.** One card per agent (built-in and UI-defined), from `GET /api/agents/definitions`:
+
+- its name and description, whether it is enabled and, if the circuit breaker or a spent budget paused it, why;
+- why its triggers start nothing, when they don't (the global pause, a service account that is missing or disabled, a full allowance);
+- its queued and running runs, and how many of the runs that ended in the last 24 hours failed;
+- its spend against its budget, or why the spend could not be read;
+- the write policy in effect (after the untrusted-read rule) and the permissions its writes need, read-only.
+
+With `settings:Manage` each card has **Edit**, an editor holding the definition as JSON (prompts, model, limits, budget, triggers, input and output): saving lists every problem the service found (a 422) and keeps what you typed. Naming or changing the `service_account` that triggered runs act as also needs `users:Manage`; the page shows the service's refusal. **Resume** clears a pause, **Reset to default** returns a built-in agent to its seed (which it follows again at every start), and **Delete** removes a UI-defined one (built-in agents can't be deleted: disable them). **New agent** starts a UI-defined one, which may use only the generic hooks.
+
+The global pause switch is on this page too. While every agent is paused a banner says which source paused them: the `AGENTS_PAUSED` setting, the switch (with who turned it on, when and why), or both. Only `settings:Manage` can turn the switch on or off, and turning it off doesn't lift the setting: while `AGENTS_PAUSED` is set the agents stay paused, and the banner says so.
+
+The page also has the LLM usage statistics for all LLM usage across Nemesis (with `system:Read`), and the chatbot's system prompt, which is still kept apart from the definitions: **Edit**, change it and **Save** (`settings:Manage`). The other agents' prompts are part of their definitions and are edited in the definition's JSON (`system_prompt`, `prompt_template`).
 
 ![Nemesis Agents Configuration](./images/nemesis_agents_configuration.png)
 
-You can modify agent system prompts by clicking "Edit", making your changes to the prompt, and clicking "Save". ***Note:*** for now this edits only the chatbot's prompt: the other agents' prompts are part of their definitions, and the page that edits definitions comes with the agents page in the next release.
+**Agent Runs** (in the left navigation, and linked from Settings, Agents). Every run the caller may see, newest first, with filters for the agent and the status and paging. A run opens to its status, agent, who started it and how (manual, a trigger, a batch), its project, file and finding, its timings and attempts, its error kind and message, its tokens and cost, its output (pretty-printed) and its tool calls. **Cancel run** stops a queued or running run and **Run again** starts it again as a new run acting as you; each shows the service's refusal when it has one. Text in a run's input, output and error can come from files or from a model that read them, so the page shows it as plain text, never as formatting or links. Who sees which runs is described under [Controlling the agents](#controlling-the-agents) ("Who sees which runs"); a run with no project is shown only to whoever started it and to holders of `projects:AccessAll`.
 
-![Agents Web Interface Prompts](images/nemesis_dashboard_agents_prompt.png)
+**The file page.** The summarize, extract credentials and translate buttons (shown with `agents:Run`) start a run of `text-summarizer`, `credential-analyzer` or `translator` for the file. The page reads the file's runs (`GET /api/agent-runs?object_id=`) every few seconds while one is queued or running, shows a started run with a link to it, and shows a failed run with its error kind and message and the button again to retry. A refused start shows the service's reason (for example the permission you lack) and the button comes back. A button is hidden once the file has the result as a transform.
 
 ## The Agent Runtime
 
