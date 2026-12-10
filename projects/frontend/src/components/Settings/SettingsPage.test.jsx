@@ -29,12 +29,12 @@ describe('the Settings sections', () => {
 
   it('shows the access and system sections to those who hold their permissions', () => {
     const admin = [
-      'users:Manage', 'groups:Manage', 'roles:Manage', 'grants:ManageStanding', 'projects:Create',
+      'users:Manage', 'groups:Manage', 'roles:Manage', 'projects:ManageGlobalAccess', 'projects:Create',
       'tools:ManageGlobal', 'settings:Manage', 'yara:Manage', 'system:Read', 'system:Operate', 'system:Reset',
       'tokens:Manage', 'connectors:Manage',
     ];
     assert.deepEqual(shown(admin), [
-      'profile', 'password', 'tokens', 'connections', 'projects', 'standing-grants', 'accounts', 'groups', 'roles', 'tools',
+      'profile', 'password', 'tokens', 'connections', 'projects', 'global-project-access', 'accounts', 'groups', 'roles', 'tools',
       'data', 'alerts', 'agents', 'symbol-stores', 'connectors', 'version',
     ]);
   });

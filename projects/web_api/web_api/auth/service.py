@@ -10,6 +10,7 @@ Two rules keep a holder of users:Manage or roles:Manage from raising their own a
 Project roles give no system permission: what they give is decided per project, by grants (web_api.auth.grants).
 """
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -87,7 +88,7 @@ def sync_builtin_roles(conn: Any) -> None:
                 if row is None:
                     raise RuntimeError(f"A project role is named {ADMIN}: rename it, the system role needs the name")
                 _replace_permissions(cur, row[0], [p.value for p in role.permissions])
-        # Tools and outbound features start on for the deployment; in projects, what sends data out starts off
+        # Tools and external integrations start on for the deployment; in projects, what sends data out starts off (but the alerts)
         for tool, spec in SWITCHES.items():
             cur.execute(
                 "INSERT INTO auth.tool_settings (tool, enabled) VALUES (%s, TRUE) ON CONFLICT DO NOTHING", (tool,)
@@ -100,7 +101,7 @@ def sync_builtin_roles(conn: Any) -> None:
 
 
 def ensure_bootstrap_admin(conn: Any, username: str, password: str) -> None:
-    """Make the account named by NEMESIS_USER an enabled Admin with NEMESIS_PASSWORD, with a standing grant of Lead
+    """Make the account named by NEMESIS_USER an enabled Admin with NEMESIS_PASSWORD, with a global access grant of Lead
     (with retention access) the first time.
 
     Run at every start, so the environment always gives a way back in (a forgotten password, a locked account).
@@ -111,8 +112,8 @@ def ensure_bootstrap_admin(conn: Any, username: str, password: str) -> None:
     with conn.cursor() as cur:
         cur.execute(_SEED_LOCK)
         cur.execute(
-            "SELECT password_hash, kind, oidc_issuer IS NOT NULL FROM auth.users WHERE lower(username) = lower(%s) "
-            "FOR UPDATE",
+            "SELECT password_hash, kind, oidc_issuer IS NOT NULL OR sso_pending FROM auth.users "
+            "WHERE lower(username) = lower(%s) FOR UPDATE",
             (username,),
         )
         row = cur.fetchone()
@@ -133,7 +134,7 @@ def ensure_bootstrap_admin(conn: Any, username: str, password: str) -> None:
             ON CONFLICT (lower(username)) DO UPDATE
             SET password_hash = EXCLUDED.password_hash, role_id = EXCLUDED.role_id,
                 disabled = FALSE, failed_logins = 0, locked_until = NULL
-            WHERE auth.users.kind = 'user' AND auth.users.oidc_issuer IS NULL
+            WHERE auth.users.kind = 'user' AND auth.users.oidc_issuer IS NULL AND NOT auth.users.sso_pending
             """,
             (username, username, password_hash, ADMIN),
         )
@@ -385,9 +386,10 @@ def delete_role(conn: Any, principal: Principal, role_id: UUID) -> None:
 
 _USER_SELECT = """
     SELECT u.id, u.username, u.kind, u.display_name, u.email, r.name, u.disabled,
-           u.password_hash IS NOT NULL, u.oidc_issuer IS NOT NULL,
+           u.password_hash IS NOT NULL, u.oidc_subject IS NOT NULL,
            COALESCE(u.locked_until > now(), FALSE), u.last_login_at, u.created_at,
-           COALESCE(ARRAY(SELECT permission FROM auth.role_permissions WHERE role_id = u.role_id), '{}')
+           COALESCE(ARRAY(SELECT permission FROM auth.role_permissions WHERE role_id = u.role_id), '{}'),
+           u.sso_pending
     FROM auth.users u LEFT JOIN auth.roles r ON r.id = u.role_id
 """
 
@@ -407,6 +409,7 @@ def _user_row(row: tuple) -> dict[str, Any]:
         "last_login_at": row[10],
         "created_at": row[11],
         "permissions": sorted(row[12]),
+        "sso_pending": row[13],
     }
 
 
@@ -549,6 +552,25 @@ def _manageable(principal: Principal, user: dict[str, Any]) -> None:
         raise HTTPException(status_code=403, detail="You can't change an account with more access than your own")
 
 
+# Shape only (one @, no spaces, a dot in the domain): the identity provider is what vouches for the address
+_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+
+
+def _pending_email(email: str | None) -> bool:
+    """Whether EMAIL can be the address an account waits for a single sign-on with: plain ASCII, so that no other
+    address folds onto it, and no longer than an address can be."""
+    return email is not None and email.isascii() and len(email) <= 254 and _EMAIL.fullmatch(email) is not None
+
+
+PENDING_EMAIL_INDEX = "idx_auth_users_sso_pending_email"
+
+
+def _duplicate(error: UniqueViolation) -> str:
+    if error.diag.constraint_name == PENDING_EMAIL_INDEX:
+        return "An account is already waiting for a single sign-on with that email address"
+    return "A user with that name already exists"
+
+
 def create_user(
     conn: Any,
     principal: Principal,
@@ -559,16 +581,29 @@ def create_user(
     email: str | None,
     role: str | None,
     password: str | None,
+    sso_issuer: str | None = None,
 ) -> dict[str, Any]:
+    """SSO_ISSUER: the account waits for the person's first single sign-on through that provider with EMAIL
+    (web_api.auth.sso)."""
+    sso = sso_issuer is not None
     if kind == "service" and password is not None:
         raise HTTPException(status_code=422, detail="A service account has no password: it uses API tokens")
+    email = (email or "").strip() or None
+    if kind == "service" and email is not None:
+        raise HTTPException(status_code=422, detail="A service account has no email address")
+    if sso:
+        if kind != "user" or password is not None:
+            raise HTTPException(status_code=422, detail="A single sign-on account is a person's and has no password")
+        if not _pending_email(email):
+            raise HTTPException(status_code=422, detail="A single sign-on account needs the person's email address")
     with conn.cursor() as cur:
         role_id = _assignable_role(cur, principal, role) if role else None
         try:
             cur.execute(
                 """
-                INSERT INTO auth.users (username, kind, display_name, email, password_hash, role_id)
-                VALUES (%s, %s, %s, %s, %s, %s) RETURNING id
+                INSERT INTO auth.users
+                    (username, kind, display_name, email, password_hash, role_id, sso_pending, sso_pending_issuer)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
                 """,
                 (
                     username.strip(),
@@ -577,16 +612,22 @@ def create_user(
                     email,
                     hash_password(password) if password else None,
                     role_id,
+                    sso,
+                    sso_issuer,
                 ),
             )
         except UniqueViolation as e:
-            raise HTTPException(status_code=409, detail="A user with that name already exists") from e
+            raise HTTPException(status_code=409, detail=_duplicate(e)) from e
         (user_id,) = cur.fetchone()
         return _get_user(cur, user_id)
 
 
 def update_user(conn: Any, principal: Principal, user_id: UUID, changes: dict[str, Any]) -> dict[str, Any]:
-    """Apply CHANGES (display_name, email, role, disabled, password; only the keys present)."""
+    """Apply CHANGES (display_name, email, role, disabled, password, sso_issuer; only the keys present).
+
+    sso_issuer: the local account becomes one that waits for the person's first single sign-on through that provider
+    (web_api.auth.sso). Every way in that it had goes: its password, sessions, CLI sign-ins, API tokens and its
+    connections to other systems, so that whoever held them holds nothing of the account its person takes."""
     with conn.cursor() as cur:
         user = _get_user(cur, user_id, lock=True)
         _manageable(principal, user)
@@ -595,10 +636,34 @@ def update_user(conn: Any, principal: Principal, user_id: UUID, changes: dict[st
             raise HTTPException(status_code=409, detail="You can't disable your own account or change your own role")
         if "password" in changes and user["kind"] == "service":
             raise HTTPException(status_code=422, detail="A service account has no password: it uses API tokens")
+        to_sso = changes.get("sso_issuer") is not None
+        if to_sso:
+            if "password" in changes:
+                raise HTTPException(status_code=422, detail="A single sign-on account has no password")
+            if own:
+                raise HTTPException(status_code=409, detail="You can't change how your own account signs in")
+            if user["kind"] != "user" or user["sso"] or user["sso_pending"]:
+                raise HTTPException(
+                    status_code=409, detail="Only a person's local account can be moved to single sign-on"
+                )
+            email = (changes["email"] if "email" in changes else user["email"]) or ""
+            if not _pending_email(email.strip()):
+                raise HTTPException(status_code=422, detail="A single sign-on account needs the person's email address")
         if "display_name" in changes:
             cur.execute("UPDATE auth.users SET display_name = %s WHERE id = %s", (changes["display_name"], user_id))
         if "email" in changes:
-            cur.execute("UPDATE auth.users SET email = %s WHERE id = %s", (changes["email"], user_id))
+            email = (changes["email"] or "").strip() or None
+            if user["kind"] == "service" and email is not None:
+                raise HTTPException(status_code=422, detail="A service account has no email address")
+            if user["sso_pending"] and not _pending_email(email):
+                raise HTTPException(
+                    status_code=422, detail="An account waiting for single sign-on needs the person's email address"
+                )
+            try:
+                with conn.transaction():
+                    cur.execute("UPDATE auth.users SET email = %s WHERE id = %s", (email, user_id))
+            except UniqueViolation as e:
+                raise HTTPException(status_code=409, detail=_duplicate(e)) from e
         if "role" in changes:
             role_id = _assignable_role(cur, principal, changes["role"]) if changes["role"] else None
             cur.execute("UPDATE auth.users SET role_id = %s WHERE id = %s", (role_id, user_id))
@@ -609,11 +674,31 @@ def update_user(conn: Any, principal: Principal, user_id: UUID, changes: dict[st
             )
         if "password" in changes:
             cur.execute(
-                "UPDATE auth.users SET password_hash = %s, failed_logins = 0, locked_until = NULL WHERE id = %s",
+                # With a password it is a local account: it no longer waits for a single sign-on to take it
+                "UPDATE auth.users SET password_hash = %s, sso_pending = FALSE, sso_pending_issuer = NULL, "
+                "failed_logins = 0, locked_until = NULL "
+                "WHERE id = %s",
                 (hash_password(changes["password"]), user_id),
             )
             # Guesses at the old password don't count against the new one
             cur.execute("DELETE FROM auth.login_failures WHERE user_id = %s", (user_id,))
+        if to_sso:
+            try:
+                with conn.transaction():
+                    cur.execute(
+                        "UPDATE auth.users SET password_hash = NULL, sso_pending = TRUE, sso_pending_issuer = %s, "
+                        "failed_logins = 0, locked_until = NULL WHERE id = %s",
+                        (changes["sso_issuer"], user_id),
+                    )
+            except UniqueViolation as e:
+                raise HTTPException(status_code=409, detail=_duplicate(e)) from e
+            cur.execute("DELETE FROM auth.login_failures WHERE user_id = %s", (user_id,))
+            cur.execute("DELETE FROM auth.sessions WHERE user_id = %s", (user_id,))
+            cli.revoke_all(cur, user_id)
+            cur.execute(
+                "UPDATE auth.api_tokens SET revoked_at = now() WHERE user_id = %s AND revoked_at IS NULL", (user_id,)
+            )
+            cur.execute("DELETE FROM auth.user_connections WHERE user_id = %s", (user_id,))
         if changes.get("disabled") or "password" in changes:
             # A disabled account is refused anyway; a reset password signs out whoever knew the old one
             cur.execute(

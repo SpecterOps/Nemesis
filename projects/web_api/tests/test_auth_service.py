@@ -35,8 +35,25 @@ def sql_of(pool):
     return [" ".join(sql.split()) for sql, _ in pool.executed]
 
 
-def user_row(user_id=UID, username="bob", kind="user", role="Member", permissions=("tokens:Manage",), disabled=False):
-    return (user_id, username, kind, username, None, role, disabled, True, False, False, None, NOW, list(permissions))
+def user_row(
+    user_id=UID,
+    username="bob",
+    kind="user",
+    role="Member",
+    permissions=("tokens:Manage",),
+    disabled=False,
+    sso_pending=False,
+):
+    return (
+        user_id, username, kind, username, None, role, disabled, not sso_pending, False, False, None, NOW,
+        list(permissions), sso_pending,
+    )  # fmt: skip
+
+
+def local_user_row(email=None, sso=False, sso_pending=False, kind="user", user_id=UID):
+    row = list(user_row(user_id=user_id, kind=kind, sso_pending=sso_pending))
+    row[4], row[7], row[8] = email, not (sso or sso_pending or kind == "service"), sso
+    return tuple(row)
 
 
 def role_row(name="Custom", builtin=False, permissions=("tokens:Manage",), users=0, kind="system", grants=0):
@@ -178,7 +195,7 @@ def test_sync_builtin_roles_writes_the_missing_roles_with_their_permissions_and_
     assert len(granted) == sum(len(role.permissions) for role in SEEDED_ROLES)
     assert set(granted) == {p.value for p in Permission}
     switched = [params[0] for sql, params in pool.executed if "INSERT INTO auth.tool_settings" in sql]
-    assert switched == list(SWITCHES)  # the outbound features too
+    assert switched == list(SWITCHES)  # the external integrations too
     per_project = [params for sql, params in pool.executed if "INSERT INTO auth.project_tools" in sql]
     assert per_project == [(name, tool.default_in_project) for name, tool in SWITCHES.items()]
 
@@ -200,7 +217,7 @@ def test_sync_builtin_roles_leaves_existing_roles_alone_except_the_system_role_a
     assert any(sql.startswith("UPDATE auth.roles") for sql, _ in pool.executed)
 
 
-def test_the_bootstrap_admin_gets_a_standing_lead_grant_once():
+def test_the_bootstrap_admin_gets_a_global_lead_grant_once():
     conn, pool = conn_for([[], [], [], []])
     service.ensure_bootstrap_admin(conn, "nemesis", PASSWORD)
     sql, params = pool.executed[3]
@@ -375,6 +392,108 @@ def test_create_user_hashes_the_password_and_assigns_the_role():
     assert params[0] == "bob" and params[1] == "user" and params[2] == "bob" and params[5] == RID
     assert verify_password(params[4], PASSWORD)
     assert user["username"] == "bob" and "password_hash" not in user
+
+
+def test_create_user_for_single_sign_on_waits_for_the_persons_email_address():
+    conn, pool = conn_for([[(RID, ["tokens:Manage"])], [(UID,)], [user_row(sso_pending=True)]])
+    user = service.create_user(
+        conn, ADMIN, username="bob", kind="user", display_name="", email=" Bob@Example.test ", role="Member",
+        password=None, sso_issuer="https://idp.example.test",
+    )  # fmt: skip
+    params = pool.executed[1][1]
+    assert params[3] == "Bob@Example.test" and params[4] is None and params[6:] == (True, "https://idp.example.test")
+    assert user["sso_pending"] is True and user["has_password"] is False
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"email": None},
+        {"email": "  "},
+        {"email": "not-an-address"},
+        {"email": "two@signs@example.test"},
+        {"email": "b\u00f6b@example.test"},
+        {"email": "bob@\u0130bm.example"},
+        {"email": "a" * 243 + "@example.test"},
+        {"email": "bob@example.test", "password": PASSWORD},
+        {"email": "bob@example.test", "kind": "service"},
+    ],
+)
+def test_create_user_for_single_sign_on_needs_an_address_and_takes_no_password(fields):
+    conn, pool = conn_for([])
+    values = {"username": "bob", "kind": "user", "display_name": "", "email": None, "role": None, "password": None}
+    with pytest.raises(HTTPException) as e:
+        service.create_user(conn, ADMIN, **{**values, **fields}, sso_issuer="https://idp.example.test")
+    assert e.value.status_code == 422 and pool.executed == []
+
+
+def test_a_password_set_on_a_waiting_account_makes_it_local():
+    """With a password someone can sign in to it: a single sign-on must no longer be able to take it."""
+    conn, pool = conn_for([[user_row(sso_pending=True)], [], [], [], [], [user_row()]])
+    service.update_user(conn, ADMIN, UID, {"password": PASSWORD})
+    sql = next(sql for sql, _ in pool.executed if "password_hash = %s" in sql)
+    assert "sso_pending = FALSE, sso_pending_issuer = NULL" in sql
+
+
+def test_moving_a_local_account_to_single_sign_on_removes_every_way_in():
+    conn, pool = conn_for(
+        [[local_user_row(email="bob@example.test")], [], [], [], [], [], [], [user_row(sso_pending=True)]]
+    )
+    service.update_user(conn, ADMIN, UID, {"sso_issuer": "https://idp.example.test"})
+    done = sql_of(pool)
+    assert any("password_hash = NULL, sso_pending = TRUE, sso_pending_issuer = %s" in sql for sql in done)
+    assert any(sql.startswith("DELETE FROM auth.sessions WHERE user_id = %s") for sql in done)
+    assert any(sql.startswith("UPDATE auth.api_tokens SET revoked_at = now() WHERE user_id = %s") for sql in done)
+    assert any(sql.startswith("UPDATE auth.cli_logins SET revoked_at") for sql in done)
+    assert any(sql.startswith("DELETE FROM auth.user_connections") for sql in done)
+
+
+@pytest.mark.parametrize(
+    ("row", "changes", "status"),
+    [
+        ({"email": None}, {}, 422),
+        ({"email": "b\u00f6b@example.test"}, {}, 422),
+        ({"email": "bob@example.test"}, {"password": PASSWORD}, 422),
+        ({"email": "bob@example.test", "kind": "service"}, {}, 409),
+        ({"email": "bob@example.test", "sso": True}, {}, 409),
+        ({"email": "bob@example.test", "sso_pending": True}, {}, 409),
+        ({"email": "bob@example.test", "user_id": ADMIN.user_id}, {}, 409),
+    ],
+)
+def test_only_a_persons_local_account_with_an_address_moves_to_single_sign_on(row, changes, status):
+    user_id = row.get("user_id", UID)
+    conn, pool = conn_for([[local_user_row(**row)]])
+    with pytest.raises(HTTPException) as e:
+        service.update_user(conn, ADMIN, user_id, {"sso_issuer": "https://idp.example.test", **changes})
+    assert e.value.status_code == status and not [sql for sql in sql_of(pool) if not sql.startswith("SELECT")]
+
+
+def test_a_service_account_has_no_email_address():
+    conn, pool = conn_for([])
+    with pytest.raises(HTTPException) as e:
+        service.create_user(
+            conn,
+            ADMIN,
+            username="ci",
+            kind="service",
+            display_name="",
+            email="ci@example.test",
+            role=None,
+            password=None,
+        )
+    assert e.value.status_code == 422 and pool.executed == []
+    conn, pool = conn_for([[local_user_row(kind="service")]])
+    with pytest.raises(HTTPException) as e:
+        service.update_user(conn, ADMIN, UID, {"email": "ci@example.test"})
+    assert e.value.status_code == 422 and not [sql for sql in sql_of(pool) if sql.startswith("UPDATE")]
+
+
+@pytest.mark.parametrize("email", [None, "", "nope"])
+def test_a_waiting_account_keeps_an_email_address(email):
+    conn, pool = conn_for([[user_row(sso_pending=True)]])
+    with pytest.raises(HTTPException) as e:
+        service.update_user(conn, ADMIN, UID, {"email": email})
+    assert e.value.status_code == 422 and not [sql for sql in sql_of(pool) if sql.startswith("UPDATE")]
 
 
 def test_create_user_refuses_a_role_beyond_the_callers_permissions():

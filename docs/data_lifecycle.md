@@ -14,7 +14,9 @@ no dates of its own.
 | Until the project's **end date** | It takes data and processes it. People with a grant on the project work with it. |
 | From the end date to **end date + data retention** (default 90 days) | No new data. Only grants with retention access (Admin, Op Support, grants extended for it) can still read it. |
 | At **end date + data retention** | Housekeeping deletes all of it from every store (below) and checks that nothing is left. |
-| At **end date + retained-data retention** (default 365 days) | Data classed as retained (anonymized or metadata only) is deleted the same way. Nothing is classed as retained yet. |
+| At **end date + 365 days** | Data classed as retained (anonymized or metadata only) is deleted the same way. Nothing is classed as retained yet. |
+
+A project also has a **start date**, chosen when it is created (today unless another day is given). It is kept on record and changes nothing: access follows the grants, and a project takes data as soon as it exists. The date the project was created is recorded too. Neither that nor the 365 days of retained data can be changed, so a project's data retention is at most 365 days.
 
 Moving the end date or a retention period moves the deletion with it, until the deletion has started. A project can
 also be deleted at once (**Delete project data now**, typed confirmation). Once started, a deletion can't be stopped.
@@ -98,7 +100,7 @@ Nemesis ships no backup tooling, and can't delete what it doesn't hold:
 
 ## What leaves Nemesis
 
-Some features send project data out. Each is a switch, off by default in every new project, and works only while it
+Some features send project data out. Each is a switch, off by default in every new project (except alert notifications, which start on), and works only while it
 is on for the deployment (**Settings > Tools**, `tools:ManageGlobal`) **and** in the project (the project's **Tools**
 tab, `project:ManageTools`), and the project still holds its data:
 

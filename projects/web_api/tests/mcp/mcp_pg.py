@@ -46,6 +46,7 @@ from common.auth.permissions import Permission
 from common.auth.store import load_project_permissions
 from common.auth.tokens import TokenKind
 from common.workspaces import TOOLS
+from narrow_roles import ensure_narrow_roles
 
 OWNER_URL = os.environ.get("NEMESIS_TEST_POSTGRES_URL")
 API_URL = os.environ.get("NEMESIS_TEST_POSTGRES_API_URL")
@@ -441,6 +442,7 @@ def build_world(owner: psycopg.Connection) -> World:
 
     tag = uuid.uuid4().hex[:8]
     service.sync_builtin_roles(owner)
+    ensure_narrow_roles(owner)
     projects = [
         Project(f"mcpit-{m}-{tag}", m, f"{m.upper()}MARK{tag}", f"host-{m}-{tag}.corp", f"flat-{m}-{tag}",
                 f"listed-{m}-{tag}")
@@ -473,7 +475,7 @@ def build_world(owner: psycopg.Connection) -> World:
     give(a, roles.OPERATOR, users["a"])
     give(b, roles.OPERATOR, users["b"])
     give(empty, roles.OPERATOR, users["out"])
-    # A standing Lead grant: every permission in every project in the database (mcp:ApproveActions included)
+    # A global Lead grant: every permission in every project in the database (mcp:ApproveActions included)
     give(None, roles.LEAD, users["mgr"])
     # A Lead of both
     give(a, roles.LEAD, users["lead_ab"])
@@ -563,7 +565,7 @@ def principals(world: World, owner: psycopg.Connection | None = None) -> dict[st
         "a": who("a"),  # an Operator in project A only
         "b": who("b"),  # an Operator in project B only
         "out": who("out"),  # an Operator of a project with no data only
-        "mgr": who("mgr"),  # a standing Lead grant: every permission in every project in the database
+        "mgr": who("mgr"),  # a global Lead grant: every permission in every project in the database
         # The same through API tokens: limited to the two test projects, to one of them
         "mgr_ab": who("mgr", credential=TokenKind.API, token_projects=(a, b)),
         "mgr_b": who("mgr", credential=TokenKind.API, token_projects=(b,)),

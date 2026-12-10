@@ -1131,7 +1131,7 @@
           "projects"
         ],
         "summary": "Create a project",
-        "description": "Data can only be submitted to a project that exists. A project is worked on until its end date, kept for its retention, and then its data is deleted. Creating a project gives no access to it: `lead` makes someone its first Lead, and standing grants reach it at once.",
+        "description": "Data can only be submitted to a project that exists. A project is worked on until its end date, kept for its retention, and then its data is deleted. Creating a project gives no access to it: `lead` makes someone its first Lead, and global access grants reach it at once.",
         "operationId": "create_project_projects_post",
         "requestBody": {
           "content": {
@@ -1472,7 +1472,7 @@
           "projects"
         ],
         "summary": "Who has access to a project",
-        "description": "The project's grants, then the standing grants, which reach every project.",
+        "description": "The project's grants, then the global access grants, which reach every project.",
         "operationId": "list_project_grants_projects__name__grants_get",
         "parameters": [
           {
@@ -1776,14 +1776,14 @@
         }
       }
     },
-    "/standing-grants": {
+    "/global-project-access": {
       "get": {
         "tags": [
           "projects"
         ],
-        "summary": "List standing grants",
+        "summary": "List global access grants",
         "description": "Grants in every project, including projects created later.",
-        "operationId": "list_standing_grants_standing_grants_get",
+        "operationId": "list_global_grants_global_project_access_get",
         "parameters": [
           {
             "name": "include_revoked",
@@ -1808,7 +1808,7 @@
                   "items": {
                     "$ref": "#/components/schemas/GrantResponse"
                   },
-                  "title": "Response List Standing Grants Standing Grants Get"
+                  "title": "Response List Global Grants Global Project Access Get"
                 }
               }
             }
@@ -1829,8 +1829,8 @@
         "tags": [
           "projects"
         ],
-        "summary": "Give a standing grant",
-        "operationId": "create_standing_grant_standing_grants_post",
+        "summary": "Give a global access grant",
+        "operationId": "create_global_grant_global_project_access_post",
         "requestBody": {
           "required": true,
           "content": {
@@ -1865,13 +1865,13 @@
         }
       }
     },
-    "/standing-grants/{grant_id}": {
+    "/global-project-access/{grant_id}": {
       "patch": {
         "tags": [
           "projects"
         ],
-        "summary": "Change a standing grant",
-        "operationId": "update_standing_grant_standing_grants__grant_id__patch",
+        "summary": "Change a global access grant",
+        "operationId": "update_global_grant_global_project_access__grant_id__patch",
         "parameters": [
           {
             "name": "grant_id",
@@ -1921,8 +1921,8 @@
         "tags": [
           "projects"
         ],
-        "summary": "Revoke a standing grant",
-        "operationId": "revoke_standing_grant_standing_grants__grant_id__delete",
+        "summary": "Revoke a global access grant",
+        "operationId": "revoke_global_grant_global_project_access__grant_id__delete",
         "parameters": [
           {
             "name": "grant_id",
@@ -1952,13 +1952,13 @@
         }
       }
     },
-    "/standing-grants/history": {
+    "/global-project-access/history": {
       "get": {
         "tags": [
           "projects"
         ],
-        "summary": "The standing grants' history",
-        "operationId": "standing_history_standing_grants_history_get",
+        "summary": "The global access grants' history",
+        "operationId": "global_history_global_project_access_history_get",
         "parameters": [
           {
             "name": "limit",
@@ -2003,7 +2003,7 @@
                   "items": {
                     "$ref": "#/components/schemas/GrantEventResponse"
                   },
-                  "title": "Response Standing History Standing Grants History Get"
+                  "title": "Response Global History Global Project Access History Get"
                 }
               }
             }
@@ -2027,7 +2027,7 @@
           "projects"
         ],
         "summary": "List the accounts grants can be given to",
-        "description": "Names and system roles only, for those who give grants (a project's people, standing grants, a new project's Lead) without managing accounts.",
+        "description": "Names and system roles only, for those who give grants (a project's people, global access grants, a new project's Lead) without managing accounts.",
         "operationId": "list_people_people_get",
         "responses": {
           "200": {
@@ -7046,6 +7046,19 @@
             "title": "Description",
             "default": ""
           },
+          "starts_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts At",
+            "description": "ISO 8601 with a timezone, before ends_at. A date kept on record: access follows grants. Omitted: now"
+          },
           "ends_at": {
             "type": "string",
             "format": "date-time",
@@ -7056,7 +7069,7 @@
             "anyOf": [
               {
                 "type": "integer",
-                "maximum": 36500.0,
+                "maximum": 365.0,
                 "minimum": 0.0
               },
               {
@@ -7065,20 +7078,6 @@
             ],
             "title": "Raw Retention Days",
             "description": "Omitted: DEFAULT_RAW_RETENTION_DAYS"
-          },
-          "retained_retention_days": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "maximum": 36500.0,
-                "minimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Retained Retention Days",
-            "description": "Omitted: DEFAULT_RETAINED_RETENTION_DAYS. At least raw_retention_days."
           },
           "lead": {
             "anyOf": [
@@ -7260,6 +7259,12 @@
               }
             ],
             "title": "Password"
+          },
+          "sso": {
+            "type": "boolean",
+            "title": "Sso",
+            "description": "For someone who will use single sign-on: no password; their first sign-in with this email address, verified by the provider, takes the account",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -8006,11 +8011,11 @@
               }
             ],
             "title": "Project",
-            "description": "null: a standing grant, in every project"
+            "description": "null: a global access grant, in every project"
           },
-          "standing": {
+          "is_global": {
             "type": "boolean",
-            "title": "Standing"
+            "title": "Is Global"
           },
           "subject": {
             "$ref": "#/components/schemas/GrantSubject"
@@ -8091,7 +8096,7 @@
         "required": [
           "id",
           "project",
-          "standing",
+          "is_global",
           "subject",
           "role",
           "starts_at",
@@ -8522,6 +8527,12 @@
             "type": "boolean",
             "title": "Sso"
           },
+          "sso_pending": {
+            "type": "boolean",
+            "title": "Sso Pending",
+            "description": "Waiting for the person's first single sign-on (it has no other way in)",
+            "default": false
+          },
           "locked": {
             "type": "boolean",
             "title": "Locked"
@@ -8908,7 +8919,7 @@
           "retained_retention_days": {
             "type": "integer",
             "title": "Retained Retention Days",
-            "description": "Days after ends_at that anonymized and metadata-only data is kept"
+            "description": "Days after ends_at that anonymized and metadata-only data is kept: always 365"
           },
           "raw_expunge_at": {
             "type": "string",
@@ -8943,7 +8954,7 @@
           "members": {
             "type": "integer",
             "title": "Members",
-            "description": "Grants in this project that are not revoked (standing grants not counted)"
+            "description": "Grants in this project that are not revoked (global access grants not counted)"
           },
           "permissions": {
             "items": {
@@ -9734,7 +9745,7 @@
           "sends_data_out": {
             "type": "boolean",
             "title": "Sends Data Out",
-            "description": "Sends project data outside Nemesis: starts off in new projects"
+            "description": "Sends project data outside Nemesis"
           },
           "default_in_project": {
             "type": "boolean",
@@ -10016,7 +10027,7 @@
             "anyOf": [
               {
                 "type": "integer",
-                "maximum": 36500.0,
+                "maximum": 365.0,
                 "minimum": 0.0
               },
               {
@@ -10024,19 +10035,6 @@
               }
             ],
             "title": "Raw Retention Days"
-          },
-          "retained_retention_days": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "maximum": 36500.0,
-                "minimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Retained Retention Days"
           },
           "confirm_name": {
             "anyOf": [
@@ -10148,6 +10146,19 @@
               }
             ],
             "title": "Password"
+          },
+          "sso": {
+            "anyOf": [
+              {
+                "type": "boolean",
+                "const": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sso",
+            "description": "Make a person's local account one that waits for their first single sign-on with its email address: its password, sessions and tokens are removed"
           }
         },
         "additionalProperties": false,
@@ -10212,6 +10223,12 @@
           "sso": {
             "type": "boolean",
             "title": "Sso"
+          },
+          "sso_pending": {
+            "type": "boolean",
+            "title": "Sso Pending",
+            "description": "Waiting for the person's first single sign-on (it has no other way in)",
+            "default": false
           },
           "locked": {
             "type": "boolean",

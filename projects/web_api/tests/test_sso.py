@@ -206,6 +206,148 @@ def test_the_first_sign_in_creates_the_user_without_a_role_or_a_password():
     assert "password" not in sql
 
 
+# --- an account made beforehand for someone's first sign-in ---------------------------------------------------
+
+
+def test_a_verified_address_takes_the_account_waiting_for_it_once(synced):
+    db = Db([], [(UID, False)], [(UID,)])
+    token = claims(email=" A@Example.test ", email_verified=True, groups=["g"])
+    assert sso.resolve_user(db, ISSUER, token, config()) == UID
+    lookup, take = db.executed[1], db.executed[2]
+    assert lookup[0] == (
+        "SELECT id, disabled FROM auth.users "
+        "WHERE sso_pending AND sso_pending_issuer = %s AND lower(btrim(email)) = lower(%s) FOR UPDATE"
+    )
+    assert lookup[1] == (ISSUER, "A@Example.test")
+    assert take[0].startswith(
+        "UPDATE auth.users SET oidc_issuer = %s, oidc_subject = %s, sso_pending = FALSE, sso_pending_issuer = NULL"
+    )
+    assert take[0].endswith("WHERE id = %s AND sso_pending RETURNING id") and take[1] == (ISSUER, "subject-1", UID)
+    assert not db.statements("INSERT") and synced == [(UID, ["g"])]
+
+
+@pytest.mark.parametrize("verified", [None, False, "true", "True", 1, "yes", [True], {"v": True}])
+def test_an_address_the_provider_does_not_vouch_for_takes_nothing(verified):
+    """Only the boolean true: an address someone typed in at the provider would hand them another person's account."""
+    token = claims() if verified is None else claims(email_verified=verified)
+    db = Db([], [(UID,)])
+    sso.resolve_user(db, ISSUER, token, config())
+    assert not [sql for sql, _ in db.executed if "sso_pending" in sql]
+    assert len(db.statements("INSERT INTO auth.users")) == 1  # they get an account of their own
+
+
+@pytest.mark.parametrize("email", [None, "", "   ", 7, ["a@example.test"]])
+def test_a_token_without_an_address_takes_nothing(email):
+    token = claims(email_verified=True)
+    token["email"] = email
+    db = Db([], [(UID,)])
+    sso.resolve_user(db, ISSUER, token, config())
+    assert not [sql for sql, _ in db.executed if "sso_pending" in sql]
+
+
+@pytest.mark.parametrize(
+    "email",
+    ["bob@\u0130bm.example", "\u212aate@example.test", "b\u00f6b@example.test", "a" * 243 + "@example.test"],
+)
+def test_an_address_that_only_folds_or_cuts_down_to_the_accounts_takes_nothing(email):
+    """A letter of another script that lowercases to an ASCII one, or an address too long to be one, is not that
+    address: the waiting accounts are not even asked."""
+    db = Db([], [(UID,)])
+    sso.resolve_user(db, ISSUER, claims(email=email, email_verified=True), config())
+    assert not [sql for sql, _ in db.executed if "sso_pending" in sql]
+
+
+def test_an_account_that_stopped_waiting_meanwhile_is_not_taken():
+    db = Db([], [(UID, False)], [], [(RID,)])
+    assert sso.resolve_user(db, ISSUER, claims(email_verified=True), config()) == RID  # an account of their own
+    db = Db(
+        [],
+        [(UID, False)],
+        Duplicate("users_oidc_issuer_oidc_subject_key"),
+        Duplicate("users_oidc_issuer_oidc_subject_key"),
+        [(RID,)],
+    )
+    assert sso.resolve_user(db, ISSUER, claims(email_verified=True), config()) == RID
+
+
+def test_a_new_user_gets_the_default_role_where_no_group_map_decides():
+    db = Db([], [(RID, False)], [(UID,)])
+    sso.resolve_user(db, ISSUER, claims(), config(default_role="Member"))
+    assert db.executed[1][1] == (list(sso.NOT_BY_DEFAULT), "Member") and "users:Manage" in sso.NOT_BY_DEFAULT
+    assert db.statements("INSERT INTO auth.users")[0][1][-1] == RID
+    # With a group map the provider's groups decide, including "no role"
+    db = Db([], [(UID,)])
+    sso.resolve_user(db, ISSUER, claims(groups=[]), config(default_role="Member", group_roles={"admins": "Admin"}))
+    assert db.statements("INSERT INTO auth.users")[0][1][-1] is None
+
+
+def test_a_default_role_that_does_not_exist_refuses_the_sign_in():
+    db = Db([], [])
+    with pytest.raises(sso.SsoDenied) as e:
+        sso.resolve_user(db, ISSUER, claims(), config(default_role="Membr"))
+    assert e.value.reason == "config" and not db.statements("INSERT")
+
+
+def test_a_default_role_that_manages_accounts_or_access_refuses_the_sign_in():
+    """Everyone the provider signs in would be an administrator."""
+    db = Db([], [(RID, True)])
+    with pytest.raises(sso.SsoDenied) as e:
+        sso.resolve_user(db, ISSUER, claims(), config(default_role="Admin"))
+    assert e.value.reason == "config" and not db.statements("INSERT")
+
+
+def test_the_default_role_is_not_given_to_an_account_that_exists():
+    db = Db([(UID, False)])
+    sso.resolve_user(db, ISSUER, claims(), config(default_role="Admin"))
+    assert len(db.executed) == 1
+    db = Db([], [(UID, False)], [(UID,)])
+    sso.resolve_user(db, ISSUER, claims(email_verified=True), config(default_role="Admin"))
+    assert not [sql for sql, _ in db.executed if "auth.roles" in sql]  # a taken account keeps the role it was given
+
+
+def test_no_account_waiting_means_an_account_of_their_own():
+    """Accounts someone can already sign in to are never looked at: only the waiting ones are."""
+    db = Db([], [], [(UID,)])
+    assert sso.resolve_user(db, ISSUER, claims(email_verified=True), config()) == UID
+    assert not db.statements("UPDATE") and len(db.statements("INSERT INTO auth.users")) == 1
+
+
+def test_a_waiting_account_admits_its_person_where_no_accounts_are_created():
+    db = Db([], [(UID, False)], [(UID,)])
+    assert sso.resolve_user(db, ISSUER, claims(email_verified=True), config(auto_provision=False)) == UID
+    db = Db([], [])
+    with pytest.raises(sso.SsoDenied):
+        sso.resolve_user(db, ISSUER, claims(email_verified=True), config(auto_provision=False))
+
+
+def test_a_disabled_waiting_account_refuses_the_sign_in_and_makes_no_other():
+    db = Db([], [(UID, True)])
+    with pytest.raises(sso.SsoDenied) as e:
+        sso.resolve_user(db, ISSUER, claims(email_verified=True), config())
+    assert e.value.reason == "not_allowed" and not db.statements("UPDATE") and not db.statements("INSERT")
+
+
+def test_the_required_group_is_checked_before_a_waiting_account_is_looked_for():
+    db = Db()
+    with pytest.raises(sso.SsoDenied):
+        sso.resolve_user(db, ISSUER, claims(email_verified=True, groups=[]), config(required_group="nemesis-users"))
+    assert db.executed == []
+
+
+def test_the_providers_groups_decide_the_role_of_a_taken_account_too():
+    db = Db([(RID,)], [], [(UID, False)], [(UID,)], [])
+    token = claims(email_verified=True, groups=["admins"])
+    sso.resolve_user(db, ISSUER, token, config(group_roles={"admins": "Admin"}))
+    assert db.executed[-1][0].startswith("UPDATE auth.users SET role_id = %s") and db.executed[-1][1][0] == RID
+
+
+def test_an_account_that_was_taken_is_found_by_its_subject_afterwards():
+    """The address no longer matters: a changed or unverified one signs in to the same account."""
+    db = Db([(UID, False)])
+    assert sso.resolve_user(db, ISSUER, claims(email="other@example.test"), config()) == UID
+    assert len(db.executed) == 1
+
+
 def test_the_username_falls_back_to_the_email_then_the_subject():
     db = Db([], [(UID,)])
     sso.resolve_user(db, ISSUER, {"sub": "subject-1", "email": "a@example.test"}, config())
@@ -361,6 +503,7 @@ def flow(monkeypatch):
         group_roles={},
         oidc_required_group="",
         oidc_auto_provision=True,
+        oidc_default_role="",
     )
     steps = MagicMock()
     steps.LOGIN_TTL, steps.SsoDenied, steps.SsoConfig = sso.LOGIN_TTL, sso.SsoDenied, sso.SsoConfig

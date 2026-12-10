@@ -47,6 +47,9 @@ class UserResponse(BaseModel):
     disabled: bool
     has_password: bool
     sso: bool
+    sso_pending: bool = Field(
+        False, description="Waiting for the person's first single sign-on (it has no other way in)"
+    )
     locked: bool
     last_login_at: datetime | None
     created_at: datetime
@@ -106,6 +109,11 @@ class CreateUserRequest(_Strict):
     email: str | None = Field(None, max_length=320)
     role: str | None = None
     password: NewPassword | None = None
+    sso: bool = Field(
+        False,
+        description="For someone who will use single sign-on: no password; their first sign-in with this email "
+        "address, verified by the provider, takes the account",
+    )
 
 
 class UpdateUserRequest(_Strict):
@@ -116,6 +124,11 @@ class UpdateUserRequest(_Strict):
     role: str | None = None
     disabled: bool | None = None
     password: NewPassword | None = None
+    sso: Literal[True] | None = Field(
+        None,
+        description="Make a person's local account one that waits for their first single sign-on with its email "
+        "address: its password, sessions and tokens are removed",
+    )
 
 
 RoleKind = Literal["system", "project"]
@@ -197,7 +210,7 @@ class ProjectResponse(BaseModel):
     ends_at: datetime = Field(description="When work on the project ends: it takes no new data after this")
     raw_retention_days: int = Field(description="Days after ends_at that the project's data is kept")
     retained_retention_days: int = Field(
-        description="Days after ends_at that anonymized and metadata-only data is kept"
+        description="Days after ends_at that anonymized and metadata-only data is kept: always 365"
     )
     raw_expunge_at: datetime = Field(description="When the project's data is deleted")
     retained_expunge_at: datetime = Field(description="When what was retained after that is deleted too")
@@ -205,22 +218,24 @@ class ProjectResponse(BaseModel):
         description="active until ends_at, then retention until the data is deleted, then where the deletion stands"
     )
     created_at: datetime
-    members: int = Field(description="Grants in this project that are not revoked (standing grants not counted)")
+    members: int = Field(description="Grants in this project that are not revoked (global access grants not counted)")
     permissions: list[str] = Field(description="The project and tool permissions the caller holds there now")
     access_ends_at: datetime | None = Field(description="When the caller's access ends (null: they have none now)")
 
 
-_RetentionDays = Annotated[int, Field(ge=0, le=36500)]
+# No longer than the retained data is kept (projects.RETAINED_RETENTION_DAYS)
+_RetentionDays = Annotated[int, Field(ge=0, le=365)]
 
 
 class CreateProjectRequest(_Strict):
     name: ProjectName
     description: str = Field("", max_length=2000)
+    starts_at: UTCDatetime | None = Field(
+        None,
+        description="ISO 8601 with a timezone, before ends_at. A date kept on record: access follows grants. Omitted: now",
+    )
     ends_at: UTCDatetime = Field(description="ISO 8601 with a timezone. Must be in the future.")
     raw_retention_days: _RetentionDays | None = Field(None, description="Omitted: DEFAULT_RAW_RETENTION_DAYS")
-    retained_retention_days: _RetentionDays | None = Field(
-        None, description="Omitted: DEFAULT_RETAINED_RETENTION_DAYS. At least raw_retention_days."
-    )
     lead: UUID | None = Field(
         None, description="An account to make the project's first Lead (a grant of the role Lead, until the end)"
     )
@@ -235,7 +250,6 @@ class UpdateProjectRequest(_Strict):
     description: str | None = Field(None, max_length=2000)
     ends_at: UTCDatetime | None = Field(None, description="ISO 8601 with a timezone")
     raw_retention_days: _RetentionDays | None = None
-    retained_retention_days: _RetentionDays | None = None
     confirm_name: str | None = Field(
         None, description="The project's name, required when the new dates would delete its data now"
     )
@@ -285,8 +299,8 @@ GrantStatus = Literal["current", "scheduled", "ended", "revoked"]
 
 class GrantResponse(BaseModel):
     id: UUID
-    project: str | None = Field(description="null: a standing grant, in every project")
-    standing: bool
+    project: str | None = Field(description="null: a global access grant, in every project")
+    is_global: bool
     subject: GrantSubject
     role: GrantRole
     starts_at: datetime
@@ -345,7 +359,7 @@ class ToolResponse(BaseModel):
     title: str
     description: str
     workspace: str
-    sends_data_out: bool = Field(description="Sends project data outside Nemesis: starts off in new projects")
+    sends_data_out: bool = Field(description="Sends project data outside Nemesis")
     default_in_project: bool = Field(description="Whether it starts switched on in a new project")
     enabled: bool = Field(description="Switched on for the deployment")
     permissions: list[str]

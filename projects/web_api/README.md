@@ -52,7 +52,7 @@ This service serves as the main entry point for external interactions with the N
 ## Configuration
 
 - `DOWNLOAD_SIZE_LIMIT_MB`: Maximum file download size (default: 500MB)
-- `DEFAULT_RAW_RETENTION_DAYS`, `DEFAULT_RETAINED_RETENTION_DAYS`: Days a new project keeps its data, and its retained data, after its end date (default: 90 and 365)
+- `DEFAULT_RAW_RETENTION_DAYS`: Days a new project keeps its data after its end date (default: 90, at most 365)
 - `DAPR_HTTP_PORT`: Dapr sidecar port for service communication (default: 3500)
 
 ## Integration

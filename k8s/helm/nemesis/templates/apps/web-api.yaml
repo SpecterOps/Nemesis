@@ -110,6 +110,8 @@ spec:
               value: {{ .Values.auth.oidc.requiredGroup | quote }}
             - name: OIDC_AUTO_PROVISION
               value: {{ .Values.auth.oidc.autoProvision | quote }}
+            - name: OIDC_DEFAULT_ROLE
+              value: {{ .Values.auth.oidc.defaultRole | quote }}
             - name: OIDC_ACCEPT_ACCESS_TOKENS
               value: {{ .Values.auth.oidc.acceptAccessTokens | quote }}
             - name: OIDC_API_AUDIENCE
@@ -144,8 +146,6 @@ spec:
               value: {{ .Values.nemesis.logLevel | quote }}
             - name: DEFAULT_RAW_RETENTION_DAYS
               value: {{ .Values.nemesis.defaultRawRetentionDays | quote }}
-            - name: DEFAULT_RETAINED_RETENTION_DAYS
-              value: {{ .Values.nemesis.defaultRetainedRetentionDays | quote }}
             - name: DISK_SPACE_ALERTS_ENABLED
               value: {{ .Values.webApi.env.diskSpaceAlertsEnabled | quote }}
             - name: DISK_SPACE_ALERT_THRESHOLD_PERCENT

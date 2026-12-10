@@ -78,6 +78,7 @@ def use_settings(monkeypatch, **values):
         group_roles={},
         oidc_required_group="",
         oidc_auto_provision=True,
+        oidc_default_role="",
     )
     for name, value in values.items():
         setattr(settings, name, value)
@@ -239,6 +240,20 @@ def test_update_user_rejects_unknown_fields(test_client, svc):
 def test_create_user_rejects_bad_usernames(test_client, svc, username):
     with signed_in_as(ADMIN):
         assert test_client.post("/users", json={"username": username}).status_code == 422
+
+
+def test_a_single_sign_on_account_is_refused_where_there_is_no_single_sign_on(test_client, svc):
+    with signed_in_as(ADMIN):
+        response = test_client.post("/users", json={"username": "bob", "email": "bob@example.test", "sso": True})
+    assert response.status_code == 409
+    svc.create_user.assert_not_called()
+
+
+def test_moving_an_account_to_single_sign_on_is_refused_where_there_is_no_single_sign_on(test_client, svc):
+    with signed_in_as(ADMIN):
+        assert test_client.patch(f"/users/{UID}", json={"sso": True}).status_code == 409
+        assert test_client.patch(f"/users/{UID}", json={"sso": False}).status_code == 422
+    svc.update_user.assert_not_called()
 
 
 def test_create_user(test_client, svc):

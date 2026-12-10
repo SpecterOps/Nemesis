@@ -1,11 +1,13 @@
 """nemesis.toml loading and the start/stop/clean/status/logs/config commands (docker is faked)."""
 
+import os
 import re
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
-from nemesis_cli.ctl.compose import Controller, Deployment, compose_command
+from nemesis_cli.ctl import devwatch, sizing
+from nemesis_cli.ctl.compose import Controller, CtlError, Deployment, compose_command, owned_volumes, select_services
 from nemesis_cli.ctl.config import MICROSOFT_SYMBOL_SHARDS, ConfigError, load_config
 from nemesis_cli.ctl.config import settings_environment as egress_environment
 from nemesis_cli.ctl.settings import load_effective_config
@@ -580,3 +582,146 @@ def test_dry_run_shows_the_watcher_without_starting_it(checkout, calls, spawned)
     assert result.exit_code == 0, result.output
     assert spawned == []
     assert "docker compose --profile seaweedfs watch --no-up &" in result.output
+
+
+# --- service names ---
+
+DEFINED = ["postgres", "web-api", "web-api-dapr", "file-enrichment", "file-enrichment-dapr", "file-enrichment-2",
+           "file-enrichment-2-dapr", "frontend", "scheduler", "scheduler-init"]  # fmt: skip
+BASE = ["--profile", "seaweedfs", "--profile", "pii", "--profile", "ocr", "-f", "compose.yaml"]
+
+
+@pytest.mark.parametrize(
+    ("action", "deployment", "expected_argv"),
+    [
+        ("start", Deployment("prod", services=("frontend",)), [*BASE, "up", "-d", "frontend"]),
+        ("start", Deployment("prod", build=True, services=("a", "b")), [*BASE, "-f", "compose.prod.build.yaml", "up", "--build", "-d", "a", "b"]),
+        ("stop", Deployment("prod", services=("web-api", "web-api-dapr")), [*BASE, "down", "web-api", "web-api-dapr"]),
+        ("clean", Deployment("prod", services=("frontend",)), [*BASE, "rm", "--stop", "--force", "--volumes", "frontend"]),
+    ],
+)  # fmt: skip
+def test_compose_command_for_some_services(action, deployment, expected_argv):
+    """No --remove-orphans (it would remove containers of services not named), and clean doesn't run `down
+    --volumes SERVICE`, which also removes the volumes of the services it depends on."""
+    assert compose_command(action, deployment)[1] == ["docker", "compose", *expected_argv]
+
+
+@pytest.mark.parametrize(
+    ("named", "selected"),
+    [
+        (["frontend"], ["frontend"]),
+        (["web-api"], ["web-api", "web-api-dapr"]),
+        (["web-api-dapr"], ["web-api-dapr"]),
+        (["web-api-dapr", "web-api"], ["web-api-dapr", "web-api"]),
+        (["file-enrichment"], ["file-enrichment", "file-enrichment-dapr", "file-enrichment-2", "file-enrichment-2-dapr"]),
+        (["file-enrichment-2"], ["file-enrichment-2", "file-enrichment-2-dapr"]),
+        (["scheduler"], ["scheduler"]),  # not scheduler-init
+    ],
+)  # fmt: skip
+def test_select_services_adds_sidecars_and_replicas(named, selected):
+    assert select_services(named, DEFINED) == selected
+
+
+def test_select_services_refuses_unknown_names_listing_the_valid_ones():
+    with pytest.raises(CtlError) as e:
+        select_services(["web-api", "grafana", "webapi"], DEFINED)
+    assert str(e.value).startswith("Unknown service(s): grafana, webapi. ")
+    assert str(e.value).endswith(
+        ": file-enrichment, file-enrichment-2, file-enrichment-2-dapr, "
+        + ", ".join(
+            ["file-enrichment-dapr", "frontend", "postgres", "scheduler", "scheduler-init", "web-api", "web-api-dapr"]
+        )
+    )
+
+
+def test_owned_volumes():
+    def uses(*names):
+        return {"volumes": [{"type": "volume", "source": name, "target": "/x"} for name in names]}
+
+    config = {
+        "services": {
+            "a": uses("only_a", "shared", "ext") | {"environment": {"X": "1"}},
+            "b": uses("shared"),
+            "c": {"volumes": [{"type": "bind", "source": "/srv", "target": "/srv"}]},
+            "d": None,
+        },
+        "volumes": {"only_a": {"name": "p_only_a"}, "shared": {"name": "p_shared"}, "ext": {"external": True},
+                    "unused": {"name": "p_unused"}},
+    }  # fmt: skip
+    assert owned_volumes(config, ["a"]) == ["p_only_a"]
+    assert owned_volumes(config, ["a", "b"]) == ["p_only_a", "p_shared"]
+    assert owned_volumes(config, ["c", "d"]) == []
+
+
+@pytest.fixture
+def compose_config(calls, monkeypatch):
+    """`docker compose config` (the services, and the config) for the Controller; records each query."""
+    queries: list[list[str]] = []
+
+    def capturer(argv, env, cwd):
+        queries.append(list(argv))
+        if argv[-1] == "--services":
+            return 0, "\n".join(DEFINED) + "\n"
+        return 0, "services:\n  frontend: {}\n"
+
+    patched_init = Controller.__init__
+
+    def init(self, *args, **kwargs):
+        kwargs["capturer"] = capturer
+        patched_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(Controller, "__init__", init)
+    return queries
+
+
+def test_service_names_follow_the_environment_or_stand_alone(checkout, calls, compose_config):
+    write_toml(checkout / "nemesis.toml", '[deploy]\nenvironment = "dev"\n')
+    result = invoke("stop", "web-api", "--project-dir", str(checkout))
+    assert result.exit_code == 0, result.output
+    # No ENVIRONMENT: the settings' (dev: no -f), and the first argument is a service
+    assert calls[-1][0] == ["docker", "compose", *BASE[:6], "down", "web-api", "web-api-dapr"]
+    assert "Services: web-api, web-api-dapr" in result.output
+    result = invoke("stop", "prod", "--project-dir", str(checkout), "frontend")
+    assert result.exit_code == 0, result.output
+    assert calls[-1][0] == ["docker", "compose", *BASE, "down", "frontend"]
+    assert compose_config == [["docker", "compose", *BASE[:6], "config", "--services"],
+                              ["docker", "compose", *BASE, "config", "--services"]]  # fmt: skip
+
+
+def test_unknown_service_fails_before_any_docker_call(checkout, calls, compose_config):
+    result = invoke("clean", "prod", "nope", "--project-dir", str(checkout))
+    assert result.exit_code == 1
+    assert "Error: Unknown service(s): nope." in result.output
+    assert calls == []
+
+
+def test_dry_run_lists_the_services_and_runs_nothing(checkout, calls, compose_config):
+    (checkout / ".env").write_text('HASURA_ADMIN_SECRET=""\n')
+    result = invoke("start", "prod", "--build", "--dry-run", "web-api", "--project-dir", str(checkout),
+                    "--enrichment-replicas", "1")  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert calls == []
+    assert "up --build -d web-api web-api-dapr" in result.output
+    assert len(compose_config) == 1  # the names are checked in a dry run too
+
+
+def test_clean_of_a_service_removes_only_its_volumes(checkout, calls, compose_config):
+    result = invoke("clean", "prod", "frontend", "--project-dir", str(checkout))
+    assert result.exit_code == 0, result.output
+    assert calls[-1][0] == ["docker", "compose", *BASE, "rm", "--stop", "--force", "--volumes", "frontend"]
+    assert compose_config[-1] == ["docker", "compose", "--profile", "*", *BASE, "config"]
+    assert "none removed" in result.output
+
+
+def test_stopping_some_dev_services_leaves_the_watcher_and_the_replicas(checkout, calls, compose_config, monkeypatch):
+    stopped = []
+    monkeypatch.setattr(devwatch, "stop", lambda *args: stopped.append(args))
+    override = sizing.override_path(checkout, os.environ)
+    override.parent.mkdir(parents=True, exist_ok=True)
+    override.write_text("services: {}\n")
+    for action in ("stop", "clean"):
+        assert invoke(action, "dev", "frontend", "--project-dir", str(checkout)).exit_code == 0
+        assert invoke(action, "prod", "frontend", "--project-dir", str(checkout)).exit_code == 0
+    assert stopped == [] and override.is_file()
+    assert invoke("stop", "prod", "--project-dir", str(checkout)).exit_code == 0
+    assert len(stopped) == 1 and not override.exists()

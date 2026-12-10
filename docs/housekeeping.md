@@ -9,8 +9,8 @@ Data has no expiration of its own: a file, and everything derived from it, lives
 | Value | Meaning | Default |
 |-------|---------|---------|
 | End date | The project takes no new data from this date. Its data stays readable. | set per project |
-| Data retention | Days after the end date that the project's data is kept. | `DEFAULT_RAW_RETENTION_DAYS` (90) |
-| Retained-data retention | Days after the end date that data classed as retained (anonymized or metadata only) is kept. Never shorter than the data retention. Nothing is classed as retained yet. | `DEFAULT_RETAINED_RETENTION_DAYS` (365) |
+| Data retention | Days after the end date that the project's data is kept, at most 365. | `DEFAULT_RAW_RETENTION_DAYS` (90) |
+| Retained-data retention | Days after the end date that data classed as retained (anonymized or metadata only) is kept. Nothing is classed as retained yet. | always 365, not a setting |
 
 The `default` project of a new deployment ends 90 days after the deployment was created.
 
@@ -61,7 +61,7 @@ Each project's files are encrypted in the object store with the project's own 25
 - `CLEANUP_SCHEDULE`: Cron expression for the cleanup schedule (default: `*/5 * * * *`, every five minutes)
 - `LOG_LEVEL`: Set the logging level (default: `INFO`)
 
-`DEFAULT_RAW_RETENTION_DAYS` and `DEFAULT_RETAINED_RETENTION_DAYS` are web-api's settings: they fill in a new project's retention when none is given.
+`DEFAULT_RAW_RETENTION_DAYS` is web-api's setting: it fills in a new project's data retention when none is given.
 
 ## Endpoints
 
@@ -71,5 +71,5 @@ Each project's files are encrypted in the object store with the project's own 25
 
 Through web-api:
 
-- `PATCH /api/projects/{name}`: change `ends_at`, `raw_retention_days`, `retained_retention_days` (`confirm_name` when the dates are already past)
+- `PATCH /api/projects/{name}`: change `ends_at`, `raw_retention_days` (`confirm_name` when the dates are already past)
 - `POST /api/projects/{name}/expunge`: delete the project's data at the next run, whatever its dates (`confirm_name` required)

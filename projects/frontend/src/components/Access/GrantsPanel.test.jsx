@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Who has access to a project, and the standing grants, against a stubbed API: the list with its standing grants and
+// Who has access to a project, and the global access grants, against a stubbed API: the list with its global access grants and
 // statuses, giving, changing and revoking a grant, and no actions for someone who may only look.
 import assert from 'node:assert/strict';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -29,7 +29,7 @@ const at = (days) => new Date(Date.now() + days * DAY).toISOString();
 const grant = (overrides = {}) => ({
   id: 'g1',
   project: 'alpha',
-  standing: false,
+  is_global: false,
   subject: { kind: 'user', id: 'u1', name: 'lee', display_name: 'Lee' },
   role: { id: 'r-op', name: 'Operator' },
   starts_at: at(-5),
@@ -82,12 +82,12 @@ beforeEach(() => {
 const rowOf = async (subject) => /** @type {HTMLElement} */ ((await screen.findByText(subject)).closest('tr'));
 
 describe("a project's grants", () => {
-  it('lists the grants with their status, and the standing grants that reach it, marked', async () => {
+  it('lists the grants with their status and, when asked, the global access grants that reach it, marked', async () => {
     serve({
       '/api/projects/alpha/grants': [
         grant(),
         grant({ id: 'g2', subject: { kind: 'group', id: 'g-red', name: 'Red team', display_name: '' }, status: 'scheduled', starts_at: at(3) }),
-        grant({ id: 'g3', project: null, standing: true, subject: { kind: 'user', id: 'a', name: 'admin', display_name: '' }, role: { id: 'r-lead', name: 'Lead' }, retention_access: true }),
+        grant({ id: 'g3', project: null, is_global: true, subject: { kind: 'user', id: 'a', name: 'admin', display_name: '' }, role: { id: 'r-lead', name: 'Lead' }, retention_access: true }),
       ],
     });
     render(<GrantsPanel project="alpha" manage />);
@@ -96,11 +96,30 @@ describe("a project's grants", () => {
     within(lee).getByText('Stops');
     within(lee).getByRole('button', { name: 'Change the grant of Lee (lee)' });
     within(await rowOf('Red team (group)')).getByText('Scheduled');
+    // Access given in every project is counted, and listed on request
+    assert.equal(screen.queryByText('admin'), null);
+    screen.getByText(/^1 more grant reaches this project through global project access\./);
+    assert.equal(screen.getByRole('link', { name: 'Global project access' }).getAttribute('href'), '/settings/global-project-access');
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Show global project access (1)' }));
     const admin = await rowOf('admin');
-    within(admin).getByText('Standing');
+    within(admin).getByText('Global');
     within(admin).getByText('Keeps access');
-    // Managed with the standing grants
+    // Managed with the global access grants
     assert.equal(within(admin).queryByRole('button', { name: /Change|Revoke/ }), null);
+  });
+
+  it('explains the retention column on hover or focus', async () => {
+    serve({ '/api/projects/alpha/grants': [grant()] });
+    render(<GrantsPanel project="alpha" manage={false} />);
+    const info = await screen.findByRole('button', { name: 'About access in retention' });
+    assert.equal(screen.queryByText(/kept for the retention period/), null);
+    await userEvent.hover(info);
+    screen.getByText(/A grant that keeps access can still read the data during retention/);
+    await userEvent.unhover(info);
+    assert.equal(screen.queryByText(/kept for the retention period/), null);
+    await userEvent.tab();
+    while (document.activeElement !== info) await userEvent.tab();
+    screen.getByText(/kept for the retention period/);
   });
 
   it('offers nothing to change to someone who may only look', async () => {
@@ -130,7 +149,7 @@ describe("a project's grants", () => {
   it('gives an account a project role, with the role\'s retention default', async () => {
     serve({ '/api/roles': ROLES, '/api/people': PEOPLE, '/api/people/groups': GROUPS });
     render(<GrantsPanel project="alpha" manage />);
-    await screen.findByText('No one has access yet.');
+    await screen.findByText('No one has been given access to this project.');
     await userEvent.click(screen.getByRole('button', { name: 'Give access' }));
     const dialog = screen.getByRole('dialog');
     // Project roles only; enabled accounts only
@@ -208,13 +227,13 @@ describe("a project's grants", () => {
   });
 });
 
-describe('standing grants', () => {
-  it('are given at /standing-grants, choosing from /people when the user manages no project nor the accounts', async () => {
-    me.system = ['grants:ManageStanding'];
+describe('global access grants', () => {
+  it('are given at /global-project-access, choosing from /people when the user manages no project nor the accounts', async () => {
+    me.system = ['projects:ManageGlobalAccess'];
     me.managesMembers = false;
     serve({ '/api/roles': ROLES, '/api/people': PEOPLE, '/api/people/groups': GROUPS });
     render(<GrantsPanel project={null} manage />);
-    await screen.findByText('No standing grants.');
+    await screen.findByText('No one has access to every project.');
     await userEvent.click(screen.getByRole('button', { name: 'Give access' }));
     const dialog = screen.getByRole('dialog');
     within(dialog).getByText('Give access to every project');
@@ -222,21 +241,21 @@ describe('standing grants', () => {
     fireEvent.change(within(dialog).getByLabelText('Project role'), { target: { value: 'r-op' } });
     await userEvent.click(within(dialog).getByRole('button', { name: 'Give access' }));
     await waitFor(() => assert.equal(sent.length, 1));
-    assert.deepEqual(sent[0], { path: '/api/standing-grants', method: 'POST', body: { user_id: 'u1', role_id: 'r-op', retention_access: false } });
+    assert.deepEqual(sent[0], { path: '/api/global-project-access', method: 'POST', body: { user_id: 'u1', role_id: 'r-op', retention_access: false } });
     const paths = vi.mocked(apiJson).mock.calls.map(([path]) => path);
     assert.ok(paths.includes('/api/people') && paths.includes('/api/people/groups'));
     assert.ok(!paths.includes('/api/users') && !paths.includes('/api/groups'));
   });
 
   it('can be changed and revoked in their own list', async () => {
-    serve({ '/api/standing-grants': [grant({ project: null, standing: true })] });
+    serve({ '/api/global-project-access': [grant({ project: null, is_global: true })] });
     render(<GrantsPanel project={null} manage />);
     const row = await rowOf('Lee (lee)');
-    assert.equal(within(row).queryByText('Standing'), null);
+    assert.equal(within(row).queryByText('Global'), null);
     await userEvent.click(within(row).getByRole('button', { name: 'Revoke the grant of Lee (lee)' }));
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke' }));
     await waitFor(() => assert.equal(sent.length, 1));
-    assert.equal(sent[0].path, '/api/standing-grants/g1');
+    assert.equal(sent[0].path, '/api/global-project-access/g1');
   });
 });
 
@@ -262,8 +281,8 @@ describe('the access history', () => {
     assert.equal(screen.queryByRole('button', { name: 'Load older' }), null);
   });
 
-  it('reads the standing grants\' history from their own route', async () => {
-    serve({ [`/api/standing-grants/history?limit=${HISTORY_PAGE}`]: [event(1)] });
+  it('reads the global access grants\' history from their own route', async () => {
+    serve({ [`/api/global-project-access/history?limit=${HISTORY_PAGE}`]: [event(1)] });
     render(<GrantHistory project={null} />);
     await screen.findByText('user1');
   });

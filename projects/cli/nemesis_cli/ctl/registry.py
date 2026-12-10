@@ -64,6 +64,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("OIDC_GROUP_ROLE_MAP", "sso", "group_role_map", TEXT, empty_ok=True),
     Setting("OIDC_REQUIRED_GROUP", "sso", "required_group", TEXT, empty_ok=True),
     Setting("OIDC_AUTO_PROVISION", "sso", "auto_provision", BOOL),
+    Setting("OIDC_DEFAULT_ROLE", "sso", "default_role", TEXT, empty_ok=True),
     Setting("OIDC_ACCEPT_ACCESS_TOKENS", "sso", "accept_access_tokens", BOOL),
     Setting("OIDC_API_AUDIENCE", "sso", "api_audience", TEXT),
     # [logging]
@@ -87,7 +88,6 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("YARA_RULESET_CHECK_SECONDS", "processing", "yara_ruleset_check_seconds", INT, minimum=1),
     Setting("MAX_EXTRACTION_NESTING_LEVEL", "processing", "max_extraction_nesting_level", INT),
     Setting("DEFAULT_RAW_RETENTION_DAYS", "processing", "default_raw_retention_days", INT, minimum=1),
-    Setting("DEFAULT_RETAINED_RETENTION_DAYS", "processing", "default_retained_retention_days", INT, minimum=1),
     Setting("MOUNTED_CONTAINER_PATH", "processing", "mounted_container_path", TEXT),
     Setting("ENABLE_PII_DETECTION", "processing", "enable_pii_detection", BOOL),
     Setting("PII_DETECTION_THRESHOLD", "processing", "pii_detection_threshold", NUMBER, maximum=1),

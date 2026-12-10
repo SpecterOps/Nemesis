@@ -580,6 +580,7 @@ groups_claim = "groups"
 group_role_map = ""
 required_group = ""              # only members of this group may sign in (empty: every user of the provider)
 auto_provision = true            # false: only users an administrator created for the provider beforehand
+default_role = ""                # the system role of a user created at their first sign-in (empty: none)
 # Accept access tokens the provider issued for this API (their audience is api_audience) as a way to call the API:
 # for other systems that act for a user and hold the provider's tokens. The token says who is calling; their role and
 # projects are the Nemesis user's. api_audience must differ from client_id.
@@ -604,7 +605,6 @@ enrichment_module_workers = 8               # enrichment module calls at once in
 yara_ruleset_check_seconds = 5              # how often each file-enrichment worker checks for changed YARA rules
 max_extraction_nesting_level = 8            # levels of nested archives extracted
 default_raw_retention_days = 90             # days a new project keeps its data after its end date
-default_retained_retention_days = 365       # the same for data classed as retained (anonymized, metadata only)
 # A host folder whose containers (disk images, archives) are processed as they appear (docs/containers.md); the
 # default is an empty Docker volume.
 mounted_container_path = "empty-mounted-containers"

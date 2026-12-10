@@ -14,10 +14,10 @@ import { Button, inputClass, labelClass, useAction } from './shared';
 /** @typedef {import('./access').Group} Group */
 
 /**
- * Where a grant is created: a project's grants, or the standing grants (every project).
+ * Where a grant is created: a project's grants, or the global access grants (every project).
  * @param {string | null} project
  */
-export const grantsPath = (project) => (project === null ? '/api/standing-grants' : `${projectPath(project)}/grants`);
+export const grantsPath = (project) => (project === null ? '/api/global-project-access' : `${projectPath(project)}/grants`);
 
 /**
  * Give a grant, or change one: an account or a group, a project role, from and until (empty: from now, until the

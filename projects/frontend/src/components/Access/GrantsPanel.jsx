@@ -1,18 +1,24 @@
+import { Info } from 'lucide-react';
 import { useState } from 'react';
 
 import ErrorNotice from '@/components/shared/ErrorNotice';
+import Tooltip from '@/components/shared/Tooltip';
 import { apiJson } from '@/utils/api';
 import { formatDay } from '@/utils/projectLifecycle';
 
 import { GRANT_STATUS_LABELS, subjectLabel } from './access';
 import GrantDialog, { grantsPath } from './GrantDialog';
-import { Badge, Button, cellClass, headClass, useAction, useConfirm, useRows } from './shared';
+import { Badge, Button, cellClass, headClass, linkClass, useAction, useConfirm, useRows } from './shared';
 
 /** @typedef {import('./access').Grant} Grant */
 /** @typedef {import('./access').Role} Role */
 
 /** @type {Record<import('./access').GrantStatus, 'green' | 'blue' | 'gray'>} */
 const STATUS_TONES = { current: 'green', scheduled: 'blue', ended: 'gray', revoked: 'gray' };
+
+// What the "In retention" column says about a grant
+const RETENTION_HELP =
+  "After a project's end date its data is kept for the retention period, then permanently deleted. Access normally stops at the end date. A grant that keeps access can still read the data during retention, for people who support or review the project afterwards.";
 
 /**
  * When a grant holds, in words.
@@ -22,18 +28,20 @@ export const grantDates = (grant) =>
   `${formatDay(grant.starts_at)} – ${grant.ends_at ? formatDay(grant.ends_at) : 'project end'}`;
 
 /**
- * Who has access: a project's grants and the standing grants that reach it (PROJECT), or the standing grants
- * (PROJECT null). With MANAGE, grants can be given, changed and revoked here; a project's list shows the standing
- * grants without those actions (they are managed in Settings › Standing grants).
+ * Who has access: a project's grants and the global access grants that reach it (PROJECT), or the global access grants
+ * (PROJECT null). With MANAGE, grants can be given, changed and revoked here; a project's list shows the global
+ * grants, when asked to, without those actions (they are managed in Settings › Global project access).
  * @param {{ project: string | null, manage: boolean, onChanged?: () => void }} props
  */
 const GrantsPanel = ({ project, manage, onChanged }) => {
   const [showRevoked, setShowRevoked] = useState(false);
+  // In a project: also list who reaches it through access given in every project
+  const [showGlobal, setShowGlobal] = useState(false);
   const grants = useRows(
     `${grantsPath(project)}${showRevoked ? '?include_revoked=true' : ''}`,
-    project === null ? "Couldn't load the standing grants" : `Couldn't load who has access to ${project}`,
+    project === null ? "Couldn't load the global access grants" : `Couldn't load who has access to ${project}`,
   );
-  // Those who give grants (in a project, or standing ones) choose whom from /people
+  // Those who give grants (in a project, or global ones) choose whom from /people
   const people = useRows(manage ? '/api/people' : null, "Couldn't load the accounts");
   const groups = useRows(manage ? '/api/people/groups' : null, "Couldn't load the groups");
   const roles = useRows(manage ? '/api/roles' : null, "Couldn't load the roles");
@@ -62,7 +70,9 @@ const GrantsPanel = ({ project, manage, onChanged }) => {
   };
 
   const failure = action.error ?? grants.error ?? roles.error ?? people.error ?? groups.error;
-  const rows = /** @type {Grant[]} */ (grants.rows);
+  const all = /** @type {Grant[]} */ (grants.rows);
+  const fromGlobal = project === null ? 0 : all.filter((g) => g.is_global).length;
+  const rows = project === null || showGlobal ? all : all.filter((g) => !g.is_global);
 
   return (
     <div className="space-y-3">
@@ -80,14 +90,30 @@ const GrantsPanel = ({ project, manage, onChanged }) => {
       )}
       {failure && <ErrorNotice message={failure.message} details={failure.details} />}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
-          <input type="checkbox" checked={showRevoked} onChange={(e) => setShowRevoked(e.target.checked)} />
-          Show revoked grants
-        </label>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <label className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+            <input type="checkbox" checked={showRevoked} onChange={(e) => setShowRevoked(e.target.checked)} />
+            Show revoked grants
+          </label>
+          {project !== null && (
+            <label className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <input type="checkbox" checked={showGlobal} onChange={(e) => setShowGlobal(e.target.checked)} />
+              Show global project access ({fromGlobal})
+            </label>
+          )}
+        </div>
         {manage && <Button size="sm" kind="primary" onClick={() => setEditing('new')}>Give access</Button>}
       </div>
       {!grants.loading && rows.length === 0 && (
-        <p className="text-sm text-gray-600 dark:text-gray-400">{project === null ? 'No standing grants.' : 'No one has access yet.'}</p>
+        <p className="text-sm text-gray-600 dark:text-gray-400">
+          {project === null ? 'No one has access to every project.' : 'No one has been given access to this project.'}
+        </p>
+      )}
+      {project !== null && (
+        <p className="text-xs text-gray-500 dark:text-gray-400">
+          {fromGlobal > 0 && !showGlobal && `${fromGlobal} more ${fromGlobal === 1 ? 'grant reaches' : 'grants reach'} this project through global project access. `}
+          Access to every project at once is given under <a href="/settings/global-project-access" className={linkClass}>Global project access</a>, not here.
+        </p>
       )}
       {rows.length > 0 && (
         <div className="overflow-x-auto">
@@ -97,20 +123,29 @@ const GrantsPanel = ({ project, manage, onChanged }) => {
                 <th className={headClass}>Who</th>
                 <th className={headClass}>Role</th>
                 <th className={headClass}>When</th>
-                <th className={headClass}>In retention</th>
+                <th className={headClass}>
+                  <span className="inline-flex items-center gap-1">
+                    In retention
+                    <Tooltip content={<span className="block p-2 font-normal">{RETENTION_HELP}</span>}>
+                      <button type="button" aria-label="About access in retention" className="align-middle text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">
+                        <Info className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </Tooltip>
+                  </span>
+                </th>
                 <th className={headClass}>Status</th>
                 <th className={headClass}><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
               {rows.map((g) => {
-                // A standing grant in a project's list is managed with the standing grants
-                const actionable = manage && g.status !== 'revoked' && (project === null || !g.standing);
+                // A global access grant in a project's list is managed with the global access grants
+                const actionable = manage && g.status !== 'revoked' && (project === null || !g.is_global);
                 return (
                   <tr key={g.id} className={g.status === 'revoked' || g.status === 'ended' ? 'opacity-60' : ''}>
                     <td className={cellClass}>
                       <span>{subjectLabel(g.subject)}</span>
-                      {project !== null && g.standing && <Badge tone="amber">Standing</Badge>}
+                      {project !== null && g.is_global && <Badge tone="amber">Global</Badge>}
                     </td>
                     <td className={cellClass}>{g.role.name}</td>
                     <td className={`${cellClass} whitespace-nowrap`}>{grantDates(g)}</td>

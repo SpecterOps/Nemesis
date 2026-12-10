@@ -77,7 +77,16 @@ uv run nemesis status prod                      # docker compose ps
 uv run nemesis logs -e prod -f web-api          # docker compose logs
 uv run nemesis start prod --dry-run             # print the commands, change nothing
 uv run nemesis start prod --wait                # block until every service is healthy
+uv run nemesis start prod --build frontend      # rebuild and recreate only the frontend
+uv run nemesis stop web-api                     # web-api and its sidecar, in the configured environment
 ```
+
+Service names (compose's: `web-api`, `frontend`, `file-enrichment`, ...) after the environment limit `start`, `stop`
+and `clean` to those services and their companions: each one's Dapr sidecar (`web-api-dapr`) and file-enrichment's
+replicas. The other containers are left alone. `clean` removes their containers and the named volumes no other service
+uses; an unknown name fails before anything runs and lists the valid ones. Without an environment, the first name is a
+service and the environment comes from the settings. See [Acting on some services
+only](../../docs/docker_compose.md#acting-on-some-services-only).
 
 `start` shows docker's own progress (builds, pulls, container start) as it happens, and returns once
 the containers are started. With `--wait` (or `wait = true` in `nemesis.toml`) it then polls
@@ -132,7 +141,7 @@ NEMESIS_CPUS=4 uv run nemesis start prod            # size as if the host had 4 
 The count comes from `--enrichment-replicas` (or `$NEMESIS_ENRICHMENT_REPLICAS`), then `enrichment_replicas` in
 `nemesis.toml`, then `auto`. The extra services (`file-enrichment-2`, `file-enrichment-2-dapr`, ...) are written to a
 compose override under `~/.local/state/nemesis/deployments/` that `stop`, `clean`, `status` and `logs` include too.
-Starting with fewer replicas removes the extra ones. Dev always runs one instance. Stop a deployment with replicas
+Starting every service with fewer replicas removes the extra ones. Dev always runs one instance. Stop a deployment with replicas
 using `nemesis stop`: `tools/nemesis-ctl.sh stop` doesn't know about them.
 
 Every setting of a deployment lives in `nemesis.toml`: how it is run (environment, profiles, `--build`, so `stop` and

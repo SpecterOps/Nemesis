@@ -40,13 +40,20 @@ usage() {
   cat << EOF
 Helper script to manage development and production services.
 
-Usage: $0 <action> <environment> [options]
+Usage: $0 <action> <environment> [options] [service...]
 
 Actions:
   start           Build (optional) and start services in the background. Dev also runs \`docker compose watch\` in
                   the background, which rebuilds a service when its dependencies or Dockerfile change.
   stop            Stop and remove services (containers and networks).
   clean           Stop and remove services AND delete associated data volumes.
+
+Services:
+  Compose service names (web-api, frontend, file-enrichment, ...), among the options in any order. With none, the
+  action covers every service. With some, only those and their companions (each one's Dapr sidecar, <name>-dapr,
+  and file-enrichment's replicas): start builds (with --build) and (re)creates them, and compose starts the services
+  they depend on if they aren't running; stop removes their containers; clean removes their containers and the named
+  volumes no other service uses (whatever its profile). The other services are left as they are.
 
 Environments:
   dev             Development environment.
@@ -71,6 +78,12 @@ Examples:
 
   # Build and start all development services
   $0 start dev --build
+
+  # Rebuild and recreate only the frontend
+  $0 start prod --build frontend
+
+  # Stop web-api and its Dapr sidecar
+  $0 stop prod web-api
 EOF
   exit 1
 }
@@ -135,14 +148,17 @@ fi
 BUILD=false
 MONITORING=false
 LLM=false
+# The services named (none: every service)
+declare -a SERVICES=()
 
-# Parse optional flags
+# Parse optional flags and service names
 while [[ "$#" -gt 0 ]]; do
   case $1 in
     --build) BUILD=true; shift ;;
     --monitoring) MONITORING=true; shift ;;
     --llm) LLM=true; shift ;;
-    *) echo "Unknown option: $1" >&2; echo "" >&2; usage ;;
+    -*) echo "Unknown option: $1" >&2; echo "" >&2; usage ;;
+    *) SERVICES+=("$1"); shift ;;
   esac
 done
 
@@ -293,6 +309,96 @@ fi
 # The compose command without its action: the dev watcher runs with the same profiles
 declare -a COMPOSE_BASE_CMD=("${DOCKER_CMD[@]}")
 
+# --- Services ---
+# The output of a read-only compose command (config). Required settings without a value get throwaway values in a
+# subshell: only the services and volumes are read. Usage: compose_query ARG...
+compose_query() {
+  (
+    # shellcheck disable=SC2046  # one name per word
+    export_placeholders_for_compose_down "$ENV_FILE" $(required_compose_settings compose.yaml)
+    [ ${#ENV_VARS[@]} -eq 0 ] || export "${ENV_VARS[@]}"
+    "$@"
+  ) || {
+    echo "Error: \`docker compose config\` failed: the services could not be listed." >&2
+    return 1
+  }
+}
+
+# Each named service followed by its companions, in the order compose lists the defined ones (DEFINED, one per line):
+# its Dapr sidecar (NAME-dapr), which runs in its network namespace (network_mode: service:NAME) and must be recreated
+# and stopped with it, and its replicas with theirs (NAME-2, NAME-2-dapr, ...: file-enrichment's, which the nemesis CLI
+# adds). Like nemesis_cli/ctl/compose.py select_services. Usage: select_services DEFINED NAME...
+select_services() {
+  local defined=$1 name service
+  shift
+  local -a unknown=() selected=()
+  for name in "$@"; do
+    grep -qxF -- "$name" <<< "$defined" || unknown+=("$name")
+  done
+  if [ ${#unknown[@]} -gt 0 ]; then
+    local valid
+    valid=$(LC_ALL=C sort <<< "$defined" | paste -sd, - | sed 's/,/, /g')
+    echo "Error: Unknown service(s): $(printf '%s\n' "${unknown[@]}" | paste -sd, - | sed 's/,/, /g'). The services" \
+      "of this environment and profiles (a profile's services need its flag, e.g. --monitoring): ${valid}" >&2
+    return 1
+  fi
+  local replica
+  for name in "$@"; do
+    [[ " ${selected[*]-} " == *" $name "* ]] || selected+=("$name")
+    while IFS= read -r service; do
+      # NAME-dapr, NAME-<n> or NAME-<n>-dapr
+      [[ "$service" == "$name"-* ]] || continue
+      replica=${service#"$name"-}
+      replica=${replica%-dapr}
+      [[ "$service" == "$name"-dapr || "$replica" =~ ^[0-9]+$ ]] || continue
+      [[ " ${selected[*]-} " == *" $service "* ]] || selected+=("$service")
+    done <<< "$defined"
+  done
+  printf '%s\n' "${selected[@]}"
+}
+
+# The named volumes (their full names, sorted) only the services given use, of every service in a compose config
+# (\`docker compose config\`'s YAML on stdin, with every profile); external volumes and those no service uses are left
+# out. Like nemesis_cli/ctl/compose.py owned_volumes. Usage: owned_volumes SERVICE... < CONFIG
+owned_volumes() {
+  awk -v selected=" $* " '
+    function unquote(s) { gsub(/^"|"$/, "", s); return s }
+    function key(line) { sub(/^ */, "", line); sub(/:.*$/, "", line); return unquote(line) }
+    /^[^ #]/ { top = key($0); service = ""; in_volumes = 0; next }
+    top == "services" && /^  [^ ]/ { service = key($0); in_volumes = 0; next }
+    top == "services" && /^    [^ ]/ { in_volumes = (key($0) == "volumes"); next }
+    top == "services" && in_volumes && /^      - / { type = "" }
+    top == "services" && in_volumes && /^      - type: / { type = unquote($3); next }
+    top == "services" && in_volumes && /^        source: / && type == "volume" {
+      source = unquote($2)
+      if (index(selected, " " service " ") == 0) shared[source] = 1
+      used[source] = 1
+      next
+    }
+    top == "volumes" && /^  [^ ]/ { volume = key($0); names[volume] = volume; next }
+    top == "volumes" && /^    name: / { names[volume] = unquote($2); next }
+    top == "volumes" && /^    external: true/ { external[volume] = 1; next }
+    END {
+      for (volume in names) if (used[volume] && !shared[volume] && !external[volume]) print names[volume]
+    }
+  ' | LC_ALL=C sort
+}
+
+if [ ${#SERVICES[@]} -gt 0 ]; then
+  DEFINED_SERVICES=$(compose_query "${DOCKER_CMD[@]}" config --services) || exit 1
+  SELECTED=$(select_services "$DEFINED_SERVICES" "${SERVICES[@]}") || exit 1
+  SERVICES=()
+  while IFS= read -r service; do SERVICES+=("$service"); done <<< "$SELECTED"
+  echo "Services: $(printf '%s\n' "${SERVICES[@]}" | paste -sd, - | sed 's/,/, /g')"
+fi
+# clean of some services: the named volumes only they use, of every service with every profile enabled
+declare -a OWNED_VOLUMES=()
+if [ "$ACTION" = "clean" ] && [ ${#SERVICES[@]} -gt 0 ]; then
+  COMPOSE_CONFIG=$(compose_query "${DOCKER_CMD[@]:0:2}" --profile '*' "${DOCKER_CMD[@]:2}" config) || exit 1
+  OWNED=$(owned_volumes "${SERVICES[@]}" <<< "$COMPOSE_CONFIG")
+  [ -z "$OWNED" ] || while IFS= read -r volume; do OWNED_VOLUMES+=("$volume"); done <<< "$OWNED"
+fi
+
 # 3. Handle Action
 if [ "$ACTION" = "start" ]; then
   echo "--- Preparing to Start Services for '$ENVIRONMENT' environment ---"
@@ -313,20 +419,29 @@ if [ "$ACTION" = "start" ]; then
     DOCKER_CMD+=("up" "-d")
   fi
   # Removes containers of services this start doesn't define, such as file-enrichment replicas
-  # (file-enrichment-2, ...) an earlier `nemesis start` ran
-  DOCKER_CMD+=("--remove-orphans")
+  # (file-enrichment-2, ...) an earlier `nemesis start` ran. Not when only some services are named: those commands
+  # leave every other container alone.
+  [ ${#SERVICES[@]} -gt 0 ] || DOCKER_CMD+=("--remove-orphans")
 
 elif [ "$ACTION" = "stop" ]; then
   echo "--- Preparing to Stop Services for '$ENVIRONMENT' environment ---"
   # --remove-orphans also stops containers of services these compose files don't define, such as the
-  # file-enrichment replicas `nemesis start` adds through its own compose override
-  DOCKER_CMD+=("down" "--remove-orphans")
+  # file-enrichment replicas `nemesis start` adds through its own compose override (not when services are named)
+  DOCKER_CMD+=("down")
+  [ ${#SERVICES[@]} -gt 0 ] || DOCKER_CMD+=("--remove-orphans")
 
 elif [ "$ACTION" = "clean" ]; then
   echo "--- Preparing to Clean Services and Volumes for '$ENVIRONMENT' environment ---"
-  # The --volumes flag removes named volumes defined in the compose file.
-  DOCKER_CMD+=("down" "--volumes" "--remove-orphans")
+  if [ ${#SERVICES[@]} -gt 0 ]; then
+    # Their containers and anonymous volumes; the named volumes only they use go after (\`down --volumes SERVICE\`
+    # would remove every volume of the services it depends on as well)
+    DOCKER_CMD+=("rm" "--stop" "--force" "--volumes")
+  else
+    # The --volumes flag removes named volumes defined in the compose file.
+    DOCKER_CMD+=("down" "--volumes" "--remove-orphans")
+  fi
 fi
+DOCKER_CMD+=(${SERVICES[@]+"${SERVICES[@]}"})
 
 # --- The dev watcher ---
 # `docker compose watch` (compose.override.yaml's develop.watch rules) in the background after a dev start; every
@@ -362,7 +477,10 @@ start_dev_watch() {
   echo "Watching for dependency changes in the background (log: ${WATCH_LOG_FILE}); stop or clean ends it."
 }
 
-stop_dev_watch
+# Every start, and every stop and clean of all services, ends the watcher an earlier dev start left
+if [ "$ACTION" = "start" ] || [ ${#SERVICES[@]} -eq 0 ]; then
+  stop_dev_watch
+fi
 
 # --- Execute Command ---
 echo
@@ -379,6 +497,15 @@ fi
   set -x # This makes the shell print the exact command before executing it.
   "${FINAL_CMD[@]}"
 )
+if [ ${#OWNED_VOLUMES[@]} -gt 0 ]; then
+  # --force: one never created is no error; one a container still uses is
+  (
+    set -x
+    docker volume rm --force "${OWNED_VOLUMES[@]}"
+  )
+elif [ "$ACTION" = "clean" ] && [ ${#SERVICES[@]} -gt 0 ]; then
+  echo "No named volume belongs to these services alone; none removed."
+fi
 
 echo
 if [ "$ACTION" = "start" ] && [ "$ENVIRONMENT" = "dev" ]; then

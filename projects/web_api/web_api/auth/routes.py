@@ -159,6 +159,14 @@ def check_sso_at_startup() -> bool | None:
     return True
 
 
+def _sso_issuer() -> str:
+    """The provider an account made for single sign-on waits for; 409 where single sign-on is off."""
+    provider = configured_provider() if get_settings().sso_enabled else None
+    if provider is None:
+        raise HTTPException(status_code=409, detail="Single sign-on is not set up for this deployment")
+    return provider.issuer
+
+
 def _sso_config() -> sso.SsoConfig:
     settings = get_settings()
     return sso.SsoConfig(
@@ -168,6 +176,7 @@ def _sso_config() -> sso.SsoConfig:
         required_group=settings.oidc_required_group,
         auto_provision=settings.oidc_auto_provision,
         redirect_uri=sso.redirect_uri(settings.nemesis_url),
+        default_role=settings.oidc_default_role,
     )
 
 
@@ -569,6 +578,7 @@ def create_user(body: CreateUserRequest, principal: CurrentPrincipal) -> dict:
             email=body.email,
             role=body.role,
             password=body.password,
+            sso_issuer=_sso_issuer() if body.sso else None,
         )
 
 
@@ -583,6 +593,8 @@ def update_user(user_id: UUID, body: UpdateUserRequest, principal: CurrentPrinci
         for field in body.model_fields_set
         if field in ("role", "email") or getattr(body, field) is not None
     }
+    if changes.pop("sso", None):
+        changes["sso_issuer"] = _sso_issuer()
     with get_db_pool().connection() as conn:
         return service.update_user(conn, principal, user_id, changes)
 

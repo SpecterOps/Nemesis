@@ -98,8 +98,8 @@ def test_an_operator_sees_only_the_project_of_their_grant(world, table):
 
 
 @pytest.mark.parametrize("table", POPULATED)
-def test_a_standing_grant_reaches_every_project(world, table):
-    assert visible_projects(world, "standing", table) == {world["alpha"], world["beta"]}
+def test_a_global_grant_reaches_every_project(world, table):
+    assert visible_projects(world, "global", table) == {world["alpha"], world["beta"]}
 
 
 def test_graphql_session_projects_narrow_the_view(world):

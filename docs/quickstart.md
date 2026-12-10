@@ -125,3 +125,5 @@ To shutdown Nemesis, use the `nemesis-ctl.sh` script's `stop` or `clean` command
 ```bash
 ./tools/nemesis-ctl.sh clean prod --monitoring --llm
 ```
+
+`start`, `stop` and `clean` also take service names after the options to act on only those services (and their Dapr sidecars), e.g. `./tools/nemesis-ctl.sh stop prod web-api`; see [Acting on some services only](docker_compose.md#acting-on-some-services-only).

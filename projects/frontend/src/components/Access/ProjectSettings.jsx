@@ -6,8 +6,8 @@ import ErrorNotice from '@/components/shared/ErrorNotice';
 import Dialog from '@/components/ui/dialog';
 import { apiJson } from '@/utils/api';
 import {
-  dataDeletionDate, datesEditable, DEFAULT_RAW_RETENTION_DAYS, DEFAULT_RETAINED_RETENTION_DAYS, deletionText, endOfDay,
-  endText, toDateInput,
+  dataDeletionDate, datesEditable, DEFAULT_RAW_RETENTION_DAYS, deletionText, endOfDay,
+  endText, formatDay, toDateInput,
 } from '@/utils/projectLifecycle';
 
 import { projectPath } from './access';
@@ -27,17 +27,25 @@ export const parseDays = (text) => {
   return /^\d{1,6}$/.test(trimmed) ? Number(trimmed) : null;
 };
 
-export const RETENTION_PROBLEM = 'Enter each retention period as a whole number of days.';
-export const RETENTION_ORDER_PROBLEM = "Anonymized records can't be kept for less time than the data.";
+export const RETENTION_PROBLEM = 'Enter how long to keep the data as a whole number of days.';
+/** @param {number} retained the days the anonymized records are kept: not a field of these forms */
+export const retentionOrderProblem = (retained) => `The data can't be kept for more than ${retained} days, the time its anonymized records are kept.`;
 
 /**
- * The end date and the two retention periods, as fields of a form. `ids` keeps the labels of two forms on the page
- * apart; `placeholders` shows what an empty retention field means.
- * @param {{ ids: string, endDate: string, raw: string, retained: string, placeholders?: boolean,
- *   onChange: (field: 'endDate' | 'raw' | 'retained', value: string) => void }} props
+ * A project's dates and how long its data is kept, as fields of a form: the start date only where one is given (a
+ * new project). How long the anonymized records are kept is not asked: the deployment's setting. `ids` keeps the
+ * labels of two forms on the page apart; `placeholders` shows what an empty retention field means.
+ * @param {{ ids: string, startDate?: string, endDate: string, raw: string, placeholders?: boolean,
+ *   onChange: (field: 'startDate' | 'endDate' | 'raw', value: string) => void }} props
  */
-export const LifetimeFields = ({ ids, endDate, raw, retained, placeholders = false, onChange }) => (
+export const LifetimeFields = ({ ids, startDate, endDate, raw, placeholders = false, onChange }) => (
   <>
+    {startDate !== undefined && (
+      <div>
+        <label htmlFor={`${ids}-start`} className={labelClass}>Start date</label>
+        <input id={`${ids}-start`} type="date" value={startDate} onChange={(e) => onChange('startDate', e.target.value)} className={inputClass} required />
+      </div>
+    )}
     <div>
       <label htmlFor={`${ids}-end`} className={labelClass}>End date</label>
       <input id={`${ids}-end`} type="date" value={endDate} onChange={(e) => onChange('endDate', e.target.value)} className={inputClass} required />
@@ -45,15 +53,8 @@ export const LifetimeFields = ({ ids, endDate, raw, retained, placeholders = fal
     <div>
       <label htmlFor={`${ids}-raw`} className={labelClass}>Keep data for (days after the end)</label>
       <input
-        id={`${ids}-raw`} type="number" min="0" step="1" value={raw} onChange={(e) => onChange('raw', e.target.value)}
+        id={`${ids}-raw`} type="number" min="0" max="365" step="1" value={raw} onChange={(e) => onChange('raw', e.target.value)}
         className={inputClass} placeholder={placeholders ? String(DEFAULT_RAW_RETENTION_DAYS) : undefined}
-      />
-    </div>
-    <div>
-      <label htmlFor={`${ids}-retained`} className={labelClass}>Keep anonymized records for (days after the end)</label>
-      <input
-        id={`${ids}-retained`} type="number" min="0" step="1" value={retained} onChange={(e) => onChange('retained', e.target.value)}
-        className={inputClass} placeholder={placeholders ? String(DEFAULT_RETAINED_RETENTION_DAYS) : undefined}
       />
     </div>
   </>
@@ -102,7 +103,6 @@ const LifetimeEditor = ({ project, onClose, onSaved }) => {
   const [fields, setFields] = useState(() => ({
     endDate: toDateInput(project.ends_at),
     raw: String(project.raw_retention_days),
-    retained: String(project.retained_retention_days),
   }));
   const [problem, setProblem] = useState('');
   // The change waiting for the user to type the project's name
@@ -123,10 +123,10 @@ const LifetimeEditor = ({ project, onClose, onSaved }) => {
     e.preventDefault();
     const endsAt = endOfDay(fields.endDate);
     const raw = parseDays(fields.raw);
-    const retained = parseDays(fields.retained);
+    const retained = project.retained_retention_days;
     if (!endsAt) return setProblem('Choose an end date.');
-    if (raw == null || retained == null) return setProblem(RETENTION_PROBLEM);
-    if (retained < raw) return setProblem(RETENTION_ORDER_PROBLEM);
+    if (raw == null) return setProblem(RETENTION_PROBLEM);
+    if (retained < raw) return setProblem(retentionOrderProblem(retained));
     setProblem('');
 
     /** @type {Record<string, unknown>} */
@@ -135,7 +135,6 @@ const LifetimeEditor = ({ project, onClose, onSaved }) => {
     const dayChanged = fields.endDate !== toDateInput(project.ends_at);
     if (dayChanged) body.ends_at = endsAt;
     if (raw !== project.raw_retention_days) body.raw_retention_days = raw;
-    if (retained !== project.retained_retention_days) body.retained_retention_days = retained;
     if (Object.keys(body).length === 0) return onClose();
 
     const deletion = dataDeletionDate(dayChanged ? endsAt : project.ends_at, raw);
@@ -224,6 +223,10 @@ const ProjectSettings = ({ project, onSaved }) => {
       {editing && <LifetimeEditor project={project} onClose={() => setEditing(false)} onSaved={onSaved} />}
       {deleting && <DeleteDataDialog project={project} onClose={() => setDeleting(false)} onDone={onSaved} />}
       <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 text-sm">
+        <dt className="text-gray-500 dark:text-gray-400">Created</dt>
+        <dd className="text-gray-900 dark:text-gray-100">{formatDay(project.created_at)}</dd>
+        <dt className="text-gray-500 dark:text-gray-400">Start</dt>
+        <dd className="text-gray-900 dark:text-gray-100">{formatDay(project.starts_at)}</dd>
         <dt className="text-gray-500 dark:text-gray-400">End</dt>
         <dd className="text-gray-900 dark:text-gray-100">{endText(project)}</dd>
         <dt className="text-gray-500 dark:text-gray-400">Data kept for</dt>

@@ -2,7 +2,7 @@
 
 Two kinds:
 - system roles: one per account (auth.users.role_id), Nemesis-wide permissions only;
-- project roles: held through grants, in one project or (a standing grant) in all of them. Several add up.
+- project roles: held through grants, in one project or (a global access grant) in all of them. Several add up.
 
 Every role is an explicit list of permissions, these included: nothing is given by rule. web-api writes them at
 startup when they are missing; administrators may change them afterwards, except the system role Admin, which is
@@ -13,7 +13,7 @@ A test fails when a tool permission is in none of these roles, or a role names a
 from dataclasses import dataclass
 
 from common.auth.permissions import PROJECT_PERMISSIONS, SYSTEM_PERMISSIONS, Permission
-from common.workspaces import MCP, TOOLS, read_permissions, tool_permissions
+from common.workspaces import MCP, read_permissions, tool_permissions
 
 SYSTEM = "system"
 PROJECT = "project"
@@ -42,20 +42,26 @@ class SeededRole:
 _OWN = frozenset({Permission.TOKENS_MANAGE, Permission.CONNECTORS_MANAGE})
 
 SYSTEM_ROLES: tuple[SeededRole, ...] = (
-    SeededRole(ADMIN, SYSTEM, "Users, roles, groups, standing grants, settings and operations", SYSTEM_PERMISSIONS),
     SeededRole(
-        PROJECT_CREATOR, SYSTEM, "Creates projects; held by project managers", _OWN | {Permission.PROJECTS_CREATE}
+        ADMIN,
+        SYSTEM,
+        "Runs the deployment: accounts, groups, roles, global access grants, tools, settings, detection rules, operations "
+        "tools; creates projects",
+        SYSTEM_PERMISSIONS,
     ),
-    SeededRole(MEMBER, SYSTEM, "Their own API tokens and connections; data access comes from grants", _OWN),
+    SeededRole(
+        PROJECT_CREATOR,
+        SYSTEM,
+        "Creates projects and names their first Lead; otherwise as a Member",
+        _OWN | {Permission.PROJECTS_CREATE},
+    ),
+    SeededRole(
+        MEMBER,
+        SYSTEM,
+        "Signs in and manages their own API tokens and connections; the default for people who work in projects",
+        _OWN,
+    ),
 )
-
-
-def _tool_role(tool: str, read_only: bool) -> SeededRole:
-    spec = TOOLS[tool]
-    actions = spec.read_actions if read_only else frozenset(spec.actions)
-    if read_only:
-        return SeededRole(f"{spec.title} Viewer", PROJECT, f"Reads in the {spec.title} tool", actions)
-    return SeededRole(f"{spec.title} Operator", PROJECT, f"Every action of the {spec.title} tool", actions)
 
 
 PROJECT_ROLES: tuple[SeededRole, ...] = (
@@ -79,13 +85,6 @@ PROJECT_ROLES: tuple[SeededRole, ...] = (
         read_permissions()
         | {Permission.PROJECT_VIEW, Permission.PROJECT_MANAGE_TOOLS, Permission.PROJECT_MANAGE_LIFECYCLE},
         retention_access=True,
-    ),
-    # A Viewer for each tool that has read actions (the MCP server has none: it only approves), an Operator for each
-    *(
-        _tool_role(tool, read_only)
-        for tool in TOOLS
-        for read_only in (True, False)
-        if not read_only or TOOLS[tool].read_actions
     ),
 )
 

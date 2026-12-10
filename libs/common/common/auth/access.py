@@ -62,7 +62,7 @@ _SWITCH_ON = """
 
 
 async def switched_on(conn: Any, tool: str, project: str) -> bool:
-    """Whether TOOL (a tool or an outbound feature, common.workspaces.SWITCHES) is on for the deployment and in
+    """Whether TOOL (a tool or an external integration, common.workspaces.SWITCHES) is on for the deployment and in
     PROJECT, and PROJECT still holds its data (state 'active'). For background work that sends a project's data
     outside Nemesis (alerts, secret validation, the LLM): it runs only when this says so. CONN: an asyncpg connection
     or pool."""

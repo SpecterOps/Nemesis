@@ -41,18 +41,18 @@ router = APIRouter()
 
 _ANY_USER = [Depends(require())]
 _GROUPS = [Depends(require(Permission.GROUPS_MANAGE))]
-_STANDING = [Depends(require(Permission.GRANTS_MANAGE_STANDING))]
+_GLOBAL = [Depends(require(Permission.PROJECTS_MANAGE_GLOBAL_ACCESS))]
 _VIEW = [Depends(require_in_project(Permission.PROJECT_VIEW))]
 _MEMBERS = [Depends(require_in_project(Permission.PROJECT_MANAGE_MEMBERS))]
 _TOOLS = [Depends(require_in_project(Permission.PROJECT_MANAGE_TOOLS))]
 _LIFECYCLE = [Depends(require_in_project(Permission.PROJECT_MANAGE_LIFECYCLE))]
-# Who picks the subjects of grants: a project's people managers, those who give standing grants, and those who
+# Who picks the subjects of grants: a project's people managers, those who give global access grants, and those who
 # create projects (and name each one's first Lead)
 _PICKS_SUBJECTS = [
     Depends(
         require_any(
             Permission.PROJECT_MANAGE_MEMBERS,
-            Permission.GRANTS_MANAGE_STANDING,
+            Permission.PROJECTS_MANAGE_GLOBAL_ACCESS,
             Permission.PROJECTS_CREATE,
         )
     )
@@ -100,7 +100,7 @@ def list_expunge_problems() -> list[dict]:
     summary="Create a project",
     description="Data can only be submitted to a project that exists. A project is worked on until its end date, "
     "kept for its retention, and then its data is deleted. Creating a project gives no access to it: `lead` makes "
-    "someone its first Lead, and standing grants reach it at once.",
+    "someone its first Lead, and global access grants reach it at once.",
     response_model=ProjectResponse,
     status_code=201,
     dependencies=[Depends(require(Permission.PROJECTS_CREATE))],
@@ -108,14 +108,17 @@ def list_expunge_problems() -> list[dict]:
 def create_project(body: CreateProjectRequest, principal: CurrentPrincipal) -> dict:
     settings = get_settings()
     raw = settings.default_raw_retention_days if body.raw_retention_days is None else body.raw_retention_days
-    retained = (
-        max(settings.default_retained_retention_days, raw)
-        if body.retained_retention_days is None
-        else body.retained_retention_days
-    )
     with get_db_pool().connection() as conn:
         return projects.create_project(
-            conn, principal, body.name, body.description, body.ends_at, raw, retained, body.lead, body.tools
+            conn,
+            principal,
+            body.name,
+            body.description,
+            body.ends_at,
+            raw,
+            body.lead,
+            body.tools,
+            body.starts_at,
         )
 
 
@@ -150,7 +153,6 @@ def update_project(name: ProjectName, body: UpdateProjectRequest, principal: Cur
             body.description,
             body.ends_at,
             body.raw_retention_days,
-            body.retained_retention_days,
             body.confirm_name,
         )
 
@@ -206,7 +208,7 @@ def set_project_tool(name: ProjectName, tool: str, body: SetToolRequest, princip
     "/projects/{name}/grants",
     tags=["projects"],
     summary="Who has access to a project",
-    description="The project's grants, then the standing grants, which reach every project.",
+    description="The project's grants, then the global access grants, which reach every project.",
     response_model=list[GrantResponse],
     dependencies=_VIEW,
 )
@@ -293,31 +295,31 @@ def _grant_changes(body: UpdateGrantRequest) -> dict:
     }
 
 
-# --- standing grants -----------------------------------------------------------------------------------------
+# --- global access grants -----------------------------------------------------------------------------------------
 
 
 @router.get(
-    "/standing-grants",
+    "/global-project-access",
     tags=["projects"],
-    summary="List standing grants",
+    summary="List global access grants",
     description="Grants in every project, including projects created later.",
     response_model=list[GrantResponse],
-    dependencies=_STANDING,
+    dependencies=_GLOBAL,
 )
-def list_standing_grants(include_revoked: IncludeRevoked = False) -> list[dict]:
+def list_global_grants(include_revoked: IncludeRevoked = False) -> list[dict]:
     with get_db_pool().connection() as conn:
-        return grants.list_standing_grants(conn, include_revoked)
+        return grants.list_global_grants(conn, include_revoked)
 
 
 @router.post(
-    "/standing-grants",
+    "/global-project-access",
     tags=["projects"],
-    summary="Give a standing grant",
+    summary="Give a global access grant",
     response_model=GrantResponse,
     status_code=201,
-    dependencies=_STANDING,
+    dependencies=_GLOBAL,
 )
-def create_standing_grant(body: CreateGrantRequest, principal: CurrentPrincipal) -> dict:
+def create_global_grant(body: CreateGrantRequest, principal: CurrentPrincipal) -> dict:
     with get_db_pool().connection() as conn:
         return grants.create_grant(
             conn,
@@ -333,38 +335,38 @@ def create_standing_grant(body: CreateGrantRequest, principal: CurrentPrincipal)
 
 
 @router.patch(
-    "/standing-grants/{grant_id}",
+    "/global-project-access/{grant_id}",
     tags=["projects"],
-    summary="Change a standing grant",
+    summary="Change a global access grant",
     response_model=GrantResponse,
-    dependencies=_STANDING,
+    dependencies=_GLOBAL,
 )
-def update_standing_grant(grant_id: UUID, body: UpdateGrantRequest, principal: CurrentPrincipal) -> dict:
+def update_global_grant(grant_id: UUID, body: UpdateGrantRequest, principal: CurrentPrincipal) -> dict:
     with get_db_pool().connection() as conn:
         return grants.update_grant(conn, principal, None, grant_id, _grant_changes(body))
 
 
 @router.delete(
-    "/standing-grants/{grant_id}",
+    "/global-project-access/{grant_id}",
     tags=["projects"],
-    summary="Revoke a standing grant",
+    summary="Revoke a global access grant",
     status_code=204,
-    dependencies=_STANDING,
+    dependencies=_GLOBAL,
 )
-def revoke_standing_grant(grant_id: UUID, principal: CurrentPrincipal) -> Response:
+def revoke_global_grant(grant_id: UUID, principal: CurrentPrincipal) -> Response:
     with get_db_pool().connection() as conn:
         grants.revoke_grant(conn, principal, None, grant_id)
     return Response(status_code=204)
 
 
 @router.get(
-    "/standing-grants/history",
+    "/global-project-access/history",
     tags=["projects"],
-    summary="The standing grants' history",
+    summary="The global access grants' history",
     response_model=list[GrantEventResponse],
-    dependencies=_STANDING,
+    dependencies=_GLOBAL,
 )
-def standing_history(limit: HistoryLimit = 200, before: HistoryBefore = None) -> list[dict]:
+def global_history(limit: HistoryLimit = 200, before: HistoryBefore = None) -> list[dict]:
     with get_db_pool().connection() as conn:
         return grants.history(conn, None, limit, before)
 
@@ -376,7 +378,7 @@ def standing_history(limit: HistoryLimit = 200, before: HistoryBefore = None) ->
     "/people",
     tags=["projects"],
     summary="List the accounts grants can be given to",
-    description="Names and system roles only, for those who give grants (a project's people, standing grants, a new "
+    description="Names and system roles only, for those who give grants (a project's people, global access grants, a new "
     "project's Lead) without managing accounts.",
     response_model=list[PersonResponse],
     dependencies=_PICKS_SUBJECTS,

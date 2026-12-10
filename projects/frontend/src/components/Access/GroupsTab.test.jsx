@@ -118,10 +118,11 @@ describe('ToolsTab', () => {
   it('switches a tool off for the deployment, and says which send data out', async () => {
     serve({ '/api/workspaces': WORKSPACES });
     render(<ToolsTab />);
-    screen.getByText(/Switched off here, a tool is off in every project/);
+    screen.getByText(/Turning a tool off here turns it off in every project/);
     const assistants = await screen.findByRole('checkbox', { name: /AI assistants/ });
     screen.getByText('Sends data outside Nemesis');
-    screen.getByText('The chatbot. Starts off in new projects.');
+    screen.getByText('The chatbot.');
+    screen.getByText('Starts off in new projects');
     await userEvent.click(assistants);
     await waitFor(() => assert.equal(sent.length, 1));
     assert.deepEqual(sent[0], { path: '/api/tools/assistants', method: 'PUT', body: { enabled: false } });

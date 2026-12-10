@@ -17,14 +17,14 @@
 /** @typedef {'current' | 'scheduled' | 'ended' | 'revoked'} GrantStatus */
 /**
  * A grant: an account or a group holds a project role in a project (`project`), or in every project (a
- * standing grant, `project` null). `ends_at` null: until the project ends.
- * @typedef {{ id: string, project: string | null, standing: boolean, subject: GrantSubject,
+ * global access grant, `project` null). `ends_at` null: until the project ends.
+ * @typedef {{ id: string, project: string | null, is_global: boolean, subject: GrantSubject,
  *   role: { id: string, name: string }, starts_at: string, ends_at: string | null, retention_access: boolean,
  *   status: GrantStatus, created_at: string, changed_at: string, changed_by: string | null,
  *   revoked_at: string | null }} Grant
  */
 /**
- * An entry of a project's (or the standing grants') access history, with the names as they were then.
+ * An entry of a project's (or the global access grants') access history, with the names as they were then.
  * @typedef {{ id: number, grant_id: string, project: string | null, event: 'granted' | 'changed' | 'revoked' | 'removed',
  *   at: string, actor: string | null, subject_kind: 'user' | 'group', subject_id: string, subject_name: string,
  *   role_id: string, role_name: string, starts_at: string, ends_at: string | null, retention_access: boolean }} GrantEvent

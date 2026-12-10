@@ -12,7 +12,7 @@ import { inputClass, Panel } from '@/components/Access/shared';
 import TokenList from '@/components/Access/TokenList';
 import UsersTab from '@/components/Access/UsersTab';
 import GroupsTab from '@/components/Access/GroupsTab';
-import StandingGrantsTab from '@/components/Access/StandingGrantsTab';
+import GlobalAccessTab from '@/components/Access/GlobalAccessTab';
 import ToolsTab from '@/components/Access/ToolsTab';
 import { useCurrentUser } from '@/contexts/AuthContext';
 import { useUser } from '@/contexts/UserContext';
@@ -83,7 +83,7 @@ export const SECTIONS = [
   { group: 'Account', id: 'tokens', title: 'API tokens', keywords: 'cli scripts token key', show: (_, { canSystem }) => canSystem('tokens:Manage'), Component: TokensSection },
   { group: 'Account', id: 'connections', title: 'Connections', keywords: 'chatbot mcp connect oauth', show: (_, { canSystem }, features) => features.llm && canSystem('connectors:Manage'), Component: ConnectionsSection },
   { group: 'Access', id: 'projects', title: 'Projects', keywords: 'members grants access tools retention project', show: () => true, Component: ProjectsTab },
-  { group: 'Access', id: 'standing-grants', title: 'Standing grants', keywords: 'grants every project all projects access', show: (_, { canSystem }) => canSystem('grants:ManageStanding'), Component: StandingGrantsTab },
+  { group: 'Access', id: 'global-project-access', title: 'Global project access', keywords: 'global access grants every project all projects access permissions', show: (_, { canSystem }) => canSystem('projects:ManageGlobalAccess'), Component: GlobalAccessTab },
   { group: 'Access', id: 'accounts', title: 'Accounts', keywords: 'users service accounts disable', show: (_, { canSystem }) => canSystem('users:Manage'), Component: UsersTab },
   { group: 'Access', id: 'groups', title: 'Groups', keywords: 'groups members sso oidc identity provider', show: (_, { canSystem }) => canSystem('groups:Manage'), Component: GroupsTab },
   // Read by those who manage roles, and by those who give them in a project

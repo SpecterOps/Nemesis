@@ -188,6 +188,8 @@ const BADGE_TONES = {
   amber: 'bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200',
 };
 
+export const linkClass = 'text-blue-600 dark:text-blue-400 hover:underline';
+
 /**
  * A small label beside a name: a phase, a status. TITLE explains it on hover.
  * @param {{ tone?: keyof typeof BADGE_TONES, title?: string, children: import('react').ReactNode }} props

@@ -2,12 +2,14 @@
 // The Projects page against a stubbed API: creating a project with an end date, its first Lead and its tools; a
 // project's details by what the user may do there; changing its dates, deleting its data.
 import assert from 'node:assert/strict';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render as renderBare, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, it, vi } from 'vitest';
 
 import { apiJson } from '@/utils/api';
 import { endOfDay, formatDay, toDateInput } from '@/utils/projectLifecycle';
+import { startOfDay } from './access';
 import ProjectsTab from './ProjectsTab';
 
 vi.mock('@/utils/api', async (importOriginal) => ({ ...(await importOriginal()), apiJson: vi.fn() }));
@@ -78,13 +80,37 @@ const fill = (label, value, inside) =>
   fireEvent.change((inside ? within(inside) : screen).getByLabelText(label), { target: { value } });
 
 const RAW = 'Keep data for (days after the end)';
-const RETAINED = 'Keep anonymized records for (days after the end)';
 
 /** Open a project's details, on the tab named. @param {string} tab @param {string} [name] */
 const openDetails = async (tab, name = 'alpha') => {
   await userEvent.click(await screen.findByRole('button', { name: `Details of ${name}` }));
   if (tab !== 'Access') await userEvent.click(screen.getByRole('tab', { name: tab }));
 };
+
+/** The dialog opened on a project's page, if any */
+const over = () => screen.queryByRole('dialog');
+
+/** Where the app is, for the tests to read */
+const Address = () => {
+  const { pathname, search } = useLocation();
+  return <span data-testid="address">{pathname + search}</span>;
+};
+const address = () => screen.getByTestId('address').textContent;
+
+/** The page in the app's router, at ENTRY. @param {import('react').ReactElement} ui @param {string} [entry] */
+const render = (ui, entry = '/settings/projects') =>
+  renderBare(<MemoryRouter initialEntries={[entry]}>{ui}<Address /></MemoryRouter>);
+
+/** GET /api/workspaces: the tools with what they do */
+const CATALOGUE = [{
+  name: 'file_triage', title: 'File Triage', tools: [
+    { name: 'files', title: 'Files', description: 'Browse the files', sends_data_out: false, default_in_project: true, enabled: true },
+    { name: 'assistants', title: 'AI assistants', description: 'Chat about the data', sends_data_out: true, default_in_project: false, enabled: false },
+  ],
+}];
+
+/** Open the dialog that creates a project */
+const addProject = async () => userEvent.click(await screen.findByRole('button', { name: 'Add project' }));
 
 beforeEach(() => {
   me.system = ['projects:Create'];
@@ -96,15 +122,19 @@ beforeEach(() => {
 
 describe('the list', () => {
   it('opens the project named in ?open', async () => {
-    window.history.pushState({}, '', '/settings/projects?open=alpha');
-    try {
-      serve([project()]);
-      render(<ProjectsTab />);
-      await screen.findByRole('tab', { name: 'Access' });
-      screen.getByRole('button', { name: 'Details of alpha' });
-    } finally {
-      window.history.pushState({}, '', '/');
-    }
+    serve([project()]);
+    render(<ProjectsTab />, '/settings/projects?open=alpha');
+    await screen.findByRole('tab', { name: 'Access' });
+    screen.getByRole('heading', { name: 'alpha' });
+    // The project's page stands in place of the list
+    assert.equal(screen.queryByRole('button', { name: 'Details of alpha' }), null);
+  });
+
+  it('says so when the project named in ?open is not among the projects', async () => {
+    serve([project()]);
+    render(<ProjectsTab />, '/settings/projects?open=gone');
+    await screen.findByText('There is no project named gone, or you have no access to it.');
+    screen.getByRole('button', { name: 'Details of alpha' });
   });
 
   it('shows each project with its phase, end date and the date its data is deleted', async () => {
@@ -147,6 +177,20 @@ describe('a project\'s details', () => {
     assert.deepEqual(screen.getAllByRole('tab').map((t) => t.textContent), ['Access', 'Tools', 'Settings', 'History']);
   });
 
+  it('opens them on a page of their own, with its address and a way back to the list', async () => {
+    serve([project()]);
+    render(<ProjectsTab />);
+    await openDetails('Access');
+    assert.equal(address(), '/settings/projects?open=alpha');
+    assert.equal(screen.queryByRole('dialog'), null);
+    screen.getByRole('heading', { name: 'alpha' });
+    assert.equal(screen.queryByRole('button', { name: 'Add project' }), null);
+    await userEvent.click(screen.getByRole('button', { name: 'All projects' }));
+    assert.equal(address(), '/settings/projects');
+    await screen.findByRole('button', { name: 'Details of alpha' });
+    assert.equal(screen.queryByRole('tab', { name: 'Access' }), null);
+  });
+
   it('offers no date changes without the permission for them', async () => {
     me.system = [];
     serve([project({ permissions: ['project:View', 'files:List'] })]);
@@ -162,12 +206,16 @@ describe('a project\'s details', () => {
       { name: 'files', title: 'Files', workspace: 'file_triage', enabled: true, enabled_globally: true, sends_data_out: false },
       { name: 'assistants', title: 'AI assistants', workspace: 'file_triage', enabled: false, enabled_globally: false, sends_data_out: true },
     ];
-    serve([project()], () => tools, { '/api/projects/alpha/tools': tools });
+    serve([project()], () => tools, { '/api/projects/alpha/tools': tools, '/api/workspaces': CATALOGUE });
     render(<ProjectsTab />);
     await openDetails('Tools');
     const assistants = await screen.findByRole('checkbox', { name: /AI assistants/ });
-    screen.getByText('Off for the whole deployment');
-    screen.getByText('Sends project data outside Nemesis.');
+    // A boxed section per workspace, each tool saying what it does
+    const section = screen.getByRole('region', { name: 'File Triage' });
+    within(section).getByText('1 of 2 on');
+    within(section).getByText('Chat about the data.');
+    within(section).getByText('Off for the deployment');
+    within(section).getByText('Sends data outside Nemesis');
     await userEvent.click(assistants);
     await waitFor(() => assert.equal(sent.length, 1));
     assert.deepEqual(sent[0], { path: '/api/projects/alpha/tools/assistants', method: 'PUT', body: { enabled: true } });
@@ -176,7 +224,7 @@ describe('a project\'s details', () => {
 
   it('shows the tools without switches to someone who may not switch them', async () => {
     const tools = [{ name: 'files', title: 'Files', workspace: 'file_triage', enabled: true, enabled_globally: true, sends_data_out: false }];
-    serve([project({ permissions: ['project:View'] })], undefined, { '/api/projects/alpha/tools': tools });
+    serve([project({ permissions: ['project:View'] })], undefined, { '/api/projects/alpha/tools': tools, '/api/workspaces': CATALOGUE });
     render(<ProjectsTab />);
     await openDetails('Tools');
     assert.equal(/** @type {HTMLInputElement} */ (await screen.findByRole('checkbox', { name: /Files/ })).disabled, true);
@@ -189,23 +237,57 @@ describe('creating a project', () => {
     serve([]);
     render(<ProjectsTab />);
     await screen.findByText('You have access to no project.');
-    assert.equal(screen.queryByRole('button', { name: 'Create' }), null);
+    assert.equal(screen.queryByRole('button', { name: 'Add project' }), null);
+  });
+
+  it('creates a project in a dialog, then opens its page', async () => {
+    const list = /** @type {ReturnType<typeof project>[]} */ ([]);
+    serve(list, () => {
+      list.push(project({ name: 'beta' }));
+      return project({ name: 'beta' });
+    });
+    render(<ProjectsTab />);
+    await screen.findByText(/No projects yet/);
+    assert.equal(screen.queryByRole('dialog'), null);
+    await addProject();
+    const dialog = screen.getByRole('dialog');
+    within(dialog).getByRole('form', { name: 'New project' });
+    fill('Name', 'beta', dialog);
+    fill('End date', day(30), dialog);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
+    // The form's dialog gives way to the new project's page
+    await screen.findByRole('heading', { name: 'beta' });
+    assert.equal(screen.queryByRole('dialog'), null);
+    assert.equal(address(), '/settings/projects?open=beta');
+    screen.getByRole('tab', { name: 'Access' });
+    assert.equal(screen.getByRole('status').textContent, 'Created the project beta.');
+  });
+
+  it('closes the dialog on Cancel, creating nothing', async () => {
+    serve([]);
+    render(<ProjectsTab />);
+    await addProject();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    assert.equal(screen.queryByRole('dialog'), null);
+    assert.equal(sent.length, 0);
   });
 
   it('sends the first Lead and the tools, with the defaults ticked', async () => {
     const workspaces = [{
       name: 'file_triage', title: 'File Triage', tools: [
-        { name: 'files', title: 'Files', default_in_project: true, sends_data_out: false, enabled: true },
-        { name: 'assistants', title: 'AI assistants', default_in_project: false, sends_data_out: true, enabled: true },
+        { name: 'files', title: 'Files', description: 'Submitted files', default_in_project: true, sends_data_out: false, enabled: true },
+        { name: 'assistants', title: 'AI assistants', description: 'The chatbot', default_in_project: false, sends_data_out: true, enabled: true },
       ],
     }];
     const people = [{ id: 'u1', username: 'lee', display_name: 'Lee', kind: 'user', role: 'Member', disabled: false }];
     serve([], undefined, { '/api/workspaces': workspaces, '/api/people': people });
     render(<ProjectsTab />);
+    await addProject();
     const files = /** @type {HTMLInputElement} */ (await screen.findByRole('checkbox', { name: /^Files/ }));
     assert.equal(files.checked, true);
     assert.equal(/** @type {HTMLInputElement} */ (screen.getByRole('checkbox', { name: /AI assistants/ })).checked, false);
-    screen.getByText('(sends data outside Nemesis)');
+    screen.getByText('Sends data outside Nemesis');
+    screen.getByText('Submitted files.');
     fill('Name', 'beta');
     fill('End date', day(30));
     await screen.findByRole('option', { name: 'Lee (lee)' });
@@ -222,6 +304,7 @@ describe('creating a project', () => {
     const people = [{ id: 'u1', username: 'lee', display_name: 'Lee', kind: 'user', role: 'Member', disabled: false }];
     serve([], undefined, { '/api/people': people });
     render(<ProjectsTab />);
+    await addProject();
     await screen.findByText(/No projects yet/);
     await screen.findByRole('option', { name: 'Lee (lee)' });
     const paths = vi.mocked(apiJson).mock.calls.map(([path]) => path);
@@ -231,6 +314,7 @@ describe('creating a project', () => {
   it('says the project was created, and who must give access when the creator has none', async () => {
     serve([], () => project({ name: 'beta', permissions: [] }));
     render(<ProjectsTab />);
+    await addProject();
     await screen.findByText(/No projects yet/);
     fill('Name', 'beta');
     fill('End date', day(30));
@@ -242,6 +326,7 @@ describe('creating a project', () => {
   it('just says the project was created when the creator has access to it', async () => {
     serve([], () => project({ name: 'beta', permissions: ['project:View'] }));
     render(<ProjectsTab />);
+    await addProject();
     await screen.findByText(/No projects yet/);
     fill('Name', 'beta');
     fill('End date', day(30));
@@ -249,12 +334,17 @@ describe('creating a project', () => {
     assert.equal((await screen.findByRole('status')).textContent, 'Created the project beta.');
   });
 
-  it('sends the end of the chosen day and leaves the retention periods to the server', async () => {
+  it('sends the start and the end of the chosen days and leaves the retention periods to the server', async () => {
     serve([]);
     render(<ProjectsTab />);
+    await addProject();
     await screen.findByText(/No projects yet/);
     assert.equal(/** @type {HTMLInputElement} */ (screen.getByLabelText(RAW)).placeholder, '90');
-    assert.equal(/** @type {HTMLInputElement} */ (screen.getByLabelText(RETAINED)).placeholder, '365');
+    // How long the anonymized records are kept is the deployment's setting, not asked here
+    assert.equal(screen.queryByLabelText(/anonymized/), null);
+    // Today, unless another day is chosen
+    assert.equal(/** @type {HTMLInputElement} */ (screen.getByLabelText('Start date')).value, day(0));
+    fill('Start date', day(3));
     fill('Name', ' beta ');
     fill('Description', 'Second');
     fill('End date', day(30));
@@ -265,40 +355,57 @@ describe('creating a project', () => {
       path: '/api/projects',
       method: 'POST',
       body: {
-        name: 'beta', description: 'Second', ends_at: endOfDay(day(30)), raw_retention_days: undefined,
-        retained_retention_days: undefined, lead: undefined, tools: undefined,
+        name: 'beta', description: 'Second', starts_at: startOfDay(day(3)), ends_at: endOfDay(day(30)),
+        raw_retention_days: undefined, lead: undefined, tools: undefined,
       },
     });
-    assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(sent[0].body))), ['name', 'description', 'ends_at']);
-    await waitFor(() => assert.equal(/** @type {HTMLInputElement} */ (screen.getByLabelText('Name')).value, ''));
+    assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(sent[0].body))), ['name', 'description', 'starts_at', 'ends_at']);
+    await waitFor(() => assert.equal(screen.queryByRole('dialog'), null));
     assert.equal(reloadProjects.mock.calls.length, 1);
   });
 
-  it('sends the retention periods that were filled in', async () => {
+  it('sends the retention period that was filled in', async () => {
     serve([]);
     render(<ProjectsTab />);
+    await addProject();
     fill('Name', 'beta');
     fill('End date', day(30));
     fill(RAW, '30');
-    fill(RETAINED, '60');
     await userEvent.click(screen.getByRole('button', { name: 'Create' }));
     await waitFor(() => assert.equal(sent.length, 1));
     assert.equal(sent[0].body.raw_retention_days, 30);
-    assert.equal(sent[0].body.retained_retention_days, 60);
+    assert.equal('retained_retention_days' in sent[0].body, false);
   });
 
   it('refuses a project without an end date', async () => {
     serve([]);
     render(<ProjectsTab />);
+    await addProject();
     fill('Name', 'beta');
     await userEvent.click(screen.getByRole('button', { name: 'Create' }));
     assert.equal((await screen.findByRole('alert')).textContent, 'Choose an end date.');
     assert.equal(sent.length, 0);
   });
 
+  it('refuses a missing start date, and an end date before the start', async () => {
+    serve([]);
+    render(<ProjectsTab />);
+    await addProject();
+    fill('Name', 'beta');
+    fill('End date', day(30));
+    fill('Start date', '');
+    await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+    assert.equal((await screen.findByRole('alert')).textContent, 'Choose a start date.');
+    fill('Start date', day(40));
+    await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await screen.findByText("The end date can't be before the start date.");
+    assert.equal(sent.length, 0);
+  });
+
   it('refuses an end date in the past', async () => {
     serve([]);
     render(<ProjectsTab />);
+    await addProject();
     fill('Name', 'beta');
     fill('End date', day(-1));
     await userEvent.click(screen.getByRole('button', { name: 'Create' }));
@@ -306,18 +413,15 @@ describe('creating a project', () => {
     assert.equal(sent.length, 0);
   });
 
-  it('refuses retention periods that are not whole days, or in the wrong order', async () => {
+  it('refuses a retention period that is not whole days', async () => {
     serve([]);
     render(<ProjectsTab />);
+    await addProject();
     fill('Name', 'beta');
     fill('End date', day(30));
     fill(RAW, '1.5');
     await userEvent.click(screen.getByRole('button', { name: 'Create' }));
-    assert.equal((await screen.findByRole('alert')).textContent, 'Enter each retention period as a whole number of days.');
-    // Longer than the 365 days the server keeps anonymized records for when that field is left empty
-    fill(RAW, '400');
-    await userEvent.click(screen.getByRole('button', { name: 'Create' }));
-    await screen.findByText("Anonymized records can't be kept for less time than the data.");
+    assert.equal((await screen.findByRole('alert')).textContent, 'Enter how long to keep the data as a whole number of days.');
     assert.equal(sent.length, 0);
   });
 
@@ -326,6 +430,7 @@ describe('creating a project', () => {
       throw refusal(409, 'A project named beta already exists');
     });
     render(<ProjectsTab />);
+    await addProject();
     fill('Name', 'beta');
     fill('End date', day(30));
     await userEvent.click(screen.getByRole('button', { name: 'Create' }));
@@ -339,7 +444,7 @@ describe('changing the dates', () => {
     render(<ProjectsTab />);
     await openDetails('Settings');
     await userEvent.click(await screen.findByRole('button', { name: 'Edit dates' }));
-    return screen.getByRole('dialog');
+    return /** @type {HTMLElement} */ (over());
   };
 
   it('saves only what changed, without asking, while the data stays', async () => {
@@ -356,7 +461,7 @@ describe('changing the dates', () => {
       method: 'PATCH',
       body: { ends_at: endOfDay(day(60)), raw_retention_days: 30 },
     });
-    await waitFor(() => assert.equal(screen.queryByRole('dialog'), null));
+    await waitFor(() => assert.equal(over(), null));
     assert.equal(reloadProjects.mock.calls.length, 1);
   });
 
@@ -364,7 +469,7 @@ describe('changing the dates', () => {
     serve([project()]);
     const dialog = await open();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    await waitFor(() => assert.equal(screen.queryByRole('dialog'), null));
+    await waitFor(() => assert.equal(over(), null));
     assert.equal(sent.length, 0);
   });
 
@@ -386,7 +491,7 @@ describe('changing the dates', () => {
 
     await waitFor(() => assert.equal(sent.length, 1));
     assert.deepEqual(sent[0].body, { ends_at: endOfDay(day(-2)), raw_retention_days: 1, confirm_name: 'alpha' });
-    await waitFor(() => assert.equal(screen.queryByRole('dialog'), null));
+    await waitFor(() => assert.equal(over(), null));
   });
 
   it('goes back to the dates, saving nothing, when the confirmation is cancelled', async () => {
@@ -409,10 +514,10 @@ describe('changing the dates', () => {
     fill('End date', day(30), dialog);
     fill(RAW, '', dialog);
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    within(dialog).getByText('Enter each retention period as a whole number of days.');
+    within(dialog).getByText('Enter how long to keep the data as a whole number of days.');
     fill(RAW, '500', dialog);
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    within(dialog).getByText("Anonymized records can't be kept for less time than the data.");
+    within(dialog).getByText("The data can't be kept for more than 365 days, the time its anonymized records are kept.");
     assert.equal(sent.length, 0);
   });
 
@@ -434,7 +539,7 @@ describe('deleting the data now', () => {
     render(<ProjectsTab />);
     await openDetails('Settings');
     await userEvent.click(await screen.findByRole('button', { name: 'Delete project data now' }));
-    const dialog = screen.getByRole('dialog');
+    const dialog = /** @type {HTMLElement} */ (over());
     const confirm = /** @type {HTMLButtonElement} */ (within(dialog).getByRole('button', { name: 'Delete data now' }));
     await userEvent.type(within(dialog).getByLabelText(/to confirm/), 'Alpha');
     assert.equal(confirm.disabled, true);
@@ -444,7 +549,7 @@ describe('deleting the data now', () => {
 
     await waitFor(() => assert.equal(sent.length, 1));
     assert.deepEqual(sent[0], { path: '/api/projects/alpha/expunge', method: 'POST', body: { confirm_name: 'alpha' } });
-    await waitFor(() => assert.equal(screen.queryByRole('dialog'), null));
+    await waitFor(() => assert.equal(over(), null));
   });
 
   it('sends nothing when cancelled', async () => {
@@ -452,8 +557,8 @@ describe('deleting the data now', () => {
     render(<ProjectsTab />);
     await openDetails('Settings');
     await userEvent.click(await screen.findByRole('button', { name: 'Delete project data now' }));
-    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
-    assert.equal(screen.queryByRole('dialog'), null);
+    await userEvent.click(within(/** @type {HTMLElement} */ (over())).getByRole('button', { name: 'Cancel' }));
+    assert.equal(over(), null);
     assert.equal(sent.length, 0);
   });
 
@@ -464,7 +569,7 @@ describe('deleting the data now', () => {
     render(<ProjectsTab />);
     await openDetails('Settings');
     await userEvent.click(await screen.findByRole('button', { name: 'Delete project data now' }));
-    const dialog = screen.getByRole('dialog');
+    const dialog = /** @type {HTMLElement} */ (over());
     await userEvent.type(within(dialog).getByLabelText(/to confirm/), 'alpha{Enter}');
     await within(dialog).findByText("Couldn't delete the data in alpha. The project's data is already being deleted.");
   });

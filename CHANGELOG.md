@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - CLI is a pip package, `specterops-nemesis` (Python 3.13+), with one `nemesis` command
 - `nemesis start/stop/clean/status/logs` replace `tools/nemesis-ctl.sh`, with `--wait` and CPU-sized file-enrichment replicas
+- `start`, `stop` and `clean` (CLI and `nemesis-ctl.sh`) take service names to act on only those and their Dapr sidecars, e.g. `start prod --build frontend`
 - `nemesis init` deploys prod without a repo checkout ([docs](projects/cli/README.md#deploying-without-a-checkout))
 - `nemesis.toml` holds every setting (no `.env` editing) and `nemesis config init/show`
 - Release-tagged images (`vX.Y.Z`); `nemesis init` pins them
@@ -29,8 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `YARA_MAX_MATCHES_PER_PATTERN` (default 10000)
 - The Yara page marks rules that don't compile, with the error, and filters them
 - Helm: NetworkPolicies, a ServiceAccount per app, `fileEnrichment.extraEnv`
-- User accounts with sign-in; a system role per account (Admin, Project Creator, Member) and project roles held through grants (Project Manager, Lead, Operator, Op Support, a Viewer and an Operator per tool), plus custom roles of both kinds ([docs](docs/authentication.md))
-- Projects with grants: an account or group holds a project role in a project, or in every project (standing grants), from a start to an end date and optionally into retention; a user sees only the data their grants give, in the UI, the API and GraphQL
+- User accounts with sign-in; a system role per account (Admin, Project Creator, Member) and project roles held through grants (Project Manager, Lead, Operator, Op Support), plus custom roles of both kinds ([docs](docs/authentication.md))
+- Projects with grants: an account or group holds a project role in a project, or in every project (global access grants), from a start to an end date and optionally into retention; a user sees only the data their grants give, in the UI, the API and GraphQL
 - A project's access history: every grant given, changed, revoked or removed, kept after its data is deleted
 - Groups, optionally following identity provider groups at sign-in
 - Tools switched on or off for the deployment and per project (File Triage: files, findings, credentials, reports, AI assistants); the AI assistants start off in new projects
@@ -38,13 +39,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI report synthesis is refused (`409 assistants_off`) while the AI assistants are off in a project the report reads
 - A file's findings count shows in GraphQL only to those who may list the project's findings
 - `GET /users/{user_id}/projects` lists the projects an account reaches, for its tokens' project choices
-- Projects have an end date and retention periods (`DEFAULT_RAW_RETENTION_DAYS`, `DEFAULT_RETAINED_RETENTION_DAYS`); a project's data is deleted when its retention ends, or at once with **Delete project data now** ([docs](docs/housekeeping.md))
+- Projects have an end date and a data retention (`DEFAULT_RAW_RETENTION_DAYS`); a project's data is deleted when its retention ends, or at once with **Delete project data now** ([docs](docs/housekeeping.md))
 - Banners warn before the active project ends and before its data is deleted
 - Once a project's data is being deleted the database refuses new data for it, and its queued files are acknowledged without processing
 - A project's deletion also reaches its queued messages, running workflows and scratch files, resumes where a failed run stopped, and is recorded only when no table or store holds anything of the project
 - A `default` project in a new deployment; the web interface works in one active project at a time (chosen on the Dashboard), and every page, the chatbot included, shows only its data; a link to a file in another project offers to switch
 - The web interface fits phones and tablets: a slide-out menu, tables that scroll sideways and wrapping toolbars
 - Single sign-on with any OpenID Connect provider, with optional group-to-role mapping; a development Keycloak in `infra/keycloak`
+- Accounts made beforehand for single sign-on users: the first sign-in with the account's email address, verified by the provider, takes it ([docs](docs/authentication.md))
+- A local account can be moved to single sign-on, and `OIDC_DEFAULT_ROLE` gives users created at their first sign-in a system role
 - API tokens (optionally limited to projects) and service accounts for the CLI, C2 connectors and scripts
 - Optional acceptance of access tokens issued by the identity provider (`OIDC_ACCEPT_ACCESS_TOKENS`)
 - Connectors: the chatbot can use outside MCP servers as the asking user (OAuth or a pasted token)
@@ -52,7 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Grafana searches traces (Explore, Tempo data source); **Help > Grafana Dashboard > Traces**
 - Docker Compose: the Dapr sidecars and Scheduler use mTLS, each sidecar with a certificate for its own app ID only (Sentry, per-deployment CA and tokens in `infra/dapr/pki`); no app may operate on another app's workflows (Compose and Helm); each app may be invoked only by its callers; web-api's sidecar token is its own secret, `DAPR_APP_API_TOKEN` ([docs](docs/network.md#dapr-sidecar-identities))
 - Each service has its own S3 identity in the bundled SeaweedFS, allowed only what it does on the bucket; SeaweedFS serves only S3 and metrics on the network ([docs](docs/network.md#object-store-identities))
-- Outbound features, switched like tools and off in new projects: alert notifications, secret validation and connectors; each sends a project's data out only while on for the deployment and in the project ([docs](docs/data_lifecycle.md#what-leaves-nemesis))
+- External integrations, switched like tools: alert notifications (on in new projects), secret validation and connectors (both off in new projects); each sends a project's data out only while on for the deployment and in the project ([docs](docs/data_lifecycle.md#what-leaves-nemesis))
 - Holders of `system:Read` see a banner when a project's data deletion keeps failing or is a day overdue (`GET /system/project-expunges`)
 - [Data Lifecycle](docs/data_lifecycle.md) docs: what is deleted, when and from where, what logs may hold, backups, and what leaves Nemesis
 - MCP server at `/api/mcp` for outside AI clients, under the caller's grants, permissions and tool switches: read tools over files, content, findings and extracted browser data; `read_file` also reads raw bytes (`hex`, `base64`, `strings`) and zip members (`MCP_MAX_ZIP_BYTES`); DPAPI key counts, a decompilers reference topic and three prompts ([docs](docs/mcp.md))
@@ -178,7 +181,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `start dev` rebuilds a service when its dependencies or Dockerfile change; alerting reloads code in dev
 - Dev images keep their dependency layers across code edits; the venv lives at `/venv`
 - Opt-in smoke test suite (`tests/smoke`)
-- The opt-in database tests cover grants, groups, standing grants, tool switches and project dates per seeded role
+- The opt-in database tests cover grants, groups, global access grants, tool switches and project dates per seeded role
 - Tests check that every pub/sub payload names its project and that the Dapr access lists match the services' calls
 - `tools/nemesis-ctl.sh` reads its settings from `--env-file PATH` or `NEMESIS_ENV_FILE` instead of `.env`
 - A test fails the build when a log call or span attribute names sensitive data, formats an exception's text or dumps a whole object (Python; titus-scanner has its own)

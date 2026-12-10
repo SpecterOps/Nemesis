@@ -17,7 +17,7 @@ export const HISTORY_PAGE = 50;
 const EVENT_LABELS = { granted: 'Granted', changed: 'Changed', revoked: 'Revoked', removed: 'Removed' };
 
 /**
- * The access history of a project (PROJECT) or of the standing grants (PROJECT null): every grant given, changed,
+ * The access history of a project (PROJECT) or of the global access grants (PROJECT null): every grant given, changed,
  * revoked or removed, newest first, a page at a time.
  * @param {{ project: string | null }} props
  */
@@ -26,7 +26,7 @@ const GrantHistory = ({ project }) => {
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(/** @type {import('@/utils/failure').Failure | null} */ (null));
-  const base = project === null ? '/api/standing-grants/history' : `${projectPath(project)}/history`;
+  const base = project === null ? '/api/global-project-access/history' : `${projectPath(project)}/history`;
 
   const load = useCallback(async (/** @type {number | null} */ before) => {
     setLoading(true);

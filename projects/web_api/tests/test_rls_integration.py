@@ -7,7 +7,7 @@ this does. It is skipped unless both URLs are set:
     NEMESIS_TEST_POSTGRES_API_URL   a connection as nemesis_api (the role web-api's request queries run as)
 
 Every row it creates carries a random suffix and is deleted afterwards, so it can run against a development database
-(the history of the test accounts' standing grants stays: it is append-only).
+(the history of the test accounts' global access grants stays: it is append-only).
 """
 
 import json
@@ -28,6 +28,7 @@ from common.auth.store import load_project_permissions, mint_delegated_token, re
 from common.auth.tokens import TokenKind, token_hash
 from common.workspaces import OUTBOUND, TOOLS
 from fastapi import HTTPException
+from narrow_roles import NARROW_ROLES, ensure_narrow_roles
 from psycopg.errors import InsufficientPrivilege, RaiseException
 from web_api.auth import grants, groups, projects, service
 
@@ -63,7 +64,8 @@ TABLE_PERMISSION = {
     "dpapi.masterkeys": "credentials:ViewDpapi",
 }
 SCOPED_TABLES = list(TABLE_PERMISSION)
-PROJECT_ROLES = [role for role in roles.SEEDED_ROLES if role.kind == roles.PROJECT]
+# The seeded project roles, and two narrower ones made for these tests
+PROJECT_ROLES = [role for role in roles.SEEDED_ROLES if role.kind == roles.PROJECT] + list(NARROW_ROLES)
 
 
 class OnePool:
@@ -98,6 +100,7 @@ def world():
     alpha, beta = f"rls-alpha-{tag}", f"rls-beta-{tag}"
     owner = psycopg.connect(OWNER_URL, autocommit=True)
     service.sync_builtin_roles(owner)
+    ensure_narrow_roles(owner)
 
     def user(name, role=roles.MEMBER, disabled=False):
         return owner.execute(
@@ -107,7 +110,7 @@ def world():
         ).fetchone()[0]
 
     names = [
-        "operator", "pm", "lead", "support", "viewer", "multi", "cross", "grouped", "standing", "future", "lapsed", "revoked", "outsider", "creator",
+        "operator", "pm", "lead", "support", "viewer", "multi", "cross", "grouped", "global", "future", "lapsed", "revoked", "outsider", "creator",
     ]  # fmt: skip
     users = {name: user(name, roles.PROJECT_CREATOR if name == "creator" else roles.MEMBER) for name in names}
     users["admin"] = user("admin", roles.ADMIN)
@@ -216,7 +219,7 @@ def world():
     give(owner, alpha, roles.OP_SUPPORT, user=users["support"], retention_access=True)
     give(owner, beta, "Files Viewer", user=users["cross"])
     give(owner, beta, roles.OPERATOR, group=group)
-    give(owner, None, roles.OPERATOR, user=users["standing"])
+    give(owner, None, roles.OPERATOR, user=users["global"])
     give(owner, None, roles.LEAD, user=users["admin"], retention_access=True)
     give(owner, alpha, roles.OPERATOR, user=users["future"], starts_at=now + timedelta(days=1))
     give(
@@ -287,8 +290,8 @@ def test_an_operator_sees_only_the_project_of_their_grant(world, table):
 
 
 @pytest.mark.parametrize("table", SCOPED_TABLES)
-@pytest.mark.parametrize("who", ["standing", "admin"])
-def test_a_standing_grant_reaches_every_project(world, table, who):
+@pytest.mark.parametrize("who", ["global", "admin"])
+def test_a_global_grant_reaches_every_project(world, table, who):
     assert seen(world, who, table) == {world["alpha"], world["beta"]}
 
 
@@ -349,7 +352,7 @@ def test_the_caller_is_forgotten_when_the_transaction_ends(world):
 
 def test_an_api_tokens_project_limit_narrows_and_never_widens(world):
     alpha, beta = world["alpha"], world["beta"]
-    assert seen(world, "standing", credential=TokenKind.API, token_projects=(beta,)) == {beta}
+    assert seen(world, "global", credential=TokenKind.API, token_projects=(beta,)) == {beta}
     assert seen(world, "operator", credential=TokenKind.API, token_projects=(beta,)) == set()
     assert seen(world, "operator", credential=TokenKind.API, token_projects=(alpha, beta)) == {alpha}
 
@@ -381,12 +384,12 @@ def test_leaving_a_group_applies_to_the_next_query(world):
         owner.execute("INSERT INTO auth.group_members (group_id, user_id) VALUES (%s, %s)", (group, user_id))
 
 
-def test_a_new_project_is_reached_by_standing_grants_at_once(world):
+def test_a_new_project_is_reached_by_global_grants_at_once(world):
     owner, name = world["owner"], f"rls-delta-{world['tag']}"
     owner.execute("INSERT INTO projects (name) VALUES (%s)", (name,))
     owner.execute("INSERT INTO auth.project_tools (project, tool, enabled) VALUES (%s, 'files', TRUE)", (name,))
     try:
-        assert "files:List" in as_user(world, "standing").project_permissions[name]
+        assert "files:List" in as_user(world, "global").project_permissions[name]
         assert "project:View" in as_user(world, "admin").project_permissions[name]
     finally:
         owner.execute("DELETE FROM projects WHERE name = %s", (name,))
@@ -452,7 +455,7 @@ def test_access_follows_the_project_end_retention_access_keeps_it_through_retent
     try:
         assert seen(world, "operator") == set()  # its grant ends with the project
         assert seen(world, "support") == {alpha}  # Op Support, with retention access
-        assert alpha in seen(world, "admin")  # the administrator's standing grant has it too
+        assert alpha in seen(world, "admin")  # the administrator's global access grant has it too
         support = as_user(world, "support").project_permissions[alpha]
         assert "files:List" in support and "project:ManageLifecycle" in support
     finally:
@@ -577,14 +580,14 @@ def test_only_project_roles_are_granted(world):
         )
 
 
-def test_the_project_lists_its_grants_and_the_standing_ones(world):
+def test_the_project_lists_its_grants_and_the_global_ones(world):
     listed = manage(world, lambda c: grants.list_grants(c, world["alpha"]))
-    subjects = {(g["subject"]["name"], g["standing"]) for g in listed}
+    subjects = {(g["subject"]["name"], g["is_global"]) for g in listed}
     tag = world["tag"]
-    assert (f"rls-operator-{tag}", False) in subjects and (f"rls-standing-{tag}", True) in subjects
+    assert (f"rls-operator-{tag}", False) in subjects and (f"rls-global-{tag}", True) in subjects
     assert (f"rls-revoked-{tag}", False) not in subjects
     assert (f"rls-revoked-{tag}", False) in {
-        (g["subject"]["name"], g["standing"])
+        (g["subject"]["name"], g["is_global"])
         for g in manage(world, lambda c: grants.list_grants(c, world["alpha"], True))
     }
     statuses = {g["subject"]["name"]: g["status"] for g in listed}
@@ -838,10 +841,10 @@ def test_the_project_list_says_what_the_caller_may_do_in_each(world):
 
 def test_a_project_manager_runs_only_their_project(world):
     beta, pm = world["beta"], as_user(world, "pm")
-    assert status_of(world, lambda c: projects.update_project(c, pm, beta, "mine now", None, None, None, None)) == 404
+    assert status_of(world, lambda c: projects.update_project(c, pm, beta, "mine now", None, None, None)) == 404
     assert status_of(world, lambda c: projects.expunge_project(c, pm, beta, beta)) == 404
     assert world["owner"].execute("SELECT description FROM projects WHERE name = %s", (beta,)).fetchone() == ("",)
-    assert manage(world, lambda c: projects.update_project(c, pm, world["alpha"], "ours", None, None, None, None))
+    assert manage(world, lambda c: projects.update_project(c, pm, world["alpha"], "ours", None, None, None))
 
 
 def test_a_project_creator_creates_a_project_with_a_lead_and_no_access_of_their_own(world):
@@ -849,7 +852,7 @@ def test_a_project_creator_creates_a_project_with_a_lead_and_no_access_of_their_
     created = manage(
         world,
         lambda c: projects.create_project(
-            c, creator, name, "", FAR_FUTURE, 90, 365, lead=world["users"]["outsider"], tools={"findings": False}
+            c, creator, name, "", FAR_FUTURE, 90, lead=world["users"]["outsider"], tools={"findings": False}
         ),
     )
     try:
@@ -857,28 +860,29 @@ def test_a_project_creator_creates_a_project_with_a_lead_and_no_access_of_their_
         outsider = as_user(world, "outsider").project_permissions[name]
         assert "files:List" in outsider and "findings:List" not in outsider and "assistants:Chat" not in outsider
         tools = {t["name"]: t["enabled"] for t in manage(world, lambda c: projects.list_project_tools(c, name))}
-        # Outbound features start off whatever the creator asks for
+        # What was not asked for takes its default: of the external integrations, only the alerts start on
         assert tools == {
             **dict.fromkeys(TOOLS, True),
-            **dict.fromkeys((t.name for t in OUTBOUND.tools), False),
+            **{t.name: t.default_in_project for t in OUTBOUND.tools},
+            "alerts": True,
             "findings": False,
             "assistants": False,
         }
-        assert status_of(world, lambda c: projects.create_project(c, creator, name, "", FAR_FUTURE, 90, 365)) == 409
+        assert status_of(world, lambda c: projects.create_project(c, creator, name, "", FAR_FUTURE, 90)) == 409
     finally:
         world["owner"].execute("DELETE FROM projects WHERE name = %s", (name,))
 
 
 def test_naming_oneself_a_new_projects_lead_is_a_self_grant(world):
     """A Project Creator without data access can't give themself the new project's data by naming themself its
-    first Lead (refused, nothing created); one whom a standing grant already gives it (the admin) can."""
+    first Lead (refused, nothing created); one whom a global access grant already gives it (the admin) can."""
     creator_id, admin_id = world["users"]["creator"], world["users"]["admin"]
     refused, allowed, other = (f"rls-{kind}-{world['tag']}" for kind in ("selflead", "adminlead", "otherlead"))
     creator = as_user(world, "creator")
     try:
         assert (
             status_of(
-                world, lambda c: projects.create_project(c, creator, refused, "", FAR_FUTURE, 90, 365, lead=creator_id)
+                world, lambda c: projects.create_project(c, creator, refused, "", FAR_FUTURE, 90, lead=creator_id)
             )
             == 403
         )
@@ -888,14 +892,14 @@ def test_naming_oneself_a_new_projects_lead_is_a_self_grant(world):
             manage(
                 world,
                 lambda c: projects.create_project(
-                    c, creator, other, "", FAR_FUTURE, 90, 365, lead=world["users"]["outsider"]
+                    c, creator, other, "", FAR_FUTURE, 90, lead=world["users"]["outsider"]
                 ),
             )["members"]
             == 1
         )
         admin = as_user(world, "admin")
         created = manage(
-            world, lambda c: projects.create_project(c, admin, allowed, "", FAR_FUTURE, 90, 365, lead=admin_id)
+            world, lambda c: projects.create_project(c, admin, allowed, "", FAR_FUTURE, 90, lead=admin_id)
         )
         assert created["members"] == 1
         assert "files:List" in as_user(world, "admin").project_permissions[allowed]
@@ -957,7 +961,7 @@ def test_project_routes_act_on_the_project_they_name_whatever_the_active_one(wor
     assert call("GET", alpha, limited).status_code == 200
     # Deleting a project's data now, from another project
     doomed = f"rls-doomed-{world['tag']}"
-    manage(world, lambda c: projects.create_project(c, as_user(world, "admin"), doomed, "", FAR_FUTURE, 90, 365))
+    manage(world, lambda c: projects.create_project(c, as_user(world, "admin"), doomed, "", FAR_FUTURE, 90))
     try:
         expunged = call("POST", f"{doomed}/expunge", admin, {"confirm_name": doomed})
         assert expunged.status_code == 200 and expunged.json()["phase"] == "expunging_raw"
@@ -1137,8 +1141,8 @@ def test_a_connection_is_stored_sealed_used_by_its_owner_only_and_gone_with_the_
             "url": "https://mcp.example.test/mcp",
             "token": "operator-token",
         }
-        assert connectors.usable_connection(use_owner, None, users["standing"], cid) is None
-        assert connectors.connected_ids(owner, users["standing"]) == []
+        assert connectors.usable_connection(use_owner, None, users["global"], cid) is None
+        assert connectors.connected_ids(owner, users["global"]) == []
         listed = {
             c["name"]: c["connected"]
             for c in connectors.list_connectors(owner, users["operator"], include_disabled=False)
@@ -1199,13 +1203,13 @@ def test_a_project_follows_its_dates_and_a_member_sees_only_their_own(world):
 
     original = world["owner"].execute("SELECT ends_at FROM projects WHERE name = %s", (alpha,)).fetchone()[0]
     yesterday = datetime.now(UTC) - timedelta(days=1)
-    ended = manage(world, lambda c: projects.update_project(c, support, alpha, None, yesterday, None, None, None))
+    ended = manage(world, lambda c: projects.update_project(c, support, alpha, None, yesterday, None, None))
     assert ended["phase"] == "retention" and ended["raw_expunge_at"] == yesterday + timedelta(days=90)
     assert phase_seen_by(world, as_user(world, "support"), alpha) == "retention"
     assert phase_seen_by(world, as_user(world, "operator"), alpha) is None  # their access ended with the project
 
     # Moving the end date back out reopens it: nothing was stored on the data or the grants
-    reopened = manage(world, lambda c: projects.update_project(c, support, alpha, None, original, None, None, None))
+    reopened = manage(world, lambda c: projects.update_project(c, support, alpha, None, original, None, None))
     assert reopened["phase"] == "active"
     assert phase_seen_by(world, as_user(world, "operator"), alpha) == "active"
 
@@ -1214,7 +1218,7 @@ def test_dates_already_past_need_the_name_and_a_claimed_project_no_longer_change
     alpha, support = world["alpha"], as_user(world, "support")
     long_ago = datetime.now(UTC) - timedelta(days=200)
     assert (
-        status_of(world, lambda c: projects.update_project(c, support, alpha, None, long_ago, None, None, None)) == 422
+        status_of(world, lambda c: projects.update_project(c, support, alpha, None, long_ago, None, None)) == 422
     )
     assert status_of(world, lambda c: projects.expunge_project(c, support, alpha, "not-" + alpha)) == 422
 
@@ -1222,7 +1226,7 @@ def test_dates_already_past_need_the_name_and_a_claimed_project_no_longer_change
         assert manage(world, lambda c: projects.expunge_project(c, support, alpha, alpha))["phase"] == "expunging_raw"
         assert phase_seen_by(world, as_user(world, "support"), alpha) is None  # no grant reaches it any more
         assert (
-            status_of(world, lambda c: projects.update_project(c, support, alpha, None, FAR_FUTURE, None, None, None))
+            status_of(world, lambda c: projects.update_project(c, support, alpha, None, FAR_FUTURE, None, None))
             == 409
         )
         assert status_of(world, lambda c: projects.expunge_project(c, support, alpha, alpha)) == 409
@@ -1235,7 +1239,9 @@ def test_dates_already_past_need_the_name_and_a_claimed_project_no_longer_change
 
 def test_the_schema_refuses_dates_that_make_no_sense(world):
     owner = world["owner"]
-    for change in ("ends_at = starts_at", "retained_retention_days = raw_retention_days - 1", "state = 'archived'"):
+    # The creation date and the retained data's 365 days are fixed when the project is created
+    fixed = ("created_at = now() - interval '1 day'", "retained_retention_days = 400")
+    for change in ("ends_at = starts_at", "raw_retention_days = 366", "state = 'archived'", *fixed):
         with pytest.raises(psycopg.errors.CheckViolation), owner.transaction():
             owner.execute(f"UPDATE projects SET {change} WHERE name = %s", (world["alpha"],))  # noqa: S608
     with pytest.raises(psycopg.errors.CheckViolation), owner.transaction():

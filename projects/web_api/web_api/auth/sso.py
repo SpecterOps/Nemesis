@@ -9,6 +9,11 @@ A user is tied to the identity provider by its issuer and subject, never by a na
 be changed at the provider, and matching on them would let a provider account take over a local one of the same
 name. The first sign-in creates the user (unless OIDC_AUTO_PROVISION is off).
 
+The one exception is an account an administrator made for that purpose (auth.users.sso_pending: it has no password
+and no identity yet). A first sign-in whose token carries that account's email address, marked verified by the
+provider, takes it, once: from then on it is tied by issuer and subject like any other. No other account is ever
+matched by address, so one that someone can already sign in to can't be taken this way.
+
 Each sign-in also brings the user's membership of the groups that follow the provider's groups (auth.groups
 oidc_group) in line with the groups the token lists.
 """
@@ -20,6 +25,7 @@ from typing import Any
 from uuid import UUID
 
 from common.auth.oidc import OidcError, OidcProvider, new_pkce
+from common.auth.permissions import Permission
 from common.auth.tokens import token_hash
 from common.logger import get_logger
 from psycopg.errors import UniqueViolation
@@ -51,6 +57,8 @@ class SsoConfig:
     required_group: str
     auto_provision: bool
     redirect_uri: str
+    # The system role of a user created at their first sign-in, while no group map decides it ("": none)
+    default_role: str = ""
 
 
 def redirect_uri(nemesis_url: str) -> str:
@@ -128,6 +136,38 @@ def _mapped_role(cur: Any, config: SsoConfig, groups: list[str]) -> UUID | None:
     return row[0]
 
 
+# A role holding one of these is not given to whoever signs in first: its holder can give themselves anything
+NOT_BY_DEFAULT = (
+    Permission.USERS_MANAGE.value,
+    Permission.ROLES_MANAGE.value,
+    Permission.GROUPS_MANAGE.value,
+    Permission.PROJECTS_MANAGE_GLOBAL_ACCESS.value,
+)
+
+
+def _default_role(cur: Any, config: SsoConfig) -> UUID | None:
+    """The role of a user created at their first sign-in where no group map decides it: OIDC_DEFAULT_ROLE."""
+    if config.group_roles or not config.default_role:
+        return None
+    cur.execute(
+        """
+        SELECT r.id, EXISTS (SELECT 1 FROM auth.role_permissions p
+                             WHERE p.role_id = r.id AND p.permission = ANY(%s))
+        FROM auth.roles r WHERE r.name = %s AND r.kind = 'system'
+        """,
+        (list(NOT_BY_DEFAULT), config.default_role),
+    )
+    row = cur.fetchone()
+    if row is None:
+        raise SsoDenied("config", f"OIDC_DEFAULT_ROLE names a system role that doesn't exist: {config.default_role!r}")
+    if row[1]:
+        # Everyone the provider signs in would administer accounts or access: that is given to people, by name
+        raise SsoDenied(
+            "config", f"OIDC_DEFAULT_ROLE names a role that manages accounts or access: {config.default_role!r}"
+        )
+    return row[0]
+
+
 def _create_user(cur: Any, issuer: str, subject: str, claims: dict[str, Any], role_id: UUID | None) -> UUID:
     wanted = _text(claims, "preferred_username", 200) or _text(claims, "email", 200) or f"sso-{subject[:32]}"
     # A name that is taken belongs to someone else (a local account, another provider's user): this user gets
@@ -158,6 +198,52 @@ def _create_user(cur: Any, issuer: str, subject: str, claims: dict[str, Any], ro
     raise SsoDenied("failed", f"No free username for subject {subject!r}")
 
 
+# The longest address an account waiting for a single sign-on has (an address is at most 254 characters)
+PENDING_EMAIL_LENGTH = 254
+
+
+def _take_pending(cur: Any, issuer: str, subject: str, claims: dict[str, Any]) -> UUID | None:
+    """The account waiting for this person's first sign-in, now tied to SUBJECT; None when there is none.
+
+    Only on an address the provider vouches for (`email_verified` true, the boolean): an address the person typed in
+    themselves would let them take an account made for someone else."""
+    if claims.get("email_verified") is not True or not isinstance(claims.get("email"), str):
+        return None
+    # The whole address as the provider gave it, in plain ASCII: a cut-off one, or one with a letter that folds onto
+    # an ASCII letter, is another address
+    email = claims["email"].strip()
+    if not email or len(email) > PENDING_EMAIL_LENGTH or not email.isascii():
+        return None
+    # At most one row (idx_auth_users_sso_pending_email); locked, so two sign-ins can't both take it
+    cur.execute(
+        "SELECT id, disabled FROM auth.users "
+        "WHERE sso_pending AND sso_pending_issuer = %s AND lower(btrim(email)) = lower(%s) FOR UPDATE",
+        (issuer, email),
+    )
+    row = cur.fetchone()
+    if row is None:
+        return None
+    user_id, disabled = row
+    if disabled:
+        # An administrator closed it: not a reason to make this person another account
+        raise SsoDenied("not_allowed", f"The account {user_id} waiting for subject {subject!r} is disabled")
+    try:
+        with cur.connection.transaction():
+            cur.execute(
+                "UPDATE auth.users SET oidc_issuer = %s, oidc_subject = %s, sso_pending = FALSE, "
+                "sso_pending_issuer = NULL WHERE id = %s AND sso_pending RETURNING id",
+                (issuer, subject, user_id),
+            )
+            taken = cur.fetchone()
+    except UniqueViolation:
+        # This person got an account of their own meanwhile (another sign-in of theirs): the caller finds it
+        return None
+    if taken is None:
+        return None
+    logger.info("Tied a waiting account to its first single sign-on", user_id=str(user_id))
+    return user_id
+
+
 def resolve_user(conn: Any, issuer: str, claims: dict[str, Any], config: SsoConfig) -> UUID:
     """The user an accepted ID token stands for, created on their first sign-in and updated from the token."""
     subject = claims["sub"]
@@ -172,9 +258,13 @@ def resolve_user(conn: Any, issuer: str, claims: dict[str, Any], config: SsoConf
         )
         row = cur.fetchone()
         if row is None:
+            user_id = _take_pending(cur, issuer, subject, claims)
+            if user_id is not None:
+                row = (user_id, False)
+        if row is None:
             if not config.auto_provision:
                 raise SsoDenied("not_allowed", f"Subject {subject!r} has no account and none are created")
-            user_id = _create_user(cur, issuer, subject, claims, role_id)
+            user_id = _create_user(cur, issuer, subject, claims, role_id or _default_role(cur, config))
             auth_groups.sync_oidc_groups(cur, user_id, groups)
             logger.info("Created a user at their first single sign-on", user_id=str(user_id))
             return user_id

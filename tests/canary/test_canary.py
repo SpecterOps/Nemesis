@@ -3,7 +3,7 @@
 Opt-in and end to end: it needs a running Nemesis and an Admin API token, and is skipped otherwise (README.md). It
 creates a project whose name is a marker, uploads files whose names, paths, source, content and an embedded secret are
 markers too (some of them built to fail: broken archives, documents and databases), provokes API errors that carry
-the markers, optionally runs the AI assistants and the outbound features, waits for the processing to settle, and
+the markers, optionally runs the AI assistants and the external integrations, waits for the processing to settle, and
 then searches for every marker in:
 
 - the logs of every container of the Compose project (docker logs) or of every pod in a namespace (kubectl logs);

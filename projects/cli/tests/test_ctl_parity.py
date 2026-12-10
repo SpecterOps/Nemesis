@@ -72,7 +72,7 @@ RECORDED_VARS = [
 
 STUB_DOCKER = (
     """#!/bin/bash
-if [ "$1" = volume ]; then
+if [ "$1" = volume ] && [ "$2" = inspect ]; then
   [ "${STUB_VOLUME_EXISTS:-false}" = true ] && exit 0 || exit 1
 fi
 # The value compose sees: the environment's, else .env's (unquoted), else <unset>
@@ -90,6 +90,12 @@ value() {
 """
     + "".join(f'  printf "  {v}=%q\\n" "$(value {v})"\n' for v in RECORDED_VARS)
     + """} >> "$STUB_LOG"
+# `compose ... config --services` and `compose ... config`: the services and config the tests give
+if [ "$1" = compose ] && [ "${*: -1}" = --services ]; then
+  printf '%s\\n' ${STUB_SERVICES:-}
+elif [ "$1" = compose ] && [ "${*: -1}" = config ] && [ -n "${STUB_CONFIG:-}" ]; then
+  cat "$STUB_CONFIG"
+fi
 exit "${STUB_EXIT:-0}"
 """
 )
@@ -179,8 +185,9 @@ def cli_watcher_runs_the_stub(monkeypatch):
     monkeypatch.setattr(devwatch, "subprocess_spawner", synchronous_spawner)
 
 
-def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, toml=None):
-    """Run the script and the CLI; `toml` is the CLI checkout's nemesis.toml (the same settings as env_content)."""
+def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, toml=None, output=False):
+    """Run the script and the CLI; `toml` is the CLI checkout's nemesis.toml (the same settings as env_content).
+    With `output`, each result also has what the command printed."""
     results = {}
     for impl in ("bash", "python"):
         checkout = make_checkout(tmp_path / impl, env_content)
@@ -207,6 +214,7 @@ def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, toml=Non
                 check=False,
             )
             rc = proc.returncode
+            printed = proc.stdout + proc.stderr
             if rc == 0 and args[:2] == ["start", "dev"]:
                 wait_for_watcher(log)
         else:
@@ -219,6 +227,7 @@ def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, toml=Non
                 os.environ.clear()
                 os.environ.update(saved)
             rc = result.exit_code
+            printed = result.output
         env_file = checkout / ".env"
         results[impl] = {
             "rc": rc,
@@ -226,6 +235,8 @@ def run_both(tmp_path, stub_path, args, *, env_content, extra_env=None, toml=Non
             "env": mask_secrets(env_file.read_text()) if env_file.exists() else None,
             "version": (checkout / "version.json").exists(),
         }
+        if output:
+            results[impl]["output"] = printed
     return results["bash"], results["python"]
 
 
@@ -782,3 +793,168 @@ def test_script_refuses_a_directory_as_env_file(tmp_path, stub_path):
     assert proc.returncode == 1
     assert f"Configuration file '{tmp_path}' not found" in proc.stderr
     assert calls == ""
+
+
+# --- Service names: start/stop/clean of some services only ---
+
+# The services `docker compose config --services` lists, and the config `docker compose config` prints (in compose's
+# canonical layout), for the stub
+STUB_SERVICES = "postgres scheduler scheduler-init web-api web-api-dapr frontend file-enrichment file-enrichment-dapr"
+STUB_CONFIG = """\
+name: nemesis
+services:
+  file-enrichment:
+    image: file-enrichment
+  file-enrichment-dapr:
+    network_mode: service:file-enrichment
+  frontend:
+    depends_on:
+      postgres:
+        condition: service_started
+        required: true
+  postgres:
+    volumes:
+      - type: volume
+        source: postgres_data
+        target: /var/lib/postgresql
+        volume: {}
+  scheduler:
+    volumes:
+      - type: volume
+        source: scheduler_data
+        target: /data
+        volume: {}
+  scheduler-init:
+    volumes:
+      - type: volume
+        source: scheduler_data
+        target: /data
+        volume: {}
+  web-api:
+    environment:
+      LOG_LEVEL: INFO
+    volumes:
+      - type: bind
+        source: /srv/containers
+        target: /mounted-containers
+        bind: {}
+      - type: volume
+        source: web_api_cache
+        target: /cache
+        volume: {}
+      - type: volume
+        source: shared_external
+        target: /external
+        volume: {}
+  web-api-dapr:
+    network_mode: service:web-api
+  grafana:
+    profiles:
+      - monitoring
+    volumes:
+      - type: volume
+        source: grafana_data
+        target: /var/lib/grafana
+        volume: {}
+networks:
+  internal:
+    name: nemesis_internal
+volumes:
+  grafana_data:
+    name: nemesis_grafana_data
+  postgres_data:
+    name: nemesis_postgres_data
+  scheduler_data:
+    name: nemesis_scheduler_data
+  shared_external:
+    name: shared_external
+    external: true
+  web_api_cache:
+    name: nemesis_web_api_cache
+"""
+
+
+def run_services(tmp_path, stub_path, args, **kwargs):
+    config = tmp_path / "stub-config.yaml"
+    config.write_text(STUB_CONFIG)
+    extra_env = {"STUB_SERVICES": STUB_SERVICES, "STUB_CONFIG": str(config)}
+    return run_both(tmp_path, stub_path, args, env_content=env_template("x"), extra_env=extra_env, **kwargs)
+
+
+def compose_calls(calls: str, subcommand: str) -> list[str]:
+    """The recorded docker calls (without their variables) that run SUBCOMMAND."""
+    return [line for line in calls.splitlines() if line.startswith("docker ") and f" {subcommand}" in line]
+
+
+def test_both_start_only_the_services_named_with_their_sidecars(tmp_path, stub_path):
+    bash, py = run_services(tmp_path, stub_path, ["start", "prod", "frontend", "--build", "web-api"])
+    assert bash["rc"] == 0 and py == bash
+    [up] = compose_calls(bash["calls"], "up")
+    # Each one's sidecar comes along; --remove-orphans would remove containers this start doesn't name
+    assert up.endswith(" -f compose.prod.build.yaml up --build -d frontend web-api web-api-dapr")
+    [query] = compose_calls(bash["calls"], "config")
+    assert query.endswith(" -f compose.yaml -f compose.prod.build.yaml config --services")
+
+
+def test_both_take_the_replicas_with_their_service(tmp_path, stub_path):
+    """file-enrichment's replicas (the CLI's override adds them) and their sidecars come along."""
+    config = tmp_path / "stub-config.yaml"
+    config.write_text(STUB_CONFIG)
+    services = STUB_SERVICES + " file-enrichment-2 file-enrichment-2-dapr"
+    bash, py = run_both(
+        tmp_path, stub_path, ["stop", "prod", "file-enrichment"], env_content=env_template("x"),
+        extra_env={"STUB_SERVICES": services, "STUB_CONFIG": str(config)},
+    )  # fmt: skip
+    assert bash["rc"] == 0 and py == bash
+    [down] = compose_calls(bash["calls"], "down")
+    assert down.endswith(" down file-enrichment file-enrichment-dapr file-enrichment-2 file-enrichment-2-dapr")
+
+
+def test_both_stop_only_the_services_named(tmp_path, stub_path):
+    bash, py = run_services(tmp_path, stub_path, ["stop", "prod", "web-api", "web-api-dapr", "frontend"])
+    assert bash["rc"] == 0 and py == bash
+    [down] = compose_calls(bash["calls"], "down")
+    assert down.endswith(" -f compose.yaml down web-api web-api-dapr frontend")
+
+
+def test_both_clean_the_services_named_and_the_volumes_only_they_use(tmp_path, stub_path):
+    bash, py = run_services(tmp_path, stub_path, ["clean", "prod", "web-api", "scheduler"])
+    assert bash["rc"] == 0 and py == bash
+    [rm] = compose_calls(bash["calls"], "rm --stop")
+    assert rm.endswith(" -f compose.yaml rm --stop --force --volumes web-api web-api-dapr scheduler")
+    # Ownership comes from every service with every profile enabled
+    [_, config] = compose_calls(bash["calls"], "config")
+    assert config.startswith("docker compose --profile \\* --profile seaweedfs") and config.endswith(" config")
+    # Not scheduler_data (scheduler-init uses it too), the external volume or another service's
+    assert compose_calls(bash["calls"], "volume") == ["docker volume rm --force nemesis_web_api_cache"]
+    assert "--volumes --remove-orphans" not in bash["calls"]
+
+
+def test_both_clean_a_service_without_volumes_of_its_own(tmp_path, stub_path):
+    bash, py = run_services(tmp_path, stub_path, ["clean", "prod", "frontend"], output=True)
+    assert bash["rc"] == 0 and py["rc"] == 0 and py["calls"] == bash["calls"]
+    assert compose_calls(bash["calls"], "volume") == []
+    for result in (bash, py):
+        assert "No named volume belongs to these services alone; none removed." in result["output"]
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "clean"])
+def test_both_refuse_an_unknown_service_before_acting(tmp_path, stub_path, action):
+    bash, py = run_services(tmp_path, stub_path, [action, "prod", "web-api", "grafana", "nope"], output=True)
+    assert bash["rc"] != 0 and py["rc"] != 0
+    assert bash["calls"] == py["calls"]
+    # Only the services were listed: nothing was started, stopped or removed
+    assert [line.rsplit(" ", 1)[-1] for line in compose_calls(bash["calls"], "")] == ["--services"]
+    for result in (bash, py):
+        assert "Unknown service(s): grafana, nope." in result["output"]
+        assert (
+            "need its flag, e.g. --monitoring): file-enrichment, file-enrichment-dapr, frontend, postgres"
+            in (result["output"])
+        )
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "clean"])
+def test_both_list_no_services_without_names(tmp_path, stub_path, action):
+    bash, py = run_services(tmp_path, stub_path, [action, "prod"])
+    assert bash["rc"] == 0 and py == bash
+    assert compose_calls(bash["calls"], "config") == []

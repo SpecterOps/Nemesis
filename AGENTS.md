@@ -47,6 +47,11 @@ Nemesis is organized as a multi-service monorepo:
 # Stop and remove volumes
 ./tools/nemesis-ctl.sh clean prod --monitoring --llm
 
+# Only some services (and their Dapr sidecars): rebuild and recreate, stop, or remove with the volumes only they use
+./tools/nemesis-ctl.sh start prod --build frontend web-api
+./tools/nemesis-ctl.sh stop prod web-api
+./tools/nemesis-ctl.sh clean prod frontend
+
 # Use another settings file than .env, for every action (or set NEMESIS_ENV_FILE; the flag wins)
 ./tools/nemesis-ctl.sh start prod --build --env-file /path/to/dev.env
 ```
@@ -66,6 +71,7 @@ cp env.example dev.env && chmod 600 dev.env
 
 - `dev.env` is kept in the repo. Its secrets are generated for local development only: never reuse them, or the file, for a real deployment.
 - Always start with `--build`. Without it, `start prod` runs the published images instead of the working tree.
+- To redeploy a change to a few services in a running stack, name them: `./tools/nemesis-ctl.sh start prod --build --env-file dev.env web-api`. Running `docker compose up` by hand fails: the tools derive settings compose needs.
 - Wipe (`clean`) before the first start with a new or refreshed `dev.env`: Postgres and RabbitMQ keep the passwords they were first started with.
 - Run one deployment at a time.
 - The first administrator's username and password are `NEMESIS_USER` and `NEMESIS_PASSWORD` in `dev.env`.

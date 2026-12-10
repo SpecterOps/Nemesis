@@ -1,23 +1,26 @@
-import { FolderOpen, FolderPlus } from 'lucide-react';
+import { ArrowLeft, FolderOpen, FolderPlus } from 'lucide-react';
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 
 import ErrorNotice from '@/components/shared/ErrorNotice';
+import Dialog from '@/components/ui/dialog';
 import { useUser } from '@/contexts/UserContext';
 import { apiJson } from '@/utils/api';
 import {
-  DEFAULT_RAW_RETENTION_DAYS, DEFAULT_RETAINED_RETENTION_DAYS, deletionText, endOfDay, endText, formatDay, phaseLabel,
+  deletionText, endOfDay, endText, formatDay, phaseLabel, toDateInput,
 } from '@/utils/projectLifecycle';
 
-import { personLabel } from './access';
+import { personLabel, startOfDay } from './access';
 import ProjectDetail from './ProjectDetail';
-import { LifetimeFields, parseDays, RETENTION_ORDER_PROBLEM, RETENTION_PROBLEM } from './ProjectSettings';
+import { LifetimeFields, parseDays, RETENTION_PROBLEM } from './ProjectSettings';
 import { Badge, Button, inputClass, labelClass, Panel, useAction, useRows } from './shared';
+import ToolSections from './ToolSections';
 
 /** @typedef {import('@/utils/projectLifecycle').Project} Project */
 /** @typedef {import('./access').WorkspaceInfo} WorkspaceInfo */
 /** @typedef {import('./access').Person} Person */
 
-const NEW_PROJECT = { name: '', description: '', endDate: '', raw: '', retained: '', lead: '' };
+const NEW_PROJECT = { name: '', description: '', startDate: '', endDate: '', raw: '', lead: '' };
 
 /**
  * The tools a new project starts with, by name: each tool's default (on, unless it sends data outside Nemesis).
@@ -28,16 +31,15 @@ export const defaultTools = (workspaces) =>
   Object.fromEntries(workspaces.flatMap((w) => w.tools.map((t) => [t.name, t.default_in_project])));
 
 /**
- * Create a project (projects:Create): its name, dates, first Lead and the tools it starts with.
- * @param {{ onCreated: () => Promise<void> }} props
+ * The dialog that creates a project (projects:Create): its name, dates, first Lead and the tools it starts with.
+ * @param {{ onCreated: (project: Project) => Promise<void>, onClose: () => void }} props
  */
-const NewProject = ({ onCreated }) => {
-  const [draft, setDraft] = useState(NEW_PROJECT);
+const NewProject = ({ onCreated, onClose }) => {
+  // A project starts today unless another day is chosen
+  const [draft, setDraft] = useState(() => ({ ...NEW_PROJECT, startDate: toDateInput(new Date().toISOString()) }));
   // The tools ticked by the user; the defaults for those left alone
   const [toolChoices, setToolChoices] = useState(/** @type {Record<string, boolean>} */ ({}));
   const [problem, setProblem] = useState('');
-  // The project just created, for the notice that says so
-  const [created, setCreated] = useState(/** @type {Project | null} */ (null));
   const action = useAction();
   const workspaces = useRows('/api/workspaces', "Couldn't load the tools");
   // The first Lead is chosen from /people, open to those who may create projects
@@ -49,41 +51,38 @@ const NewProject = ({ onCreated }) => {
     e.preventDefault();
     const endsAt = endOfDay(draft.endDate);
     const raw = parseDays(draft.raw);
-    const retained = parseDays(draft.retained);
+    const startsAt = startOfDay(draft.startDate);
+    if (!startsAt) return setProblem('Choose a start date.');
     if (!endsAt) return setProblem('Choose an end date.');
     if (new Date(endsAt).getTime() <= Date.now()) return setProblem('The end date must be in the future.');
-    if (raw === null || retained === null) return setProblem(RETENTION_PROBLEM);
-    if ((retained ?? DEFAULT_RETAINED_RETENTION_DAYS) < (raw ?? DEFAULT_RAW_RETENTION_DAYS)) return setProblem(RETENTION_ORDER_PROBLEM);
+    if (draft.endDate < draft.startDate) return setProblem("The end date can't be before the start date.");
+    if (raw === null) return setProblem(RETENTION_PROBLEM);
     setProblem('');
-    setCreated(null);
-    const ok = await action.run("Couldn't create the project", async () => {
+    await action.run("Couldn't create the project", async () => {
       /** @type {Project} */
       const project = await apiJson('/api/projects', {
         method: 'POST',
-        // An empty retention field, or no Lead, is left out: the server then uses its default
+        // An empty retention field, or no Lead, is left out: the server then uses its default, as it does for how
+        // long the anonymized records are kept
         body: {
           name: draft.name.trim(),
           description: draft.description.trim(),
+          starts_at: startsAt,
           ends_at: endsAt,
           raw_retention_days: raw,
-          retained_retention_days: retained,
           lead: draft.lead || undefined,
           tools: Object.keys(tools).length > 0 ? tools : undefined,
         },
       });
-      setCreated(project);
-      await onCreated();
+      await onCreated(project);
     });
-    if (ok) {
-      setDraft(NEW_PROJECT);
-      setToolChoices({});
-    }
     return undefined;
   };
 
   return (
-    <Panel title="New project" icon={FolderPlus}>
-      <form onSubmit={(e) => void create(e)} noValidate className="space-y-3">
+    <Dialog open onOpenChange={onClose} size="lg">
+      <form onSubmit={(e) => void create(e)} noValidate aria-label="New project" className="space-y-3 max-h-[80vh] overflow-y-auto p-1">
+        <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">New project</h2>
         <div className="flex flex-wrap items-end gap-3">
           <div className="flex-1 min-w-48">
             <label htmlFor="project-name" className={labelClass}>Name</label>
@@ -96,7 +95,7 @@ const NewProject = ({ onCreated }) => {
         </div>
         <div className="flex flex-wrap items-end gap-3">
           <LifetimeFields
-            ids="project" endDate={draft.endDate} raw={draft.raw} retained={draft.retained} placeholders
+            ids="project" startDate={draft.startDate} endDate={draft.endDate} raw={draft.raw} placeholders
             onChange={(field, value) => setDraft({ ...draft, [field]: value })}
           />
         </div>
@@ -112,24 +111,10 @@ const NewProject = ({ onCreated }) => {
         {workspaces.rows.length > 0 && (
           <fieldset>
             <legend className={labelClass}>Tools</legend>
-            {/** @type {WorkspaceInfo[]} */ (workspaces.rows).map((w) => (
-              <div key={w.name} className="space-y-1">
-                <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">{w.title}</p>
-                <div className="flex flex-wrap gap-x-6 gap-y-1">
-                  {w.tools.map((t) => (
-                    <label key={t.name} className="flex items-center gap-2 text-sm text-gray-900 dark:text-gray-100">
-                      <input
-                        type="checkbox" checked={tools[t.name] ?? false}
-                        onChange={(e) => setToolChoices({ ...toolChoices, [t.name]: e.target.checked })}
-                      />
-                      {t.title}
-                      {t.sends_data_out && <span className="text-xs text-gray-500 dark:text-gray-400">(sends data outside Nemesis)</span>}
-                      {!t.enabled && <span className="text-xs text-gray-500 dark:text-gray-400">(off for the deployment)</span>}
-                    </label>
-                  ))}
-                </div>
-              </div>
-            ))}
+            <ToolSections
+              workspaces={/** @type {WorkspaceInfo[]} */ (workspaces.rows)}
+              checked={(t) => tools[t.name] ?? false} onToggle={(t, on) => setToolChoices({ ...toolChoices, [t.name]: on })}
+            />
           </fieldset>
         )}
         {problem && <ErrorNotice variant="field" message={problem} />}
@@ -139,17 +124,13 @@ const NewProject = ({ onCreated }) => {
             details={(action.error ?? workspaces.error ?? people.error)?.details}
           />
         )}
-        <Button kind="primary" type="submit" disabled={action.busy || !draft.name.trim()}>Create</Button>
-        {created && (
-          <p role="status" className="rounded-md bg-green-50 dark:bg-green-900/30 p-3 text-sm text-green-800 dark:text-green-200">
-            Created the project <span className="font-medium">{created.name}</span>.
-            {(created.permissions ?? []).length === 0 && (
-              ' Creating a project gives you no access to it, so it isn\'t among your projects. An Admin, or someone with access to it, must give its members access.'
-            )}
-          </p>
-        )}
+        {/* Always in view: the list of tools is longer than the window */}
+        <div className="sticky bottom-0 flex justify-end gap-2 pt-3 border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
+          <Button kind="primary" type="submit" disabled={action.busy || !draft.name.trim()}>Create</Button>
+          <Button onClick={onClose}>Cancel</Button>
+        </div>
       </form>
-    </Panel>
+    </Dialog>
   );
 };
 
@@ -157,19 +138,66 @@ const ProjectsTab = () => {
   const { reloadProjects, canSystem } = useUser();
   const canCreate = canSystem('projects:Create');
   const projects = useRows('/api/projects', "Couldn't load the projects");
-  // The project whose details are open: ?open=<name> opens one (where a user who only runs a project is sent)
-  const [open, setOpen] = useState(() => new URLSearchParams(globalThis.location?.search ?? '').get('open'));
+  // The project whose page is shown in place of the list: ?open=<name>, so it has an address and the browser's Back
+  // returns to the list (a user who only runs a project is sent straight to theirs)
+  const [params, setParams] = useSearchParams();
+  const open = params.get('open');
+  /** @param {string | null} name */
+  const setOpen = (name) => setParams(name ? { open: name } : {});
+  const [adding, setAdding] = useState(false);
+  // The project just created, for the notice that says so
+  const [created, setCreated] = useState(/** @type {Project | null} */ (null));
 
   // The project picker elsewhere in the app reads the user's projects too
   const reload = async () => {
     await Promise.all([projects.reload(), reloadProjects()]);
   };
 
+  /** A project was created: open its page, where its members are given access. @param {Project} project */
+  const onCreated = async (project) => {
+    await reload();
+    setCreated(project);
+    setOpen(project.name);
+    setAdding(false);
+  };
+
+  const createdNotice = created && (
+    <p role="status" className="rounded-md bg-green-50 dark:bg-green-900/30 p-3 text-sm text-green-800 dark:text-green-200">
+      Created the project <span className="font-medium">{created.name}</span>.
+      {(created.permissions ?? []).length === 0 && (
+        ' Creating a project gives you no access to it, so it isn\'t among your projects. An Admin, or someone with access to it, must give its members access.'
+      )}
+    </p>
+  );
+
+  const shown = open === null ? undefined : /** @type {Project[]} */ (projects.rows).find((p) => p.name === open);
+  if (open !== null && (shown || projects.loading)) {
+    return (
+      <div className="space-y-4">
+        <Button size="sm" icon={ArrowLeft} onClick={() => setOpen(null)}>All projects</Button>
+        {shown && (
+          <Panel
+            title={shown.name} icon={FolderOpen}
+            description={`${phaseLabel(shown.phase)} · ${endText(shown)} · Data ${deletionText(shown, 'raw')}${shown.description ? ` · ${shown.description}` : ''}`}
+          >
+            {created?.name === shown.name && createdNotice}
+            <ProjectDetail project={shown} onChanged={reload} />
+          </Panel>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
-      {canCreate && <NewProject onCreated={reload} />}
+      {adding && <NewProject onCreated={onCreated} onClose={() => setAdding(false)} />}
 
-      <Panel title="Projects" icon={FolderOpen}>
+      <Panel
+        title="Projects" icon={FolderOpen}
+        actions={canCreate && <Button kind="primary" icon={FolderPlus} onClick={() => { setCreated(null); setAdding(true); }}>Add project</Button>}
+      >
+        {createdNotice}
+        {open !== null && <ErrorNotice message={`There is no project named ${open}, or you have no access to it.`} />}
         {projects.error && <ErrorNotice message={projects.error.message} details={projects.error.details} />}
         {!projects.loading && projects.rows.length === 0 && (
           <p className="text-sm text-gray-600 dark:text-gray-400">
@@ -195,11 +223,8 @@ const ProjectsTab = () => {
                       {p.access_ends_at && ` · Your access ends ${formatDay(p.access_ends_at)}`}
                     </p>
                   </div>
-                  <Button size="sm" onClick={() => setOpen(open === p.name ? null : p.name)} aria-expanded={open === p.name} aria-label={`Details of ${p.name}`}>
-                    {open === p.name ? 'Close' : 'Details'}
-                  </Button>
+                  <Button size="sm" onClick={() => setOpen(p.name)} aria-label={`Details of ${p.name}`}>Details</Button>
                 </div>
-                {open === p.name && <ProjectDetail project={p} onChanged={reload} />}
               </li>
             );
           })}

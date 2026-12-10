@@ -950,11 +950,74 @@ Send the content of an MCP add_transform call made with upload=true (the URL it 
 
 ## Projects
 
+### `GET /global-project-access`
+
+List global access grants
+
+Grants in every project, including projects created later.
+
+**Parameters:**
+
+- `include_revoked` (boolean, optional): Revoked grants too
+
+**Returns:** 200 on success
+
+---
+
+### `POST /global-project-access`
+
+Give a global access grant
+
+**Request Body:** `CreateGrantRequest` (JSON)
+
+**Returns:** 201 on success
+
+---
+
+### `GET /global-project-access/history`
+
+The global access grants' history
+
+**Parameters:**
+
+- `limit` (integer, optional): At most this many entries, newest first
+- `before` (unknown, optional): Entries older than this id (the last one of a page)
+
+**Returns:** 200 on success
+
+---
+
+### `DELETE /global-project-access/{grant_id}`
+
+Revoke a global access grant
+
+**Parameters:**
+
+- `grant_id` (string, **required**):
+
+**Returns:** 204 on success
+
+---
+
+### `PATCH /global-project-access/{grant_id}`
+
+Change a global access grant
+
+**Parameters:**
+
+- `grant_id` (string, **required**):
+
+**Request Body:** `UpdateGrantRequest` (JSON)
+
+**Returns:** 200 on success
+
+---
+
 ### `GET /people`
 
 List the accounts grants can be given to
 
-Names and system roles only, for those who give grants (a project's people, standing grants, a new project's Lead) without managing accounts.
+Names and system roles only, for those who give grants (a project's people, global access grants, a new project's Lead) without managing accounts.
 
 **Returns:** 200 on success
 
@@ -982,7 +1045,7 @@ Each with the project and tool permissions you hold there now and when your acce
 
 Create a project
 
-Data can only be submitted to a project that exists. A project is worked on until its end date, kept for its retention, and then its data is deleted. Creating a project gives no access to it: `lead` makes someone its first Lead, and standing grants reach it at once.
+Data can only be submitted to a project that exists. A project is worked on until its end date, kept for its retention, and then its data is deleted. Creating a project gives no access to it: `lead` makes someone its first Lead, and global access grants reach it at once.
 
 **Request Body:** `CreateProjectRequest` (JSON)
 
@@ -1038,7 +1101,7 @@ Hands the project to the housekeeping service, which deletes its data at its nex
 
 Who has access to a project
 
-The project's grants, then the standing grants, which reach every project.
+The project's grants, then the global access grants, which reach every project.
 
 **Parameters:**
 
@@ -1135,69 +1198,6 @@ Off, the tool's data is hidden from everyone in the project at once, through eve
 - `tool` (string, **required**):
 
 **Request Body:** `SetToolRequest` (JSON)
-
-**Returns:** 200 on success
-
----
-
-### `GET /standing-grants`
-
-List standing grants
-
-Grants in every project, including projects created later.
-
-**Parameters:**
-
-- `include_revoked` (boolean, optional): Revoked grants too
-
-**Returns:** 200 on success
-
----
-
-### `POST /standing-grants`
-
-Give a standing grant
-
-**Request Body:** `CreateGrantRequest` (JSON)
-
-**Returns:** 201 on success
-
----
-
-### `GET /standing-grants/history`
-
-The standing grants' history
-
-**Parameters:**
-
-- `limit` (integer, optional): At most this many entries, newest first
-- `before` (unknown, optional): Entries older than this id (the last one of a page)
-
-**Returns:** 200 on success
-
----
-
-### `DELETE /standing-grants/{grant_id}`
-
-Revoke a standing grant
-
-**Parameters:**
-
-- `grant_id` (string, **required**):
-
-**Returns:** 204 on success
-
----
-
-### `PATCH /standing-grants/{grant_id}`
-
-Change a standing grant
-
-**Parameters:**
-
-- `grant_id` (string, **required**):
-
-**Request Body:** `UpdateGrantRequest` (JSON)
 
 **Returns:** 200 on success
 

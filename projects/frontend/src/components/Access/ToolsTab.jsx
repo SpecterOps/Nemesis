@@ -4,7 +4,8 @@ import ErrorNotice from '@/components/shared/ErrorNotice';
 import { useUser } from '@/contexts/UserContext';
 import { apiJson } from '@/utils/api';
 
-import { Badge, Panel, useAction, useRows } from './shared';
+import { Panel, useAction, useRows } from './shared';
+import ToolSections from './ToolSections';
 
 /** @typedef {import('./access').WorkspaceInfo} WorkspaceInfo */
 /** @typedef {import('./access').ToolInfo} ToolInfo */
@@ -30,30 +31,13 @@ const ToolsTab = () => {
     <Panel
       title="Tools"
       icon={Wrench}
-      description="Switched off here, a tool is off in every project: its data is hidden from everyone, and kept. Each project switches its tools too."
+      description="Turning a tool off here turns it off in every project. Its data is hidden, not deleted. Each project can also turn its own tools on or off."
     >
       {failure && <ErrorNotice message={failure.message} details={failure.details} />}
-      {/** @type {WorkspaceInfo[]} */ (workspaces.rows).map((w) => (
-        <div key={w.name} className="space-y-1">
-          <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300">{w.title}</h4>
-          <ul className="divide-y divide-gray-200 dark:divide-gray-700">
-            {w.tools.map((t) => (
-              <li key={t.name} className="py-2">
-                <label className="flex items-start gap-2 text-sm text-gray-900 dark:text-gray-100">
-                  <input type="checkbox" className="mt-1" checked={t.enabled} disabled={action.busy} onChange={(e) => void set(t, e.target.checked)} />
-                  <span>
-                    {t.title}
-                    {t.sends_data_out && <Badge tone="amber">Sends data outside Nemesis</Badge>}
-                    <span className="block text-xs text-gray-500 dark:text-gray-400">
-                      {t.description}.{t.sends_data_out ? ' Starts off in new projects.' : ''}
-                    </span>
-                  </span>
-                </label>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ))}
+      <ToolSections
+        deployment workspaces={/** @type {WorkspaceInfo[]} */ (workspaces.rows)} disabled={action.busy}
+        checked={(t) => t.enabled} onToggle={(t, on) => void set(t, on)}
+      />
     </Panel>
   );
 };

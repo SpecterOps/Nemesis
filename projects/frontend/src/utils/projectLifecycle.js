@@ -18,7 +18,7 @@
  * @property {string} retained_expunge_at when the anonymized records are deleted too
  * @property {ProjectPhase} phase
  * @property {string} created_at
- * @property {number} members grants in the project that are not revoked (standing grants not counted)
+ * @property {number} members grants in the project that are not revoked (global access grants not counted)
  * @property {string[]} permissions the project and tool permissions the caller holds there now
  * @property {string | null} access_ends_at when the caller's access ends (null: they have none now)
  */
@@ -30,7 +30,6 @@ export const NOTICE_DAYS = 14;
 
 /** What the server uses when a new project names no retention periods. */
 export const DEFAULT_RAW_RETENTION_DAYS = 90;
-export const DEFAULT_RETAINED_RETENTION_DAYS = 365;
 
 /** @type {Record<string, string>} */
 const PHASE_LABELS = {

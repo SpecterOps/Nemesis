@@ -149,9 +149,8 @@ def test_the_seeded_roles():
     assert Permission.PROJECTS_CREATE not in seeded(roles.MEMBER, roles.SYSTEM).permissions
 
     project = {role.name for role in roles.SEEDED_ROLES if role.kind == roles.PROJECT}
-    per_tool = {f"{tool.title} Operator" for tool in TOOLS.values()}
-    per_tool |= {f"{tool.title} Viewer" for tool in TOOLS.values() if tool.read_actions}
-    assert project == {roles.PROJECT_MANAGER, roles.LEAD, roles.OPERATOR, roles.OP_SUPPORT} | per_tool
+    # Four, each a job someone has: narrower ones are made in Settings > Roles
+    assert project == {roles.PROJECT_MANAGER, roles.LEAD, roles.OPERATOR, roles.OP_SUPPORT}
     assert seeded(roles.LEAD, roles.PROJECT).permissions == PROJECT_ROLE_PERMISSIONS
     # A Project Manager runs the project without seeing its data
     assert not seeded(roles.PROJECT_MANAGER, roles.PROJECT).permissions & TOOL_PERMISSIONS
@@ -162,7 +161,7 @@ def test_the_seeded_roles():
 
 def test_the_mcp_permissions_are_placed_by_role():
     """The MCP write tools' own permissions go with their tools; approvals are a tool of their own (mcp), which the
-    Lead and its building block hold and the Operator doesn't."""
+    Lead holds and the Operator doesn't."""
     assert tool_of("findings:Create") == "findings" and tool_of("files:AddTransform") == "files"
     assert tool_of("mcp:ApproveActions") == "mcp"
     assert TOOLS["mcp"] in WORKSPACES[0].tools and not TOOLS["mcp"].sends_data_out
@@ -172,15 +171,9 @@ def test_the_mcp_permissions_are_placed_by_role():
         assert permission in lead and permission in operator
     assert Permission.MCP_APPROVE_ACTIONS in lead and Permission.MCP_APPROVE_ACTIONS not in operator
     assert Permission.MCP_APPROVE_ACTIONS not in seeded(roles.PROJECT_MANAGER, roles.PROJECT).permissions
-    assert seeded("MCP server Operator", roles.PROJECT).permissions == {Permission.MCP_APPROVE_ACTIONS}
-    # It has no read action, so no Viewer role
     assert not TOOLS["mcp"].read_actions
-    assert ("MCP server Viewer", roles.PROJECT) not in {(role.name, role.kind) for role in roles.SEEDED_ROLES}
     # Approving is no read: Op Support doesn't decide other people's writes
     assert Permission.MCP_APPROVE_ACTIONS not in seeded(roles.OP_SUPPORT, roles.PROJECT).permissions
-    assert Permission.FINDINGS_CREATE in seeded("Findings Operator", roles.PROJECT).permissions
-    assert Permission.FILES_ADD_TRANSFORM in seeded("Files Operator", roles.PROJECT).permissions
-    assert Permission.FILES_ADD_TRANSFORM not in seeded("Files Viewer", roles.PROJECT).permissions
 
 
 def test_validate_permissions_rejects_unknown_names():

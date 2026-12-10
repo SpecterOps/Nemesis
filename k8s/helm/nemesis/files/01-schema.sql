@@ -31,6 +31,18 @@ CREATE TABLE IF NOT EXISTS projects (
     CHECK (ends_at > starts_at),
     CHECK (retained_retention_days >= raw_retention_days)
 );
+-- Fixed when the project is created: when it was created, and how long its retained data is kept after its end
+CREATE OR REPLACE FUNCTION projects_keep_fixed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.created_at IS DISTINCT FROM OLD.created_at
+       OR NEW.retained_retention_days IS DISTINCT FROM OLD.retained_retention_days THEN
+        RAISE EXCEPTION 'A project''s creation date and retained-data retention do not change'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS projects_keep_fixed ON projects;
+CREATE TRIGGER projects_keep_fixed BEFORE UPDATE ON projects FOR EACH ROW EXECUTE FUNCTION projects_keep_fixed();
 -- 'Alpha' and 'alpha' would be told apart everywhere but by the people using them
 CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_name_lower ON projects (lower(name));
 -- A new deployment starts with one project to work in (only when the database is created: a deleted one stays gone)
@@ -1255,6 +1267,11 @@ CREATE TABLE IF NOT EXISTS auth.users (
     password_hash TEXT,
     oidc_issuer TEXT,
     oidc_subject TEXT,
+    -- Made by an administrator for someone who will use single sign-on: their first sign-in with this email
+    -- address, verified by the provider, takes the account (web_api.auth.sso). It has no other way in.
+    sso_pending BOOLEAN NOT NULL DEFAULT FALSE,
+    -- The provider it waits for (its issuer): a sign-in through another one, configured later, can't take it
+    sso_pending_issuer TEXT,
     role_id UUID,
     role_kind VARCHAR(16) NOT NULL DEFAULT 'system' CHECK (role_kind = 'system'),
     disabled BOOLEAN NOT NULL DEFAULT FALSE,
@@ -1267,11 +1284,19 @@ CREATE TABLE IF NOT EXISTS auth.users (
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CHECK ((oidc_issuer IS NULL) = (oidc_subject IS NULL)),
-    CHECK (kind = 'user' OR (password_hash IS NULL AND oidc_issuer IS NULL)),
+    -- A service account is nobody's identity: no password, no provider, no address
+    CHECK (kind = 'user' OR (password_hash IS NULL AND oidc_issuer IS NULL AND email IS NULL)),
+    -- Its address is plain ASCII (as many bytes as characters): no letter of another script folds onto it
+    CHECK (NOT sso_pending OR (kind = 'user' AND password_hash IS NULL AND oidc_subject IS NULL
+                               AND email IS NOT NULL AND btrim(email) <> ''
+                               AND octet_length(email) = char_length(email))),
+    CHECK (sso_pending = (sso_pending_issuer IS NOT NULL)),
     UNIQUE (oidc_issuer, oidc_subject),
     FOREIGN KEY (role_id, role_kind) REFERENCES auth.roles(id, kind) ON DELETE RESTRICT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_users_username ON auth.users (lower(username));
+-- One waiting account per address: a sign-in never has to choose between two
+CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_users_sso_pending_email ON auth.users (lower(btrim(email))) WHERE sso_pending;
 
 -- Wrong passwords per account and client address. Repeated failures lock out that address for that account only, so
 -- nobody can keep someone else from signing in by guessing their name; failed_logins and locked_until on auth.users
@@ -1483,14 +1508,14 @@ CREATE OR REPLACE TRIGGER update_auth_groups_updated_at
     FOR EACH ROW
     EXECUTE FUNCTION update_updated_at_column();
 
--- A grant: an account or a group holds one project role in a project, or in every project (project NULL: a standing
+-- A grant: an account or a group holds one project role in a project, or in every project (project NULL: a global
 -- grant, which reaches projects created later too). It holds from starts_at until ends_at (NULL: until the project
 -- ends), and while the project is active. With retention_access it also holds during the project's retention, until
 -- the data is deleted. Grants are revoked, not deleted: removing their account or group is the only thing that
 -- deletes them, and auth.grant_events keeps their history either way.
 CREATE TABLE IF NOT EXISTS auth.grants (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    project VARCHAR(255) REFERENCES projects(name) ON DELETE CASCADE,  -- NULL: a standing grant
+    project VARCHAR(255) REFERENCES projects(name) ON DELETE CASCADE,  -- NULL: a global access grant
     user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
     group_id UUID REFERENCES auth.groups(id) ON DELETE CASCADE,
     role_id UUID NOT NULL,
@@ -1518,7 +1543,7 @@ CREATE INDEX IF NOT EXISTS idx_auth_grants_role ON auth.grants (role_id);
 CREATE TABLE IF NOT EXISTS auth.grant_events (
     id BIGSERIAL PRIMARY KEY,
     grant_id UUID NOT NULL,
-    project VARCHAR(255) REFERENCES projects(name) ON DELETE CASCADE,  -- NULL: a standing grant
+    project VARCHAR(255) REFERENCES projects(name) ON DELETE CASCADE,  -- NULL: a global access grant
     event VARCHAR(16) NOT NULL CHECK (event IN ('granted', 'changed', 'revoked', 'removed')),
     at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     actor_id UUID,
@@ -1642,14 +1667,14 @@ CREATE OR REPLACE VIEW auth.user_permissions AS
     WHERE NOT u.disabled;
 
 -- The grants in force now, one row per user and project they reach: a group's grant for each of its members, a
--- standing grant for every project. A grant counts while it isn't revoked, its user is enabled, now is within its
+-- global access grant for every project. A grant counts while it isn't revoked, its user is enabled, now is within its
 -- own dates, and its project still holds its data (state 'active'): until the project ends, or with retention_access
 -- until the project's data is deleted. access_ends_at is when it stops.
 CREATE OR REPLACE VIEW auth.effective_grants AS
-    SELECT e.grant_id, e.user_id, e.project, e.role_id, e.retention_access, e.standing, e.access_ends_at
+    SELECT e.grant_id, e.user_id, e.project, e.role_id, e.retention_access, e.is_global, e.access_ends_at
     FROM (
         SELECT g.id AS grant_id, COALESCE(g.user_id, gm.user_id) AS user_id, p.name AS project, g.role_id,
-               g.retention_access, g.project IS NULL AS standing, g.starts_at,
+               g.retention_access, g.project IS NULL AS is_global, g.starts_at,
                CASE WHEN g.retention_access
                     THEN LEAST(COALESCE(g.ends_at, 'infinity'), p.ends_at + make_interval(days => p.raw_retention_days))
                     ELSE LEAST(COALESCE(g.ends_at, 'infinity'), p.ends_at)

@@ -31,8 +31,8 @@ A user's roles, grants, groups and disabled state, and the tool switches, are re
 
 Access has two levels.
 
-- **A system role**, one per account, holds Nemesis-wide permissions: managing accounts, roles, standing grants and tool switches, creating projects, settings, the operations tools.
-- **Project roles** are held through [grants](#grants), each in one project (or, for a standing grant, in every project). They hold the permissions to work in a project and on its data. A person's grants add up: two roles in the same project give the permissions of both.
+- **A system role**, one per account, holds Nemesis-wide permissions: managing accounts, roles, global access grants and tool switches, creating projects, settings, the operations tools.
+- **Project roles** are held through [grants](#grants), each in one project (or, for a global access grant, in every project). They hold the permissions to work in a project and on its data. A person's grants add up: two roles in the same project give the permissions of both.
 
 Every role is an explicit list of permissions; nothing is given by rule.
 
@@ -43,7 +43,7 @@ Every role is an explicit list of permissions; nothing is given by rule.
 | `users:Manage` | Create, change, disable and delete accounts |
 | `groups:Manage` | Create groups and set their members |
 | `roles:Manage` | Create, change and delete roles |
-| `grants:ManageStanding` | Give, change and revoke standing grants (every project) |
+| `projects:ManageGlobalAccess` | Give, change and revoke global access grants (every project) |
 | `projects:Create` | Create projects |
 | `tools:ManageGlobal` | Switch a tool on or off for the whole deployment |
 | `settings:Manage` | Alert settings, agent prompts (and the list of agents), symbol stores, and setting up [connectors](#connectors) |
@@ -96,10 +96,10 @@ They are written when missing at every start. They can be edited afterwards, exc
 | **Lead** | Every project and tool permission |
 | **Operator** | `project:View` and every tool permission except the MCP server's (`mcp:ApproveActions`) |
 | **Op Support** | `project:View`, `project:ManageTools`, `project:ManageLifecycle` and the read permissions; its grants keep access through the project's retention by default |
-| **`<Tool>` Viewer** | The tool's read permissions (for example **Files Viewer**); none for the MCP server, which has no read permission |
-| **`<Tool>` Operator** | All of the tool's permissions (for example **Findings Operator**) |
 
-The first administrator (`NEMESIS_USER`) is an Admin with a standing grant of Lead that keeps access through retention, given once at the first start.
+For narrower access, such as reading files only, an administrator defines a project role in **Settings > Roles** with the permissions it needs.
+
+The first administrator (`NEMESIS_USER`) is an Admin with a global access grant of Lead that keeps access through retention, given once at the first start.
 
 **Custom roles.** Holders of `roles:Manage` create further roles under **Settings > Roles**, of either kind. A system role can only hold system permissions, a project role only project and tool permissions. A user can only create, edit or assign a system role whose permissions they hold, and can only change an account whose system role is within their own permissions. A project role gives nothing until a grant gives it, so `roles:Manage` is enough to define one.
 
@@ -107,7 +107,7 @@ A user without a system role can sign in, and works in the projects their grants
 
 ## Projects
 
-All collected data belongs to a project. A new deployment starts with one project, `default`. Further projects are created before data is sent to them, under **Settings > Projects** (`projects:Create`). Creating a project gives its creator no access to it: the creator names its first **Lead**, and standing grants reach it at once.
+All collected data belongs to a project. A new deployment starts with one project, `default`. Further projects are created before data is sent to them, under **Settings > Projects** (`projects:Create`). Creating a project gives its creator no access to it: the creator names its first **Lead**, and global access grants reach it at once.
 
 - An upload names its project. It is refused when the project does not exist, or the caller has no `files:Upload` there.
 - A user sees the files, findings, credentials and everything derived from them only in the projects where their grants give the permission for them, and only while the tool is switched on. A request for an object they can't see is answered as if the object did not exist.
@@ -119,9 +119,9 @@ All collected data belongs to a project. A new deployment starts with one projec
 A grant gives an account or a group one project role in one project, from its start (default: now) until its end (default: when the project ends; a grant never outlasts the project, or its retention with retention access). It is managed under the project's **Access** page (`project:ManageMembers`).
 
 - **Any project role can be given**, including roles the granter doesn't hold: a Project Manager gives access to data without having it.
-- **Your own access** (or a group's you belong to) only changes if you already hold a tool permission in the project: a Lead can, a Project Manager can't give themselves access to the data. The same goes for naming yourself a new project's first Lead: only a creator whom a standing grant already gives the project's data can.
-- **Standing grants** have no project: they reach every project, projects created later included (`grants:ManageStanding`, **Settings > Standing grants**).
-- The accounts and groups a grant can be given to (`GET /api/people`, `GET /api/people/groups`: names and system roles only) are listed for holders of `project:ManageMembers`, `grants:ManageStanding` or `projects:Create` (who names a new project's first Lead).
+- **Your own access** (or a group's you belong to) only changes if you already hold a tool permission in the project: a Lead can, a Project Manager can't give themselves access to the data. The same goes for naming yourself a new project's first Lead: only a creator whom a global access grant already gives the project's data can.
+- **Global access grants** have no project: they reach every project, projects created later included (`projects:ManageGlobalAccess`, **Settings > Global project access**). A project's access list shows them on request (**Show global project access**), marked Global.
+- The accounts and groups a grant can be given to (`GET /api/people`, `GET /api/people/groups`: names and system roles only) are listed for holders of `project:ManageMembers`, `projects:ManageGlobalAccess` or `projects:Create` (who names a new project's first Lead).
 - Grants are **revoked, never deleted** (removing an account or group removes its grants). Every grant given, changed, revoked or removed is written to the project's **access history** (`project:View`), with the names as they were then. The history is append-only and is kept after the project's data is deleted.
 - A grant, a revocation, a date change on the project and a tool switch apply to the holder's next request, open GraphQL subscriptions included. A web interface working in a project the user no longer reaches gets `403 project_access_ended` and asks them to choose another.
 
@@ -136,7 +136,7 @@ A tool is usable in a project only while it is switched on at both levels, and o
 
 Switching a tool off hides its data through every API at once; the data is kept and processing goes on. Nothing of a project is sent to the language model unless the AI assistants are on, for the deployment and in the project: automatic finding triage runs only there, and AI report synthesis (`reports:Generate`) is refused with `409 assistants_off` when they are off in a project the report reads.
 
-The same two switches govern the **outbound features**, listed after the tools: alert notifications (`alerts`), secret validation against outside services (`secret_validation`) and the chatbot's connectors to outside MCP servers (`mcp_connectors`). They hold no permissions of their own, start off in every new project, and send nothing of a project out unless they are on for the deployment and in the project. What each sends, and where it is checked, is in [Data Lifecycle](data_lifecycle.md#what-leaves-nemesis).
+The same two switches govern the **external integrations**, listed after the tools: alert notifications (`alerts`), secret validation against outside services (`secret_validation`) and the chatbot's connectors to outside MCP servers (`mcp_connectors`). They hold no permissions of their own, start off in every new project (except alert notifications, which start on), and send nothing of a project out unless they are on for the deployment and in the project. What each sends, and where it is checked, is in [Data Lifecycle](data_lifecycle.md#what-leaves-nemesis).
 
 ### Working in several projects
 
@@ -148,7 +148,7 @@ A client that doesn't send the header (the CLI, the connectors, scripts) reads a
 
 A link to a file in another of the user's projects opens the file viewer in the active project, which doesn't have the file: the viewer then offers to switch to the file's project (`GET /api/files/{object_id}/project`).
 
-The rule for who reaches what is defined once, in the database: the views `auth.effective_grants` (grants in force, groups expanded, standing grants spread over every project), `auth.project_access` (each user's project and tool permissions per project, tools switched on only) and `auth.user_permissions` (system permissions). The REST API runs each request's queries as a database role that row-level security limits per table and permission, and Hasura's row filters use the same views. See [Hasura](hasura.md).
+The rule for who reaches what is defined once, in the database: the views `auth.effective_grants` (grants in force, groups expanded, global access grants spread over every project), `auth.project_access` (each user's project and tool permissions per project, tools switched on only) and `auth.user_permissions` (system permissions). The REST API runs each request's queries as a database role that row-level security limits per table and permission, and Hasura's row filters use the same views. See [Hasura](hasura.md).
 
 **Content can overlap between projects.** The same file (or the same host's credentials) can be submitted to several projects. Each project holds its own copy of the rows, and a user sees only the copies of projects they can reach: removing someone's access to one project doesn't hide the same content they still reach through another.
 
@@ -170,7 +170,7 @@ An API token can't do these things, which need a signed-in session:
 
 An API token can list its owner's tokens and revoke them, so automation can retire its own credentials. It can't create tokens or read any token back.
 
-A token limited to some projects also can't use GraphQL, or a system permission that reaches every project (`system:Operate`, `system:Reset`, `users:Manage`, `groups:Manage`, `roles:Manage`, `grants:ManageStanding`, `projects:Create`, `tools:ManageGlobal`).
+A token limited to some projects also can't use GraphQL, or a system permission that reaches every project (`system:Operate`, `system:Reset`, `users:Manage`, `groups:Manage`, `roles:Manage`, `projects:ManageGlobalAccess`, `projects:Create`, `tools:ManageGlobal`).
 
 **Service accounts** are for automation such as a C2 connector. An administrator creates one under **Settings > Accounts** with a system role, and gives it grants in projects. It has no password and can't sign in; the administrator creates its API tokens there, limited to some of the projects the account reaches (`GET /api/users/{user_id}/projects`, `users:Manage`: as far as the administrator reaches them too). A token for an account that reaches data its creator can't is refused.
 
@@ -218,6 +218,7 @@ Nemesis signs users in through any OpenID Connect identity provider. It is off w
 | `OIDC_GROUP_ROLE_MAP` | empty | JSON object of group to role name |
 | `OIDC_REQUIRED_GROUP` | empty | Only members of this group may sign in |
 | `OIDC_AUTO_PROVISION` | `true` | Create the Nemesis user at the first sign-in |
+| `OIDC_DEFAULT_ROLE` | empty | The system role of a user created at their first sign-in, while `OIDC_GROUP_ROLE_MAP` is empty. Everyone the provider signs in gets it, so a role that manages accounts, roles, groups or global access grants (Admin) is refused |
 
 **Who a sign-in is.** A user is matched by the provider's issuer and subject, never by username or email. A provider account with the same name as an existing Nemesis account is not linked to it; it becomes a new user under another name.
 
@@ -225,11 +226,20 @@ Nemesis signs users in through any OpenID Connect identity provider. It is off w
 
 **Plain HTTP is refused.** `OIDC_ISSUER_URL` must be `https://`: over HTTP, anyone on the network path could replace the provider's signing keys and sign in as anyone. `NEMESIS_ALLOW_HTTP_AUTH=true` allows `http://` for a development provider (and for connectors); `compose.dev-idp.yaml` sets it.
 
-**Roles.** With `OIDC_GROUP_ROLE_MAP` empty, a new user has no system role until an administrator assigns one in Nemesis. With it set, for example `{"nemesis-admins": "Admin", "nemesis-leads": "Project Creator", "nemesis-users": "Member"}`, the first entry with a group the user is in gives the system role, so list the most privileged first. It names system roles only. The provider then decides the role at every sign-in: a role changed in Nemesis is replaced at the next one, and a user in none of the groups has no role.
+**Roles.** With `OIDC_GROUP_ROLE_MAP` empty, a new user gets the system role `OIDC_DEFAULT_ROLE` names, or none until an administrator assigns one in Nemesis if it is empty. With it set, for example `{"nemesis-admins": "Admin", "nemesis-leads": "Project Creator", "nemesis-users": "Member"}`, the first entry with a group the user is in gives the system role, so list the most privileged first. It names system roles only. The provider then decides the role at every sign-in: a role changed in Nemesis is replaced at the next one, and a user in none of the groups has no role.
 
 **Groups.** A Nemesis [group](#grants) with `oidc_group` set follows that provider group: at each sign-in the user joins the groups whose provider group is in their groups claim and leaves the others that follow one. Grants are given to groups in Nemesis, so a provider group can give access to projects.
 
-**Who may sign in.** `OIDC_REQUIRED_GROUP` admits only members of that group. `OIDC_AUTO_PROVISION=false` admits only users who already have a Nemesis account linked to the provider.
+**Who may sign in.** `OIDC_REQUIRED_GROUP` admits only members of that group. `OIDC_AUTO_PROVISION=false` admits only users who already have a Nemesis account linked to the provider, or one made for them beforehand.
+
+**Accounts made beforehand.** To give someone access before their first sign-in, an administrator creates their account in **Settings > Accounts** with **Signs in with** set to the provider, and their email address. The account has no password and can't be signed in to until the person's first single sign-on, which takes it when the provider's token carries that address with `email_verified: true`. After that the account is tied to the provider's identity like any other, and the address no longer matters. Two limits keep this from handing an account to the wrong person:
+
+- Only an account made this way is ever matched by address, and only by a sign-in through the provider it was made for (a provider configured later takes nothing). A local account, or one already linked to the provider, is never taken by a sign-in that carries its address.
+- The provider must vouch for the address. A token without `email_verified`, or with it false, takes nothing: that person gets an account of their own (or is refused with `OIDC_AUTO_PROVISION=false`). Use this only with a provider where users can't set an address they don't own.
+
+Setting a password on such an account makes it a local account, and disabling it refuses that person's sign-in. The address must be plain ASCII.
+
+**Moving a local account to single sign-on.** **Use <provider>** on a person's local account in **Settings > Accounts** turns it into an account that waits for their first single sign-on with its email address. The account keeps its role, grants and history; its password, sessions, CLI sign-ins, API tokens and connections are removed, so nothing that worked before still reaches it.
 
 If the provider can't be reached when Nemesis starts, Nemesis logs the error and starts anyway. Password sign-in keeps working, and single sign-on works once the provider is reachable.
 

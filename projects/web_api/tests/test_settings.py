@@ -5,7 +5,7 @@ from common.env_hints import service_env_hints
 from common.settings import SettingsError, load_settings
 from web_api.settings import DiskSpaceSettings, Settings
 
-NAMES = ("DEFAULT_RAW_RETENTION_DAYS", "DEFAULT_RETAINED_RETENTION_DAYS", "MOUNTED_CONTAINER_PATH",
+NAMES = ("DEFAULT_RAW_RETENTION_DAYS", "MOUNTED_CONTAINER_PATH",
          "CLEANUP_CONTAINERS_AFTER_PROCESSING", "DISK_SPACE_ALERTS_ENABLED", "DISK_SPACE_ALERT_THRESHOLD_PERCENT")  # fmt: skip
 
 
@@ -18,7 +18,7 @@ def clean(monkeypatch):
 def test_defaults():
     s = load_settings(Settings)
     assert (s.mounted_container_path, s.cleanup_containers_after_processing) == ("/mounted-containers", True)
-    assert (s.default_raw_retention_days, s.default_retained_retention_days) == (90, 365)
+    assert s.default_raw_retention_days == 90
     assert s.temp_container_path == "/tmp/containers"
 
 
@@ -32,7 +32,8 @@ def test_one_mounted_container_path_without_a_trailing_slash(monkeypatch, value,
     ("name", "value"),
     [
         ("DEFAULT_RAW_RETENTION_DAYS", "soon"),
-        ("DEFAULT_RETAINED_RETENTION_DAYS", "0"),
+        ("DEFAULT_RAW_RETENTION_DAYS", "0"),
+        ("DEFAULT_RAW_RETENTION_DAYS", "366"),
         ("CLEANUP_CONTAINERS_AFTER_PROCESSING", "perhaps"),
     ],
 )

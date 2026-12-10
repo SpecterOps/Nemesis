@@ -58,6 +58,8 @@ class AuthSettings(ServiceSettings):
     oidc_group_role_map: str = ""
     oidc_required_group: str = ""  # set: only members of this group may sign in
     oidc_auto_provision: bool = True  # false: only users who already signed in once may sign in
+    # The system role of a user created at their first sign-in; unused while OIDC_GROUP_ROLE_MAP is set
+    oidc_default_role: str = ""
     # The proxy web-api reaches the identity provider through (the egress proxy's sso role). Empty: directly, for a
     # provider on a network web-api is attached to.
     oidc_proxy_url: str = ""
@@ -167,9 +169,9 @@ class Settings(
     ConnectorSettings,
     McpSettings,
 ):
-    # A new project keeps its data this long after its end date, unless it is created with its own values
-    default_raw_retention_days: PositiveInt = 90
-    default_retained_retention_days: PositiveInt = 365  # anonymized and metadata-only data
+    # A new project keeps its data this long after its end date, unless it is created with its own value: no longer
+    # than its retained data is kept (365 days)
+    default_raw_retention_days: int = Field(90, ge=1, le=365)
     mounted_container_path: str = "/mounted-containers"  # large containers dropped here are processed
     cleanup_containers_after_processing: bool = True
 

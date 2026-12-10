@@ -292,10 +292,10 @@ check("web-api: the key that encrypts the connectors' credentials comes from nem
       web_env["NEMESIS_SECRETS_KEY"]["valueFrom"]["secretKeyRef"] == {"name": "nemesis-secrets", "key": "NEMESIS_SECRETS_KEY"})
 check("web-api: single sign-on is off by default, with every setting passed",
       {k: web_env[k]["value"] for k in ("OIDC_ISSUER_URL", "OIDC_CLIENT_ID", "OIDC_DISPLAY_NAME", "OIDC_SCOPES", "OIDC_GROUPS_CLAIM",
-                                        "OIDC_GROUP_ROLE_MAP", "OIDC_REQUIRED_GROUP", "OIDC_AUTO_PROVISION",
+                                        "OIDC_GROUP_ROLE_MAP", "OIDC_REQUIRED_GROUP", "OIDC_AUTO_PROVISION", "OIDC_DEFAULT_ROLE",
                                         "OIDC_ACCEPT_ACCESS_TOKENS", "OIDC_API_AUDIENCE")}
       == {"OIDC_ISSUER_URL": "", "OIDC_CLIENT_ID": "", "OIDC_DISPLAY_NAME": "single sign-on", "OIDC_SCOPES": "openid profile email",
-          "OIDC_GROUPS_CLAIM": "groups", "OIDC_GROUP_ROLE_MAP": "", "OIDC_REQUIRED_GROUP": "", "OIDC_AUTO_PROVISION": "true",
+          "OIDC_GROUPS_CLAIM": "groups", "OIDC_GROUP_ROLE_MAP": "", "OIDC_REQUIRED_GROUP": "", "OIDC_AUTO_PROVISION": "true", "OIDC_DEFAULT_ROLE": "",
           "OIDC_ACCEPT_ACCESS_TOKENS": "false", "OIDC_API_AUDIENCE": "nemesis-api"})
 check("web-api: the client secret comes from nemesis-secrets",
       web_env["OIDC_CLIENT_SECRET"]["valueFrom"]["secretKeyRef"] == {"name": "nemesis-secrets", "key": "OIDC_CLIENT_SECRET"})

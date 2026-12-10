@@ -19,6 +19,10 @@ from fastapi import HTTPException
 from psycopg.errors import UniqueViolation
 from web_api.auth.grants import check_self
 
+# Days after its end that a project's retained data (anonymized, metadata only) is kept: the same for every project,
+# set when it is created and never changed (the schema refuses)
+RETAINED_RETENTION_DAYS = 365
+
 _PROJECT_COLUMNS = (
     "name",
     "id",
@@ -92,12 +96,12 @@ def get_project(cur: Any, principal: Principal, name: str, *, lock: bool = False
     return _project_row(row)
 
 
-# The tools by workspace, then the outbound features (switches without permissions), as they are listed
+# The tools by workspace, then the external integrations (switches without permissions), as they are listed
 _SWITCH_GROUPS = (*WORKSPACES, OUTBOUND)
 
 
 def _tool_switches(requested: dict[str, bool] | None) -> dict[str, bool]:
-    """Every switch (tools and outbound features) for a new project: what was asked, the default otherwise. 422 for
+    """Every switch (tools and external integrations) for a new project: what was asked, the default otherwise. 422 for
     unknown names."""
     requested = requested or {}
     unknown = sorted(set(requested) - set(SWITCHES))
@@ -113,25 +117,27 @@ def create_project(
     description: str,
     ends_at: datetime,
     raw_retention_days: int,
-    retained_retention_days: int,
     lead: UUID | None = None,
     tools: dict[str, bool] | None = None,
+    starts_at: datetime | None = None,
 ) -> dict[str, Any]:
-    """A new project, with its tool switches and (LEAD) a first Lead. The creator gets no access by creating it:
-    access is by grant (a standing grant reaches it at once)."""
+    """A new project, with its tool switches and (LEAD) a first Lead. STARTS_AT (None: now) is a date on record. The creator gets no access by creating it:
+    access is by grant (a global access grant reaches it at once)."""
     if principal.token_projects is not None:
         # The new project isn't in the token's list, so the token couldn't use or manage what it made
         raise HTTPException(status_code=403, detail="An API token limited to some projects can't create projects")
     if ends_at <= datetime.now(UTC):
         raise HTTPException(status_code=422, detail="The project's end date must be in the future")
-    _check_retention(raw_retention_days, retained_retention_days)
+    if starts_at is not None and ends_at <= starts_at:
+        raise HTTPException(status_code=422, detail="The project's end date must be after its start date")
+    _check_retention(raw_retention_days)
     switches = _tool_switches(tools)
     with conn.cursor() as cur:
         try:
             cur.execute(
-                "INSERT INTO projects (name, description, ends_at, raw_retention_days, retained_retention_days) "
-                "VALUES (%s, %s, %s, %s, %s)",
-                (name, description, ends_at, raw_retention_days, retained_retention_days),
+                "INSERT INTO projects (name, description, starts_at, ends_at, raw_retention_days, "
+                "retained_retention_days) VALUES (%s, %s, COALESCE(%s, now()), %s, %s, %s)",
+                (name, description, starts_at, ends_at, raw_retention_days, RETAINED_RETENTION_DAYS),
             )
         except UniqueViolation as e:
             raise HTTPException(status_code=409, detail="A project with that name already exists") from e
@@ -141,7 +147,7 @@ def create_project(
                 (name, tool, enabled, principal.user_id),
             )
         if lead is not None:
-            # Naming oneself the Lead is a self-grant: allowed only to a creator whom standing grants already give
+            # Naming oneself the Lead is a self-grant: allowed only to a creator whom global access grants already give
             # the new project's data (read now, in this transaction). Refused, nothing is created.
             if lead == principal.user_id:
                 cur.execute(
@@ -164,11 +170,11 @@ def create_project(
         return _project_row(cur.fetchone())
 
 
-def _check_retention(raw_retention_days: int, retained_retention_days: int) -> None:
-    if retained_retention_days < raw_retention_days:
+def _check_retention(raw_retention_days: int) -> None:
+    if raw_retention_days > RETAINED_RETENTION_DAYS:
         raise HTTPException(
             status_code=422,
-            detail="Retained data can't be deleted before the rest: its retention must be at least as long",
+            detail=f"A project's data can't be kept for more than {RETAINED_RETENTION_DAYS} days after its end",
         )
 
 
@@ -179,7 +185,6 @@ def update_project(
     description: str | None,
     ends_at: datetime | None,
     raw_retention_days: int | None,
-    retained_retention_days: int | None,
     confirm_name: str | None,
 ) -> dict[str, Any]:
     """Describe a project, move its end date and retention (project:ManageLifecycle). Everything the project holds
@@ -190,7 +195,7 @@ def update_project(
         project = get_project(cur, principal, name, lock=True)
         if not principal.has_in(name, Permission.PROJECT_MANAGE_LIFECYCLE):
             raise HTTPException(status_code=403, detail=f"Missing permission: {Permission.PROJECT_MANAGE_LIFECYCLE}")
-        if ends_at is not None or raw_retention_days is not None or retained_retention_days is not None:
+        if ends_at is not None or raw_retention_days is not None:
             if project["phase"] not in _DATES_OPEN:
                 raise HTTPException(
                     status_code=409,
@@ -198,10 +203,7 @@ def update_project(
                 )
             new_ends_at = ends_at or project["ends_at"]
             new_raw = project["raw_retention_days"] if raw_retention_days is None else raw_retention_days
-            new_retained = (
-                project["retained_retention_days"] if retained_retention_days is None else retained_retention_days
-            )
-            _check_retention(new_raw, new_retained)
+            _check_retention(new_raw)
             if new_ends_at <= project["starts_at"]:
                 raise HTTPException(status_code=422, detail="The project's end date must be after its start date")
             if new_ends_at + timedelta(days=new_raw) <= datetime.now(UTC) and confirm_name != name:
@@ -212,9 +214,8 @@ def update_project(
                 )
         cur.execute(
             "UPDATE projects SET description = COALESCE(%s, description), ends_at = COALESCE(%s, ends_at), "
-            "raw_retention_days = COALESCE(%s, raw_retention_days), "
-            "retained_retention_days = COALESCE(%s, retained_retention_days), updated_at = now() WHERE name = %s",
-            (description, ends_at, raw_retention_days, retained_retention_days, name),
+            "raw_retention_days = COALESCE(%s, raw_retention_days), updated_at = now() WHERE name = %s",
+            (description, ends_at, raw_retention_days, name),
         )
         return get_project(cur, principal, name)
 
@@ -235,7 +236,7 @@ def expunge_project(conn: Any, principal: Principal, name: str, confirm_name: st
 
 
 def list_project_tools(conn: Any, name: str) -> list[dict[str, Any]]:
-    """Each tool and outbound feature with its switch in the project and for the deployment (usable only when both
+    """Each tool and external integration with its switch in the project and for the deployment (usable only when both
     are on)."""
     with conn.cursor() as cur:
         cur.execute(
@@ -264,7 +265,7 @@ def list_project_tools(conn: Any, name: str) -> list[dict[str, Any]]:
 
 def set_project_tool(conn: Any, principal: Principal, name: str, tool: str, enabled: bool) -> list[dict[str, Any]]:
     """Switch TOOL on or off in the project. Off, its data is hidden from everyone in the project at once (it is
-    kept, and processing goes on); on again, it is back. An outbound feature off stops that project's data from being
+    kept, and processing goes on); on again, it is back. An external integration off stops that project's data from being
     sent out by it."""
     if tool not in SWITCHES:
         raise HTTPException(status_code=404, detail="Tool not found")
@@ -281,7 +282,7 @@ def set_project_tool(conn: Any, principal: Principal, name: str, tool: str, enab
 
 
 def list_tools(conn: Any) -> list[dict[str, Any]]:
-    """The workspaces and their tools, then the outbound features, each with its deployment-wide switch."""
+    """The workspaces and their tools, then the external integrations, each with its deployment-wide switch."""
     with conn.cursor() as cur:
         cur.execute("SELECT tool, enabled FROM auth.tool_settings")
         enabled = dict(cur.fetchall())
@@ -310,7 +311,7 @@ def list_tools(conn: Any) -> list[dict[str, Any]]:
 
 def set_tool(conn: Any, principal: Principal, tool: str, enabled: bool) -> list[dict[str, Any]]:
     """Switch TOOL on or off for the whole deployment: off, its data is hidden from every user of every project (an
-    outbound feature off sends nothing out for any project)."""
+    external integration off sends nothing out for any project)."""
     if tool not in SWITCHES:
         raise HTTPException(status_code=404, detail="Tool not found")
     with conn.cursor() as cur:

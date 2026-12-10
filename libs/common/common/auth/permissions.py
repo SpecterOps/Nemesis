@@ -7,7 +7,7 @@
   a project's data only through that tool.
 
 Project and tool permissions are held through grants (a project role in a project, or in every project for a
-standing grant); several grants add up. common.workspaces says which tool each tool permission belongs to, and a
+global access grant); several grants add up. common.workspaces says which tool each tool permission belongs to, and a
 test keeps the two the same.
 """
 
@@ -19,7 +19,7 @@ class Permission(StrEnum):
     USERS_MANAGE = "users:Manage"  # accounts, service accounts, disabling, password resets
     GROUPS_MANAGE = "groups:Manage"  # groups and their mapping to the identity provider's groups
     ROLES_MANAGE = "roles:Manage"  # define system and project roles
-    GRANTS_MANAGE_STANDING = "grants:ManageStanding"  # standing grants (every project)
+    PROJECTS_MANAGE_GLOBAL_ACCESS = "projects:ManageGlobalAccess"  # global access grants (every project)
     PROJECTS_CREATE = "projects:Create"  # create a project, with its first Lead and its dates
     TOOLS_MANAGE_GLOBAL = "tools:ManageGlobal"  # switch tools on and off for the deployment
     SETTINGS_MANAGE = "settings:Manage"  # deployment settings: alerts, agent prompts, symbol stores, connectors
@@ -67,7 +67,7 @@ SYSTEM_PERMISSIONS: frozenset[Permission] = frozenset(
         Permission.USERS_MANAGE,
         Permission.GROUPS_MANAGE,
         Permission.ROLES_MANAGE,
-        Permission.GRANTS_MANAGE_STANDING,
+        Permission.PROJECTS_MANAGE_GLOBAL_ACCESS,
         Permission.PROJECTS_CREATE,
         Permission.TOOLS_MANAGE_GLOBAL,
         Permission.SETTINGS_MANAGE,
@@ -104,7 +104,7 @@ REQUIRES_ALL_PROJECTS = frozenset(
         Permission.USERS_MANAGE,
         Permission.GROUPS_MANAGE,
         Permission.ROLES_MANAGE,
-        Permission.GRANTS_MANAGE_STANDING,
+        Permission.PROJECTS_MANAGE_GLOBAL_ACCESS,
         Permission.PROJECTS_CREATE,
         Permission.TOOLS_MANAGE_GLOBAL,
     }

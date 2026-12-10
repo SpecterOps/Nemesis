@@ -245,7 +245,7 @@ const RolesTab = () => {
       <Panel
         title="Project roles"
         icon={ShieldCheck}
-        description="Held through grants in a project, or in every project for a standing grant. Someone holding several grants has all of their permissions."
+        description="Held through grants in a project, or in every project when given under Global project access. Someone holding several grants has all of their permissions."
       >
         {list('project')}
         <p className="text-xs text-gray-500 dark:text-gray-400">{SEEDED_HELP}</p>

@@ -13,23 +13,23 @@ REPO = Path(__file__).resolve().parents[3]
 SCHEMAS = [REPO / "infra/postgres/01-schema.sql", REPO / "k8s/helm/nemesis/files/01-schema.sql"]
 
 
-# Access grants name their project, or none for a standing grant (every project): they hold no project data
-STANDING = "-- NULL: a standing grant"
+# Access grants name their project, or none for a global access grant (every project): they hold no project data
+NO_PROJECT = "-- NULL: a global access grant"
 
 
 def project_columns(schema: str) -> list[str]:
     return [
         line.strip()
         for line in schema.splitlines()
-        if re.match(r"\s+project\s+(VARCHAR|TEXT)", line) and not line.endswith(STANDING)
+        if re.match(r"\s+project\s+(VARCHAR|TEXT)", line) and not line.endswith(NO_PROJECT)
     ]
 
 
 def test_only_grants_and_their_history_may_name_no_project():
     schema = SCHEMAS[0].read_text()
-    standing = [line for line in schema.splitlines() if line.endswith(STANDING)]
-    assert len(standing) == 2
-    assert all(line.strip().startswith("project VARCHAR(255) REFERENCES projects(name)") for line in standing)
+    no_project = [line for line in schema.splitlines() if line.endswith(NO_PROJECT)]
+    assert len(no_project) == 2
+    assert all(line.strip().startswith("project VARCHAR(255) REFERENCES projects(name)") for line in no_project)
 
 
 @pytest.mark.parametrize("path", SCHEMAS, ids=lambda p: p.parent.name)

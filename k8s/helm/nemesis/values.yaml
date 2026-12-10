@@ -119,6 +119,8 @@ auth:
     requiredGroup: ""
     # false: only users who already signed in once may sign in
     autoProvision: "true"
+    # The system role of a user created at their first sign-in (empty: none); unused while groupRoleMap is set
+    defaultRole: ""
     # Accept access tokens the provider issued for this API (audience apiAudience) as a way to call it, next to the
     # tokens Nemesis issues. The token says who is calling; their role and projects are the Nemesis user's.
     # apiAudience must differ from clientId
@@ -133,10 +135,9 @@ nemesis:
   port: 7443
   # DEBUG is for development only: debug logs may hold sensitive data
   logLevel: INFO
-  # Data is deleted with its project. Days a new project keeps its data after its end date, and its retained
-  # (anonymized or metadata-only) data; each project can set its own
+  # Data is deleted with its project. Days a new project keeps its data after its end date (at most 365); each
+  # project can set its own
   defaultRawRetentionDays: "90"
-  defaultRetainedRetentionDays: "365"
 
 # ============================================
 # Monitoring Stack

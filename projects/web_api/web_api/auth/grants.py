@@ -1,6 +1,6 @@
 """Grants: who holds which project role, where and when.
 
-A grant gives an account or a group one project role in one project, or in every project (a standing grant, project
+A grant gives an account or a group one project role in one project, or in every project (a global access grant, project
 None), from starts_at until ends_at (None: until the project ends), during the project's
 retention too with retention_access. A person's grants add up. Grants are revoked, never deleted; the trigger on
 auth.grants writes every change to auth.grant_events.
@@ -10,7 +10,7 @@ Who may change what:
   caller doesn't hold (a Project Manager gives access to data without having it);
 - a caller's own grants (or a group's they belong to) only when they already hold a tool permission in the project:
   a Lead can, a Project Manager can't give themselves access to data;
-- standing grants: grants:ManageStanding.
+- global access grants: projects:ManageGlobalAccess.
 
 Functions take a psycopg connection of the database owner (one transaction per call).
 """
@@ -74,7 +74,7 @@ def _grant_row(row: tuple) -> dict[str, Any]:
     return {
         "id": grant_id,
         "project": project,
-        "standing": project is None,
+        "is_global": project is None,
         "subject": subject,
         "role": {"id": role_id, "name": role_name},
         "starts_at": starts_at,
@@ -89,7 +89,7 @@ def _grant_row(row: tuple) -> dict[str, Any]:
 
 
 def list_grants(conn: Any, project: str, include_revoked: bool = False) -> list[dict[str, Any]]:
-    """The project's own grants, then the standing grants, which reach every project."""
+    """The project's own grants, then the global access grants, which reach every project."""
     with conn.cursor() as cur:
         cur.execute(
             _GRANT_SELECT  # noqa: S608  # constant SQL, values bound
@@ -103,7 +103,7 @@ def list_grants(conn: Any, project: str, include_revoked: bool = False) -> list[
         return [_grant_row(row) for row in cur.fetchall()]
 
 
-def list_standing_grants(conn: Any, include_revoked: bool = False) -> list[dict[str, Any]]:
+def list_global_grants(conn: Any, include_revoked: bool = False) -> list[dict[str, Any]]:
     with conn.cursor() as cur:
         cur.execute(
             _GRANT_SELECT
@@ -115,7 +115,7 @@ def list_standing_grants(conn: Any, include_revoked: bool = False) -> list[dict[
 
 
 def _get_grant(cur: Any, grant_id: UUID, project: str | None) -> dict[str, Any]:
-    """The grant (locked), when it belongs to PROJECT (None: a standing grant); 404 otherwise."""
+    """The grant (locked), when it belongs to PROJECT (None: a global access grant); 404 otherwise."""
     cur.execute("SELECT 1 FROM auth.grants WHERE id = %s FOR UPDATE", (grant_id,))
     cur.execute(_GRANT_SELECT + " WHERE g.id = %s AND g.project IS NOT DISTINCT FROM %s", (grant_id, project))
     row = cur.fetchone()
@@ -187,7 +187,7 @@ def create_grant(
     ends_at: datetime | None,
     retention_access: bool,
 ) -> dict[str, Any]:
-    """A new grant in PROJECT (None: a standing grant)."""
+    """A new grant in PROJECT (None: a global access grant)."""
     if (user_id is None) == (group_id is None):
         raise HTTPException(status_code=422, detail="Give the grant to an account (user_id) or a group (group_id)")
     starts = starts_at or datetime.now(UTC)
@@ -273,7 +273,7 @@ def revoke_grant(conn: Any, principal: Principal, project: str | None, grant_id:
 
 
 def history(conn: Any, project: str | None, limit: int, before: int | None = None) -> list[dict[str, Any]]:
-    """The project's grant history (None: the standing grants'), newest first; BEFORE pages back by event id."""
+    """The project's grant history (None: the global access grants'), newest first; BEFORE pages back by event id."""
     with conn.cursor() as cur:
         cur.execute(
             """

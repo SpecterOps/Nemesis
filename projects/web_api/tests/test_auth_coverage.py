@@ -45,7 +45,7 @@ ANY_PROJECT_PREFIXES = (
     "/permissions",
     "/tokens",
     "/projects",
-    "/standing-grants",
+    "/global-project-access",
     "/people",
     "/groups",
     "/workspaces",
@@ -154,12 +154,12 @@ ANY_OF = {
     ("GET", "/agents"): (Permission.ASSISTANTS_RUN_ANALYSIS, Permission.SETTINGS_MANAGE),
     ("GET", "/people"): (
         Permission.PROJECT_MANAGE_MEMBERS,
-        Permission.GRANTS_MANAGE_STANDING,
+        Permission.PROJECTS_MANAGE_GLOBAL_ACCESS,
         Permission.PROJECTS_CREATE,
     ),
     ("GET", "/people/groups"): (
         Permission.PROJECT_MANAGE_MEMBERS,
-        Permission.GRANTS_MANAGE_STANDING,
+        Permission.PROJECTS_MANAGE_GLOBAL_ACCESS,
         Permission.PROJECTS_CREATE,
     ),
     # The dashboard's counts: each covers only the rows the caller may read
@@ -219,7 +219,7 @@ def test_access_routes_need_their_own_permissions():
     assert declared[("PATCH", "/projects/{name}/grants/{grant_id}")] == {Permission.PROJECT_MANAGE_MEMBERS}
     assert declared[("DELETE", "/projects/{name}/grants/{grant_id}")] == {Permission.PROJECT_MANAGE_MEMBERS}
     assert declared[("PUT", "/projects/{name}/tools/{tool}")] == {Permission.PROJECT_MANAGE_TOOLS}
-    assert declared[("POST", "/standing-grants")] == {Permission.GRANTS_MANAGE_STANDING}
+    assert declared[("POST", "/global-project-access")] == {Permission.PROJECTS_MANAGE_GLOBAL_ACCESS}
     assert declared[("PUT", "/tools/{tool}")] == {Permission.TOOLS_MANAGE_GLOBAL}
     assert declared[("POST", "/groups")] == {Permission.GROUPS_MANAGE}
     assert ("DELETE", "/projects/{name}") not in declared
